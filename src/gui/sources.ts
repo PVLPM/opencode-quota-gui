@@ -872,9 +872,9 @@ export function createDashboardReadSource(
 
   const usageSnapshots = createUsageSnapshotBuilder({
     ...(options.usageStorePath !== undefined ? { path: options.usageStorePath } : {}),
-    // Only a real usage request starts the analytics worker (via `activity`),
-    // never provider polling or a refresh of the source database.
-    activity: (query) => activity(query),
+    // No activity seam here: model attribution is deferred to v1.5.0, so a
+    // Usage read stays on the plugin's own history and never starts (or waits
+    // for) the analytics worker.
     ...(options.usageImportStatus !== undefined ? { importStatus: options.usageImportStatus } : {}),
     ...(options.usageImportedActivity !== undefined
       ? { importedActivity: options.usageImportedActivity }
