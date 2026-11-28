@@ -23,11 +23,13 @@ import {
   detectQuotaNotifications,
 } from "../src/gui/quota-notification-detector.js";
 import type { QuotaProviderContext, QuotaProviderResult } from "../src/lib/entries.js";
+import { formatQuotaCommand } from "../src/lib/quota-command-format.js";
 import { DEFAULT_NATIVE_QUOTA_NOTIFICATION_POLICY } from "../src/lib/types.js";
 import {
   ANTIGRAVITY_CLI_PROVIDER_ID,
   antigravityCliProvider,
   antigravityCliRowKey,
+  buildAntigravityCliEntries,
 } from "../src/providers/antigravity-cli.js";
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -491,5 +493,53 @@ describe("Antigravity CLI notifications and companion compatibility", () => {
       cards.find((card) => card.providerId === providerId)?.rows.map((row) => row.label);
     expect(rowsOf(ANTIGRAVITY_CLI_PROVIDER_ID)).toEqual(["Gemini Weekly"]);
     expect(rowsOf("google-agy")).toEqual(["Weekly"]);
+  });
+});
+
+describe("Antigravity CLI /quota order", () => {
+  const GROUP = "Antigravity";
+
+  function bucketFor(
+    bucketId: string,
+    label: string,
+    modelGroup: string,
+    window: string,
+    percentRemaining: number,
+  ) {
+    return bucket({ groupName: GROUP, bucketId, label, modelGroup, window, percentRemaining });
+  }
+
+  /** The rendered rows' percentages, in printed order. */
+  function renderedPercents(buckets: ReturnType<typeof bucketFor>[]): string[] {
+    const output = formatQuotaCommand({
+      entries: buildAntigravityCliEntries({ buckets, observedAtIso: OBSERVED_AT_ISO }),
+      errors: [],
+    });
+    return output.match(/\d+%/gu) ?? [];
+  }
+
+  it("keeps the provider's emitted order for all four reported buckets", () => {
+    // The card lists Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly;
+    // the TUI keeps that order instead of regrouping both 5h rows first.
+    expect(
+      renderedPercents([
+        bucketFor("gemini-5h", "5h", "Gemini", "5h", 91),
+        bucketFor("gemini-weekly", "Weekly", "Gemini", "weekly", 92),
+        bucketFor("3p-5h", "5h", "Claude/GPT", "5h", 93),
+        bucketFor("3p-weekly", "Weekly", "Claude/GPT", "weekly", 94),
+      ]),
+    ).toEqual(["91%", "92%", "93%", "94%"]);
+  });
+
+  it("keeps the provider's emitted order for this account's three buckets", () => {
+    // No Gemini five-hour bucket: the weekly Gemini row stays first, so the
+    // remaining 5h window is not hoisted above it.
+    expect(
+      renderedPercents([
+        bucketFor("gemini-weekly", "Weekly", "Gemini", "weekly", 92),
+        bucketFor("3p-5h", "5h", "Claude/GPT", "5h", 93),
+        bucketFor("3p-weekly", "Weekly", "Claude/GPT", "weekly", 94),
+      ]),
+    ).toEqual(["92%", "93%", "94%"]);
   });
 });
