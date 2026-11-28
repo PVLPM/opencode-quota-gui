@@ -16,7 +16,7 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 | B | Observation store + polling capture | done: SQLite store, recorder, budget rows with a scheduled reset (D11) |
 | C | Effort on owned steps + interval activity query + attribution | done, attribution deferred: certified activity coverage and presence-span eligibility (D7/D8) landed but are not read by the Usage view in v1.4.0 (D7.2); uncertain reset boundaries (D4) |
 | D | Claude Code / Codex opt-in import + dedupe | done: parsers/readers, settings, schema v3, scheduling, exclusions, activity query, per-session unknown Codex accounts, per-harness delete (D10.3) |
-| E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta) |
+| E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta); model breakdown UI removed with the D7.2 deferral |
 | F | Integration, benchmarks, review, screenshots, draft PR | done: Oracle + security reviews fixed, integrated verify, responsive screenshots; draft PR #41 awaiting external acceptance |
 | G | New providers: Mistral Vibe, Antigravity CLI | done (see capability matrix) |
 
@@ -422,7 +422,7 @@ loop or scheduler of their own.
 
 | Provider | Polled | Quota windows | Reset precision | Identity source | Attribution eligibility |
 |---|---|---|---|---|---|
-| Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per fetch, 3 s short timeout | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus an optional `named:API budget` budget row that is emitted only while pay-as-you-go is enabled | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key, and the same key found in `MISTRAL_API_KEY`, `<VIBE_HOME>/.env` or an OpenCode `mistral` login stays one card | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
+| Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per fetch, 3 s short timeout | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus an optional `named:API budget` budget row that is emitted only while pay-as-you-go is enabled | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key. Each source is read the way its owning tool resolves it — `MISTRAL_API_KEY` shadows `<VIBE_HOME>/.env`, and OpenCode contributes only its **active** `mistral` connection — so a saved-but-inactive OpenCode key is not a second card. The billing API reports no account id, so identity is narrowed, never proven; accounts are never merged on matching values. Rows display as `Vibe` / `Studio` with unchanged row keys | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
 | Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI has no OpenCode runtime id, so no recorded activity is attributed |
 
 Notification eligibility follows from those row shapes:
@@ -605,3 +605,12 @@ imported in v1.4.0 (deferred, below).
   cache, and the usage recorder stores a `retained` interruption. Documented
   external limitation (D12): other Claude clients on the same account are not
   observable.
+- Acceptance round 2 integration: Usage keys are no longer waited on,
+  invalidated or re-derived by analytics generation notifications or the
+  analytics tick (`isAnalyticsKey`); `quota.changed` is their only refresh
+  signal. Usage on the combined build reads in 6–15 ms for every range against
+  a copy of the owner's history (Bun and Node, cold and warm, no worker).
+  Mistral reads one credential per owning-tool slot (one subscription, one
+  card); Native session-slot rings added for Mistral (Vibe) and Antigravity CLI
+  (three independent windows); Usage chart hover, smoothing, green resets,
+  compact `%` changes and runway on direct `/usage` navigation.
