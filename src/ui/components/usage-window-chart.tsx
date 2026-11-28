@@ -168,6 +168,16 @@ export function UsageWindowChart(props: {
     const index = active();
     return index === undefined ? undefined : geometry().units[index];
   };
+  /**
+   * The crosshair sits on the selected unit's measured instant. It is read
+   * inside the render bindings, not once when the selection first appears:
+   * Solid runs a `Show` child untracked, so a local `const x` would freeze at
+   * the first inspected observation while the pointer kept selecting others.
+   */
+  const activeX = (): number => {
+    const unit = activeUnit();
+    return unit === undefined ? 0 : geometry().xForMs(unit.anchorMs);
+  };
 
   const activeView = (): ActiveView | undefined => {
     const unit = activeUnit();
@@ -447,27 +457,23 @@ export function UsageWindowChart(props: {
           </For>
 
           <Show when={activeView()}>
-            {(view) => {
-              const unit = activeUnit();
-              const x = unit === undefined ? 0 : geometry().xForMs(unit.anchorMs);
-              return (
-                <>
-                  <line
-                    class="qg-chart__cursor"
-                    x1={x}
-                    x2={x}
-                    y1={geometry().plot.top}
-                    y2={geometry().plot.bottom}
-                  />
-                  <circle
-                    class="qg-usage-chart__active-point"
-                    cx={x}
-                    cy={geometry().yForPercent(view().remaining)}
-                    r="2.2"
-                  />
-                </>
-              );
-            }}
+            {(view) => (
+              <>
+                <line
+                  class="qg-chart__cursor"
+                  x1={activeX()}
+                  x2={activeX()}
+                  y1={geometry().plot.top}
+                  y2={geometry().plot.bottom}
+                />
+                <circle
+                  class="qg-usage-chart__active-point"
+                  cx={activeX()}
+                  cy={geometry().yForPercent(view().remaining)}
+                  r="2.2"
+                />
+              </>
+            )}
           </Show>
         </svg>
 

@@ -3,6 +3,7 @@ import { render } from "solid-js/web";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
 import type { UsageSnapshot } from "../src/contracts/usage";
+import { formatPercentExact } from "../src/ui/format";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 
@@ -205,6 +206,81 @@ describe("Usage view DOM", () => {
     expect(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1")).toBe(
       latest?.getAttribute("cx"),
     );
+
+    dispose();
+  });
+
+  it("follows the pointer across several observations, updating the crosshair and the tooltip", async () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
+    // The top grid line spans the plot, so the axis labels stay the only gutter.
+    const grid = window?.querySelector(".qg-chart__grid-line");
+    const plotLeft = Number(grid?.getAttribute("x1"));
+    const plotRight = Number(grid?.getAttribute("x2"));
+    const plotWidth = plotRight - plotLeft;
+    expect(plotWidth).toBeGreaterThan(0);
+
+    if (surface) {
+      // happy-dom has no layout: give the surface the plot's own box.
+      surface.getBoundingClientRect = () => ({
+        left: 0,
+        top: 0,
+        right: plotWidth,
+        bottom: 100,
+        width: plotWidth,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    }
+
+    const cursorX = () => Number(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1"));
+    const tooltipText = () =>
+      window?.querySelector(".qg-usage-chart__tooltip")?.textContent?.replace(/\s+/gu, " ") ??
+      undefined;
+
+    const readouts: { x: number; cx: number; tooltip: string | undefined }[] = [];
+    // Three distinct stored observations, read left to right across the plot.
+    for (const fraction of [0.2, 0.45, 0.7]) {
+      surface?.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: plotWidth * fraction, bubbles: true }),
+      );
+      await Promise.resolve();
+      const point = window?.querySelector(".qg-usage-chart__active-point");
+      readouts.push({
+        x: cursorX(),
+        cx: Number(point?.getAttribute("cx")),
+        tooltip: tooltipText(),
+      });
+    }
+
+    // Every move re-selects an observation: the line, its mark and the readout move.
+    for (const readout of readouts) {
+      expect(Number.isFinite(readout.x)).toBe(true);
+      expect(readout.cx).toBe(readout.x);
+      expect(readout.tooltip).toContain("Remaining");
+      expect(readout.tooltip).toContain("%");
+    }
+    expect(new Set(readouts.map((readout) => readout.tooltip)).size).toBe(readouts.length);
+    expect(new Set(readouts.map((readout) => readout.x)).size).toBe(readouts.length);
+    // Left to right, the selected instant moves right: the mapping is not stuck.
+    expect(readouts[1]?.x).toBeGreaterThan(readouts[0]?.x as number);
+    expect(readouts[2]?.x).toBeGreaterThan(readouts[1]?.x as number);
+    // The mark rides a stored observation, never an interpolated value.
+    const stored = (SNAPSHOT.accounts[0]?.windows[0]?.points ?? []).map((entry) =>
+      formatPercentExact(entry.remainingPercent),
+    );
+    for (const readout of readouts) {
+      expect(stored.some((value) => readout.tooltip?.includes(value))).toBe(true);
+    }
+
+    // Leaving the plot clears the selection instead of parking the readout.
+    surface?.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    await Promise.resolve();
+    expect(window?.querySelector(".qg-chart__cursor")).toBeNull();
+    expect(window?.querySelector(".qg-usage-chart__tooltip")).toBeNull();
 
     dispose();
   });
