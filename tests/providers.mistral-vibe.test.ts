@@ -500,10 +500,14 @@ describe("Mistral Vibe diagnostics", () => {
       credentialDatabasePaths: [databasePath],
     });
 
+    // Two credentials with no identity in their results: the identity read was
+    // asked for and answered nothing, so no card stands behind another.
     expect(result.statusDetails).toEqual([
       { key: "credential_count", value: "2" },
       { key: "credential_sources", value: "env | opencode.db" },
       { key: "credential_source_counts", value: "env=1 | vibe_dotenv=0 | opencode.db=1" },
+      { key: "billing_identity", value: "0/2" },
+      { key: "presentation_duplicates", value: "0" },
     ]);
 
     // The cache and the JSON export persist every status detail, so neither the
@@ -525,6 +529,8 @@ describe("Mistral Vibe diagnostics", () => {
       { key: "credential_count", value: "0" },
       { key: "credential_sources", value: "(none)" },
       { key: "credential_source_counts", value: "env=0 | vibe_dotenv=0 | opencode.db=0" },
+      { key: "billing_identity", value: "not-requested" },
+      { key: "presentation_duplicates", value: "0" },
     ]);
   });
 });
@@ -590,5 +596,211 @@ describe("Mistral Vibe visibility and notification policy", () => {
     })[0];
     expect(card?.rows[0]?.resultType).toBe("budget");
     expect(card?.rows[0]?.kind).toBe("percent");
+  });
+});
+
+/**
+ * One organization, one subscription, one shown card.
+ *
+ * Mistral bills the organization: keys are Workspace-scoped and every key uses
+ * the organization's plan and pay-as-you-go settings, so `/v1/billing/budget`
+ * reports the organization's budgets. Two keys of one organization therefore
+ * report the same subscription. The documented `GET /v1/whoami` identity read is
+ * the only thing allowed to group them; the grouped pair keeps both accounts,
+ * cards, rows and ids, and only the card that is not shown is marked.
+ */
+describe("Mistral Vibe billing consolidation", () => {
+  const ORGANIZATION_ID = "1a2b3c4d-5e6f-4a8b-9c0d-1e2f3a4b5c6d";
+  const OTHER_ORGANIZATION_ID = "9f8e7d6c-5b4a-4321-8765-0f1e2d3c4b5a";
+
+  function apiBudget() {
+    return {
+      usagePercentage: 10,
+      initialBudget: 50,
+      currency: "EUR",
+      resetTimeIso: RESET_AT_ISO,
+      paygEnabled: true,
+    };
+  }
+
+  function cardsFor(result: QuotaProviderResult) {
+    return buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    });
+  }
+
+  it("asks for the identity read only when two credentials must be compared", async () => {
+    queryMock.queryMistralVibeQuota.mockClear();
+    await fetchWith({ credentials: [credential()], results: [successResult()] });
+    expect(queryMock.queryMistralVibeQuota.mock.calls[0]?.[0]).toMatchObject({
+      readAccountIdentity: false,
+    });
+
+    queryMock.queryMistralVibeQuota.mockClear();
+    await fetchWith({
+      credentials: [credential(), credential({ key: "key-two", sourceId: "vibe-env" })],
+      results: [successResult(), successResult()],
+    });
+    expect(
+      queryMock.queryMistralVibeQuota.mock.calls.map(
+        (call) => (call[0] as { readAccountIdentity?: boolean }).readAccountIdentity,
+      ),
+    ).toEqual([true, true]);
+  });
+
+  it("marks the second card of one organization and keeps both ids and rows", async () => {
+    const env = credential({ key: "key-one", source: "env", sourceId: "vibe-env" });
+    const stored = credential({
+      key: "key-two",
+      source: "opencode.db",
+      sourceId: "credential-row-1",
+      label: "Mistral Vibe 2",
+      active: true,
+    });
+
+    const result = await fetchWith({
+      credentials: [env, stored],
+      // One organization's budgets, reported by both keys.
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        successResult({ identity: { organizationId: ORGANIZATION_ID }, apiBudget: apiBudget() }),
+      ],
+    });
+
+    // The account carrying the API budget is shown; the other defers to it.
+    expect(result.accounts?.map((account) => account.sourceId)).toEqual([
+      "vibe-env",
+      "credential-row-1",
+    ]);
+    // `fetchWith` feeds results in credential order, so the API budget belongs to
+    // the saved login and it becomes the shown card.
+    expect(result.accounts?.[0]?.duplicateOfSourceId).toBe("credential-row-1");
+    expect(result.accounts?.[1]?.duplicateOfSourceId).toBeUndefined();
+    const [envCard, storedCard] = cardsFor(result);
+    expect(envCard?.presentation).toEqual({ duplicateOf: storedCard?.cardId });
+    expect(storedCard?.presentation).toBeUndefined();
+
+    // Nothing is merged: both cards exist, with their own ids and their own rows.
+    // The golden id is the one an unconsolidated read of this account produces.
+    const goldenCardId = buildProviderCards({
+      probes: [
+        {
+          providerId: "mistral",
+          result: { attempted: true, entries: [], errors: [], accounts: [env] },
+        },
+      ],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]?.cardId;
+    expect(envCard?.cardId).toBe(goldenCardId);
+    expect(envCard?.rows).toHaveLength(1);
+    expect(storedCard?.rows.map((row) => row.label)).toEqual(["Vibe", "Studio"]);
+    // Both accounts are still recorded: their rows keep their own card prefixes.
+    expect(envCard?.rows[0]?.rowId.startsWith(`${envCard?.cardId}#`)).toBe(true);
+    expect(storedCard?.rows[0]?.rowId.startsWith(`${storedCard?.cardId}#`)).toBe(true);
+    expect(result.entries.map((entry) => entry.accounting.sourceId)).toEqual([
+      "vibe-env",
+      "credential-row-1",
+      "credential-row-1",
+    ]);
+  });
+
+  it("keeps two organizations apart even when their budgets are identical", async () => {
+    const first = credential({ key: "key-one", source: "env", sourceId: "vibe-env" });
+    const second = credential({
+      key: "key-two",
+      source: "opencode.db",
+      sourceId: "credential-row-1",
+      active: true,
+    });
+
+    const result = await fetchWith({
+      credentials: [first, second],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID }, apiBudget: apiBudget() }),
+        successResult({
+          identity: { organizationId: OTHER_ORGANIZATION_ID },
+          apiBudget: apiBudget(),
+        }),
+      ],
+    });
+
+    expect(result.accounts?.some((account) => account.duplicateOfSourceId !== undefined)).toBe(
+      false,
+    );
+    const cards = cardsFor(result);
+    expect(cards).toHaveLength(2);
+    expect(cards.every((card) => card.presentation === undefined)).toBe(true);
+  });
+
+  it("marks nothing when the identity read fails or reports no id", async () => {
+    const first = credential({ key: "key-one", source: "env", sourceId: "vibe-env" });
+    const second = credential({
+      key: "key-two",
+      source: "opencode.db",
+      sourceId: "credential-row-1",
+    });
+
+    const result = await fetchWith({
+      credentials: [first, second],
+      results: [successResult(), successResult({ identity: undefined })],
+    });
+
+    // No proven identity on either side: two accounts, two visible cards.
+    expect(result.accounts?.map((account) => account.duplicateOfSourceId)).toEqual([
+      undefined,
+      undefined,
+    ]);
+    const cards = cardsFor(result);
+    expect(cards).toHaveLength(2);
+    expect(cards.every((card) => card.presentation === undefined)).toBe(true);
+  });
+
+  it("reports identity and duplicate counts without any id", async () => {
+    const result = await fetchWith({
+      credentials: [
+        credential({ key: "key-one", source: "env", sourceId: "vibe-env" }),
+        credential({ key: "key-two", source: "opencode.db", sourceId: "credential-row-1" }),
+      ],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+      ],
+    });
+
+    const details = Object.fromEntries(
+      (result.statusDetails ?? []).map((detail) => [detail.key, detail.value]),
+    );
+    // Two identity reads answered; one card stands behind the other.
+    expect(details.billing_identity).toBe("2/2");
+    expect(details.presentation_duplicates).toBe("1");
+    // Counts only: no organization id, customer id or card id is a diagnostic.
+    const serialized = JSON.stringify(result.statusDetails);
+    expect(serialized).not.toContain(ORGANIZATION_ID);
+    expect(serialized).not.toContain("mistral:");
+  });
+
+  it("ignores a hint that names an unknown or chained account", async () => {
+    const result: QuotaProviderResult = {
+      attempted: true,
+      entries: [],
+      errors: [],
+      accounts: [
+        { sourceId: "a", identityKey: "a", duplicateOfSourceId: "missing" },
+        { sourceId: "b", identityKey: "b", duplicateOfSourceId: "c" },
+        { sourceId: "c", identityKey: "c", duplicateOfSourceId: "b" },
+        { sourceId: "d", identityKey: "d", duplicateOfSourceId: "d" },
+      ],
+    };
+
+    // A hint that cannot resolve is dropped, so no card can hide every card.
+    expect(cardsFor(result).map((card) => card.presentation)).toEqual([
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+    ]);
   });
 });

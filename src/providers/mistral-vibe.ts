@@ -3,14 +3,17 @@
  *
  * Reads the Vibe subscription budget (and the pay-as-you-go API budget when it
  * is enabled) for every resolved Mistral credential, using only credentials the
- * user already has: `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, or OpenCode's active
- * Mistral login. Nothing is installed, logged into or browsed.
+ * user already has: `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, or the `mistral`
+ * logins saved in OpenCode. Nothing is installed, logged into or browsed.
  *
- * One credential is one card. The credential resolver reads each slot the way
- * its owning tool does, because the platform reports no account or billing
- * identity: one Vibe-side key and OpenCode's active login. Rows of one account
- * (`Vibe`, and `Studio` when pay-as-you-go is enabled) share that card; two
- * credentials are never merged on matching balances, plans or reset times.
+ * One credential is one card. The platform bills an organization, though, not a
+ * key, so two credentials of one organization report one set of budgets. When
+ * more than one credential is read, the documented `GET /v1/whoami` identity
+ * read decides which of them is shown: one card per proven billing group, and
+ * the others keep their own card, rows, id and history but are marked with
+ * `duplicateOfSourceId` so every list hides them. A credential with no proven
+ * identity stays its own account; two credentials are never merged on matching
+ * balances, plans or reset times.
  */
 
 import {
@@ -31,6 +34,7 @@ import type {
   QuotaProviderStatusDetail,
   QuotaToastEntry,
 } from "../lib/entries.js";
+import { mistralBillingDuplicates } from "../lib/mistral-billing-consolidation.js";
 import {
   type MistralVibeBudget,
   type MistralVibeQuotaResult,
@@ -159,12 +163,16 @@ export function buildMistralVibeEntries(params: {
   return entries;
 }
 
-function accountDescriptor(credential: MistralVibeCredential): QuotaProviderAccount {
+function accountDescriptor(
+  credential: MistralVibeCredential,
+  duplicateOfSourceId?: string,
+): QuotaProviderAccount {
   return {
     sourceId: credential.sourceId,
     identityKey: credential.identityKey,
     label: credential.label,
     ...(credential.active === undefined ? {} : { active: credential.active }),
+    ...(duplicateOfSourceId === undefined ? {} : { duplicateOfSourceId }),
   };
 }
 
@@ -184,9 +192,18 @@ const CREDENTIAL_SOURCE_KINDS: readonly MistralVibeCredentialSource[] = [
  * `0`, which keeps "we looked there and found nothing" distinguishable from
  * "that source is not read".
  */
-function credentialSourceStatusDetails(
-  credentials: readonly MistralVibeCredential[],
-): QuotaProviderStatusDetail[] {
+function credentialSourceStatusDetails(params: {
+  credentials: readonly MistralVibeCredential[];
+  /**
+   * How many credentials this cycle's identity read resolved, out of how many it
+   * was asked for, plus how many cards ended up standing behind another. Counts
+   * only: an organization id, a billing customer id or a card id is never a
+   * diagnostic.
+   */
+  billingIdentity?: { resolved: number; read: number };
+  presentationDuplicates?: number;
+}): QuotaProviderStatusDetail[] {
+  const credentials = params.credentials;
   const counts = CREDENTIAL_SOURCE_KINDS.map(
     (kind) =>
       [kind, credentials.filter((credential) => credential.source === kind).length] as const,
@@ -196,6 +213,13 @@ function credentialSourceStatusDetails(
     credential_count: String(credentials.length),
     credential_sources: present.join(" | ") || "(none)",
     credential_source_counts: counts.map(([kind, count]) => `${kind}=${count}`).join(" | "),
+    // A deep link into the two facts the owner needs when one subscription shows
+    // one card or two: whether the identity read answered at all, and how many
+    // cards were hidden as duplicates of another billing account.
+    billing_identity: params.billingIdentity
+      ? `${params.billingIdentity.resolved}/${params.billingIdentity.read}`
+      : "not-requested",
+    presentation_duplicates: String(params.presentationDuplicates ?? 0),
   });
 }
 
@@ -212,39 +236,48 @@ export const mistralVibeProvider: QuotaProvider = {
 
   async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
     const resolution = await resolveMistralVibeCredentials({});
-    const statusDetails = credentialSourceStatusDetails(resolution.credentials);
 
     if (resolution.credentials.length === 0) {
-      return withStatusDetails(notAttemptedResult(), statusDetails);
+      return withStatusDetails(
+        notAttemptedResult(),
+        credentialSourceStatusDetails({ credentials: resolution.credentials }),
+      );
     }
 
     const requestTimeoutMs = ctx.config?.requestTimeoutMsConfigured
       ? ctx.config.requestTimeoutMs
       : undefined;
+    // The identity read exists only to compare two credentials. With a single
+    // credential there is nothing to consolidate, so the extra request is not
+    // made.
+    const readAccountIdentity = resolution.credentials.length > 1;
     const results = await Promise.all(
       resolution.credentials.map(async (credential) => ({
         credential,
         result: await queryMistralVibeQuota({
           apiKey: credential.key,
+          readAccountIdentity,
           ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
         }),
       })),
     );
+    const duplicates = mistralBillingDuplicates(results);
 
     const entries: QuotaToastEntry[] = [];
     const errors: QuotaProviderResult["errors"] = [];
     const accounts: QuotaProviderAccount[] = [];
 
     for (const { credential, result } of results) {
+      const duplicateOfSourceId = duplicates.get(credential.sourceId);
       accounts.push(
         result.success
           ? {
-              ...accountDescriptor(credential),
+              ...accountDescriptor(credential, duplicateOfSourceId),
               ...(result.subscription?.planLabel
                 ? { planLabel: result.subscription.planLabel }
                 : {}),
             }
-          : accountDescriptor(credential),
+          : accountDescriptor(credential, duplicateOfSourceId),
       );
 
       if (!result.success) {
@@ -282,7 +315,20 @@ export const mistralVibeProvider: QuotaProvider = {
         ...attemptedResult(entries, errors, { singleWindowShowRight: true }),
         accounts,
       },
-      statusDetails,
+      credentialSourceStatusDetails({
+        credentials: resolution.credentials,
+        ...(readAccountIdentity
+          ? {
+              billingIdentity: {
+                resolved: results.filter(
+                  (entry) => entry.result.success && entry.result.identity !== undefined,
+                ).length,
+                read: results.length,
+              },
+            }
+          : {}),
+        presentationDuplicates: duplicates.size,
+      }),
     );
   },
 };

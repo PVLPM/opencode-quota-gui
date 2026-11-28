@@ -234,12 +234,12 @@ describe("Mistral Vibe credential discovery", () => {
   });
 
   /**
-   * A saved OpenCode connection the user has not selected is a credential, not a
-   * second account. Reading it produced one card per stored key for a single
-   * subscription, so the resolver asks for OpenCode's active login only (the
-   * connection OpenCode itself calls with).
+   * Every saved OpenCode `mistral` login is a credential the user asked us to
+   * monitor, active or not: a genuinely different saved account must be read
+   * again. One organization's keys are collapsed for presentation by the
+   * provider's documented identity read, not by dropping saved logins here.
    */
-  it("asks OpenCode for its active Mistral login only", async () => {
+  it("reads every saved OpenCode Mistral login, active or not", async () => {
     const calls: Array<{ integrationIds: readonly string[]; firstOnly?: boolean }> = [];
     vi.resetModules();
     vi.doMock("../src/lib/opencode-auth.js", async (importOriginal) => ({
@@ -249,7 +249,15 @@ describe("Mistral Vibe credential discovery", () => {
         options: { firstOnly?: boolean } = {},
       ) => {
         calls.push({ integrationIds, firstOnly: options.firstOnly });
-        return [storedRow()];
+        return [
+          storedRow(),
+          storedRow({
+            id: "credential-row-2",
+            label: "work",
+            active: false,
+            value: { type: "api", key: "second-stored-key" },
+          }),
+        ];
       },
     }));
     try {
@@ -259,8 +267,15 @@ describe("Mistral Vibe credential discovery", () => {
       const resolution = await resolveFresh({ env: {}, homeDir: await makeRoot() });
       expect(resolution.credentials.map((credential) => credential.sourceId)).toEqual([
         "credential-row-1",
+        "credential-row-2",
       ]);
-      expect(calls).toEqual([{ integrationIds: ["mistral"], firstOnly: true }]);
+      expect(resolution.credentials.map((credential) => credential.active)).toEqual([true, false]);
+      // Two different keys stay two credentials with two identities; only the
+      // provider's identity read may collapse their presentation.
+      expect(new Set(resolution.credentials.map((credential) => credential.identityKey)).size).toBe(
+        2,
+      );
+      expect(calls).toEqual([{ integrationIds: ["mistral"], firstOnly: undefined }]);
     } finally {
       vi.doUnmock("../src/lib/opencode-auth.js");
       vi.resetModules();
