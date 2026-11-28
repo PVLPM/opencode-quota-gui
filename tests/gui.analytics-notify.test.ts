@@ -327,7 +327,7 @@ describe("analytics generation notifications", () => {
     await source.close?.();
   });
 
-  it("re-derives the active Usage snapshot on a generation notification", async () => {
+  it("leaves the Usage snapshot alone on a generation notification", async () => {
     const store = await storeWithBurn();
     let usageReads = 0;
     const usage = createUsageSnapshotBuilder({
@@ -377,21 +377,16 @@ describe("analytics generation notifications", () => {
     expect(first.accounts[0]?.windows[0]?.intervals[0]?.attributedBurnPercentPoints).toBe(0);
     expect(topics).toEqual([]);
 
-    // A worker generation advanced without changing any indexed row. The
-    // notification is the only signal the Quota-scoped viewer gets, so the open
-    // Usage page is re-derived from it.
+    // Usage reads stored provider observations only (D7.2), so a worker
+    // generation neither invalidates nor re-derives it, and emits nothing.
     notify?.();
-    await vi.waitFor(() => expect(topics).toContain("quota.changed"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(topics).toEqual([]);
 
     const published = await service.usage({ range: "lifetime" });
-    expect(published.activityUnavailable).toBeUndefined();
-    expect(published.models).toEqual([]);
-    expect(published.accounts[0]?.windows[0]?.intervals[0]?.attributedBurnPercentPoints).toBe(0);
-    expect(published.accounts[0]?.windows[0]?.breakdown).toEqual([]);
-    // The notification re-derived the page; the read above joined that result
-    // instead of starting a third compute.
-    expect(usageReads).toBe(2);
-    expect(topics.filter((topic) => topic === "quota.changed")).toHaveLength(1);
+    expect(published).toEqual(first);
+    // Served from cache: no second compute was started by the notification.
+    expect(usageReads).toBe(1);
 
     release();
     service.close();
