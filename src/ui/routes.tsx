@@ -446,8 +446,11 @@ export interface UsageRouteProps extends RouteLifecycleProps {
   preferences: ReturnType<typeof displayPreferencesFromValues>;
   /**
    * The shell's one quota query, shared with the Quota route. Usage joins its
-   * single-flight cycle for the runway hint instead of owning a second poll; a
-   * plain read is served from the snapshot cache and never asks a provider.
+   * single-flight cycle for the runway hint instead of owning a second poll. A
+   * plain read is served from the host's snapshot cache or joins the quota
+   * cycle the host already runs (it primes one at startup and polls on the
+   * shared cadence); a stale cache enters that ordinary collection, which keeps
+   * every provider's own cache and cooldown, so the runway adds no polling.
    */
   quotaQuery?: QuotaQuery;
   /** Quota cards already handed down by the shell; their runway is reused. */
