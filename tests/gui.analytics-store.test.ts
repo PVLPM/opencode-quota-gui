@@ -4,6 +4,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -26,6 +27,8 @@ import {
   createAnalyticsPersistDelta,
   createAnalyticsStore,
   databaseFileIdentity,
+  databaseFileKey,
+  heldDatabaseIdentity,
   removeCorruptDatabaseFiles,
 } from "../src/gui/analytics-store.js";
 import { openOpenCodeSqliteWritable } from "../src/lib/opencode-sqlite.js";
@@ -595,6 +598,22 @@ describe("analytics SQLite store", () => {
     expect(await removeCorruptDatabaseFiles(path, databaseFileIdentity(path))).toBe("removed");
     expect(existsSync(path)).toBe(false);
     expect(existsSync(`${path}-wal`)).toBe(false);
+  });
+
+  it("never takes a replacement's identity for the file a connection found corrupt", () => {
+    const root = tempRoot();
+    const path = join(root, "analytics.sqlite");
+    writeFileSync(path, "held by a connection");
+    const held = databaseFileKey(path);
+
+    // Another process moves the held file away and rebuilds at the path.
+    renameSync(path, `${path}.old`);
+    writeFileSync(path, "another process's rebuild");
+    expect(heldDatabaseIdentity(path, held)).toBeUndefined();
+    expect(heldDatabaseIdentity(path, undefined)).toBeUndefined();
+
+    // Still the held file: its full identity authorizes the removal.
+    expect(heldDatabaseIdentity(path, databaseFileKey(path))).toBe(databaseFileIdentity(path));
   });
 
   it("migrates a valid legacy JSON index and sidecar once, then removes them", async () => {

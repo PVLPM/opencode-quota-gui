@@ -28,8 +28,8 @@
  * from OpenCode history, never repaired by guessing.
  */
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync } from "node:fs";
-import { readFile, unlink } from "node:fs/promises";
+import { existsSync, lstatSync, unlinkSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import {
   openOpenCodeSqliteWritable,
@@ -405,6 +405,8 @@ interface OpenStore {
   strIds: Map<string, number>;
   strValues: Map<number, string>;
   epoch: string;
+  /** `databaseFileKey` of the file this connection opened. */
+  file: string | undefined;
 }
 
 function newEpoch(): string {
@@ -509,6 +511,30 @@ export function databaseFileIdentity(path: string): string | undefined {
 }
 
 /**
+ * Device and inode of the file at `path`. While a connection holds that file
+ * open its inode cannot be freed, so it cannot be reused by a replacement.
+ */
+export function databaseFileKey(path: string): string | undefined {
+  try {
+    const info = lstatSync(path, { bigint: true });
+    return `${info.dev}:${info.ino}`;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The identity to remove after a connection that opened `held` (its
+ * `databaseFileKey`) reported corruption: the file at `path` now, if it is
+ * still the one that connection holds. Otherwise another process replaced it
+ * and nothing may be removed.
+ */
+export function heldDatabaseIdentity(path: string, held: string | undefined): string | undefined {
+  if (held === undefined || databaseFileKey(path) !== held) return undefined;
+  return databaseFileIdentity(path);
+}
+
+/**
  * Remove a database found corrupt, identified by `corrupt` (its
  * `databaseFileIdentity` when the corruption was seen), and its journals.
  *
@@ -516,7 +542,8 @@ export function databaseFileIdentity(path: string): string | undefined {
  * store. A different file at the path, or a database present again after the
  * removal, belongs to that process and is never touched: removing its `-wal`
  * or `-shm` while it is open would lose its commits or let two processes use
- * different WAL indexes for one database.
+ * different WAL indexes for one database. Each check is followed at once by
+ * its synchronous unlink, so no other work of this process runs in between.
  */
 export async function removeCorruptDatabaseFiles(
   path: string,
@@ -527,7 +554,7 @@ export async function removeCorruptDatabaseFiles(
   if (current !== undefined) {
     if (current !== corrupt) return "replaced";
     try {
-      await unlink(database);
+      unlinkSync(database);
     } catch {
       // Still in use (another process on Windows): its journals belong to it.
       return "busy";
@@ -537,7 +564,7 @@ export async function removeCorruptDatabaseFiles(
   for (const candidate of journals) {
     if (existsSync(database)) return "replaced";
     try {
-      if (existsSync(candidate)) await unlink(candidate);
+      if (existsSync(candidate)) unlinkSync(candidate);
     } catch {
       result = "busy";
     }
@@ -603,11 +630,13 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
     opening = (async () => {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         let conn: WritableSqliteConn | undefined;
+        let file: string | undefined;
         try {
           conn = await openOpenCodeSqliteWritable(path, {
             busyTimeoutMs: ANALYTICS_STORE_BUSY_TIMEOUT_MS,
             deferJournalMode: true,
           });
+          file = databaseFileKey(path);
           conn.exec(`PRAGMA journal_size_limit = ${ANALYTICS_STORE_JOURNAL_LIMIT_BYTES}`);
           // Random `message_id` index updates overflow the default page cache
           // in a large write; each spill rewrites pages to the WAL again (a
@@ -622,11 +651,15 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
             strIds: new Map(),
             strValues: new Map(),
             epoch,
+            file,
           };
           open = handle;
           return handle;
         } catch (error) {
-          const identity = databaseFileIdentity(path);
+          // Without a connection there is no held file to compare: the open
+          // itself found this path corrupt.
+          const identity =
+            conn === undefined ? databaseFileIdentity(path) : heldDatabaseIdentity(path, file);
           conn?.close();
           if (error instanceof StoreUnsupportedError) {
             unsupported = true;
@@ -669,7 +702,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
     } else if (error instanceof StoreSchemaChangedError) {
       dropHandle();
     } else if (isCorruptionError(error)) {
-      const identity = databaseFileIdentity(path);
+      const identity = heldDatabaseIdentity(path, open?.file);
       dropHandle();
       await removeCorruptDatabaseFiles(path, identity);
     }
@@ -1434,6 +1467,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
       }
       writeMeta(handle, "presentation.header", JSON.stringify(header));
       conn.exec("COMMIT");
+      checkpointIfLarge(handle);
     } catch (error) {
       rollback(conn);
       throw error;
