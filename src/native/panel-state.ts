@@ -79,6 +79,8 @@ export interface DashboardPanelState {
   quotaReloadToken: Accessor<number>;
   /** Bumped for usage history and import-setting invalidations. */
   usageReloadToken: Accessor<number>;
+  /** Bumped for an analytics generation: only Usage's recorded activity reads. */
+  activityReloadToken: Accessor<number>;
   /** True when the host server dropped and no routed read has landed since. */
   hostStale: Accessor<boolean>;
   /** Anchors the current routed payload as fresh for the current host epoch. */
@@ -104,6 +106,7 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
   const [reloadToken, setReloadToken] = createSignal(0);
   const [quotaReloadToken, setQuotaReloadToken] = createSignal(0);
   const [usageReloadToken, setUsageReloadToken] = createSignal(0);
+  const [activityReloadToken, setActivityReloadToken] = createSignal(0);
   const [hostEpoch, setHostEpoch] = createSignal(0);
   const [freshHostEpoch, setFreshHostEpoch] = createSignal(0);
   /** The host epoch a successful transport reconnect has restored. */
@@ -155,8 +158,10 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
       setUsageReloadToken((token) => token + 1);
       return;
     }
-    // Session activity invalidates analytics and drilldown payloads.
+    // Session activity invalidates analytics and drilldown payloads, and the
+    // Usage enrichment that is fed by the same analytics generation.
     setReloadToken((token) => token + 1);
+    setActivityReloadToken((token) => token + 1);
   }
 
   function resumeClient(): void {
@@ -258,6 +263,7 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
     reloadToken,
     quotaReloadToken,
     usageReloadToken,
+    activityReloadToken,
     hostStale: () => hostEpoch() > freshHostEpoch(),
     markFresh: () => {
       // A response can only anchor freshness after the host has returned and a

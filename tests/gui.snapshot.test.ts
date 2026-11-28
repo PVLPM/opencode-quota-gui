@@ -455,6 +455,52 @@ describe("GUI snapshot service", () => {
     service.close();
   });
 
+  it("re-derives cached usageActivity on a generation notification while on quota", async () => {
+    let generation: (() => void) | undefined;
+    let reads = 0;
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) => {
+        reads += 1;
+        // The worker caught up with its index: the same read now certifies.
+        return usageActivitySnapshot(range, reads === 1 ? "unavailable" : "recorded");
+      },
+      subscribeAnalytics: (listener) => {
+        generation = listener;
+        return () => {
+          generation = undefined;
+        };
+      },
+    });
+    const service = makeService(source);
+    const events: DashboardEvent[] = [];
+    const unsubscribe = service.subscribe((event) => events.push(event));
+    const release = service.addViewer();
+    try {
+      // Usage runs with the quota view scope, so no analytics refresh runs.
+      service.setViewScope("quota");
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "unavailable" })],
+      });
+      expect(reads).toBe(1);
+      expect(events).toEqual([]);
+
+      generation?.();
+      // The cached enrichment is re-derived even while no viewer wants analytics.
+      await vi.waitFor(() => expect(reads).toBe(2));
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "recorded" })],
+      });
+      // ... and the client is told so it can re-run its own enrichment read.
+      await vi.waitFor(() =>
+        expect(events.map((event) => event.topic)).toEqual(["sessions.changed"]),
+      );
+    } finally {
+      unsubscribe();
+      release();
+      service.close();
+    }
+  });
+
   it("answers a controlled unavailable error when the source has no usage read", async () => {
     const { source } = fakeSource();
     const service = makeService(source);

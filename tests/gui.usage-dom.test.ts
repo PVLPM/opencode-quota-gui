@@ -574,20 +574,37 @@ describe("Usage route", () => {
     withQuotaQuery: boolean;
     /** The enrichment read for this mount; defaults to the synthetic payload. */
     activity?: (input: { range: UsageRangeKey }) => Promise<unknown>;
-  }): { target: HTMLElement; quotaCalls: () => { count: number; refreshed: boolean } } {
+    /** Reactive shell tokens, so a mount can simulate an invalidation. */
+    reloadToken?: () => number;
+    activityReloadToken?: () => number;
+  }): {
+    target: HTMLElement;
+    quotaCalls: () => { count: number; refreshed: boolean };
+    usageCalls: () => number;
+    activityCalls: () => number;
+  } {
     const snapshot = buildSyntheticUsageSnapshot({
       range: "current",
       nowMs: NOW,
       runwayLink: { accountKey: CARD_ID, rowId: ROW_ID },
     });
     const calls = { count: 0, refreshed: false };
+    let usageReads = 0;
+    let activityReads = 0;
+    const activity =
+      options.activity ??
+      (async (input: { range: UsageRangeKey }) => ({
+        ...buildSyntheticUsageActivity({ range: input.range, nowMs: NOW }),
+      }));
     const client = {
-      usage: async (input: { range: UsageRangeKey }) => ({ ...snapshot, range: input.range }),
-      usageActivity:
-        options.activity ??
-        (async (input: { range: UsageRangeKey }) => ({
-          ...buildSyntheticUsageActivity({ range: input.range, nowMs: NOW }),
-        })),
+      usage: async (input: { range: UsageRangeKey }) => {
+        usageReads += 1;
+        return { ...snapshot, range: input.range };
+      },
+      usageActivity: async (input: { range: UsageRangeKey }) => {
+        activityReads += 1;
+        return await activity(input);
+      },
       quota: async (input?: { refresh?: boolean }) => {
         calls.count += 1;
         calls.refreshed = calls.refreshed || input?.refresh === true;
@@ -605,7 +622,12 @@ describe("Usage route", () => {
         createComponent(UsageRoute, {
           client,
           route: { name: "usage", usageRange: "current" } as never,
-          reloadToken: 0,
+          get reloadToken() {
+            return options.reloadToken?.() ?? 0;
+          },
+          get activityReloadToken() {
+            return options.activityReloadToken?.() ?? 0;
+          },
           reconnectEpoch: 0,
           preferences: { percentMode: "remaining", detailed: false },
           onStale: () => {},
@@ -613,7 +635,12 @@ describe("Usage route", () => {
         }),
       target,
     );
-    return { target, quotaCalls: () => calls };
+    return {
+      target,
+      quotaCalls: () => calls,
+      usageCalls: () => usageReads,
+      activityCalls: () => activityReads,
+    };
   }
 
   it("shows the runway when /usage is opened directly, from the shared quota query", async () => {
@@ -791,6 +818,72 @@ describe("Usage route", () => {
     expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
     expect(target.querySelector(".qg-section[aria-label='Usage']")).not.toBeNull();
+    document.body.replaceChildren();
+  });
+
+  it("drops a pre-invalidation enrichment when imported history is deleted", async () => {
+    const [reloadToken, setReloadToken] = createSignal(0);
+    const fresh = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    // The pre-invalidation payload still counts the rows that were just deleted.
+    const stale = {
+      ...fresh,
+      accounts: [{ ...fresh.accounts[0], state: "not-recorded" }, ...fresh.accounts.slice(1)],
+    };
+    let reads = 0;
+    let releaseFirst: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const { target, activityCalls } = mountUsageRoute({
+      withQuotaQuery: false,
+      reloadToken,
+      activity: async () => {
+        reads += 1;
+        if (reads === 1) {
+          await gate;
+          return stale;
+        }
+        return fresh;
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
+        "Loading recorded activity",
+      ),
+    );
+
+    // The host invalidates both reads after the delete (quota.changed).
+    setReloadToken(1);
+    await vi.waitFor(() => expect(activityCalls()).toBe(2));
+
+    // The superseded read settles last; its payload must never paint.
+    releaseFirst();
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Recorded via OpenAI, all accounts",
+      ),
+    );
+    expect(target.textContent).not.toContain("Activity not recorded for this span");
+    document.body.replaceChildren();
+  });
+
+  it("re-reads only the recorded activity for a new analytics generation", async () => {
+    const [activityReloadToken, setActivityReloadToken] = createSignal(0);
+    const { target, usageCalls, activityCalls } = mountUsageRoute({
+      withQuotaQuery: false,
+      activityReloadToken,
+    });
+
+    await vi.waitFor(() => expect(activityCalls()).toBe(1));
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    const chartReads = usageCalls();
+
+    // An analytics generation only refreshes the enrichment: the chart read is
+    // served from stored quota history and never re-derived by analytics.
+    setActivityReloadToken(1);
+    await vi.waitFor(() => expect(activityCalls()).toBe(2));
+    expect(usageCalls()).toBe(chartReads);
     document.body.replaceChildren();
   });
 

@@ -448,8 +448,11 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       for (const [key, entry] of cache) {
         if (isAnalyticsKey(key)) entry.stale = true;
       }
-      // Derivation only: the worker already produced this generation.
-      await tickAnalytics(false, true);
+      // Derivation only: the worker already produced this generation. The
+      // Usage enrichment is re-derived whatever surface the viewers are on: it
+      // is analytics-fed, yet the Usage view signals the quota scope, and a
+      // generation that finally certifies its span must still reach it.
+      await tickAnalytics(false, true, true);
     };
     analyticsNotifyChain = (analyticsNotifyChain ?? Promise.resolve())
       .then(run, run)
@@ -920,7 +923,18 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     }
   }
 
-  async function tickAnalytics(refresh = true, retryIfBusy = false): Promise<void> {
+  /**
+   * `deriveUsageActivity` re-derives the loaded Usage enrichment even while
+   * every viewer sits on the quota surface. It is the one analytics-fed key the
+   * Usage view owns, and its view never signals the analytics scope, so a
+   * generation notification is the only thing that can refresh it. Existing
+   * keys only: this starts no timer and polls nothing that was not loaded.
+   */
+  async function tickAnalytics(
+    refresh = true,
+    retryIfBusy = false,
+    deriveUsageActivity = false,
+  ): Promise<void> {
     if (analyticsTicking) {
       // A periodic tick or another notification tick is still running. Only a
       // generation notification retries after it; periodic ticks still skip
@@ -932,12 +946,15 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     // Visited once is not an active interest: while every live viewer is on
     // the quota surface, no analytics refresh or range derivation runs even
     // though keys are loaded.
-    if (!analyticsViewActive()) return;
+    const analyticsActive = analyticsViewActive();
+    if (!analyticsActive && !deriveUsageActivity) return;
     const epoch = viewerEpoch;
-    // Analytics interests are exactly the loaded home/project/session keys.
-    // With only quota viewers this list is empty, so no analytics refresh and
-    // no worker start happens.
-    const analyticsComputes = Array.from(computes).filter(([key]) => isAnalyticsKey(key));
+    // Analytics interests are exactly the loaded home/project/session keys, plus
+    // the Usage enrichment when a generation notification asks for it. With
+    // only quota viewers this list is empty, so no refresh and no worker start.
+    const analyticsComputes = Array.from(computes).filter(([key]) =>
+      analyticsActive ? isAnalyticsKey(key) : kindOf(key) === "usageActivity",
+    );
     if (analyticsComputes.length === 0) return;
 
     analyticsTicking = true;
@@ -946,7 +963,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // A generation notification means fresh data already exists: derive the
       // loaded views without forcing another refresh (no feedback loop).
       // A periodic tick still performs one shared underlying refresh first.
-      if (refresh && options.source.refreshAnalytics) {
+      // A quota-only surface never asks for a new worker generation.
+      if (refresh && analyticsActive && options.source.refreshAnalytics) {
         try {
           await options.source.refreshAnalytics();
         } catch (error: unknown) {
@@ -964,7 +982,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         analyticsRetryPending = false;
         if (!closed && viewers > 0 && viewerEpoch === epoch) {
           queueMicrotask(() => {
-            void tickAnalytics(false, true);
+            void tickAnalytics(false, true, deriveUsageActivity);
           });
         }
       }

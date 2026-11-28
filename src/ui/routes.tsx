@@ -445,6 +445,12 @@ export interface UsageRouteProps extends RouteLifecycleProps {
   route: Extract<Route, { name: "usage" }>;
   preferences: ReturnType<typeof displayPreferencesFromValues>;
   /**
+   * Bumped for an analytics generation. Only the recorded-activity enrichment
+   * re-reads: it is an analytics-fed key, while the chart read stays on the
+   * stored quota history and never waits for the worker (D13).
+   */
+  activityReloadToken: number;
+  /**
    * The shell's one quota query, shared with the Quota route. Usage joins its
    * single-flight cycle for the runway hint instead of owning a second poll. A
    * plain read is served from the host's snapshot cache or joins the quota
@@ -554,6 +560,7 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     if (displayed() === undefined) return;
     void props.route.usageRange;
     void props.reloadToken;
+    void props.activityReloadToken;
     void props.reconnectEpoch;
     void activityQuery.run();
   });
