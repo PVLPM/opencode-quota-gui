@@ -159,6 +159,20 @@ export function UsageWindowChart(props: {
           }),
     }),
   );
+  /**
+   * Both kinds of skipped time are the same opaque span, and differ only in how
+   * strongly they read: an unobserved span inside the data vs the axis ends
+   * outside the stored history.
+   */
+  const skippedBands = createMemo(() =>
+    [
+      ...geometry().unavailable.map((band) => ({ band, className: "qg-usage-chart__unavailable" })),
+      ...geometry().gapBands.map((band) => ({ band, className: "qg-usage-chart__gap-band" })),
+    ].map(({ band, className }) => {
+      const x = geometry().xForMs(band.startMs);
+      return { className, x, width: Math.max(0, geometry().xForMs(band.endMs) - x) };
+    }),
+  );
   const activeUnit = () => {
     const index = active();
     return index === undefined ? undefined : geometry().units[index];
@@ -348,25 +362,13 @@ export function UsageWindowChart(props: {
             height={geometry().plot.height}
           />
 
-          <For each={geometry().unavailable}>
+          <For each={skippedBands()}>
             {(band) => (
               <rect
-                class="qg-usage-chart__unavailable"
-                x={geometry().xForMs(band.startMs)}
+                class={band.className}
+                x={band.x}
                 y={geometry().plot.top}
-                width={Math.max(0, geometry().xForMs(band.endMs) - geometry().xForMs(band.startMs))}
-                height={geometry().plot.height}
-              />
-            )}
-          </For>
-
-          <For each={geometry().gapBands}>
-            {(band) => (
-              <rect
-                class="qg-usage-chart__gap-band"
-                x={geometry().xForMs(band.startMs)}
-                y={geometry().plot.top}
-                width={Math.max(0, geometry().xForMs(band.endMs) - geometry().xForMs(band.startMs))}
+                width={band.width}
                 height={geometry().plot.height}
               />
             )}
