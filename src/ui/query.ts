@@ -27,7 +27,7 @@ export function createQuery<T>(
   fetcher: () => Promise<T>,
   shouldRetry?: (failure: unknown, elapsedMs: number) => boolean,
   shouldProbe?: (cause: unknown, elapsedMs: number) => boolean,
-): Query<T> & { invalidate: () => void; set: (value: T) => void } {
+): Query<T> & { invalidate: () => void; set: (value: T) => void; clear: () => void } {
   const [data, setData] = createSignal<T | undefined>(undefined);
   const [error, setError] = createSignal<unknown>(undefined);
   const [loading, setLoading] = createSignal(false);
@@ -73,6 +73,15 @@ export function createQuery<T>(
     setLoading(false);
   }
 
+  /**
+   * Drops the displayed payload without disowning a read still in flight: the
+   * caller shows its loading state while the replacement arrives.
+   */
+  function clear(): void {
+    setData(undefined);
+    setError(undefined);
+  }
+
   /** Applies an already-fetched payload and drops any read still in flight. */
   function set(value: T): void {
     requestId++;
@@ -81,5 +90,5 @@ export function createQuery<T>(
     setLoading(false);
   }
 
-  return { data, error, loading, run, invalidate, set };
+  return { data, error, loading, run, invalidate, set, clear };
 }

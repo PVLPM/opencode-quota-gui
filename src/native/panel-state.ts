@@ -81,6 +81,8 @@ export interface DashboardPanelState {
   usageReloadToken: Accessor<number>;
   /** Bumped for an analytics generation: only Usage's recorded activity reads. */
   activityReloadToken: Accessor<number>;
+  /** Bumped when a local history change may have removed rows Usage shows. */
+  usageHistoryToken: Accessor<number>;
   /** True when the host server dropped and no routed read has landed since. */
   hostStale: Accessor<boolean>;
   /** Anchors the current routed payload as fresh for the current host epoch. */
@@ -107,6 +109,7 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
   const [quotaReloadToken, setQuotaReloadToken] = createSignal(0);
   const [usageReloadToken, setUsageReloadToken] = createSignal(0);
   const [activityReloadToken, setActivityReloadToken] = createSignal(0);
+  const [usageHistoryToken, setUsageHistoryToken] = createSignal(0);
   const [hostEpoch, setHostEpoch] = createSignal(0);
   const [freshHostEpoch, setFreshHostEpoch] = createSignal(0);
   /** The host epoch a successful transport reconnect has restored. */
@@ -156,6 +159,9 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
     if (event.topic === "quota.changed") {
       setQuotaReloadToken((token) => token + 1);
       setUsageReloadToken((token) => token + 1);
+      // A local history change may have deleted rows the panel still shows,
+      // which a provider poll never does.
+      if (event.scope === "usage-history") setUsageHistoryToken((token) => token + 1);
       return;
     }
     // Session activity invalidates analytics and drilldown payloads, and the
@@ -264,6 +270,7 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
     quotaReloadToken,
     usageReloadToken,
     activityReloadToken,
+    usageHistoryToken,
     hostStale: () => hostEpoch() > freshHostEpoch(),
     markFresh: () => {
       // A response can only anchor freshness after the host has returned and a

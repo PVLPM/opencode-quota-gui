@@ -184,6 +184,7 @@ function retainedLoadState<T>(
 function analyticsQuery<T>(fetcher: () => Promise<T>): Query<T> & {
   invalidate: () => void;
   set: (value: T) => void;
+  clear: () => void;
 } {
   return createQuery(fetcher, shouldRejoinAnalyticsRead, shouldProbeAnalyticsRead);
 }
@@ -451,6 +452,12 @@ export interface UsageRouteProps extends RouteLifecycleProps {
    */
   activityReloadToken: number;
   /**
+   * Bumped when a local usage-history invalidation may have removed rows (an
+   * imported-history delete). The enrichment's displayed payload is dropped so
+   * the section shows its loading state; the chart read is untouched.
+   */
+  usageHistoryToken?: number;
+  /**
    * The shell's one quota query, shared with the Quota route. Usage joins its
    * single-flight cycle for the runway hint instead of owning a second poll. A
    * plain read is served from the host's snapshot cache or joins the quota
@@ -548,6 +555,17 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
       setFreshEpoch(epoch);
       props.onFresh?.();
     });
+  });
+
+  /**
+   * A usage-history invalidation (the imported-history delete) may have removed
+   * the activity behind the visible enrichment. Drop that payload so the
+   * sections show their loading state, and leave the chart query alone: it owns
+   * its own retained payload and its own refresh token.
+   */
+  createEffect(() => {
+    void props.usageHistoryToken;
+    activityQuery.clear();
   });
 
   /**

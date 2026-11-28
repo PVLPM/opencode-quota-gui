@@ -636,6 +636,7 @@ describe("Usage route", () => {
     /** Reactive shell tokens, so a mount can simulate an invalidation. */
     reloadToken?: () => number;
     activityReloadToken?: () => number;
+    usageHistoryToken?: () => number;
   }): {
     target: HTMLElement;
     quotaCalls: () => { count: number; refreshed: boolean };
@@ -686,6 +687,9 @@ describe("Usage route", () => {
           },
           get activityReloadToken() {
             return options.activityReloadToken?.() ?? 0;
+          },
+          get usageHistoryToken() {
+            return options.usageHistoryToken?.() ?? 0;
           },
           reconnectEpoch: 0,
           preferences: { percentMode: "remaining", detailed: false },
@@ -924,6 +928,61 @@ describe("Usage route", () => {
       ),
     );
     expect(target.textContent).not.toContain("Activity not recorded for this span");
+    document.body.replaceChildren();
+  });
+
+  it("drops the visible enrichment on a usage-history invalidation before its replacement lands", async () => {
+    const [reloadToken, setReloadToken] = createSignal(0);
+    const [usageHistoryToken, setUsageHistoryToken] = createSignal(0);
+    const recorded = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    // The replacement no longer counts the deleted rows.
+    const afterDelete = {
+      ...recorded,
+      accounts: [{ ...recorded.accounts[0], state: "not-recorded" }, ...recorded.accounts.slice(1)],
+    };
+    let reads = 0;
+    let releaseReplacement: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseReplacement = resolve;
+    });
+    const { target, usageCalls } = mountUsageRoute({
+      withQuotaQuery: false,
+      reloadToken,
+      usageHistoryToken,
+      activity: async () => {
+        reads += 1;
+        if (reads === 1) return recorded;
+        await gate;
+        return afterDelete;
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Recorded via OpenAI, all accounts",
+      ),
+    );
+    const chartReads = usageCalls();
+
+    // The delete invalidates both Usage reads in one quota.changed event.
+    setUsageHistoryToken(1);
+    setReloadToken(1);
+
+    // The rows the delete removed are no longer shown while the replacement
+    // loads, and the chart read runs only for its own invalidation.
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
+        "Loading recorded activity",
+      ),
+    );
+    expect(usageCalls()).toBe(chartReads + 1);
+
+    releaseReplacement();
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Activity not recorded for this span",
+      ),
+    );
     document.body.replaceChildren();
   });
 
