@@ -591,11 +591,20 @@ describe("Mistral Vibe diagnostics", () => {
     ]);
 
     // The cache and the JSON export persist every status detail, so neither the
-    // fixture home directory nor a path separator may appear anywhere.
+    // fixture home directory nor a path separator may appear anywhere. The one
+    // slash allowed is the `billing_identity` count ratio ("0/2"), which is
+    // pinned to digits so it can never carry a path (on POSIX `path.sep` is "/").
     const serialized = JSON.stringify(result.statusDetails);
     expect(serialized).not.toContain(home);
     expect(serialized).not.toContain(os.tmpdir());
-    expect(serialized).not.toContain(path.sep);
+    for (const detail of result.statusDetails ?? []) {
+      if (detail.key === "billing_identity") {
+        expect(detail.value).toMatch(/^\d+\/\d+$/u);
+      } else {
+        expect(detail.value).not.toContain("/");
+        expect(detail.value).not.toContain("\\");
+      }
+    }
     expect(serialized).not.toContain("vibe_env_path");
     expect(serialized).not.toContain("credential_database_paths");
     expect(JSON.stringify(result)).not.toContain(envPath);
