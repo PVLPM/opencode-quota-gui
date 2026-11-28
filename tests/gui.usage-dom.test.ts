@@ -368,6 +368,28 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
+  it("prints consumed allowance compactly, apart from the latest balance", () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const text = window?.textContent ?? "";
+
+    // 82 -> 71 -> 58 -> 44 is 38 points of the allowance consumed in the range.
+    expect(text).toContain("44% remaining");
+    expect(text).toContain("−38% of the allowance");
+    expect(text).not.toContain("pp");
+    const change = window?.querySelector(".qg-usage-window__change");
+    expect(change?.getAttribute("title")).toContain("Not a change in the latest balance");
+    expect(window?.querySelector(".qg-usage-window__value")?.getAttribute("title")).toBe(
+      "Latest observed balance",
+    );
+
+    // The tooltip names the unit in plain words and stays compact.
+    window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    expect(tooltip).not.toContain("pp");
+    dispose();
+  });
+
   it("says nothing about attribution when recorded activity is unavailable", () => {
     const { target, dispose } = mount("remaining", {
       snapshot: { ...SNAPSHOT, activityUnavailable: true },

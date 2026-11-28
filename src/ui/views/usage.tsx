@@ -19,6 +19,11 @@ function UsageInfo(): JSX.Element {
           <span>Dashed grey is a monitoring gap.</span>
           <span>Amber dashes are the quota card's projected runway.</span>
           <span>Green is a reset: the window's capacity was restored.</span>
+          <span>
+            The balance is the latest reading. The change adds up every observed decrease in the
+            range, so it keeps counting across resets: both are shares of the window's allowance,
+            not a relative change.
+          </span>
         </span>
       }
       triggerTabIndex={0}

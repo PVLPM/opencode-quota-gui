@@ -260,7 +260,9 @@ export function UsageWindowChart(props: {
       `${percentModeLabel(props.mode)} ${formatPercentExact(displayPercent(view.remaining, props.mode))}`,
     ];
     if (view.burnPercentPoints !== null && view.burnPercentPoints > 0) {
-      parts.push(`observed change ${observedChangeText(view.burnPercentPoints, props.mode)}`);
+      parts.push(
+        `observed change ${observedChangeText(view.burnPercentPoints, props.mode)} of the allowance`,
+      );
     }
     const note = stateNote();
     parts.push(note ?? "Observed");
@@ -302,7 +304,7 @@ export function UsageWindowChart(props: {
           </Show>
         </h3>
         <div class="qg-usage-window__stats">
-          <span class="qg-usage-window__value" title="Latest observed reading">
+          <span class="qg-usage-window__value" title="Latest observed balance">
             {latestText()}
             <Show when={latestPercent() !== undefined}>
               <span class="qg-usage-window__mode">
@@ -311,11 +313,16 @@ export function UsageWindowChart(props: {
               </span>
             </Show>
           </span>
+          {/*
+            Consumed, not the balance: this adds up every observed decrease in
+            the range, so it keeps growing after a reset while the balance above
+            starts over. Both are shares of the window's allowance.
+          */}
           <span
             class="qg-usage-window__change"
-            title="Observed change across this range, from measured endpoints"
+            title="Consumed across this range, counted across every reset and gap in it. Not a change in the latest balance above."
           >
-            {observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)}
+            {`${observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)} of the allowance`}
           </span>
         </div>
       </header>
@@ -515,7 +522,7 @@ export function UsageWindowChart(props: {
               </div>
               <Show when={view().burnPercentPoints !== null && (view().burnPercentPoints ?? 0) > 0}>
                 <div class="qg-usage-tooltip__row">
-                  <span>Change</span>
+                  <span>Change of allowance</span>
                   <span>{observedChangeText(view().burnPercentPoints as number, props.mode)}</span>
                 </div>
               </Show>

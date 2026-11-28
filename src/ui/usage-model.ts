@@ -20,19 +20,31 @@ export function percentModeLabel(mode: QuotaPercentMode): string {
   return mode === "used" ? "Used" : "Remaining";
 }
 
-export function formatPp(value: number | null | undefined): string {
+/**
+ * A change in percentage points of the allowance, printed compactly as a
+ * percentage: `16`, `2.5`, `0`. Trailing zeros are dropped; a tenth survives
+ * because 0.1% of a 5h window is a real reading. This is display only — the
+ * value stays an absolute difference in points of the allowance, never a
+ * relative change of a percentage.
+ */
+export function formatAllowancePercent(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return "—";
-  return `${value.toFixed(2)} pp`;
+  const rounded = Number(value.toFixed(1));
+  return `${rounded === 0 ? 0 : rounded}`;
 }
 
-/** A measured endpoint change, never an estimate. Direction follows the mode. */
+/**
+ * A measured endpoint change, never an estimate. Direction follows the display
+ * mode, because the same burn raises Used and lowers Remaining.
+ */
 export function observedChangeText(
   burnPercentPoints: number | null,
   mode: QuotaPercentMode,
 ): string {
   if (burnPercentPoints === null || !Number.isFinite(burnPercentPoints)) return "—";
-  if (burnPercentPoints === 0) return "0.00 pp";
-  return mode === "used" ? `+${formatPp(burnPercentPoints)}` : `−${formatPp(burnPercentPoints)}`;
+  const magnitude = formatAllowancePercent(burnPercentPoints);
+  if (magnitude === "0") return "0%";
+  return mode === "used" ? `+${magnitude}%` : `−${magnitude}%`;
 }
 
 export function effortLabel(effort: string | undefined): string {
