@@ -141,6 +141,8 @@ describe("session.header rings for every provider with a primary quota window", 
     expect(card).toBeDefined();
     const vibeRow = rowFor(card as ProviderCard, "named:Vibe budget|budget:percent");
     const apiRow = rowFor(card as ProviderCard, "named:API budget|budget:percent");
+    // Display names only; the row keys above stay the identity.
+    expect([vibeRow.label, apiRow.label]).toEqual(["Vibe", "Studio"]);
 
     expect((card as ProviderCard).primaryQuotaWindows).toEqual([{ rowId: vibeRow.rowId, slot: 0 }]);
 
@@ -181,7 +183,7 @@ describe("session.header rings for every provider with a primary quota window", 
     const [token] = viewFor([card as ProviderCard]).cards;
     expect(token?.rings).toEqual([]);
     expect(token?.previewRows).toHaveLength(1);
-    expect(token?.previewRows[0]?.label).toContain("API budget");
+    expect(token?.previewRows[0]?.label).toBe("Studio");
   });
 
   it("draws one independent ring per Antigravity bucket on its declared slot", () => {
