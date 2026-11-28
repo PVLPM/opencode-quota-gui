@@ -258,12 +258,16 @@ unverified integration check. Mistral Vibe and Antigravity CLI joined the ring
 projection once their row identities were established (typed `Vibe budget`
 named metric, declared CLI bucket ids). Antigravity's ring membership is
 conditional on what the account reports, because the CLI prints only the buckets
-that account has: with three reported windows every one of them rings (the
-account observed so far rings Claude/GPT 5h outside, Gemini Weekly in the middle
-and Claude/GPT Weekly inside), and with four or more only the two five-hour
-windows ring — the Gemini five-hour window on the outer track and the Claude/GPT
-five-hour window on the inner one — so a weekly window never substitutes for a
-missing five-hour bucket. The Gemini five-hour bucket id `gemini-5h` is inferred
+that account has: with three of its four declared ring candidates reported every
+one of them rings (the account observed so far rings Claude/GPT 5h outside,
+Gemini Weekly in the middle and Claude/GPT Weekly inside), and with all four of
+them reported only the two five-hour windows ring — the Gemini five-hour window
+on the outer track and the Claude/GPT five-hour window on the inner one — so a
+weekly window never substitutes for a missing five-hour bucket. The cutoff counts
+the declared ring candidates (`named:gemini-5h`, `named:gemini-weekly`,
+`named:3p-5h`, `named:3p-weekly`) the card actually carries, not every window the
+CLI prints: a bucket id outside those declarations neither rings nor pushes the
+card over the cutoff. The Gemini five-hour bucket id `gemini-5h` is inferred
 from the documented `<model-group>-<window>` pattern; no `/usage` read on any
 account has ever reported that bucket and no public CLI documentation names the
 bucket ids, so that track stays empty on this account. Ring packing and order

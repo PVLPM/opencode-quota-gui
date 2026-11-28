@@ -453,6 +453,19 @@ import switch or an imported-history delete is never joined, painted or cached,
 and retries instead. That is what keeps a deleted import out of the next
 payload.
 
+Two paths do not retry, so they are fenced instead. A background derivation (a
+generation notification re-deriving a loaded enrichment) that read the history
+before the latest invalidation neither caches nor publishes its result: the entry
+stays stale and the next read recomputes, so a derivation that counted the
+deleted rows can never write them into the cache as fresh. And a failed
+foreground read never falls back to a payload computed under an older history
+version — that payload is last-good at most — so the failure surfaces instead of
+painting deleted data. The delete's event carries the scope `usage-history`, and
+a client that sees it while the view is still showing an enrichment drops that
+payload: the recorded sections show their loading state until the replacement
+lands. The chart read is untouched by that drop and keeps its own retained
+payload and its own refresh token.
+
 Query bounds stop at the read time. A `current` chart projects an open window to
 its future reset, and nothing has been recorded after `now`, so the activity
 query is clamped while the chart's axis keeps the projection; the clamped
@@ -781,3 +794,12 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   in-flight work after an import delete, re-derives on an analytics generation
   even while the quota view scope is active, and never reads a failed tooltip
   match as "no recorded activity".
+- Deletion round: a deleted import can no longer come back through any of the
+  three remaining paths. The background derivation is version-fenced like the
+  foreground read, a failed read cannot fall back to a pre-delete payload, and
+  the client drops the enrichment it still shows when the delete's
+  `quota.changed` event (scope `usage-history`) arrives, in the browser shell and
+  in the native panel. A generation notification that reaches a tick which is
+  already running keeps its derivation scope through the retry, so an
+  enrichment refresh is never dropped because a periodic tick happened to be
+  busy when every remaining viewer sat on Quota.
