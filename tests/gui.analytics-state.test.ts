@@ -16,21 +16,20 @@ import {
   compactFingerprintOf,
   decodeAnalyticsPresentation,
   decodeAnalyticsState,
-  defaultAnalyticsPresentationPath,
   encodeAnalyticsPresentation,
-  encodeAnalyticsState,
   fingerprintOf,
-  loadAnalyticsPresentation,
   loadAnalyticsSnapshot,
   rowFromFingerprint,
   rowKey,
-  saveAnalyticsPresentation,
-  saveAnalyticsSnapshot,
 } from "../src/gui/analytics-state.js";
 import type {
   OpenCodeRawAssistantRow,
   OpenCodeSourceIdentity,
 } from "../src/lib/opencode-storage.js";
+import {
+  encodeAnalyticsState,
+  writeLegacyAnalyticsSnapshot,
+} from "./helpers/legacy-analytics-files.js";
 import { symlinkOrSkip } from "./helpers/symlink-capability.js";
 
 const NOW = Date.parse("2026-10-19T12:00:00.000Z");
@@ -656,169 +655,9 @@ describe("analytics snapshot store", () => {
     const path = join(root, "snapshot.json");
     expect(await loadAnalyticsSnapshot(path)).toBeUndefined();
 
-    await saveAnalyticsSnapshot(path, withRows(), NOW);
+    await writeLegacyAnalyticsSnapshot(path, withRows(), NOW);
     const loaded = await loadAnalyticsSnapshot(path);
     expect(loaded?.occurrences.size).toBe(2);
-  });
-
-  it("captures the payload before async IO starts", async () => {
-    const root = await tempRoot();
-    const path = join(root, "snapshot.json");
-    const state = withRows();
-    const writing = saveAnalyticsSnapshot(path, state, NOW);
-    state.frontierAtMs = NOW + 99_000;
-    expect(await writing).toBe(true);
-    const loaded = await loadAnalyticsSnapshot(path);
-    expect(loaded?.frontierAtMs).toBe(NOW);
-  });
-
-  it("atomically replaces the snapshot and cleans temp files on failure", async () => {
-    const root = await tempRoot();
-    const path = join(root, "snapshot.json");
-    expect(await saveAnalyticsSnapshot(path, withRows(), NOW)).toBe(true);
-    const firstText = await readFile(path, "utf8");
-
-    const second = withRows();
-    second.frontierAtMs = NOW + 5_000;
-    const failed = await saveAnalyticsSnapshot(path, second, NOW + 5_000, {
-      beforeRename: () => {
-        throw new Error("simulated crash before rename");
-      },
-    });
-    expect(failed).toBe(false);
-    expect(await readFile(path, "utf8")).toBe(firstText);
-    expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-
-    expect(await saveAnalyticsSnapshot(path, second, NOW + 5_000)).toBe(true);
-    const reloaded = await loadAnalyticsSnapshot(path);
-    expect(reloaded?.frontierAtMs).toBe(NOW + 5_000);
-  });
-});
-
-describe("analytics presentation store", () => {
-  it("atomically replaces the sidecar and cleans temp files on failure", async () => {
-    const root = await tempRoot();
-    const compactPath = join(root, "analytics-v3.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    await writeFile(compactPath, "x".repeat(100_000));
-    const first = withRows();
-    first.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(2),
-    };
-    expect(await saveAnalyticsPresentation(sidecarPath, first, NOW)).toBe(true);
-    const firstText = await readFile(sidecarPath, "utf8");
-
-    const second = withRows();
-    second.presentation = {
-      home: { "7d": homeSnapshot("7d") },
-      project: [],
-      session: sessionEntries(2),
-    };
-    const failed = await saveAnalyticsPresentation(sidecarPath, second, NOW + 1_000, {
-      beforeRename: () => {
-        throw new Error("simulated crash before rename");
-      },
-    });
-    expect(failed).toBe(false);
-    expect(await readFile(sidecarPath, "utf8")).toBe(firstText);
-    expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-  });
-
-  it("captures the presentation generation before async IO starts", async () => {
-    const root = await tempRoot();
-    const compactPath = join(root, "analytics-v3.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    await writeFile(compactPath, "x".repeat(100_000));
-    const state = withRows();
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(1),
-    };
-
-    const writing = saveAnalyticsPresentation(sidecarPath, state, NOW);
-    state.presentation = {
-      home: { "7d": homeSnapshot("7d") },
-      project: [],
-      session: sessionEntries(2),
-    };
-    expect(await writing).toBe(true);
-    const loaded = await loadAnalyticsPresentation(sidecarPath);
-    expect(Object.keys(loaded?.home ?? {})).toEqual(["24h"]);
-    expect(loaded?.home["24h"]?.range).toBe("24h");
-    expect(loaded?.session?.map(([sessionId]) => sessionId)).toEqual(["ses_0"]);
-  });
-
-  it("evicts LRU-oldest session DTOs to fit the compact snapshot budget", async () => {
-    const root = await tempRoot();
-    const compactPath = join(root, "analytics-v3.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    const state = withRows();
-    const ordered = sessionEntries(8);
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: ordered,
-    };
-    const fullPayload = JSON.stringify(encodeAnalyticsPresentation(state, NOW));
-    const budget = Buffer.byteLength(fullPayload, "utf8") - 1;
-    await writeFile(compactPath, "x".repeat(budget));
-
-    expect(await saveAnalyticsPresentation(sidecarPath, state, NOW)).toBe(true);
-    const text = await readFile(sidecarPath, "utf8");
-    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(budget);
-
-    const loaded = await loadAnalyticsPresentation(sidecarPath);
-    expect(loaded?.home["24h"]?.range).toBe("24h");
-    expect(loaded?.sourceIdentity).toEqual(identity());
-    const kept = loaded?.session ?? [];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.length).toBeLessThan(ordered.length);
-    expect(kept.map(([sessionId]) => sessionId)).toEqual(
-      ordered.slice(ordered.length - kept.length).map(([sessionId]) => sessionId),
-    );
-  });
-
-  it("preserves home/project while omitting sessions when base DTOs exceed the budget", async () => {
-    const root = await tempRoot();
-    const compactPath = join(root, "tiny.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    await writeFile(compactPath, "x");
-    const state = withRows();
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(8),
-    };
-
-    expect(await saveAnalyticsPresentation(sidecarPath, state, NOW)).toBe(true);
-    const loaded = await loadAnalyticsPresentation(sidecarPath);
-    expect(loaded?.home["24h"]?.range).toBe("24h");
-    expect(loaded?.session).toEqual([]);
-  });
-
-  it("omits sessions when the compact snapshot is absent or the sidecar path is nonstandard", async () => {
-    const root = await tempRoot();
-    const state = withRows();
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(3),
-    };
-
-    const absentPath = join(root, "missing.presentation.json");
-    expect(await saveAnalyticsPresentation(absentPath, state, NOW)).toBe(true);
-    const absent = await loadAnalyticsPresentation(absentPath);
-    expect(absent?.home["24h"]?.range).toBe("24h");
-    expect(absent?.session).toEqual([]);
-
-    const nonstandardPath = join(root, "sidecar.json");
-    expect(await saveAnalyticsPresentation(nonstandardPath, state, NOW)).toBe(true);
-    const nonstandard = await loadAnalyticsPresentation(nonstandardPath);
-    expect(nonstandard?.home["24h"]?.range).toBe("24h");
-    expect(nonstandard?.session).toEqual([]);
   });
 });
 
@@ -893,7 +732,7 @@ describe("analytics snapshot orphan temp cleanup", () => {
   it("cleans up without disturbing a valid snapshot", async () => {
     const root = await tempRoot();
     const snapshotPath = join(root, "analytics-v3.json");
-    await saveAnalyticsSnapshot(snapshotPath, withRows(), NOW);
+    await writeLegacyAnalyticsSnapshot(snapshotPath, withRows(), NOW);
     await writeTempFile(root, "analytics-v3.json.12648.r875jq3j49b.tmp", OLD_AGE_MS);
 
     const loaded = await loadAnalyticsSnapshot(snapshotPath);

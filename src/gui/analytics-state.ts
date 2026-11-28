@@ -12,7 +12,7 @@
  * compaction markers).
  */
 import { existsSync } from "node:fs";
-import { lstat, mkdir, open, readdir, readFile, rename, stat, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { HomeSnapshot, ProjectSnapshot, SessionSnapshot } from "../contracts/dashboard.js";
@@ -287,7 +287,7 @@ interface PersistedAnalyticsStateV3 {
   } | null;
 }
 
-/** One session's persisted columns, shared by the JSON and SQLite encoders. */
+/** One session's persisted columns, in the legacy JSON and the SQLite layout. */
 export function sessionColumns(
   session: OpenCodeSessionInfo,
 ): PersistedAnalyticsStateV3["sessions"][number] {
@@ -316,59 +316,6 @@ export type SourceIdentityTuple = [
 ];
 
 export type PersistedAnalyticsState = PersistedAnalyticsStateV3;
-
-export function encodeAnalyticsState(
-  state: AnalyticsState,
-  savedAtMs: number,
-): PersistedAnalyticsStateV3 {
-  const occurrences: PersistedAnalyticsStateV3["occurrences"] = [];
-  for (const occurrence of state.occurrences.values()) {
-    const tuple: PersistedAnalyticsStateV3["occurrences"][number] = [
-      occurrence.fingerprintIndex,
-      occurrence.sessionID,
-      occurrence.messageID,
-      occurrence.updatedAtMs,
-    ];
-    if (occurrence.variant !== undefined) tuple.push(occurrence.variant);
-    occurrences.push(tuple);
-  }
-
-  const sessions: PersistedAnalyticsStateV3["sessions"] = Object.values(state.sessions)
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map(sessionColumns);
-
-  const projects: PersistedAnalyticsStateV3["projects"] = Object.values(state.projects)
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((project) => [
-      project.id,
-      project.name ?? null,
-      [...project.directories],
-      [...project.worktrees],
-    ]);
-
-  return {
-    version: ANALYTICS_SNAPSHOT_VERSION,
-    schema: ANALYTICS_SNAPSHOT_SCHEMA,
-    savedAtMs,
-    frontierAtMs: state.frontierAtMs,
-    sourceCursorAtMs: state.sourceCursorAtMs ?? null,
-    lastFullRepairAtMs: state.lastFullRepairAtMs ?? null,
-    sourceSignature: state.sourceSignature ?? null,
-    futureCompletionAtMs: state.futureCompletionAtMs ?? null,
-    sourceIdentity: state.sourceIdentity ? identityToTuple(state.sourceIdentity) : null,
-    extent:
-      state.extent === undefined
-        ? null
-        : { sinceMs: state.extent.sinceMs ?? null, untilMs: state.extent.untilMs },
-    fingerprints: state.fingerprints,
-    occurrences,
-    sessions,
-    projects,
-    // The warm presentation cache lives in its own small sidecar so the big
-    // index can load lazily after the first useful view.
-    presentation: null,
-  };
-}
 
 export function identityToTuple(identity: OpenCodeSourceIdentity): SourceIdentityTuple {
   return [
@@ -819,159 +766,8 @@ export function decodeAnalyticsPresentation(value: unknown): WarmAnalyticsPresen
   };
 }
 
-const PRESENTATION_SIDECAR_SUFFIX = ".presentation.json";
+/** Disk budget of the warm presentation, carried over from the legacy sidecar. */
 export const PRESENTATION_MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
-
-function compactSnapshotPathForPresentationPath(path: string): string | undefined {
-  if (!path.endsWith(PRESENTATION_SIDECAR_SUFFIX)) return undefined;
-  const snapshotPath = path.slice(0, -PRESENTATION_SIDECAR_SUFFIX.length);
-  return snapshotPath.length > 0 ? snapshotPath : undefined;
-}
-
-function byteLength(value: string): number {
-  return Buffer.byteLength(value, "utf8");
-}
-
-function withoutPresentationSessions(payload: string): string {
-  const candidate = JSON.parse(payload) as PersistedPresentationFile;
-  if (candidate.presentation) delete candidate.presentation.session;
-  return JSON.stringify(candidate);
-}
-
-/**
- * Evict LRU-oldest session DTOs until the sidecar fits the compact snapshot
- * budget. Home/project are never dropped: if they alone exceed the budget the
- * fitted payload is still written, but sessions cannot add growth.
- */
-function fitPresentationSessions(payload: string, budget: number): string {
-  if (byteLength(payload) <= budget) return payload;
-  const candidate = JSON.parse(payload) as PersistedPresentationFile;
-  const session = candidate.presentation?.session;
-  if (!session || session.length === 0) return payload;
-
-  let fitted = payload;
-  while (session.length > 0 && byteLength(fitted) > budget) {
-    session.shift();
-    fitted = JSON.stringify(candidate);
-  }
-  return fitted;
-}
-
-/** Atomically replace the small warm presentation sidecar. */
-export async function saveAnalyticsPresentation(
-  path: string,
-  state: AnalyticsState,
-  savedAtMs: number,
-  hooks: AtomicSaveHooks = {},
-): Promise<boolean> {
-  let payload: string;
-  try {
-    // Capture the generation before the first await so queued writes cannot
-    // encode a newer state under an older generation's completion.
-    payload = JSON.stringify(encodeAnalyticsPresentation(state, savedAtMs));
-  } catch {
-    return false;
-  }
-
-  try {
-    const compactSnapshotPath = compactSnapshotPathForPresentationPath(path);
-    if (compactSnapshotPath === undefined) {
-      payload = withoutPresentationSessions(payload);
-    } else {
-      let budget: number | undefined;
-      try {
-        const compact = await stat(compactSnapshotPath);
-        if (compact.isFile()) {
-          budget = Math.min(PRESENTATION_MAX_SIDECAR_BYTES, compact.size);
-        }
-      } catch {
-        // No known compact snapshot: keep home/project, omit sessions rather
-        // than serializing the compact state into this sidecar.
-      }
-      payload =
-        budget === undefined
-          ? withoutPresentationSessions(payload)
-          : fitPresentationSessions(payload, budget);
-    }
-  } catch {
-    return false;
-  }
-
-  const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    const handle = await open(temporary, "w");
-    try {
-      await handle.writeFile(payload, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    if (hooks.beforeRename) await hooks.beforeRename();
-    await rename(temporary, path);
-    return true;
-  } catch {
-    try {
-      if (existsSync(temporary)) await unlink(temporary);
-    } catch {
-      // Best effort: a stale temp file never becomes the live sidecar.
-    }
-    return false;
-  }
-}
-
-export async function loadAnalyticsPresentation(
-  path: string,
-): Promise<WarmAnalyticsPresentation | undefined> {
-  try {
-    if (!existsSync(path)) return undefined;
-    const text = await readFile(path, "utf8");
-    return decodeAnalyticsPresentation(JSON.parse(text) as unknown);
-  } catch {
-    return undefined;
-  }
-}
-
-export interface AtomicSaveHooks {
-  /** Test seam: runs after the temp file is durable and before the rename. */
-  beforeRename?: () => void | Promise<void>;
-}
-
-/** Atomically replace the snapshot; a crash leaves the previous file intact. */
-export async function saveAnalyticsSnapshot(
-  path: string,
-  state: AnalyticsState,
-  savedAtMs: number,
-  hooks: AtomicSaveHooks = {},
-): Promise<boolean> {
-  let payload: string;
-  try {
-    payload = JSON.stringify(encodeAnalyticsState(state, savedAtMs));
-  } catch {
-    return false;
-  }
-  const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    const handle = await open(temporary, "w");
-    try {
-      await handle.writeFile(payload, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    if (hooks.beforeRename) await hooks.beforeRename();
-    await rename(temporary, path);
-    return true;
-  } catch {
-    try {
-      if (existsSync(temporary)) await unlink(temporary);
-    } catch {
-      // Best effort: a stale temp file never becomes the live snapshot.
-    }
-    return false;
-  }
-}
 
 /** Load a snapshot; missing, corrupt, or unsupported files are ignored. */
 export async function loadAnalyticsSnapshot(path: string): Promise<AnalyticsState | undefined> {

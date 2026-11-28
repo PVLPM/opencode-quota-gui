@@ -23,13 +23,9 @@ import {
   decodeAnalyticsPresentation,
   decodeAnalyticsState,
   encodeAnalyticsPresentation,
-  encodeAnalyticsState,
-  loadAnalyticsPresentation,
   loadAnalyticsSnapshot,
   type PersistedAnalyticsState,
   rowKey,
-  saveAnalyticsPresentation,
-  saveAnalyticsSnapshot,
   type WarmAnalyticsPresentation,
 } from "../src/gui/analytics-state.js";
 import { resolveHostTimeZone } from "../src/gui/time-zone.js";
@@ -48,6 +44,12 @@ import type {
   OpenCodeStorageSnapshot,
   OpenCodeStorageSnapshotResult,
 } from "../src/lib/opencode-storage.js";
+import {
+  encodeAnalyticsState,
+  readLegacyAnalyticsPresentation,
+  writeLegacyAnalyticsPresentation,
+  writeLegacyAnalyticsSnapshot,
+} from "./helpers/legacy-analytics-files.js";
 
 const capturedDatasets = vi.hoisted((): UsageAnalyticsDataset[] => []);
 
@@ -4864,10 +4866,10 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
         ? {
             loadSnapshot: loadAnalyticsSnapshot,
             saveSnapshot: (path: string, state: AnalyticsState, savedAtMs: number) =>
-              trackWrite(saveAnalyticsSnapshot(path, state, savedAtMs)),
-            loadPresentation: loadAnalyticsPresentation,
+              trackWrite(writeLegacyAnalyticsSnapshot(path, state, savedAtMs)),
+            loadPresentation: readLegacyAnalyticsPresentation,
             savePresentation: (path: string, state: AnalyticsState, savedAtMs: number) =>
-              trackWrite(saveAnalyticsPresentation(path, state, savedAtMs)),
+              trackWrite(writeLegacyAnalyticsPresentation(path, state, savedAtMs)),
           }
         : {};
     return createAnalyticsEngine({

@@ -17,12 +17,9 @@ import {
   type AnalyticsState,
   compactFingerprintOf,
   decodeAnalyticsState,
-  encodeAnalyticsState,
   fingerprintOf,
   type Occurrence,
   rowFromFingerprint,
-  saveAnalyticsPresentation,
-  saveAnalyticsSnapshot,
 } from "../src/gui/analytics-state.js";
 import {
   analyticsStorePathFor,
@@ -33,6 +30,11 @@ import {
 } from "../src/gui/analytics-store.js";
 import { openOpenCodeSqliteWritable } from "../src/lib/opencode-sqlite.js";
 import type { OpenCodeRawAssistantRow } from "../src/lib/opencode-storage.js";
+import {
+  encodeAnalyticsState,
+  writeLegacyAnalyticsPresentation,
+  writeLegacyAnalyticsSnapshot,
+} from "./helpers/legacy-analytics-files.js";
 
 const roots: string[] = [];
 function tempRoot(): string {
@@ -604,9 +606,15 @@ describe("analytics SQLite store", () => {
       home: { "7d": { projects: [], usage: { timeZone: "UTC" } } as unknown as HomeSnapshot },
       project: [],
     };
-    expect(await saveAnalyticsSnapshot(snapshotPath, builder.state, NOW - 60_000)).toBe(true);
+    expect(await writeLegacyAnalyticsSnapshot(snapshotPath, builder.state, NOW - 60_000)).toBe(
+      true,
+    );
     expect(
-      await saveAnalyticsPresentation(`${snapshotPath}.presentation.json`, builder.state, NOW),
+      await writeLegacyAnalyticsPresentation(
+        `${snapshotPath}.presentation.json`,
+        builder.state,
+        NOW,
+      ),
     ).toBe(true);
 
     const store = createAnalyticsStore({ snapshotPath });
@@ -641,8 +649,10 @@ describe("analytics SQLite store", () => {
       home: { "7d": { projects: [], usage: { timeZone: "UTC" } } as unknown as HomeSnapshot },
       project: [],
     };
-    expect(await saveAnalyticsSnapshot(snapshotPath, builder.state, NOW - 60_000)).toBe(true);
-    expect(await saveAnalyticsPresentation(sidecar, builder.state, NOW)).toBe(true);
+    expect(await writeLegacyAnalyticsSnapshot(snapshotPath, builder.state, NOW - 60_000)).toBe(
+      true,
+    );
+    expect(await writeLegacyAnalyticsPresentation(sidecar, builder.state, NOW)).toBe(true);
 
     const store = createAnalyticsStore({ snapshotPath });
     expect((await store.loadSnapshot())?.occurrences.size).toBe(5);
@@ -662,7 +672,9 @@ describe("analytics SQLite store", () => {
     const sidecar = `${snapshotPath}.presentation.json`;
     const builder = stateBuilder();
     seed(builder);
-    expect(await saveAnalyticsSnapshot(snapshotPath, builder.state, NOW - 60_000)).toBe(true);
+    expect(await writeLegacyAnalyticsSnapshot(snapshotPath, builder.state, NOW - 60_000)).toBe(
+      true,
+    );
     // A read error (here: a directory) is not proof the sidecar is invalid.
     mkdirSync(sidecar);
 
@@ -947,7 +959,7 @@ describe("analytics SQLite store", () => {
       project: [],
     };
     const sidecar = `${snapshotPath}.presentation.json`;
-    expect(await saveAnalyticsPresentation(sidecar, builder.state, NOW)).toBe(true);
+    expect(await writeLegacyAnalyticsPresentation(sidecar, builder.state, NOW)).toBe(true);
     const legacy = JSON.parse(readFileSync(sidecar, "utf8")) as Record<string, unknown>;
     legacy.unexpected = "legacy-only-value";
     (legacy.presentation as Record<string, unknown>).unexpected = "legacy-only-value";
