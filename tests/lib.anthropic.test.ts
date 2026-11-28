@@ -33,10 +33,11 @@ const fsPromisesMocks = vi.hoisted(() => ({
 
 import type { Stats } from "node:fs";
 import { readFileSync, rmSync } from "node:fs";
-import { writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "child_process";
+import type { AnthropicDiagnostics } from "../src/lib/anthropic.js";
 import {
   buildClaudeCommandInvocation,
   clearAnthropicDiagnosticsCacheForTests,
@@ -48,9 +49,11 @@ import {
   queryAnthropicQuotaWithOAuth,
   resolveClaudeAgentAccountIdentity,
 } from "../src/lib/anthropic.js";
-import { fetchWithTimeout } from "../src/lib/http.js";
+import { fetchWithTimeout, RequestTimeoutError } from "../src/lib/http.js";
 import { projectQuotaRunway } from "../src/lib/quota-exhaustion-projection.js";
+import { claudeAgentProvider } from "../src/providers/claude-agent.js";
 import fableWeeklyUsage from "./fixtures/anthropic/fable-weekly.sanitized.json";
+import { createProviderAvailabilityContext } from "./helpers/provider-test-harness.js";
 
 vi.mock("child_process", () => ({
   execFile: vi.fn(),
@@ -77,11 +80,16 @@ vi.mock("fs", async (importOriginal) => ({
   existsSync: fsMocks.existsSync,
 }));
 
-vi.mock("../src/lib/opencode-auth.js", () => ({
+vi.mock("../src/lib/opencode-auth.js", async (importOriginal) => ({
+  // Partial: the Claude Agent provider import chain reads other real exports.
+  ...(await importOriginal<typeof import("../src/lib/opencode-auth.js")>()),
   readAuthFileCached: authMocks.readAuthFileCached,
 }));
 
-vi.mock("../src/lib/http.js", () => ({
+vi.mock("../src/lib/http.js", async (importOriginal) => ({
+  // The real module is spread so `RequestTimeoutError` keeps its identity for
+  // timeout classification; only `fetchWithTimeout` is replaced.
+  ...(await importOriginal<typeof import("../src/lib/http.js")>()),
   fetchWithTimeout: vi.fn(
     async (
       _url: string,
@@ -3361,5 +3369,128 @@ describe("Claude Agent retained measurement", () => {
     expect(skipped.attemptOutcome).toBe("cooldown");
     expect(skipped.retryAtMs).toBe(peerBlockedUntilMs);
     expect(skipped.retainedQuota?.measuredAtMs).toBe(START_MS);
+  });
+});
+
+describe("Claude usage refusal diagnostics", () => {
+  const START_ISO = "2026-07-10T12:00:00.000Z";
+  const START_MS = Date.parse(START_ISO);
+  const SPACING_MS = 180_000;
+  const SECRET_BODY = "server said: SUPER-SECRET-RESPONSE-BODY-9f3a";
+
+  function setupAuthenticatedCli(): void {
+    setProcessPlatform("linux");
+    mockExecSequence(authenticatedWithoutQuotaSteps(2));
+    readFileMock.mockResolvedValue(
+      JSON.stringify({ claudeAiOauth: { accessToken: "diag-login-token" } }),
+    );
+  }
+
+  async function firstAttemptDiagnostics(): Promise<AnthropicDiagnostics> {
+    return await getAnthropicDiagnostics();
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(START_ISO));
+    setupAuthenticatedCli();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("reports a confirmed HTTP 429 with its numeric status and retry deadline", async () => {
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(429, SECRET_BODY, "240"));
+    const refused = await firstAttemptDiagnostics();
+    expect(refused).toMatchObject({
+      quotaSupported: false,
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      // 240s from the server, never earlier than the shared request spacing.
+      retryAtMs: START_MS + 240_000,
+    });
+  });
+
+  it("reports an HTTP 5xx server error with its numeric status", async () => {
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(503, SECRET_BODY));
+    const failed = await firstAttemptDiagnostics();
+    expect(failed).toMatchObject({
+      quotaSupported: false,
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+    });
+    expect(failed.httpStatus).toBe(503);
+    expect(failed.retryAtMs).toBeUndefined();
+  });
+
+  it("reports an unexpected non-OK HTTP status with its number", async () => {
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(400, SECRET_BODY));
+    const rejected = await firstAttemptDiagnostics();
+    expect(rejected.httpStatus).toBe(400);
+    expect(rejected.attemptOutcome).toBe("transient");
+  });
+
+  it("reports a request timeout without an HTTP status", async () => {
+    fetchWithTimeoutMock.mockRejectedValueOnce(
+      new RequestTimeoutError("Request timeout after 30s"),
+    );
+    const timedOut = await firstAttemptDiagnostics();
+    expect(timedOut).toMatchObject({
+      quotaSupported: false,
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      failureKind: "timeout",
+    });
+    expect(timedOut.httpStatus).toBeUndefined();
+  });
+
+  it("reports a network error without an HTTP status", async () => {
+    fetchWithTimeoutMock.mockRejectedValueOnce(new TypeError("fetch failed"));
+    const offline = await firstAttemptDiagnostics();
+    expect(offline.attemptOutcome).toBe("transient");
+    expect(offline.httpStatus).toBeUndefined();
+  });
+
+  it("reports an unreadable or unexpected response body", async () => {
+    fetchResponseMock.mockResolvedValueOnce(mockInvalidJsonResponse(200));
+    const unreadable = await firstAttemptDiagnostics();
+    expect(unreadable.failureKind).toBe("response-body");
+    expect(unreadable.attemptOutcome).toBe("transient");
+    expect(unreadable.httpStatus).toBeUndefined();
+  });
+
+  it("keeps a cooldown skip out of the failure categories", async () => {
+    // A peer instance already hit the same endpoint for this account and published the deadline.
+    const peerBlockedUntilMs = START_MS + SPACING_MS + 1 + 240_000;
+    await mkdir(stateMocks.dir, { recursive: true });
+    await writeFile(
+      join(stateMocks.dir, "anthropic-oauth-throttle.json"),
+      JSON.stringify({
+        version: 1,
+        issuedAtMs: START_MS + SPACING_MS + 1,
+        lastAttemptAtMs: START_MS + SPACING_MS + 1,
+        blockedUntilMs: peerBlockedUntilMs,
+        failureCount: 1,
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+    const skipped = await firstAttemptDiagnostics();
+    // No request was ever made in this test: the skip itself sends nothing.
+    expect(fetchResponseMock).toHaveBeenCalledTimes(0);
+    expect(skipped.attemptOutcome).toBe("cooldown");
+    expect(skipped.httpStatus).toBeUndefined();
+    expect(skipped.retryAtMs).toBe(peerBlockedUntilMs);
+  });
+
+  it("never leaks a refused response body through the Claude Agent failure", async () => {
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(503, SECRET_BODY));
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.message).toBe("Claude usage service error (HTTP 503)");
+    expect(result.errors[0]?.httpStatus).toBe(503);
+    expect(JSON.stringify(result)).not.toContain("SUPER-SECRET-RESPONSE-BODY-9f3a");
+    expect(JSON.stringify(result)).not.toContain("server said:");
   });
 });

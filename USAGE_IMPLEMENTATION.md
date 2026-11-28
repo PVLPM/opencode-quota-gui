@@ -400,6 +400,16 @@ replay), and the usage recorder stores a `retained` interruption instead of a
 sample. A credential rejection (401/403) carries nothing: the account may have
 changed, so the rows go and the error stays red.
 
+Refusal diagnostics (D12 follow-up): the request path records only evidence it
+already observed — a numeric `httpStatus` for every refused response including
+the 429, and a `failureKind` (`timeout`, `response-body`) where the fetch layer
+or the parser observed the failure directly. `src/providers/claude-agent.ts`
+maps those fields to one short plain message per category (rate limited with
+the local retry clock, waiting for the next allowed request, timed out,
+unreadable response, service error, other status, no response). Messages are
+fixed text plus a number and a clock time; response bodies, tokens and account
+details never reach them, and polling, spacing and backoff are unchanged.
+
 Limitation (external, not fixable here): the endpoint is rate limited per
 account, and this plugin can only coordinate its own instances on one machine
 through the shared throttle file. Another Claude client on the same
