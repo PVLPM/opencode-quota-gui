@@ -172,7 +172,13 @@ export function createAnalyticsPersistDelta(): AnalyticsPersistDelta {
 interface AnalyticsStoreWriteMetrics {
   /** Occurrence rows inserted/updated/deleted by the last committed write. */
   rows: number;
-  full: boolean;
+  /**
+   * `delta`: only the engine's marked changes. `reconcile`: another process
+   * wrote since this one last read or wrote, so the stored rows were compared
+   * with the in-memory index and only differences written. `full`: the whole
+   * index was rewritten (source replacement, missing or foreign index).
+   */
+  mode: "delta" | "reconcile" | "full";
 }
 
 export interface AnalyticsStore {
@@ -489,23 +495,54 @@ function databaseFilesAreLinked(path: string): boolean {
   return false;
 }
 
-async function removeDatabaseFiles(path: string): Promise<boolean> {
-  const [database, ...journals] = databaseFiles(path);
+/**
+ * Which file is at `path` now. Device and inode alone are not enough: a
+ * freed inode is often reused at once for the next file created.
+ */
+export function databaseFileIdentity(path: string): string | undefined {
   try {
-    if (existsSync(database)) await unlink(database);
+    const info = lstatSync(path, { bigint: true });
+    return `${info.dev}:${info.ino}:${info.birthtimeNs}:${info.ctimeNs}`;
   } catch {
-    // Still in use (another process on Windows): its journals belong to it.
-    return false;
+    return undefined;
   }
-  let ok = true;
+}
+
+/**
+ * Remove a database found corrupt, identified by `corrupt` (its
+ * `databaseFileIdentity` when the corruption was seen), and its journals.
+ *
+ * Another process may have found the same corruption and already rebuilt the
+ * store. A different file at the path, or a database present again after the
+ * removal, belongs to that process and is never touched: removing its `-wal`
+ * or `-shm` while it is open would lose its commits or let two processes use
+ * different WAL indexes for one database.
+ */
+export async function removeCorruptDatabaseFiles(
+  path: string,
+  corrupt: string | undefined,
+): Promise<"removed" | "replaced" | "busy"> {
+  const [database, ...journals] = databaseFiles(path);
+  const current = databaseFileIdentity(database);
+  if (current !== undefined) {
+    if (current !== corrupt) return "replaced";
+    try {
+      await unlink(database);
+    } catch {
+      // Still in use (another process on Windows): its journals belong to it.
+      return "busy";
+    }
+  }
+  let result: "removed" | "busy" = "removed";
   for (const candidate of journals) {
+    if (existsSync(database)) return "replaced";
     try {
       if (existsSync(candidate)) await unlink(candidate);
     } catch {
-      ok = false;
+      result = "busy";
     }
   }
-  return ok;
+  return result;
 }
 
 export interface AnalyticsStoreOptions {
@@ -589,6 +626,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
           open = handle;
           return handle;
         } catch (error) {
+          const identity = databaseFileIdentity(path);
           conn?.close();
           if (error instanceof StoreUnsupportedError) {
             unsupported = true;
@@ -596,7 +634,11 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
           }
           // Recoverable data: a corrupt file is replaced, never repaired. The
           // removal only ever targets this database and its journals.
-          if (attempt === 0 && isCorruptionError(error) && (await removeDatabaseFiles(path))) {
+          if (
+            attempt === 0 &&
+            isCorruptionError(error) &&
+            (await removeCorruptDatabaseFiles(path, identity)) !== "busy"
+          ) {
             continue;
           }
           return undefined;
@@ -627,8 +669,9 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
     } else if (error instanceof StoreSchemaChangedError) {
       dropHandle();
     } else if (isCorruptionError(error)) {
+      const identity = databaseFileIdentity(path);
       dropHandle();
-      await removeDatabaseFiles(path);
+      await removeCorruptDatabaseFiles(path, identity);
     }
   }
 
@@ -749,6 +792,137 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
   }
 
   /**
+   * Whether a stored row already holds this occurrence. A string not yet in
+   * the dictionary cache never matches, so at worst a row is rewritten.
+   */
+  function rowMatches(
+    handle: OpenStore,
+    row: OccurrenceRow,
+    occurrence: Occurrence,
+    fingerprint: CompactFingerprint,
+  ): boolean {
+    const ref = (value: string | null | undefined) =>
+      value === undefined || value === null ? null : handle.strIds.get(value);
+    return (
+      row.created_at === fingerprint[0] &&
+      row.completed_at === fingerprint[1] &&
+      row.input === fingerprint[4] &&
+      row.output === fingerprint[5] &&
+      row.reasoning === fingerprint[6] &&
+      row.cache_read === fingerprint[7] &&
+      row.cache_write === fingerprint[8] &&
+      row.cost === fingerprint[9] &&
+      row.cache_missing === fingerprint[10] &&
+      row.updated_at === occurrence.updatedAtMs &&
+      row.session_ref === ref(occurrence.sessionID) &&
+      row.variant_ref === ref(occurrence.variant) &&
+      row.provider_ref === ref(fingerprint[2]) &&
+      row.model_ref === ref(fingerprint[3])
+    );
+  }
+
+  /**
+   * Make the stored rows equal this process's in-memory index, in `Map` order,
+   * writing only what differs. Processes that read one OpenCode database hold
+   * nearly the same index, so after another process's checkpoint this is a
+   * read of the table plus a few writes instead of a whole rewrite.
+   *
+   * Stored and in-memory rows are walked together in order. Matching rows are
+   * updated in place when their values differ; a stored row this process no
+   * longer has is deleted. At the first row that is out of order, every later
+   * stored row is replaced by the remaining in-memory rows, appended in order.
+   * Changes are applied after the scan, never while its statement is open.
+   */
+  function reconcileOccurrences(handle: OpenStore, state: AnalyticsState): number {
+    const { statements } = handle;
+    if (handle.strIds.size === 0) {
+      // Cleared by a schema rebuild or a rolled-back write: without it every
+      // row would compare unequal. The dictionary is small.
+      for (const row of handle.conn.all<{ id: unknown; value: unknown }>(
+        "SELECT id, value FROM analytics_str",
+      )) {
+        if (!Number.isInteger(row.id) || typeof row.value !== "string") continue;
+        handle.strIds.set(row.value, row.id as number);
+        handle.strValues.set(row.id as number, row.value);
+      }
+    }
+    const updates: unknown[][] = [];
+    const deletes: string[] = [];
+    let tailFromOrd: number | undefined;
+    const memory = state.occurrences.values();
+    let next = memory.next();
+    const stored = statements.loadOccurrences.iterate<OccurrenceRow>();
+    try {
+      for (let row = stored.next(); !row.done; row = stored.next()) {
+        const value = row.value;
+        if (next.done || value.message_id !== next.value.messageID) {
+          if (!state.occurrences.has(value.message_id)) {
+            deletes.push(value.message_id);
+            continue;
+          }
+          tailFromOrd = value.ord;
+          break;
+        }
+        const occurrence = next.value;
+        const fingerprint = state.fingerprints[occurrence.fingerprintIndex];
+        if (!fingerprint) throw new Error("analytics-store-fingerprint");
+        if (!rowMatches(handle, value, occurrence, fingerprint)) {
+          updates.push(occurrenceParams(handle, occurrence, fingerprint));
+        }
+        next = memory.next();
+      }
+    } finally {
+      stored.return?.();
+    }
+    for (const messageId of deletes) statements.deleteOccurrence.run([messageId]);
+    for (const params of updates) statements.upsertOccurrence.run(params);
+    let rows = deletes.length + updates.length;
+    if (tailFromOrd !== undefined) {
+      rows +=
+        handle.conn.get<{ n: number }>(
+          "SELECT count(*) AS n FROM analytics_occurrence WHERE ord >= ?",
+          [tailFromOrd],
+        )?.n ?? 0;
+      handle.conn.run("DELETE FROM analytics_occurrence WHERE ord >= ?", [tailFromOrd]);
+    }
+    for (; !next.done; next = memory.next()) {
+      const occurrence = next.value;
+      const fingerprint = state.fingerprints[occurrence.fingerprintIndex];
+      if (!fingerprint) throw new Error("analytics-store-fingerprint");
+      statements.insertOccurrence.run(occurrenceParams(handle, occurrence, fingerprint));
+      rows += 1;
+    }
+    return rows;
+  }
+
+  /**
+   * Keep the WAL near the journal size limit, which SQLite applies only when
+   * it resets the log. The checkpoint never waits: with the busy timeout it
+   * would block this worker until another process's read transaction ends.
+   */
+  function checkpointIfLarge(handle: OpenStore): void {
+    let walBytes: number;
+    try {
+      walBytes = lstatSync(`${path}-wal`).size;
+    } catch {
+      return;
+    }
+    if (walBytes <= ANALYTICS_STORE_JOURNAL_LIMIT_BYTES) return;
+    try {
+      handle.conn.exec("PRAGMA busy_timeout = 0");
+      handle.conn.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    } catch {
+      // A reader holds the log; a later write checkpoints it.
+    } finally {
+      try {
+        handle.conn.exec(`PRAGMA busy_timeout = ${ANALYTICS_STORE_BUSY_TIMEOUT_MS}`);
+      } catch {
+        // The connection is unusable; the next operation reports it.
+      }
+    }
+  }
+
+  /**
    * One index checkpoint. Runs synchronously from the delta take to COMMIT, so
    * the rows and the cursor/coverage fields describe the same in-memory state.
    */
@@ -770,15 +944,18 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
         handle.strIds.clear();
         handle.strValues.clear();
       }
+      const storedUsable =
+        readMeta(handle, "index.complete") === "1" &&
+        readMeta(handle, "index.version") === String(ANALYTICS_SNAPSHOT_VERSION);
       const fenced =
-        known === undefined ||
-        known.epoch !== current.epoch ||
-        known.revision !== current.revision ||
-        readMeta(handle, "index.complete") !== "1" ||
-        readMeta(handle, "index.version") !== String(ANALYTICS_SNAPSHOT_VERSION);
-      const full = batch.full || fenced;
+        known === undefined || known.epoch !== current.epoch || known.revision !== current.revision;
+      const mode: AnalyticsStoreWriteMetrics["mode"] =
+        batch.full || !storedUsable ? "full" : fenced ? "reconcile" : "delta";
+      const full = mode === "full";
       let rows = 0;
-      if (full) {
+      if (mode === "reconcile") {
+        rows = reconcileOccurrences(handle, state);
+      } else if (full) {
         conn.exec("DELETE FROM analytics_occurrence");
         conn.exec("DELETE FROM analytics_session");
         conn.exec("DELETE FROM analytics_project");
@@ -814,14 +991,8 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
       writeMeta(handle, "store.revision", String(revision));
       conn.exec("COMMIT");
       known = { epoch: current.epoch, revision };
-      lastWrite = { rows, full };
-      if (full) {
-        try {
-          conn.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        } catch {
-          // A reader may hold the WAL; the size limit applies on a later checkpoint.
-        }
-      }
+      lastWrite = { rows, mode };
+      checkpointIfLarge(handle);
       return true;
     } catch (error) {
       rollback(conn);

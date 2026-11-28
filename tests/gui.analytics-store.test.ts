@@ -5,6 +5,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -27,6 +28,8 @@ import {
   analyticsStorePathFor,
   createAnalyticsPersistDelta,
   createAnalyticsStore,
+  databaseFileIdentity,
+  removeCorruptDatabaseFiles,
 } from "../src/gui/analytics-store.js";
 import { openOpenCodeSqliteWritable } from "../src/lib/opencode-sqlite.js";
 import type { OpenCodeRawAssistantRow } from "../src/lib/opencode-storage.js";
@@ -216,7 +219,7 @@ describe("analytics SQLite store", () => {
     seed(builder);
     const store = createAnalyticsStore({ snapshotPath });
     await store.saveSnapshot(builder.state, NOW, builder.delta);
-    expect(store.lastWrite()).toEqual({ rows: 5, full: true });
+    expect(store.lastWrite()).toEqual({ rows: 5, mode: "full" });
 
     // In-place revision (keeps position), removal, re-add (moves to the end),
     // and a new row added between the removal and the re-add.
@@ -236,7 +239,7 @@ describe("analytics SQLite store", () => {
     delete builder.state.projects.p2;
     builder.state.sourceCursorAtMs = NOW + 11;
     await store.saveSnapshot(builder.state, NOW + 20, builder.delta);
-    expect(store.lastWrite()).toEqual({ rows: 4, full: false });
+    expect(store.lastWrite()).toEqual({ rows: 4, mode: "delta" });
     store.close();
 
     const reopened = createAnalyticsStore({ snapshotPath });
@@ -339,7 +342,7 @@ describe("analytics SQLite store", () => {
     ]);
   });
 
-  it("fences a stale writer into a whole-index rewrite (last writer wins, never a mix)", async () => {
+  it("fences a stale writer into a reconciling write (last writer wins, never a mix)", async () => {
     const root = tempRoot();
     const snapshotPath = join(root, "analytics-v3.json");
     const base = stateBuilder();
@@ -359,17 +362,18 @@ describe("analytics SQLite store", () => {
     deltaA.markRemoved("m4");
     a.sourceCursorAtMs = NOW + 100;
     await first.saveSnapshot(a, NOW + 100, deltaA);
-    expect(first.lastWrite()?.full).toBe(false);
+    expect(first.lastWrite()?.mode).toBe("delta");
 
     // B never saw A's revision: its delta alone would leave A's removal under
-    // B's older cursor. It must rewrite its own whole state instead.
+    // B's older cursor. It must make the stored rows equal its own state.
     const deltaB = createAnalyticsPersistDelta();
     const occurrence = b.occurrences.get("m1");
     if (!occurrence) throw new Error("expected m1");
     occurrence.updatedAtMs = NOW + 50;
     deltaB.markChanged("m1");
     await second.saveSnapshot(b, NOW + 50, deltaB);
-    expect(second.lastWrite()).toEqual({ rows: 5, full: true });
+    // Only m1 (changed here) and m4 (removed there) differ from the stored rows.
+    expect(second.lastWrite()).toEqual({ rows: 2, mode: "reconcile" });
     first.close();
     second.close();
 
@@ -377,6 +381,218 @@ describe("analytics SQLite store", () => {
     const loaded = await check.loadSnapshot();
     check.close();
     expect(canonical(loaded as AnalyticsState)).toEqual(canonical(jsonRoundTrip(b, NOW + 50)));
+  });
+
+  it("reconciles another writer's rows and order to this writer's exact state", async () => {
+    const root = tempRoot();
+    const snapshotPath = join(root, "analytics-v3.json");
+    const base = stateBuilder();
+    seed(base);
+    const writer = createAnalyticsStore({ snapshotPath });
+    await writer.saveSnapshot(base.state, NOW, base.delta);
+    writer.close();
+
+    const first = createAnalyticsStore({ snapshotPath });
+    const second = createAnalyticsStore({ snapshotPath });
+    const a = await first.loadSnapshot();
+    const b = await second.loadSnapshot();
+    if (!a || !b) throw new Error("expected loaded states");
+    const intern = (state: AnalyticsState, row: OpenCodeRawAssistantRow) => {
+      const key = fingerprintOf(row);
+      let index = state.fingerprintIndex.get(key);
+      if (index === undefined) {
+        index = state.fingerprints.length;
+        state.fingerprints.push(compactFingerprintOf(row));
+        state.fingerprintIndex.set(key, index);
+      }
+      state.occurrences.set(row.messageID, {
+        fingerprintIndex: index,
+        sessionID: row.sessionID,
+        messageID: row.messageID,
+        updatedAtMs: row.completedAtMs,
+      });
+    };
+
+    // A: drops m2, then appends mA and mX.
+    const deltaA = createAnalyticsPersistDelta();
+    a.occurrences.delete("m2");
+    deltaA.markRemoved("m2");
+    for (const id of ["mA", "mX"]) {
+      intern(a, rawRow("ses_a", id, NOW + 1));
+      deltaA.markChanged(id);
+    }
+    await first.saveSnapshot(a, NOW + 1, deltaA);
+    expect(first.lastWrite()?.mode).toBe("delta");
+
+    // B: still has m2, revised m1, and appended mX before mB (never saw mA).
+    const deltaB = createAnalyticsPersistDelta();
+    const m1 = b.occurrences.get("m1");
+    if (!m1) throw new Error("expected m1");
+    m1.updatedAtMs = NOW + 2;
+    deltaB.markChanged("m1");
+    for (const id of ["mX", "mB"]) {
+      intern(b, rawRow("ses_b", id, NOW + 2));
+      deltaB.markChanged(id);
+    }
+    await second.saveSnapshot(b, NOW + 2, deltaB);
+    // m1 in place; from m2's missing position on, the four later stored rows
+    // are replaced by B's five, in B's order.
+    expect(second.lastWrite()).toEqual({ rows: 10, mode: "reconcile" });
+
+    // B's next checkpoint is a plain delta again.
+    const m4 = b.occurrences.get("m4");
+    if (!m4) throw new Error("expected m4");
+    m4.updatedAtMs = NOW + 3;
+    deltaB.markChanged("m4");
+    await second.saveSnapshot(b, NOW + 3, deltaB);
+    expect(second.lastWrite()).toEqual({ rows: 1, mode: "delta" });
+    first.close();
+    second.close();
+
+    const check = createAnalyticsStore({ snapshotPath });
+    const loaded = await check.loadSnapshot();
+    check.close();
+    expect(canonical(loaded as AnalyticsState)).toEqual(canonical(jsonRoundTrip(b, NOW + 3)));
+    expect([...(loaded as AnalyticsState).occurrences.keys()]).toEqual([
+      "m1",
+      "m1_fork",
+      "m2",
+      "m3",
+      "m4",
+      "mX",
+      "mB",
+    ]);
+  });
+
+  it("deletes rows only another writer had without rewriting the rest", async () => {
+    const root = tempRoot();
+    const snapshotPath = join(root, "analytics-v3.json");
+    const base = stateBuilder();
+    seed(base);
+    const writer = createAnalyticsStore({ snapshotPath });
+    await writer.saveSnapshot(base.state, NOW, base.delta);
+    writer.close();
+
+    const first = createAnalyticsStore({ snapshotPath });
+    const second = createAnalyticsStore({ snapshotPath });
+    const a = await first.loadSnapshot();
+    const b = await second.loadSnapshot();
+    if (!a || !b) throw new Error("expected loaded states");
+    // A: m2 is gone from its source view; B still has it but lost m3.
+    a.occurrences.delete("m2");
+    const deltaA = createAnalyticsPersistDelta();
+    deltaA.markRemoved("m2");
+    await first.saveSnapshot(a, NOW + 1, deltaA);
+    b.occurrences.delete("m3");
+    b.sourceCursorAtMs = NOW + 2;
+    await second.saveSnapshot(b, NOW + 2, createAnalyticsPersistDelta());
+    // m3 is deleted in place; m2 must come back at its own position, so the
+    // tail from there is rewritten: m4 deleted, m2 and m4 inserted.
+    expect(second.lastWrite()).toEqual({ rows: 4, mode: "reconcile" });
+    first.close();
+    second.close();
+
+    const check = createAnalyticsStore({ snapshotPath });
+    const loaded = await check.loadSnapshot();
+    check.close();
+    expect(canonical(loaded as AnalyticsState)).toEqual(canonical(jsonRoundTrip(b, NOW + 2)));
+  });
+
+  it("reconciles only real differences after its own failed write", async () => {
+    const root = tempRoot();
+    const snapshotPath = join(root, "analytics-v3.json");
+    const base = stateBuilder();
+    seed(base);
+    const writer = createAnalyticsStore({ snapshotPath });
+    await writer.saveSnapshot(base.state, NOW, base.delta);
+    writer.close();
+
+    const first = createAnalyticsStore({ snapshotPath });
+    const second = createAnalyticsStore({ snapshotPath });
+    const a = await first.loadSnapshot();
+    const b = await second.loadSnapshot();
+    if (!a || !b) throw new Error("expected loaded states");
+    a.sourceCursorAtMs = NOW + 1;
+    await first.saveSnapshot(a, NOW + 1, createAnalyticsPersistDelta());
+
+    // A rolled-back write drops this handle's dictionary cache.
+    const m4 = b.occurrences.get("m4");
+    if (!m4) throw new Error("expected m4");
+    const goodIndex = m4.fingerprintIndex;
+    m4.fingerprintIndex = 10_000;
+    const deltaB = createAnalyticsPersistDelta();
+    deltaB.markChanged("m4");
+    expect(await second.saveSnapshot(b, NOW + 2, deltaB)).toBe(false);
+    m4.fingerprintIndex = goodIndex;
+    m4.updatedAtMs = NOW + 2;
+    expect(await second.saveSnapshot(b, NOW + 2, deltaB)).toBe(true);
+    expect(second.lastWrite()).toEqual({ rows: 1, mode: "reconcile" });
+    first.close();
+    second.close();
+  });
+
+  it("never waits on another reader to checkpoint a large WAL", async () => {
+    const root = tempRoot();
+    const snapshotPath = join(root, "analytics-v3.json");
+    const builder = stateBuilder();
+    seed(builder);
+    const store = createAnalyticsStore({ snapshotPath });
+    await store.saveSnapshot(builder.state, NOW, builder.delta);
+
+    // Another process holds a read snapshot across the next write.
+    const reader = await openOpenCodeSqliteWritable(store.path, { deferJournalMode: true });
+    reader.exec("BEGIN");
+    reader.get("SELECT count(*) AS n FROM analytics_occurrence");
+    // About 12 MiB of metadata pushes the WAL past the journal size limit.
+    for (let index = 0; index < 120; index += 1) {
+      builder.state.sessions[`ses_big_${index}`] = {
+        id: `ses_big_${index}`,
+        title: "x".repeat(100_000),
+      };
+    }
+    builder.delta.markReplaced();
+    const startedAt = performance.now();
+    expect(await store.saveSnapshot(builder.state, NOW + 1, builder.delta)).toBe(true);
+    // A TRUNCATE checkpoint behind the reader would wait the 3 s busy timeout.
+    expect(performance.now() - startedAt).toBeLessThan(2_500);
+    expect(statSync(`${store.path}-wal`).size).toBeGreaterThan(8 * 1024 * 1024);
+    reader.exec("ROLLBACK");
+    reader.close();
+
+    // Without the reader, the next write brings the WAL back under the limit.
+    builder.state.sourceCursorAtMs = NOW + 2;
+    expect(await store.saveSnapshot(builder.state, NOW + 2, builder.delta)).toBe(true);
+    expect(statSync(`${store.path}-wal`).size).toBeLessThanOrEqual(8 * 1024 * 1024);
+    store.close();
+  });
+
+  it("never removes a database another process rebuilt after the corruption", async () => {
+    const root = tempRoot();
+    const snapshotPath = join(root, "analytics-v3.json");
+    const path = analyticsStorePathFor(snapshotPath);
+    writeFileSync(path, "this is not a database at all".repeat(200));
+    const corrupt = databaseFileIdentity(path);
+
+    // Another process removes the corrupt file and rebuilds before this one acts.
+    rmSync(path);
+    const other = createAnalyticsStore({ snapshotPath });
+    const builder = stateBuilder();
+    seed(builder);
+    expect(await other.saveSnapshot(builder.state, NOW, builder.delta)).toBe(true);
+    other.close();
+
+    expect(await removeCorruptDatabaseFiles(path, corrupt)).toBe("replaced");
+    const check = createAnalyticsStore({ snapshotPath });
+    expect((await check.loadSnapshot())?.occurrences.size).toBe(5);
+    check.close();
+
+    // The file that was found corrupt is still removed with its journals.
+    rmSync(path);
+    writeFileSync(path, "this is not a database at all".repeat(200));
+    writeFileSync(`${path}-wal`, "stale");
+    expect(await removeCorruptDatabaseFiles(path, databaseFileIdentity(path))).toBe("removed");
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(`${path}-wal`)).toBe(false);
   });
 
   it("migrates a valid legacy JSON index and sidecar once, then removes them", async () => {
@@ -498,7 +714,7 @@ describe("analytics SQLite store", () => {
 
     broken.fingerprintIndex = goodIndex;
     expect(await store.saveSnapshot(builder.state, NOW + 2, builder.delta)).toBe(true);
-    expect(store.lastWrite()).toEqual({ rows: 2, full: false });
+    expect(store.lastWrite()).toEqual({ rows: 2, mode: "delta" });
     store.close();
     const after = createAnalyticsStore({ snapshotPath });
     expect(canonical((await after.loadSnapshot()) as AnalyticsState)).toEqual(
@@ -570,7 +786,7 @@ describe("analytics SQLite store", () => {
     // rewrites the whole index.
     expect(await store.saveSnapshot(builder.state, NOW + 1, builder.delta)).toBe(false);
     expect(await store.saveSnapshot(builder.state, NOW + 2, builder.delta)).toBe(true);
-    expect(store.lastWrite()).toEqual({ rows: 6, full: true });
+    expect(store.lastWrite()).toEqual({ rows: 6, mode: "full" });
     store.close();
   });
 
