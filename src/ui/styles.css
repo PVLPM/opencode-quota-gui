@@ -3745,6 +3745,25 @@
   font-weight: var(--font-weight-medium);
 }
 
+/* Recorded tokens and their API-equivalent cost sit under the header as an
+   independent observation: what was recorded for this card's scope, never a
+   share of the quota above it. Tabular figures keep the numbers steady while
+   the enrichment read lands. */
+.qg-usage-account__activity {
+  margin: 0;
+  padding: 8px 16px 0;
+  color: var(--qg-text);
+  font-size: var(--font-size-small);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* Loading and unavailable are placeholders, so they read as muted. */
+.qg-usage-account__activity--muted {
+  color: var(--qg-text-muted);
+}
+
 .qg-usage-account__empty {
   margin: 0;
   padding: 12px 16px;

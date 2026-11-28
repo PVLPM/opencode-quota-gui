@@ -1,0 +1,717 @@
+/**
+ * Recorded-activity enrichment (D13): the second, independent Usage read.
+ *
+ * What is pinned here:
+ * - the chart read never calls the worker or the importer;
+ * - a card claims `account` scope only on positive presence-span evidence, and
+ *   `provider` scope otherwise;
+ * - one recorded step is counted once even where quota windows overlap;
+ * - an uncertified, failed or missing read is a state, never zero;
+ * - imported harness activity is never added to a card total;
+ * - partial pricing stays partial.
+ */
+import { existsSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import type {
+  AccountingMetric,
+  CostedTokens,
+  ProviderCard,
+  QuotaCardRow,
+} from "../src/contracts/dashboard.js";
+import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-guards.js";
+import type { RowId } from "../src/contracts/identity.js";
+import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
+import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
+import {
+  createUsageSnapshotBuilder,
+  type UsageSnapshotBuilderOptions,
+} from "../src/gui/usage-service.js";
+import {
+  openUsageStore,
+  type UsageCycleInterruption,
+  type UsageCycleSample,
+  type UsageSeriesMetadata,
+  type UsageStore,
+} from "../src/lib/usage-store.js";
+
+const BASE = Date.parse("2026-05-01T00:00:00.000Z");
+const MINUTE = 60_000;
+const at = (minutes: number): number => BASE + minutes * MINUTE;
+const NOW = at(240);
+
+let root: string;
+let path: string;
+let stores: UsageStore[];
+let runSequence: number;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "ocq-usage-activity-"));
+  path = join(root, "usage-history.sqlite");
+  stores = [];
+  runSequence = 0;
+});
+
+afterEach(async () => {
+  for (const store of stores) {
+    try {
+      store.close();
+    } catch {
+      // best effort
+    }
+  }
+  await rm(root, { recursive: true, force: true });
+});
+
+async function store(): Promise<UsageStore> {
+  const opened = await openUsageStore(path);
+  stores.push(opened);
+  return opened;
+}
+
+function series(
+  cardId: string,
+  rowKey: string,
+  overrides: Partial<UsageSeriesMetadata> = {},
+): UsageSeriesMetadata {
+  return {
+    rowId: `${cardId}#${rowKey}`,
+    cardId,
+    rowKey,
+    providerId: "anthropic",
+    providerLabel: "Anthropic",
+    label: "Quota",
+    metricJson: JSON.stringify({ kind: "window", window: "five_hour" }),
+    measurement: "provider-observed",
+    source: "opencode-poll",
+    ...overrides,
+  };
+}
+
+function costed(input: number, apiEquivalentCostUsd: number | null, unpriced = 0): CostedTokens {
+  return {
+    input,
+    output: 0,
+    reasoning: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total: input + unpriced,
+    apiEquivalentCostUsd,
+    unpricedTokens: unpriced,
+    unknownTokens: 0,
+  };
+}
+
+interface Step {
+  atMs: number;
+  providerId: string;
+  modelId: string;
+  tokenCount: number;
+  costUsd: number | null;
+  unpricedTokens?: number;
+  stepCount?: number;
+}
+
+/** One aligned worker answer: a step lands in the interval that contains it. */
+function activityReader(
+  steps: readonly Step[],
+  options: { complete?: boolean; unpricedTokens?: number } = {},
+) {
+  const calls: UsageActivityQuery[] = [];
+  const read = async (query: UsageActivityQuery) => {
+    calls.push(query);
+    return {
+      intervals: query.intervals.map((interval) => {
+        const inside = steps.filter(
+          (step) =>
+            step.atMs > interval.startMs &&
+            step.atMs <= interval.endMs &&
+            query.providerIds.includes(step.providerId),
+        );
+        const groups = new Map<string, UsageActivityEntry>();
+        for (const step of inside) {
+          const key = `${step.providerId}\u0000${step.modelId}`;
+          const existing = groups.get(key);
+          const tokens = costed(step.tokenCount, step.costUsd, step.unpricedTokens ?? 0);
+          if (existing === undefined) {
+            groups.set(key, {
+              providerId: step.providerId,
+              modelId: step.modelId,
+              tokens,
+              stepCount: step.stepCount ?? 1,
+            });
+          } else {
+            existing.tokens = {
+              ...existing.tokens,
+              input: existing.tokens.input + tokens.input,
+              total: existing.tokens.total + tokens.total,
+              unpricedTokens: existing.tokens.unpricedTokens + tokens.unpricedTokens,
+              apiEquivalentCostUsd:
+                existing.tokens.apiEquivalentCostUsd === null &&
+                tokens.apiEquivalentCostUsd === null
+                  ? null
+                  : (existing.tokens.apiEquivalentCostUsd ?? 0) +
+                    (tokens.apiEquivalentCostUsd ?? 0),
+            };
+            existing.stepCount += tokens.stepCount === 0 ? 0 : 1;
+          }
+        }
+        return {
+          startMs: interval.startMs,
+          endMs: interval.endMs,
+          entries: [...groups.values()],
+          incomplete: inside.some((step) => (step.unpricedTokens ?? 0) > 0),
+          unpricedTokens: inside.reduce((total, step) => total + (step.unpricedTokens ?? 0), 0),
+          unknownTokens: 0,
+        };
+      }),
+      // A stub read spans exactly what it was asked for, so it certifies it.
+      coverage: { complete: options.complete ?? true, stale: false },
+    };
+  };
+  return { read, calls };
+}
+
+function build(db: UsageStore | undefined, overrides: Partial<UsageSnapshotBuilderOptions> = {}) {
+  return createUsageSnapshotBuilder({
+    ...(db !== undefined ? { store: db } : { path: join(root, "absent-usage-history.sqlite") }),
+    now: () => NOW,
+    timeZone: "UTC",
+    ...overrides,
+  });
+}
+
+function record(
+  db: UsageStore,
+  atMs: number,
+  items: readonly { series: UsageSeriesMetadata; remaining: number }[],
+  extras: {
+    interruptions?: UsageCycleInterruption[];
+    observedCards?: readonly { cardId: string; providerId: string; atMs: number }[];
+  } = {},
+): void {
+  const cards = new Map<string, { cardId: string; providerId: string; atMs: number }>();
+  for (const item of items) {
+    cards.set(item.series.cardId, {
+      cardId: item.series.cardId,
+      providerId: item.series.providerId,
+      atMs,
+    });
+  }
+  for (const extra of extras.observedCards ?? []) cards.set(extra.cardId, extra);
+  const samples: UsageCycleSample[] = items.map((item) => ({
+    series: item.series,
+    remainingPercent: item.remaining,
+    measuredAtMs: atMs,
+  }));
+  db.recordCycle({
+    collectorRunId: `run-${runSequence}`,
+    collectorSessionId: "session-1",
+    intervalMs: MINUTE,
+    observedCards: [...cards.values()],
+    providerIds: [...new Set([...cards.values()].map((card) => card.providerId))],
+    samples,
+    interruptions: extras.interruptions ?? [],
+    nowMs: atMs,
+  });
+  runSequence += 1;
+}
+
+function cardRow(cardId: string, rowKey: string, metric: AccountingMetric): QuotaCardRow {
+  return {
+    rowId: `${cardId}#${rowKey}` as RowId,
+    label: "5h",
+    kind: "percent",
+    resultType: "quota",
+    percentRemaining: 50,
+    metric,
+  };
+}
+
+function liveCard(
+  cardId: string,
+  providerId: string,
+  rows: QuotaCardRow[],
+  overrides: Partial<ProviderCard> = {},
+): ProviderCard {
+  return {
+    cardId: cardId as ProviderCard["cardId"],
+    providerId,
+    providerLabel: providerId === "openai" ? "OpenAI" : "Anthropic",
+    labelSource: "provider",
+    rows,
+    errors: [],
+    ...overrides,
+  };
+}
+
+function accountEntry(snapshot: { accounts: readonly unknown[] }, accountKey: string) {
+  return snapshot.accounts.find(
+    (entry) => (entry as { accountKey: string }).accountKey === accountKey,
+  ) as
+    | {
+        accountKey: string;
+        state: string;
+        scope?: "account" | "provider";
+        tokens?: CostedTokens;
+        stepCount?: number;
+        incomplete?: boolean;
+        windows?: {
+          rowId: string;
+          intervals: {
+            index: number;
+            startMs: number;
+            endMs: number;
+            tokens: CostedTokens;
+            stepCount: number;
+            incomplete: boolean;
+          }[];
+        }[];
+      }
+    | undefined;
+}
+
+describe("usage activity enrichment: read isolation", () => {
+  it("never calls the worker or the importer from the chart read", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+
+    let workerReads = 0;
+    let importerReads = 0;
+    const builder = build(db, {
+      activity: async (query) => {
+        workerReads += 1;
+        return activityReader([]).read(query);
+      },
+      importedActivity: async (query) => {
+        importerReads += 1;
+        return activityReader([]).read(query);
+      },
+      importStatus: async () => [{ harness: "codex", enabled: true, status: "ok" }],
+    });
+
+    for (const range of USAGE_RANGE_KEYS) {
+      const snapshot = await builder.usage({ range });
+      expect(isUsageSnapshot(snapshot)).toBe(true);
+      // The chart read carries no imported activity and no worker numbers.
+      expect(snapshot.importedActivity).toBeUndefined();
+    }
+
+    expect(workerReads).toBe(0);
+    expect(importerReads).toBe(0);
+  });
+
+  it("reads imported activity only from the enrichment read", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+
+    let importerReads = 0;
+    const builder = build(db, {
+      importStatus: async () => [{ harness: "codex", enabled: true, status: "ok" }],
+      importedActivity: async (query) => {
+        importerReads += 1;
+        return activityReader([]).read(query);
+      },
+    });
+
+    await builder.usage({ range: "24h" });
+    expect(importerReads).toBe(0);
+    await builder.activity({ range: "24h" });
+    expect(importerReads).toBe(1);
+  });
+});
+
+describe("usage activity enrichment: scope", () => {
+  it("claims account scope only while the card is its provider's only account", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 1000,
+        costUsd: 1,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.scope).toBe("account");
+    expect(entry?.tokens?.total).toBe(1000);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+
+  it("labels both cards provider-scoped when two accounts of one provider were observed", async () => {
+    const db = await store();
+    const work = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+      providerId: "openai",
+      providerLabel: "OpenAI",
+    });
+    const personal = series("openai:bbbbbb", "window:five_hour|quota:percent", {
+      providerId: "openai",
+      providerLabel: "OpenAI",
+    });
+    record(db, at(0), [
+      { series: work, remaining: 80 },
+      { series: personal, remaining: 90 },
+    ]);
+    record(db, at(60), [
+      { series: work, remaining: 70 },
+      { series: personal, remaining: 85 },
+    ]);
+    const reader = activityReader([
+      { atMs: at(30), providerId: "openai", modelId: "gpt-5", tokenCount: 2000, costUsd: 2 },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const workEntry = accountEntry(snapshot, "openai:aaaaaa");
+    const personalEntry = accountEntry(snapshot, "openai:bbbbbb");
+    expect(workEntry?.scope).toBe("provider");
+    expect(personalEntry?.scope).toBe("provider");
+    // Provider scope covers every account of the provider once, never twice.
+    expect(workEntry?.tokens?.total).toBe(2000);
+    expect(personalEntry?.tokens?.total).toBe(2000);
+    // One provider query, not one per card.
+    expect(reader.calls).toHaveLength(1);
+  });
+
+  it("treats a rival that only ever failed as present evidence", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }], {
+      interruptions: [
+        { cardId: "anthropic:bbbbbb", providerId: "anthropic", kind: "error", atMs: at(10) },
+      ],
+    });
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.scope).toBe("provider");
+  });
+
+  it("keeps account scope when the rival's evidence ended before the range", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    // The rival was present two days before the 24h range starts.
+    record(db, at(-3 * 24 * 60), [
+      { series: series("anthropic:bbbbbb", "window:five_hour|quota:percent"), remaining: 50 },
+    ]);
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.scope).toBe("account");
+  });
+
+  it("treats a configured rival with no recorded evidence yet as present", async () => {
+    const db = await store();
+    const fiveHour = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+      providerId: "openai",
+      providerLabel: "OpenAI",
+    });
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const metric: AccountingMetric = { kind: "window", window: "five_hour" };
+    const reader = activityReader([]);
+
+    const snapshot = await build(db, {
+      activity: reader.read,
+      latestQuotaCards: () => [
+        liveCard("openai:aaaaaa", "openai", [cardRow("openai:aaaaaa", "window:five_hour", metric)]),
+        liveCard("openai:cccccc", "openai", [cardRow("openai:cccccc", "window:five_hour", metric)]),
+      ],
+    }).activity({ range: "24h" });
+
+    expect(accountEntry(snapshot, "openai:aaaaaa")?.scope).toBe("provider");
+  });
+});
+
+describe("usage activity enrichment: totals", () => {
+  it("counts one recorded step once across overlapping quota windows", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    const weekly = series("anthropic:aaaaaa", "window:week|quota:percent", {
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    // Both windows cover the same hour, so the step belongs to both charts.
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: weekly, remaining: 60 },
+    ]);
+    record(db, at(60), [
+      { series: fiveHour, remaining: 70 },
+      { series: weekly, remaining: 55 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 700,
+        costUsd: 7,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    // The card total is the union of its windows, counted once — not 700 twice.
+    expect(entry?.tokens?.total).toBe(700);
+    expect(entry?.tokens?.apiEquivalentCostUsd).toBe(7);
+    // Each window still reports the interval that holds the step.
+    const perWindow = entry?.windows?.map((window) => ({
+      rowId: window.rowId,
+      withTokens: window.intervals.filter((interval) => interval.tokens.total > 0).length,
+    }));
+    expect(perWindow).toEqual([
+      { rowId: fiveHour.rowId, withTokens: 1 },
+      { rowId: weekly.rowId, withTokens: 1 },
+    ]);
+  });
+
+  it("marks a partially priced total incomplete and keeps its unpriced tokens", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 500,
+        costUsd: 5,
+        unpricedTokens: 400,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    expect(entry?.tokens?.total).toBe(900);
+    expect(entry?.tokens?.apiEquivalentCostUsd).toBe(5);
+    expect(entry?.incomplete).toBe(true);
+  });
+
+  it("counts recorded tokens without a model identity as unpriced, never as a price", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+
+    const snapshot = await build(db, {
+      activity: async (query) => ({
+        // One segment carries a step whose model id was never recorded.
+        intervals: query.intervals.map((interval, index) => ({
+          startMs: interval.startMs,
+          endMs: interval.endMs,
+          entries: [],
+          incomplete: index === 0,
+          unpricedTokens: 0,
+          unknownTokens: 0,
+          ...(index === 0 ? { unidentifiedTokens: 250, unidentifiedSteps: 1 } : {}),
+        })),
+        coverage: { complete: true, stale: false },
+      }),
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    // The named token stack stays empty; the recorded tokens are counted beside
+    // it because their kind was never recorded.
+    expect(entry?.tokens?.total).toBe(0);
+    expect((entry as { unidentifiedTokens?: number } | undefined)?.unidentifiedTokens).toBe(250);
+    expect(entry?.tokens?.apiEquivalentCostUsd).toBeNull();
+    expect(entry?.incomplete).toBe(true);
+  });
+
+  it("aligns interval totals with the chart's own intervals", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 300,
+        costUsd: 3,
+      },
+    ]);
+    const builder = build(db, { activity: reader.read });
+
+    const chart = await builder.usage({ range: "24h" });
+    const enrichment = await builder.activity({ range: "24h" });
+
+    const chartWindow = chart.accounts[0]?.windows[0];
+    const activityWindow = accountEntry(enrichment, "anthropic:aaaaaa")?.windows?.[0];
+    expect(activityWindow?.intervals).toHaveLength(chartWindow?.intervals.length ?? 0);
+    activityWindow?.intervals.forEach((interval, index) => {
+      expect(interval.index).toBe(index);
+      expect(interval.startMs).toBe(chartWindow?.intervals[index]?.startMs);
+      expect(interval.endMs).toBe(chartWindow?.intervals[index]?.endMs);
+    });
+  });
+});
+
+describe("usage activity enrichment: missing is not zero", () => {
+  it("reports unavailable when no worker read exists", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+
+    const snapshot = await build(db).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    expect(entry?.state).toBe("unavailable");
+    expect(entry?.tokens).toBeUndefined();
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+
+  it("reports unavailable when the coverage is not certified", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([], { complete: false });
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.state).toBe("unavailable");
+  });
+
+  it("reports unavailable when the worker answer is misaligned or rejects", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+
+    const misaligned = await build(db, {
+      activity: async (query) => ({
+        intervals: query.intervals.map((interval) => ({
+          startMs: interval.startMs,
+          endMs: interval.endMs + 1,
+          entries: [],
+          incomplete: false,
+          unpricedTokens: 0,
+          unknownTokens: 0,
+        })),
+        coverage: { complete: true, stale: false },
+      }),
+    }).activity({ range: "24h" });
+    expect(accountEntry(misaligned, "anthropic:aaaaaa")?.state).toBe("unavailable");
+
+    const rejected = await build(db, {
+      activity: async () => {
+        throw new Error("worker gone");
+      },
+    }).activity({ range: "24h" });
+    expect(accountEntry(rejected, "anthropic:aaaaaa")?.state).toBe("unavailable");
+  });
+
+  it("reports not-recorded for a card no OpenCode runtime provider bills", async () => {
+    const db = await store();
+    const cliSeries = series("antigravity-cli:aaaaaa", "named:gemini-weekly|quota:percent", {
+      providerId: "antigravity-cli",
+      providerLabel: "Antigravity CLI",
+    });
+    record(db, at(0), [{ series: cliSeries, remaining: 80 }]);
+    record(db, at(60), [{ series: cliSeries, remaining: 70 }]);
+    const reader = activityReader([]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "antigravity-cli:aaaaaa");
+    expect(entry?.state).toBe("not-recorded");
+    // A card with no activity billing scope is never queried.
+    expect(reader.calls).toEqual([]);
+  });
+
+  it("reports not-recorded for imported quota history", async () => {
+    const db = await store();
+    const imported = series("codex-import:session-1", "named:week|quota:percent", {
+      providerId: "openai",
+      providerLabel: "Codex",
+      source: "codex-import",
+    });
+    record(db, at(0), [{ series: imported, remaining: 80 }]);
+    record(db, at(60), [{ series: imported, remaining: 70 }]);
+    const reader = activityReader([]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    expect(accountEntry(snapshot, "codex-import:session-1")?.state).toBe("not-recorded");
+    expect(reader.calls).toEqual([]);
+  });
+
+  it("keeps imported harness activity out of every card total", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const worker = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 1000,
+        costUsd: 1,
+      },
+    ]);
+    const importer = activityReader([
+      {
+        atMs: at(40),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 9000,
+        costUsd: 9,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: async () => [{ harness: "claude-code", enabled: true, status: "ok" }],
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    // The card total is the OpenCode activity only.
+    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.tokens?.total).toBe(1000);
+    // The imported read is its own harness section with its own totals.
+    expect(snapshot.importedActivity).toHaveLength(1);
+    expect(snapshot.importedActivity[0]?.harness).toBe("claude-code");
+    expect(snapshot.importedActivity[0]?.totals.total).toBe(9000);
+    // The imported query never reaches the OpenCode worker ids.
+    expect(importer.calls[0]?.providerIds).toEqual(["anthropic"]);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+});
+
+describe("usage activity enrichment: history availability", () => {
+  it("answers an empty account list without inventing activity", async () => {
+    const missing = join(root, "absent-usage-history.sqlite");
+    const snapshot = await build(undefined, {
+      activity: activityReader([]).read,
+    }).activity({ range: "24h" });
+    expect(existsSync(missing)).toBe(false);
+    expect(snapshot.accounts).toEqual([]);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+});

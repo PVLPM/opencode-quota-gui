@@ -78,6 +78,7 @@ describe("dashboard RPC definition", () => {
       "health",
       "quota",
       "usage",
+      "usageActivity",
       "home",
       "groups",
       "project",

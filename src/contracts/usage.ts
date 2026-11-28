@@ -239,10 +239,109 @@ export interface UsageSnapshot {
     lastImportedAtMs?: number;
     status: "disabled" | "ok" | "unavailable" | "error";
   }[];
-  /** Priced recorded activity per enabled imported harness, outside attribution. */
-  importedActivity: UsageImportedActivity[];
+  /**
+   * Priced recorded activity per enabled imported harness, outside attribution.
+   *
+   * Absent: this read does not carry imported activity. The chart read stays on
+   * the stored quota history alone, so imported activity arrives with
+   * `UsageActivitySnapshot` (D13). A client that renders it always takes it from
+   * the enrichment read.
+   */
+  importedActivity?: UsageImportedActivity[];
   /** Activity history unavailable (analytics not ready); quota history still valid. */
   activityUnavailable?: true;
   /** An existing usage-history database could not be read (not a fresh install). */
   historyUnavailable?: true;
+}
+
+/**
+ * Recorded-activity enrichment (v1.4.0 acceptance round 3, D13). Browser-safe.
+ *
+ * A second, independent read. `usage()` answers from the stored quota history
+ * alone and paints immediately; this snapshot adds the recorded tokens and
+ * their API-equivalent cost afterwards, from the analytics worker interval
+ * query and the importer's own priced activity. It allocates nothing: model
+ * attribution stays deferred (D7.2), so every number here is an observed
+ * quantity shown *beside* quota consumption, never its cause.
+ *
+ * Totals are per account card (or per provider scope when the card cannot prove
+ * it was the provider's only account), computed once over the union of that
+ * provider's window axes, so overlapping quota windows are never summed.
+ * Imported harness activity is reported in its own section and is never added
+ * to a card total.
+ */
+export type UsageActivityScope = "account" | "provider";
+
+/** Recorded activity of one interval of one quota window. */
+export interface UsageActivityIntervalTotals {
+  /** Ordinal of the interval inside that window's `UsageWindowSeries.intervals`. */
+  index: number;
+  startMs: number;
+  endMs: number;
+  tokens: CostedTokens;
+  stepCount: number;
+  /** Some tokens are unpriced or have no model identity; any cost is partial. */
+  incomplete: boolean;
+  /**
+   * Recorded tokens of a billing provider whose model id is empty or unknown.
+   * They are included in `tokens.total` and cannot be priced.
+   */
+  unidentifiedTokens?: number;
+}
+
+/** One quota window's interval totals, for the chart tooltip. */
+export interface UsageActivityWindowTotals {
+  rowId: RowId;
+  intervals: UsageActivityIntervalTotals[];
+}
+
+export interface UsageAccountActivityRecorded {
+  accountKey: CardId | string;
+  providerId: string;
+  state: "recorded";
+  /**
+   * `account` only while this card was the provider's sole observed account for
+   * the whole span; otherwise `provider`, whose totals cover every account.
+   */
+  scope: UsageActivityScope;
+  /** Recorded activity over the range, counted once. Never a quota allocation. */
+  tokens: CostedTokens;
+  /**
+   * Recorded tokens of a billing provider whose model id is empty or unknown.
+   * They are counted beside `tokens.total` (the token stack cannot name their
+   * kind) and can never be priced.
+   */
+  unidentifiedTokens?: number;
+  stepCount: number;
+  /** Some tokens are unpriced or unidentified, so any cost is partial. */
+  incomplete: boolean;
+  windows: UsageActivityWindowTotals[];
+}
+
+export interface UsageAccountActivityMissing {
+  accountKey: CardId | string;
+  providerId: string;
+  /**
+   * `not-recorded`: nothing OpenCode recorded can be scoped to this card (an
+   * imported quota series, or a row no OpenCode runtime provider bills).
+   * `unavailable`: the analytics read failed or did not certify its coverage.
+   * Neither is zero activity.
+   */
+  state: "not-recorded" | "unavailable";
+}
+
+export type UsageAccountActivity = UsageAccountActivityRecorded | UsageAccountActivityMissing;
+
+export interface UsageActivitySnapshot {
+  generatedAtMs: number;
+  range: UsageRangeKey;
+  timeZone: string;
+  /** Requested span for finite ranges; the union of the cards' axes for `current`. */
+  span?: { startMs: number; endMs: number };
+  /** One entry per account card of the same range; matched by `accountKey`. */
+  accounts: UsageAccountActivity[];
+  /** Imported harness switches and last outcome, carried for the section header. */
+  imports: UsageSnapshot["imports"];
+  /** Imported Claude Code / Codex activity: its own harness scope, never merged. */
+  importedActivity: UsageImportedActivity[];
 }

@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
+import {
+  buildSyntheticUsageActivity,
+  buildSyntheticUsageSnapshot,
+} from "../scripts/fixtures/synthetic-usage.mjs";
 import {
   createHttpDashboardClient,
   DashboardError,
+  parseUsageActivitySnapshot,
   parseUsageSnapshot,
 } from "../src/ui/dashboard-client.js";
 
@@ -58,5 +62,73 @@ describe("usage HTTP client", () => {
         importedActivity: [{ ...payload.importedActivity[0], incomplete: "nope" }],
       }),
     ).toThrow(DashboardError);
+  });
+
+  it("requests the recorded-activity enrichment from its own route", async () => {
+    const requests: string[] = [];
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const client = createHttpDashboardClient({
+      fetchImpl: async (input) => {
+        requests.push(String(input));
+        return Response.json(payload);
+      },
+    });
+
+    await expect(client.usageActivity({ range: "7d" })).resolves.toEqual(payload);
+    expect(requests).toEqual(["/api/v1/usage/activity?range=7d"]);
+  });
+
+  it("rejects a malformed enrichment payload instead of trusting it", () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const recorded = payload.accounts[0]!;
+
+    expect(() => parseUsageActivitySnapshot(payload)).not.toThrow();
+    // An unknown state is not activity.
+    expect(() =>
+      parseUsageActivitySnapshot({
+        ...payload,
+        accounts: [{ ...recorded, state: "probably" }],
+      }),
+    ).toThrow(DashboardError);
+    // An unknown scope can never be read as account-scoped.
+    expect(() =>
+      parseUsageActivitySnapshot({
+        ...payload,
+        accounts: [{ ...recorded, scope: "global" }],
+      }),
+    ).toThrow(DashboardError);
+    // A recorded entry without totals is missing, not zero.
+    expect(() =>
+      parseUsageActivitySnapshot({
+        ...payload,
+        accounts: [{ accountKey: recorded.accountKey, providerId: "openai", state: "recorded" }],
+      }),
+    ).toThrow(DashboardError);
+    // Interval totals must stay aligned to a real interval ordinal.
+    expect(() =>
+      parseUsageActivitySnapshot({
+        ...payload,
+        accounts: [
+          {
+            ...recorded,
+            windows: [
+              {
+                ...recorded.windows[0],
+                intervals: [{ ...recorded.windows[0].intervals[0], index: -1 }],
+              },
+            ],
+          },
+        ],
+      }),
+    ).toThrow(DashboardError);
+  });
+
+  it("accepts a chart payload that does not carry imported activity", () => {
+    const payload = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
+    const { importedActivity: _dropped, ...chartOnly } = payload as Record<string, unknown>;
+    const parsed = parseUsageSnapshot(chartOnly);
+    // Absent is a different shape from an empty list: the chart read does not
+    // serve imported activity at all (D13).
+    expect(parsed.importedActivity).toBeUndefined();
   });
 });

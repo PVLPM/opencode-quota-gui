@@ -4,7 +4,12 @@ import type { BankedResetAvailability } from "./openai-quota.js";
 import type { ProviderFailureCategory, QuotaAttemptOutcome } from "./provider-failure.js";
 import type { BucketUnit, RangeKey, RangeWindow } from "./ranges.js";
 import type { TemporalStatusSnapshot } from "./temporal.js";
-import type { UsageImportHarness, UsageQuery, UsageSnapshot } from "./usage.js";
+import type {
+  UsageActivitySnapshot,
+  UsageImportHarness,
+  UsageQuery,
+  UsageSnapshot,
+} from "./usage.js";
 
 /**
  * Frozen GUI contracts (design spec §5.1–§5.4).
@@ -711,6 +716,12 @@ export interface DashboardDataSource {
    * request; it is served from the stored history the existing poll captured.
    */
   usage(input: UsageQuery): Promise<UsageSnapshot>;
+  /**
+   * Recorded-activity enrichment for the same range (v1.4.0 D13). A separate
+   * read on purpose: `usage()` paints from stored history and never waits for
+   * the analytics worker, and this one may be slow on a cold worker.
+   */
+  usageActivity(input: UsageQuery): Promise<UsageActivitySnapshot>;
   project(input: { projectId: string; range: RangeKey }): Promise<ProjectSnapshot>;
   session(input: { sessionId: string }): Promise<SessionSnapshot>;
   /** Range-certified grouped model/provider analytics (one exact query). */

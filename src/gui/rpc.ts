@@ -292,6 +292,7 @@ function createHandlers(
     }),
     quota: (input, context) => guard(context, () => runtime.snapshots.quota(input)),
     usage: (input, context) => guard(context, () => runtime.snapshots.usage(input)),
+    usageActivity: (input, context) => guard(context, () => runtime.snapshots.usageActivity(input)),
     home: (input, context) => guard(context, () => runtime.snapshots.home(input)),
     groups: (input, context) => guard(context, () => runtime.snapshots.groups(input)),
     project: (input, context) => guard(context, () => runtime.snapshots.project(input)),

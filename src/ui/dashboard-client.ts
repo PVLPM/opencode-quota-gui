@@ -61,9 +61,15 @@ import {
   isUsageRangeKey,
   USAGE_IMPORT_HARNESSES,
   type UsageAccount,
+  type UsageAccountActivity,
+  type UsageAccountActivityRecorded,
   type UsageActivity,
+  type UsageActivityIntervalTotals,
+  type UsageActivitySnapshot,
+  type UsageActivityWindowTotals,
   type UsageBreakdownRow,
   type UsageCoverage,
+  type UsageImportedActivity,
   type UsageImportHarness,
   type UsageInterval,
   type UsageLink,
@@ -1614,7 +1620,7 @@ function readUsageImportedActivity(
   value: JsonValue,
   endpoint: string,
   detail: string,
-): UsageSnapshot["importedActivity"][number] {
+): UsageImportedActivity {
   const entry = readRecord(value, endpoint, detail);
   const span = readRecord(entry.span, endpoint, `${detail}.span`);
   const startMs = readNumber(span.startMs, endpoint, `${detail}.span.startMs`);
@@ -1638,36 +1644,72 @@ function readUsageImportedActivity(
   };
 }
 
-/** Decodes the v1.4.0 observation-history payload (`/api/v1/usage`). */
-export function parseUsageSnapshot(value: JsonValue, endpoint = "/api/v1/usage"): UsageSnapshot {
+/** The span both Usage reads share: absent for `current`, ordered otherwise. */
+function readUsageSpan(
+  root: JsonRecord,
+  endpoint: string,
+): { startMs: number; endMs: number } | undefined {
+  if (root.span === undefined) return undefined;
+  const span = readRecord(root.span, endpoint, "span");
+  const parsed = {
+    startMs: readNumber(span.startMs, endpoint, "span.startMs"),
+    endMs: readNumber(span.endMs, endpoint, "span.endMs"),
+  };
+  if (parsed.endMs < parsed.startMs) throw faulty(endpoint, "span");
+  return parsed;
+}
+
+function readUsageImports(root: JsonRecord, endpoint: string): UsageSnapshot["imports"] {
+  return readArray(root.imports, endpoint, "imports").map((entry) =>
+    readUsageImport(entry, endpoint, "imports[]"),
+  );
+}
+
+function readImportedActivity(root: JsonRecord, endpoint: string): UsageImportedActivity[] {
+  return readArray(root.importedActivity, endpoint, "importedActivity").map((entry) =>
+    readUsageImportedActivity(entry, endpoint, "importedActivity[]"),
+  );
+}
+
+type UsageHead = Pick<UsageSnapshot, "generatedAtMs" | "range" | "timeZone" | "imports">;
+
+/**
+ * The envelope both Usage reads share: the generated stamp, the range, the time
+ * zone and the import status. Only `accounts` (and the enrichment-only
+ * imported sections) differ between the chart read and the activity read.
+ */
+function readUsageHead(value: JsonValue, endpoint: string): { root: JsonRecord; head: UsageHead } {
   const root = readRecord(value, endpoint, "not an object");
   if (!isUsageRangeKey(root.range)) throw faulty(endpoint, "range");
+  const head: UsageHead = {
+    generatedAtMs: readNumber(root.generatedAtMs, endpoint, "generatedAtMs"),
+    range: root.range,
+    timeZone: readText(root.timeZone, endpoint, "timeZone"),
+    imports: readUsageImports(root, endpoint),
+  };
+  return { root, head };
+}
+
+/** Decodes the v1.4.0 observation-history payload (`/api/v1/usage`). */
+export function parseUsageSnapshot(value: JsonValue, endpoint = "/api/v1/usage"): UsageSnapshot {
+  const { root, head } = readUsageHead(value, endpoint);
   const models = readArray(root.models, endpoint, "models").map((entry) =>
     readUsageModelKey(entry, endpoint, "models[]"),
   );
   const parsed: UsageSnapshot = {
-    generatedAtMs: readNumber(root.generatedAtMs, endpoint, "generatedAtMs"),
-    range: root.range,
-    timeZone: readText(root.timeZone, endpoint, "timeZone"),
+    ...head,
     accounts: readArray(root.accounts, endpoint, "accounts").map((entry) =>
       readUsageAccount(entry, endpoint, "accounts[]", models.length),
     ),
     models,
-    imports: readArray(root.imports, endpoint, "imports").map((entry) =>
-      readUsageImport(entry, endpoint, "imports[]"),
-    ),
-    importedActivity: readArray(root.importedActivity, endpoint, "importedActivity").map((entry) =>
-      readUsageImportedActivity(entry, endpoint, "importedActivity[]"),
-    ),
   };
-  if (root.span !== undefined) {
-    const span = readRecord(root.span, endpoint, "span");
-    parsed.span = {
-      startMs: readNumber(span.startMs, endpoint, "span.startMs"),
-      endMs: readNumber(span.endMs, endpoint, "span.endMs"),
-    };
-    if (parsed.span.endMs < parsed.span.startMs) throw faulty(endpoint, "span");
+  // Absent means the chart read does not carry imported activity; the
+  // enrichment read does (D13). Never invent an empty section for it.
+  if (root.importedActivity !== undefined) {
+    parsed.importedActivity = readImportedActivity(root, endpoint);
   }
+  const span = readUsageSpan(root, endpoint);
+  if (span !== undefined) parsed.span = span;
   if (root.historyUnavailable !== undefined) {
     if (root.historyUnavailable !== true) throw faulty(endpoint, "historyUnavailable");
     parsed.historyUnavailable = true;
@@ -1676,6 +1718,118 @@ export function parseUsageSnapshot(value: JsonValue, endpoint = "/api/v1/usage")
     if (root.activityUnavailable !== true) throw faulty(endpoint, "activityUnavailable");
     parsed.activityUnavailable = true;
   }
+  return parsed;
+}
+
+/** The measured part of a recorded activity entry, shared by card and interval. */
+function readRecordedMeasures(
+  entry: JsonRecord,
+  endpoint: string,
+  detail: string,
+): Pick<UsageAccountActivityRecorded, "tokens" | "stepCount" | "incomplete"> {
+  return {
+    tokens: readCostedTokens(entry.tokens, endpoint, `${detail}.tokens`),
+    stepCount: readIntegerInRange(
+      entry.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    incomplete: readBoolean(entry.incomplete, endpoint, `${detail}.incomplete`),
+  };
+}
+
+function readUsageActivityIntervalTotals(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageActivityIntervalTotals {
+  const entry = readRecord(value, endpoint, detail);
+  const startMs = readNumber(entry.startMs, endpoint, `${detail}.startMs`);
+  const endMs = readNumber(entry.endMs, endpoint, `${detail}.endMs`);
+  if (endMs < startMs) throw faulty(endpoint, `${detail}.endMs`);
+  const parsed: UsageActivityIntervalTotals = {
+    index: readIntegerInRange(entry.index, endpoint, `${detail}.index`, 0, Number.MAX_SAFE_INTEGER),
+    startMs,
+    endMs,
+    ...readRecordedMeasures(entry, endpoint, detail),
+  };
+  const unidentifiedTokens = readOptionalNumber(
+    entry.unidentifiedTokens,
+    endpoint,
+    `${detail}.unidentifiedTokens`,
+  );
+  if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
+  return parsed;
+}
+
+function readUsageActivityWindow(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageActivityWindowTotals {
+  const entry = readRecord(value, endpoint, detail);
+  return {
+    rowId: readRowId(entry.rowId, endpoint, `${detail}.rowId`),
+    intervals: readArray(entry.intervals, endpoint, `${detail}.intervals`).map((interval) =>
+      readUsageActivityIntervalTotals(interval, endpoint, `${detail}.intervals[]`),
+    ),
+  };
+}
+
+function readUsageAccountActivity(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageAccountActivity {
+  const entry = readRecord(value, endpoint, detail);
+  const accountKey = readText(entry.accountKey, endpoint, `${detail}.accountKey`);
+  const providerId = readText(entry.providerId, endpoint, `${detail}.providerId`);
+  if (entry.state === "not-recorded" || entry.state === "unavailable") {
+    return { accountKey, providerId, state: entry.state };
+  }
+  if (entry.state !== "recorded") throw faulty(endpoint, `${detail}.state`);
+  const scope = entry.scope;
+  if (scope !== "account" && scope !== "provider") throw faulty(endpoint, `${detail}.scope`);
+  const parsed: UsageAccountActivity = {
+    accountKey,
+    providerId,
+    state: "recorded",
+    scope,
+    ...readRecordedMeasures(entry, endpoint, detail),
+    windows: readArray(entry.windows, endpoint, `${detail}.windows`).map((window) =>
+      readUsageActivityWindow(window, endpoint, `${detail}.windows[]`),
+    ),
+  };
+  const unidentifiedTokens = readOptionalNumber(
+    entry.unidentifiedTokens,
+    endpoint,
+    `${detail}.unidentifiedTokens`,
+  );
+  if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
+  return parsed;
+}
+
+/**
+ * Decodes the recorded-activity enrichment payload
+ * (`/api/v1/usage/activity`). It is a separate read from the chart payload and
+ * may arrive much later; nothing here is a quota allocation.
+ */
+export function parseUsageActivitySnapshot(
+  value: JsonValue,
+  endpoint = "/api/v1/usage/activity",
+): UsageActivitySnapshot {
+  const { root, head } = readUsageHead(value, endpoint);
+  const parsed: UsageActivitySnapshot = {
+    ...head,
+    accounts: readArray(root.accounts, endpoint, "accounts").map((entry) =>
+      readUsageAccountActivity(entry, endpoint, "accounts[]"),
+    ),
+    importedActivity: readImportedActivity(root, endpoint),
+  };
+  const span = readUsageSpan(root, endpoint);
+  if (span !== undefined) parsed.span = span;
   return parsed;
 }
 
@@ -2222,6 +2376,11 @@ export function createHttpDashboardClient(options: DashboardClientOptions = {}):
     async usage(input) {
       const endpoint = `/api/v1/usage?range=${encodeURIComponent(input.range)}`;
       return parseUsageSnapshot(await request(endpoint), endpoint);
+    },
+
+    async usageActivity(input) {
+      const endpoint = `/api/v1/usage/activity?range=${encodeURIComponent(input.range)}`;
+      return parseUsageActivitySnapshot(await request(endpoint), endpoint);
     },
 
     async home(input) {

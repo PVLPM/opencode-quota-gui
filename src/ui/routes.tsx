@@ -13,7 +13,7 @@ import type {
   SettingsSnapshot,
 } from "../contracts/dashboard";
 import type { RangeKey } from "../contracts/ranges";
-import type { UsageSnapshot } from "../contracts/usage";
+import type { UsageActivitySnapshot, UsageSnapshot } from "../contracts/usage";
 import type { AnalyticsPresentationStore } from "./analytics-cache";
 import { BuildAbout } from "./components/build-info";
 import { type BusyIndicator, BusyOverlay, createBusyIndicator } from "./components/busy";
@@ -472,6 +472,13 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
   const query = createQuery<UsageSnapshot>(() =>
     props.client.usage({ range: props.route.usageRange }),
   );
+  // Recorded activity is its own read (D13): the charts render from the stored
+  // quota history first, and this enrichment joins afterwards. It is an
+  // analytics transport read, so a host RPC timeout re-joins exactly like the
+  // Analytics pages instead of surfacing a failed section.
+  const activityQuery = analyticsQuery<UsageActivitySnapshot>(() =>
+    props.client.usageActivity({ range: props.route.usageRange }),
+  );
   const quotaSnapshot = () => props.quotaQuery?.data();
   /** A missing or stale quota payload suppresses runway, exactly as on Quota. */
   const cards = (): readonly ProviderCard[] | undefined =>
@@ -496,6 +503,10 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     const data = query.data();
     return data !== undefined && data.range === props.route.usageRange ? data : undefined;
   };
+  const displayedActivity = () => {
+    const data = activityQuery.data();
+    return data !== undefined && data.range === props.route.usageRange ? data : undefined;
+  };
 
   createEffect(() =>
     busy.update({
@@ -506,6 +517,7 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
   onCleanup(() => {
     busy.dispose();
     query.invalidate();
+    activityQuery.invalidate();
   });
 
   createEffect(() => {
@@ -532,6 +544,20 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     });
   });
 
+  /**
+   * The enrichment starts only once the charts have their own payload, so a
+   * slow cold worker can never delay or re-trigger the chart read. A failed
+   * enrichment leaves the charts intact and marks the recorded section only.
+   */
+  createEffect(() => {
+    if (!routeEnabled(props)) return;
+    if (displayed() === undefined) return;
+    void props.route.usageRange;
+    void props.reloadToken;
+    void props.reconnectEpoch;
+    void activityQuery.run();
+  });
+
   createEffect(() =>
     props.onStale(
       query.error() !== undefined || isStaleAfterReconnect(props.reconnectEpoch, freshEpoch()),
@@ -554,6 +580,8 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
             preferences={props.preferences}
             cards={cards()}
             cardsStale={cardsStale()}
+            activity={displayedActivity()}
+            activityFailed={activityQuery.error() !== undefined}
           />
         )}
       />

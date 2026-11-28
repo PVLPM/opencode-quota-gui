@@ -33,7 +33,7 @@ import type {
 import { OPENAI_RESETS_ROW_KEY, OPENAI_RESETS_ROW_RESULT_TYPE } from "../contracts/openai-quota.js";
 import { isTransientProviderFailureCategory } from "../contracts/provider-failure.js";
 import type { RangeKey } from "../contracts/ranges.js";
-import type { UsageQuery, UsageSnapshot } from "../contracts/usage.js";
+import type { UsageActivitySnapshot, UsageQuery, UsageSnapshot } from "../contracts/usage.js";
 import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage-activity.js";
 import { createLoadConfigMeta, loadConfig } from "../lib/config.js";
 import type { QuotaProvider, QuotaProviderContext, QuotaToastEntry } from "../lib/entries.js";
@@ -158,6 +158,11 @@ export type DashboardReadSource = Pick<
    * answers exactly like an absent quota read (a controlled unavailable error).
    */
   usage?: DashboardDataSource["usage"];
+  /**
+   * Recorded-activity enrichment. It is the only Usage read allowed to start
+   * the analytics worker; `usage` above never does (D7.2, D13).
+   */
+  usageActivity?: DashboardDataSource["usageActivity"];
   /** One shared analytics refresh per transport tick, if the service loaded. */
   refreshAnalytics?(): Promise<void>;
   /** Worker background-generation notifications (lazy; never starts analytics). */
@@ -874,13 +879,15 @@ export function createDashboardReadSource(
 
   const usageSnapshots = createUsageSnapshotBuilder({
     ...(options.usageStorePath !== undefined ? { path: options.usageStorePath } : {}),
-    // No activity seam here: model attribution is deferred to v1.5.0, so a
-    // Usage read stays on the plugin's own history and never starts (or waits
-    // for) the analytics worker.
+    // The worker activity read feeds `activity()` only. `usage()` keeps no
+    // activity seam, so model attribution stays deferred (D7.2) and opening
+    // Usage never starts or waits for the analytics worker.
     ...(options.usageImportStatus !== undefined ? { importStatus: options.usageImportStatus } : {}),
     ...(options.usageImportedActivity !== undefined
       ? { importedActivity: options.usageImportedActivity }
       : {}),
+    // The analytics worker seam: reached only by `activity()`.
+    activity,
     now,
     timeZone,
     latestQuotaCards: () => lastQuotaSnapshot?.providers.cards,
@@ -888,6 +895,10 @@ export function createDashboardReadSource(
 
   async function usage(input: UsageQuery): Promise<UsageSnapshot> {
     return usageSnapshots.usage(input);
+  }
+
+  async function usageActivity(input: UsageQuery): Promise<UsageActivitySnapshot> {
+    return usageSnapshots.activity(input);
   }
 
   async function refreshAnalytics(): Promise<void> {
@@ -934,6 +945,7 @@ export function createDashboardReadSource(
     groups,
     activity,
     usage,
+    usageActivity,
     refreshAnalytics,
     subscribeAnalytics,
     close,

@@ -421,6 +421,62 @@ that produced a historical failure is not recorded anywhere durable, so the
 exact HTTP status on a machine is only observable live (a 429 shows the
 "paused after HTTP 429" cooldown text in the diagnostics message).
 
+### D13 Recorded activity beside the quota: a separate, analytics-fed read
+Model attribution stays deferred to v1.5.0 (D7.2), but the owner requires the
+recorded token totals and their API-equivalent cost to be visible beside quota
+consumption, as independent observed quantities: per selected range on each
+account card, and per inspected interval in the chart tooltip. They are never
+allocated to a model, never summed into the quota percentage and never worded as
+the cause of a change.
+
+Two reads, two speeds. `usage()` stays the chart read: stored quota history
+only, no analytics seam, no importer, immediately paint-able (6–17 ms on a copy
+of the owner's history). `usageActivity()` is a new read with its own snapshot
+key (`usageActivity\0\0<range>`), HTTP `GET /api/v1/usage/activity?range=`, RPC
+`usageActivity`, and the native adapter — so a cold analytics worker (10+ s
+first scan) can never hold up, invalidate or re-trigger the charts. It is an
+analytics-fed key: it refreshes on analytics generation notifications and when
+the Usage range changes, and the client re-joins it across host RPC timeouts
+like any other analytics query.
+
+Imported Claude Code / Codex activity moved with it. On the owner's history with
+imports enabled (11,253 imported invocations) the chart read had grown from
+6–15 ms to 47–114 ms purely from `queryImportedActivity`; out of that path it is
+14–23 ms warm and 19–38 ms cold on the same 16.9 MB store, and the imported
+sections now arrive with the enrichment. Import status (`imports`) stays in the
+chart snapshot because it is cheap.
+
+Scope rules, from D8 presence spans. Activity is queried once per provider, over
+the union of that provider's card window axes plus their interval boundaries, so
+a step is counted once no matter how many overlapping quota windows cover it.
+Each card's range total is the sum over that whole segment set, never the sum of
+its own windows; each interval total is the same segments re-cut to that window's
+intervals, keyed by `index` and carrying the boundaries the client re-verifies
+before showing numbers. A card is labelled **account-scoped** only when no rival
+presence span overlaps its envelope (open-ended for a live rival, conservative
+for a configured rival without evidence): then the tokens cover that account
+only. Otherwise it is **provider-scoped** — "Recorded via OpenAI, all accounts" —
+because OpenCode records activity per provider, not per account. Imported
+harness activity has no verified account identity: it stays in its own
+harness-scoped sections and is never merged into OpenCode totals.
+
+Missing is not zero. The enrichment reports `not-recorded` (no provider mapping
+for the card, or an imported-only series), `unavailable` (no worker, uncertified
+`coverage.complete`, misaligned or rejected worker answer) or `recorded`; the UI
+prints "Activity not recorded for this span", "Recorded activity unavailable" or
+"Loading recorded activity" instead of `0 tokens` / `$0.00`. A recorded total
+with `incomplete` pricing prints as a lower bound (`≥ $8.42, partly unpriced API
+equivalent`); tokens whose model identity was never recorded are counted beside
+the named stack as `unidentifiedTokens` and are never summed into a
+`CostedTokens.total`, so the named stack always adds up.
+
+Totals only: no model breakdown rows, no per-model burn estimate. Tests pin
+`tests/gui.usage-activity-service.test.ts` (isolation, scope, dedupe, partial
+pricing, unavailable states), the D13 DOM cases in `tests/gui.usage-dom.test.ts`
+(header line, tooltip rows, charts paint while enrichment loads, enrichment
+failure leaves charts intact, re-join), and `tests/gui.usage-read-isolation.test.ts`
+(enrichment is the only read that creates analytics).
+
 ## Provider capability matrix
 
 ### Polled providers
@@ -659,3 +715,20 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   gated on the identity question being unanswerable, and a value-based match can
   never distinguish two organizations on identical plans. Two keys whose
   identity read fails stay two cards, which is the previous, safe behaviour.
+- Acceptance round 3 · recorded activity beside the quota (D13): recorded token
+  totals and their API-equivalent cost are now shown as independent observed
+  quantities, per card for the selected range and per inspected interval in the
+  tooltip, from a new `usageActivity` read whose snapshot key is analytics-fed.
+  The chart read stayed a stored-history read: 9–18 ms warm and 13–42 ms cold on
+  a copy of the owner's history, `activityCalled: false`, no imported activity.
+  Importing moved with it — on the imports-enabled copy (Claude Code 3,902 steps
+  / 700.6 M tokens and Codex 362 steps / 30.6 M tokens in the 7d window) the 7d
+  chart read is 17–21 ms where it had been 47–114 ms. Scope follows the D8
+  presence spans (account only when the account was the sole observed account of
+  its provider for the span, else "Recorded via OpenAI, all accounts"), imported
+  activity keeps its own harness-scoped sections, and missing or partially
+  priced data renders as a state or a `≥ $8.42, partly unpriced` bound instead
+  of zero. `pnpm verify` passes: 416 test files / 7,046 tests passed (53 skipped),
+  four-surface suite 5 passed, `dup:check` clean. Screenshots at 1440, 1070 and
+  390 px against the synthetic smoke server (provider-scoped, account-scoped with
+  partial pricing, unavailable, and both imported sections).

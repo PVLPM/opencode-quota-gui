@@ -56,7 +56,7 @@ import type {
 import { isRecord } from "../contracts/dto-guards.js";
 import { isTransientProviderFailureCategory } from "../contracts/provider-failure.js";
 import type { RangeKey } from "../contracts/ranges.js";
-import type { UsageRangeKey } from "../contracts/usage.js";
+import type { UsageActivitySnapshot, UsageRangeKey } from "../contracts/usage.js";
 import { createGuiLogger, type GuiLogger } from "./log.js";
 
 /** Default quota/provider poll interval (spec §4.2; existing config overrides). */
@@ -92,6 +92,12 @@ export type SnapshotSource = Pick<DashboardDataSource, "home" | "project" | "ses
   quota?: DashboardDataSource["quota"];
   /** Local history only; absent means `/api/v1/usage` answers unavailable. */
   usage?: DashboardDataSource["usage"];
+  /**
+   * Analytics-fed recorded-activity enrichment for the same range. It is an
+   * analytics key on purpose (D13): it may start the worker and may be slow,
+   * which is exactly why the chart read never waits for it.
+   */
+  usageActivity?: DashboardDataSource["usageActivity"];
   groups?: DashboardDataSource["groups"];
   refreshAnalytics?: () => Promise<void>;
   /** Optional worker generation notifications; never starts analytics eagerly. */
@@ -130,7 +136,10 @@ export interface SnapshotViewer {
 }
 
 export interface SnapshotService
-  extends Pick<DashboardDataSource, "home" | "quota" | "usage" | "project" | "session" | "groups"> {
+  extends Pick<
+    DashboardDataSource,
+    "home" | "quota" | "usage" | "usageActivity" | "project" | "session" | "groups"
+  > {
   /** Invalidations broadcast over SSE (three topics, never raw snapshots). */
   subscribe(listener: (event: DashboardEvent) => void): () => void;
   /**
@@ -204,6 +213,11 @@ function usageKey(range: UsageRangeKey): string {
   return `usage\u0000\u0000${range}`;
 }
 
+/** The enrichment read's own cache entry: never shared with the chart read. */
+function usageActivityKey(range: UsageRangeKey): string {
+  return `usageActivity\u0000\u0000${range}`;
+}
+
 function projectKey(projectId: string, range: RangeKey): string {
   return `project\u0000${projectId}\u0000${range}`;
 }
@@ -224,7 +238,9 @@ function kindOf(key: string): string {
 /**
  * Keys the analytics worker feeds. Quota and Usage are filled by the provider
  * poll (Usage reads the stored observations only), so neither waits on, is
- * invalidated by, nor is re-derived for an analytics generation.
+ * invalidated by, nor is re-derived for an analytics generation. The Usage
+ * enrichment (`usageActivity`) *is* analytics-fed, so it re-derives with an
+ * analytics generation while the chart read never does (D13).
  */
 function isAnalyticsKey(key: string): boolean {
   const kind = kindOf(key);
@@ -989,13 +1005,17 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     }
   }
 
-  /** Local history changed: recompute every cached Usage range on next read. */
+  /**
+   * Local history changed: recompute every cached Usage range on next read,
+   * including the enrichment read, which serves the imported sections.
+   */
   function staleUsageEntries(): void {
     // Version the invalidation so in-flight reads cannot join pre-invalidation
     // work or cache its result, and retry instead.
     usageVersionCounter += 1;
     for (const [key, entry] of cache) {
-      if (kindOf(key) === "usage") entry.stale = true;
+      const kind = kindOf(key);
+      if (kind === "usage" || kind === "usageActivity") entry.stale = true;
     }
   }
 
@@ -1123,6 +1143,13 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
           return Promise.reject(new Error("Usage source unavailable"));
         }
         return options.source.usage(input);
+      }),
+    usageActivity: (input) =>
+      load(usageActivityKey(input.range), () => {
+        if (!options.source.usageActivity) {
+          return Promise.reject(new Error("Usage activity source unavailable"));
+        }
+        return options.source.usageActivity(input);
       }),
     project: (input) =>
       load(projectKey(input.projectId, input.range), () =>

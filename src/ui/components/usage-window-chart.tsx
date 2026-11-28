@@ -1,6 +1,8 @@
 import type { JSX } from "solid-js";
 import { createMemo, For, Show } from "solid-js";
 import type {
+  UsageActivityIntervalTotals,
+  UsageActivityWindowTotals,
   UsageInterval,
   UsageLink,
   UsageRangeKey,
@@ -9,15 +11,26 @@ import type {
 import type { ChartSize } from "../chart-geometry";
 import { createChartInspection, nextInspectionIndex, pointerPlotX } from "../chart-inspection";
 import { createChartLayout, plotInsetStyle } from "../chart-layout";
-import { formatClock, formatDay, formatPercent, formatPercentExact } from "../format";
+import {
+  formatClock,
+  formatDay,
+  formatExactCount,
+  formatPercent,
+  formatPercentExact,
+} from "../format";
 import { plotRect } from "../plot-rect";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
 import { buildUsageStepGeometry } from "../usage-chart-geometry";
 import {
+  activityCostText,
+  activityIntervalTokens,
+  activityTokenTotal,
   displayPercent,
   observedChangeText,
   percentModeLabel,
   type QuotaPercentMode,
+  type UsageActivityCardState,
+  usageActivityStateText,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
 
@@ -104,6 +117,9 @@ export function UsageWindowChart(props: {
   nowMs: number;
   runway?: UsageRunwayHint;
   headingId: string;
+  /** Recorded totals for this window's intervals; absent until the read lands. */
+  activityWindow?: UsageActivityWindowTotals;
+  activityState: UsageActivityCardState;
 }): JSX.Element {
   const inspection = createChartInspection();
   const active = inspection.active;
@@ -242,6 +258,25 @@ export function UsageWindowChart(props: {
     const span = endMs - startMs;
     return AXIS_FRACTIONS.map((fraction) => startMs + span * fraction);
   });
+
+  /**
+   * Recorded tokens for the inspected interval, read from the separate
+   * enrichment payload by ordinal. The boundaries must match this chart's own
+   * interval: a list that shifted between the two reads is never presented as
+   * this interval's tokens.
+   */
+  const activeIntervalActivity = (): UsageActivityIntervalTotals | undefined => {
+    const unit = activeUnit();
+    const view = activeView();
+    const window = props.activityWindow;
+    if (unit === undefined || view === undefined || window === undefined) return undefined;
+    const totals = window.intervals.find((entry) => entry.index === unit.intervalIndex);
+    if (totals === undefined) return undefined;
+    return totals.startMs === view.startMs && totals.endMs === view.endMs ? totals : undefined;
+  };
+  const activeIntervalHasActivity = (totals: UsageActivityIntervalTotals): boolean =>
+    totals.stepCount > 0 || activityTokenTotal(totals.tokens, totals.unidentifiedTokens) > 0;
+  const activityNote = (): string => usageActivityStateText(props.activityState);
 
   const latestRemaining = () => latestPoint()?.remainingPercent;
   const latestPercent = () =>
@@ -527,6 +562,32 @@ export function UsageWindowChart(props: {
                   <span>Change of allowance</span>
                   <span>{observedChangeText(view().burnPercentPoints as number, props.mode)}</span>
                 </div>
+              </Show>
+              <Show
+                when={activeIntervalActivity()}
+                fallback={<p class="qg-usage-tooltip__note">{activityNote()}</p>}
+              >
+                {(totals) => (
+                  <Show
+                    when={activeIntervalHasActivity(totals())}
+                    fallback={<p class="qg-usage-tooltip__note">No recorded activity</p>}
+                  >
+                    <div class="qg-usage-tooltip__row">
+                      <span>Recorded tokens</span>
+                      <span
+                        title={formatExactCount(
+                          activityTokenTotal(totals().tokens, totals().unidentifiedTokens),
+                        )}
+                      >
+                        {activityIntervalTokens(totals())}
+                      </span>
+                    </div>
+                    <div class="qg-usage-tooltip__row">
+                      <span>API equivalent</span>
+                      <span>{activityCostText(totals().tokens, totals().incomplete)}</span>
+                    </div>
+                  </Show>
+                )}
               </Show>
               <Show when={stateNote()}>
                 {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}

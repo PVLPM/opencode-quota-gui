@@ -35,7 +35,7 @@ import type {
   GuiSettingsStore,
   QuotaSnapshot,
 } from "../contracts/dashboard.js";
-import type { UsageQuery, UsageSnapshot } from "../contracts/usage.js";
+import type { UsageActivitySnapshot, UsageQuery, UsageSnapshot } from "../contracts/usage.js";
 import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage-activity.js";
 import { createLoadConfigMeta, getGuiConfigPath, loadConfig } from "../lib/config.js";
 import {
@@ -88,6 +88,8 @@ export type DashboardReadSource = Pick<
   quota?(input?: { refresh?: boolean }): Promise<QuotaSnapshot>;
   activity(query: UsageActivityQuery): Promise<UsageActivityResult>;
   usage?(input: UsageQuery): Promise<UsageSnapshot>;
+  /** Analytics-fed recorded activity for Usage; may be slow on a cold worker. */
+  usageActivity?(input: UsageQuery): Promise<UsageActivitySnapshot>;
   /** One shared analytics refresh per transport tick, when the owner loaded analytics. */
   refreshAnalytics?(): Promise<void>;
   /** Owner dispose / host close: releases lazily created analytics resources. */
@@ -457,6 +459,11 @@ function createDelegatingSource(
       const source = await requireSource();
       if (!source.usage) throw new Error("Usage source unavailable");
       return source.usage(input);
+    },
+    usageActivity: async (input) => {
+      const source = await requireSource();
+      if (!source.usageActivity) throw new Error("Usage activity source unavailable");
+      return source.usageActivity(input);
     },
     quota: async (input) => {
       // Capture the source generation before resolving the owner and before the

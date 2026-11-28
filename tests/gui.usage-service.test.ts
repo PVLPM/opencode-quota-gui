@@ -14,7 +14,7 @@ import type {
   ProviderCard,
   QuotaCardRow,
 } from "../src/contracts/dashboard.js";
-import { isUsageSnapshot } from "../src/contracts/dto-guards.js";
+import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-guards.js";
 import type { RowId } from "../src/contracts/identity.js";
 import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
@@ -257,7 +257,8 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
       { harness: "claude-code", enabled: false, status: "disabled" },
       { harness: "codex", enabled: false, status: "disabled" },
     ]);
-    expect(lifetime.importedActivity).toEqual([]);
+    // Imported activity left the chart read for the enrichment read (D13).
+    expect(lifetime.importedActivity).toBeUndefined();
     expect(isUsageSnapshot(lifetime)).toBe(true);
   });
 
@@ -289,7 +290,7 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     record(db, at(1), [{ series: fiveHour, remaining: 70 }]);
 
     const importedQueries: UsageActivityQuery[] = [];
-    const snapshot = await build(db, {
+    const builder = build(db, {
       importStatus: async () => [
         { harness: "claude-code", enabled: true, status: "ok" },
         { harness: "codex", enabled: true, status: "ok" },
@@ -313,18 +314,22 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
           }),
         ]);
       },
-    }).usage({ range: "24h" });
+    });
+    const snapshot = await builder.usage({ range: "24h" });
+    // Imported activity is served by the enrichment read, not the chart read.
+    expect(importedQueries).toEqual([]);
+    const enrichment = await builder.activity({ range: "24h" });
 
     expect(importedQueries).toHaveLength(1);
-    expect(importedQueries[0]?.intervals).toEqual([snapshot.span]);
+    expect(importedQueries[0]?.intervals).toEqual([enrichment.span]);
     expect(importedQueries[0]?.providerIds.sort()).toEqual(["anthropic", "openai"]);
 
     // Both harnesses are reported, each with its own model/effort totals.
-    expect(snapshot.importedActivity.map((section) => section.harness)).toEqual([
+    expect(enrichment.importedActivity.map((section) => section.harness)).toEqual([
       "claude-code",
       "codex",
     ]);
-    const [claude, codex] = snapshot.importedActivity;
+    const [claude, codex] = enrichment.importedActivity;
     expect(claude?.models).toMatchObject([
       {
         providerId: "anthropic",
@@ -347,6 +352,7 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     expect(interval?.unattributedBurnPercentPoints).toBe(10);
     expect(snapshot.accounts[0]?.windows[0]?.breakdown).toEqual([]);
     expect(isUsageSnapshot(snapshot)).toBe(true);
+    expect(isUsageActivitySnapshot(enrichment)).toBe(true);
   });
 
   it("sums available imported costs instead of blanking a partially priced section", async () => {
@@ -355,7 +361,7 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
     record(db, at(1), [{ series: fiveHour, remaining: 70 }]);
 
-    const snapshot = await build(db, {
+    const enrichment = await build(db, {
       importStatus: async () => [{ harness: "codex", enabled: true, status: "ok" }],
       importedActivity: async (query) =>
         aligned(query, () => [
@@ -378,16 +384,16 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
             stepCount: 1,
           }),
         ]),
-    }).usage({ range: "24h" });
+    }).activity({ range: "24h" });
 
-    const section = snapshot.importedActivity[0];
+    const section = enrichment.importedActivity[0];
     // Partial pricing mirrors CostedTokens: the priced read contributes, the
     // unpriced one is reported as incomplete instead of making the total null.
     expect(section?.models[0]?.tokens.apiEquivalentCostUsd).toBe(2);
     expect(section?.models[0]?.tokens.unpricedTokens).toBe(100);
     expect(section?.totals.apiEquivalentCostUsd).toBe(2);
     expect(section?.incomplete).toBe(true);
-    expect(isUsageSnapshot(snapshot)).toBe(true);
+    expect(isUsageActivitySnapshot(enrichment)).toBe(true);
   });
 
   it("serves all imported history for lifetime without a live quota account", async () => {
@@ -408,7 +414,7 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
           }),
         ]);
       },
-    }).usage({ range: "lifetime" });
+    }).activity({ range: "lifetime" });
 
     // Lifetime is all imported history, even when there is no live account
     // whose quota axis could have supplied a span.
@@ -417,7 +423,7 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     expect(snapshot.importedActivity).toHaveLength(1);
     expect(snapshot.importedActivity[0]?.span).toEqual({ startMs: at(30), endMs: at(120) });
     expect(snapshot.importedActivity[0]?.totals.apiEquivalentCostUsd).toBe(1);
-    expect(isUsageSnapshot(snapshot)).toBe(true);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
   });
 
   it("does not fabricate an imported span for current", async () => {
@@ -428,12 +434,12 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
         importedQueries.push(query);
         return aligned(query, () => [entry({ providerId: "openai", modelId: "gpt-5" })]);
       },
-    }).usage({ range: "current" });
+    }).activity({ range: "current" });
 
     expect(snapshot.accounts).toEqual([]);
     expect(snapshot.importedActivity).toEqual([]);
     expect(importedQueries).toEqual([]);
-    expect(isUsageSnapshot(snapshot)).toBe(true);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
   });
 
   it("keeps imported Codex quota history its own account with no activity", async () => {
