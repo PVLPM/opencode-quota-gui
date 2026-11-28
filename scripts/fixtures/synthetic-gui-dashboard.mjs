@@ -37,6 +37,14 @@ export const SYNTHETIC_PROVIDER_AMOUNT = "42.50";
 export const SYNTHETIC_OPENAI_PROVIDER_ID = "openai";
 export const SYNTHETIC_OPENAI_PROVIDER_LABEL = "OpenAI";
 
+/**
+ * The real Mistral provider id, used only for quota-card QA: one invented Vibe
+ * subscription row and one invented Studio pay-as-you-go row, both with the
+ * badge-tooltip amounts. No credential, provider call or network path is used.
+ */
+export const SYNTHETIC_MISTRAL_PROVIDER_ID = "mistral";
+export const SYNTHETIC_MISTRAL_PROVIDER_LABEL = "Mistral Vibe";
+
 /** Stable synthetic ids the smoke test asserts on. */
 export const SYNTHETIC_IDS = {
   projects: { alpha: "proj_alpha", beta: "proj_beta", empty: "proj_empty" },
@@ -630,6 +638,94 @@ export function buildSyntheticProviderProbes(nowMs) {
               observedAtIso,
             },
             semantic: { metric: { kind: "window", window: "five_hour" }, prominence: "primary" },
+          },
+        ],
+        errors: [],
+      },
+    },
+    {
+      providerId: SYNTHETIC_MISTRAL_PROVIDER_ID,
+      result: {
+        attempted: true,
+        accounts: [
+          {
+            sourceId: "synthetic-mistral-account",
+            identityKey:
+              "synthetic-mistral-account-identity-0000000000000000000000000000000000000000",
+            label: SYNTHETIC_MISTRAL_PROVIDER_LABEL,
+            planLabel: "Pro",
+            active: true,
+          },
+        ],
+        entries: [
+          {
+            kind: "percent",
+            name: "Mistral Vibe Vibe",
+            label: "Vibe:",
+            percentRemaining: 82,
+            resetTimeIso: new Date(nowMs + 18 * DAY_MS).toISOString(),
+            resetPrecision: "exact",
+            // The card keeps one line per row; these amounts render inside the
+            // value badge tooltip, exactly as the provider declares them.
+            basisInBadge: true,
+            basis: {
+              used: {
+                quantity: { decimal: "45.54", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+              limit: {
+                quantity: { decimal: "255.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "provider_reported",
+              },
+              remaining: {
+                quantity: { decimal: "209.46", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+            },
+            accounting: {
+              resultType: "budget",
+              acquisitionMethod: "remote_api",
+              ownership: "maintained",
+              authority: "provider_reported",
+              sourceId: "synthetic-mistral-account",
+              observedAtIso,
+            },
+            semantic: { metric: { kind: "named", name: "Vibe budget" }, prominence: "primary" },
+          },
+          {
+            kind: "percent",
+            name: "Mistral Vibe Studio",
+            label: "Studio:",
+            percentRemaining: 64,
+            resetTimeIso: new Date(nowMs + 18 * DAY_MS).toISOString(),
+            resetPrecision: "exact",
+            basisInBadge: true,
+            basis: {
+              used: {
+                quantity: { decimal: "18.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+              limit: {
+                quantity: { decimal: "50.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "provider_reported",
+              },
+              remaining: {
+                quantity: { decimal: "32.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+            },
+            accounting: {
+              resultType: "budget",
+              acquisitionMethod: "remote_api",
+              ownership: "maintained",
+              authority: "provider_reported",
+              sourceId: "synthetic-mistral-account",
+              observedAtIso,
+            },
+            semantic: {
+              metric: { kind: "named", name: "API budget" },
+              prominence: "supplementary",
+            },
           },
         ],
         errors: [],

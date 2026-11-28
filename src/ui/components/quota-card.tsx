@@ -16,6 +16,7 @@ import { orderRowsByPreference } from "../../contracts/row-order";
 import { formatRunway, formatTimestamp } from "../format";
 import { Icon, Tooltip } from "../opencode-ui";
 import {
+  accountLabelDisambiguates,
   type DisplayPreferences,
   inlineAccountLabel,
   quotaSeverity,
@@ -239,6 +240,30 @@ function RowInfo(props: { label: string; info: string }): JSX.Element {
   );
 }
 
+/**
+ * Row detail lines carried by the value badge tooltip.
+ *
+ * A provider opts a row in through `row.badgeDetails` (`basisInBadge` on the
+ * entry), so a budget card stays one line per row and the used/limit/remaining
+ * amounts stay one hover away. Every non-opted-in provider renders unchanged.
+ */
+export function QuotaBadgeDetails(props: {
+  details: readonly { label: string; value: string }[];
+}): JSX.Element {
+  return (
+    <span class="qg-badge-details">
+      <For each={props.details}>
+        {(detail) => (
+          <span class="qg-badge-detail">
+            <span class="qg-badge-detail__label">{detail.label}</span>
+            <span class="qg-badge-detail__value">{detail.value}</span>
+          </span>
+        )}
+      </For>
+    </span>
+  );
+}
+
 function ResetSegmentTooltip(props: { segment: ResetSegment; timeZone: string }): JSX.Element {
   const relative = () => resetRelativeLine(props.segment);
   return (
@@ -427,12 +452,31 @@ export function QuotaCardView(props: {
   const errorLabel = (label: string) =>
     props.card.accountLabel ? label : `Provider-level error · ${label}`;
 
+  /**
+   * The value badge's tooltip: the runway line this row already carries plus any
+   * provider-declared detail lines (`badgeDetails`). No content means no
+   * tooltip, so a plain row keeps a plain badge.
+   */
+  function valueTooltip(row: QuotaCardRow): JSX.Element | undefined {
+    const runway = row.kind === "percent" ? runwayText(row) : undefined;
+    const details = row.badgeDetails ?? [];
+    if (runway === undefined && details.length === 0) return undefined;
+    return (
+      <span class="qg-row__tooltip-body">
+        <Show when={runway}>{(line) => <span class="qg-row__tooltip-line">{line()}</span>}</Show>
+        <Show when={details.length > 0}>
+          <QuotaBadgeDetails details={details} />
+        </Show>
+      </span>
+    );
+  }
+
   async function copySummary(): Promise<void> {
     const identity = [
       props.card.providerLabel,
       props.card.planLabel,
-      props.card.accountLabel
-        ? inlineAccountLabel(props.card.providerLabel, props.card.accountLabel)
+      accountLabelDisambiguates(props.card.providerLabel, props.card.accountLabel)
+        ? inlineAccountLabel(props.card.providerLabel, props.card.accountLabel as string)
         : undefined,
     ]
       .filter((part) => part !== undefined && part.length > 0)
@@ -482,7 +526,7 @@ export function QuotaCardView(props: {
         <button
           type="button"
           class="qg-card__copy"
-          aria-label={`Copy quota summary for ${props.card.providerLabel}${props.card.accountLabel ? `, ${inlineAccountLabel(props.card.providerLabel, props.card.accountLabel)}` : ""}`}
+          aria-label={`Copy quota summary for ${props.card.providerLabel}${accountLabelDisambiguates(props.card.providerLabel, props.card.accountLabel) ? `, ${inlineAccountLabel(props.card.providerLabel, props.card.accountLabel as string)}` : ""}`}
           title="Copy quota summary"
           onClick={() => void copySummary()}
         >
@@ -573,15 +617,15 @@ export function QuotaCardView(props: {
                     </Show>
                   </span>
                   <Show
-                    when={row.kind === "percent" && runwayText(row)}
+                    when={valueTooltip(row)}
                     fallback={
                       <span class="qg-row__value">{rowValueText(row, props.preferences)}</span>
                     }
                   >
-                    {(runway) => (
+                    {(tooltip) => (
                       <Tooltip
                         class="qg-row__value-tip"
-                        value={runway()}
+                        value={tooltip()}
                         triggerTabIndex={0}
                         contentClass="qg-row__tooltip"
                       >

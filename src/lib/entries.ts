@@ -179,6 +179,13 @@ export type QuotaPercentEntry = GroupedQuotaEntryMeta & {
   percentRemaining: number;
   /** Optional typed operands. Renderers never derive a percentage from these facts. */
   basis?: AccountingPercentageBasis;
+  /**
+   * Presentation opt-in: the row's `basis` renders as detail lines inside the
+   * row's value-badge tooltip instead of standalone rows under it, so a budget
+   * card keeps its used/limit/remaining amounts one hover away without growing.
+   * Providers that omit it keep the standalone detail-row rendering.
+   */
+  basisInBadge?: true;
   resetTimeIso?: string;
   /**
    * Internal provider evidence, never rendered: whether `resetTimeIso` is a

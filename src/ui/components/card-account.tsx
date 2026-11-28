@@ -1,6 +1,6 @@
 import type { JSX } from "solid-js";
 import { Show } from "solid-js";
-import { inlineAccountLabel } from "../quota-semantics";
+import { accountLabelDisambiguates, inlineAccountLabel } from "../quota-semantics";
 
 /**
  * The "· plan · account" tail that every card header prints after the provider
@@ -23,7 +23,13 @@ export function CardAccountMeta(props: {
           </span>
         )}
       </Show>
-      <Show when={props.accountLabel}>
+      <Show
+        when={
+          accountLabelDisambiguates(props.providerLabel, props.accountLabel)
+            ? props.accountLabel
+            : undefined
+        }
+      >
         {(account) => (
           <span class="qg-card__account">
             <span aria-hidden="true">· </span>

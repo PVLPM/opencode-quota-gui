@@ -1244,6 +1244,45 @@ describe("session.header combined preview", () => {
     expect(html).not.toContain("4 rings");
   });
 
+  it("does not repeat an account label that only restates the provider in the preview", () => {
+    const fiveHour = row("card-dup", "five", { label: "5h", resultType: "rate_limit" });
+    const withDuplicate = card({
+      cardId: "card-dup",
+      providerId: "synthetic-provider",
+      providerLabel: "Synthetic Provider",
+      accountLabel: "Synthetic Provider",
+      planLabel: "Plus",
+      rows: [fiveHour],
+      windows: [windowRef(fiveHour, 0)],
+    });
+    const withDistinct = card({
+      cardId: "card-dup-2",
+      providerId: "synthetic-provider",
+      providerLabel: "Synthetic Provider",
+      accountLabel: "Work",
+      rows: [fiveHour],
+      windows: [windowRef(fiveHour, 0)],
+    });
+    const previewHtml = (cards: (typeof withDuplicate)[]) => {
+      const view = viewFor(cards, { nowMs: NOW });
+      return render(previewModule.SessionHeaderPreviewBody, {
+        cards: view.cards,
+        preferences,
+        nowMs: view.nowMs,
+        id: "preview-dup",
+      });
+    };
+
+    const duplicate = previewHtml([withDuplicate]);
+    expect(duplicate.match(/class="qg-slot-preview__meta"/g)).toHaveLength(1);
+    expect(duplicate).toContain("Plus");
+    expect(duplicate).not.toContain("Synthetic Provider</span></span>");
+
+    const distinct = previewHtml([withDistinct]);
+    expect(distinct.match(/class="qg-slot-preview__meta"/g)).toHaveLength(1);
+    expect(distinct).toContain("Work");
+  });
+
   it("advances the preview Peak countdown with the latest view time", () => {
     const fiveHour = row("card-peak", "five", { label: "5h", resultType: "rate_limit" });
     const cardValue = card({

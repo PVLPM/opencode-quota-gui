@@ -217,6 +217,11 @@ function isAccountingUnit(value: unknown): value is AccountingUnit {
   return value.kind === "custom" && isText(value.symbol);
 }
 
+/** The `{ label, value }` line lists a row renders as details or badge lines. */
+function isLabelValueLines(value: unknown): value is { label: string; value: string }[] {
+  return isArrayOf(value, (line) => isRecord(line) && isText(line.label) && isText(line.value));
+}
+
 function isRunwayProjection(value: unknown): value is RunwayProjection {
   if (!isRecord(value)) return false;
   if (value.kind === "before_reset") return isText(value.projectedAtIso);
@@ -260,13 +265,8 @@ function isQuotaCardRow(value: unknown): value is QuotaCardRow {
     if (!isText(value.quantity.decimal) || !isAccountingUnit(value.quantity.unit)) return false;
   }
   if (!isOptional(value.runway, isRunwayProjection)) return false;
-  if (
-    !isOptional(value.detailRows, (rows): rows is { label: string; value: string }[] =>
-      isArrayOf(rows, (row) => isRecord(row) && isText(row.label) && isText(row.value)),
-    )
-  ) {
-    return false;
-  }
+  if (!isOptional(value.detailRows, isLabelValueLines)) return false;
+  if (!isOptional(value.badgeDetails, isLabelValueLines)) return false;
   return isOptional(value.bankedResets, isBankedResets);
 }
 
@@ -320,13 +320,7 @@ function isProviderCard(value: unknown): value is ProviderCard {
   ) {
     return false;
   }
-  if (
-    !isOptional(value.details, (details): details is { label: string; value: string }[] =>
-      isArrayOf(details, (entry) => isRecord(entry) && isText(entry.label) && isText(entry.value)),
-    )
-  ) {
-    return false;
-  }
+  if (!isOptional(value.details, isLabelValueLines)) return false;
   if (
     !isOptional(
       value.visibilityRows,

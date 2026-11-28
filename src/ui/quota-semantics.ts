@@ -109,6 +109,16 @@ export function quotaUsedPercent(row: QuotaCardRow): number | undefined {
 }
 
 /**
+ * Whether an account label adds information next to its provider name: one
+ * stored login is named after its provider, so printing both would repeat the
+ * same words. Display only — labels never become identity.
+ */
+export function accountLabelDisambiguates(provider: string, account: string | undefined): boolean {
+  const label = inlineAccountLabel(provider, account?.trim() ?? "");
+  return label.length > 0 && label.toLowerCase() !== provider.trim().toLowerCase();
+}
+
+/**
  * Severity band for a percent row, derived only from the true used quota so the
  * badge's used/remaining preference never moves the boundary. Critical is
  * used ≥ 90% (equivalently ≤ 10% remaining), warning is used 70–89.9%, and

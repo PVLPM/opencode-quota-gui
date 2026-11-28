@@ -538,6 +538,9 @@ function readRow(value: JsonValue, endpoint: string): QuotaCardRow {
   if (row.detailRows !== undefined) {
     parsed.detailRows = readDetailRows(row.detailRows, endpoint, `${detail}.detailRows`);
   }
+  if (row.badgeDetails !== undefined) {
+    parsed.badgeDetails = readDetailRows(row.badgeDetails, endpoint, `${detail}.badgeDetails`);
+  }
   if (row.bankedResets !== undefined) {
     parsed.bankedResets = readBankedResets(row.bankedResets, endpoint, `${detail}.bankedResets`);
   }

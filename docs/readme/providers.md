@@ -527,10 +527,11 @@ Shows your on-demand account balance from `GET https://api.deepseek.com/user/bal
 
 Shows your Mistral Vibe subscription allowance from `GET https://api.mistral.ai/v1/billing/budget` and your plan label from `GET https://api.mistral.ai/v1/billing/subscription`. Nothing is installed or signed in to.
 
-- Key sources: `MISTRAL_API_KEY` in your environment, `MISTRAL_API_KEY` in `<VIBE_HOME>/.env` (the Vibe CLI dotenv; `VIBE_HOME` defaults to `~/.vibe`), or a `mistral` API-key login saved in OpenCode 2. The same key found twice stays one card; different keys are separate accounts.
-- **Vibe budget** is the subscription allowance: the reported percentage with used, limit, and remaining in the reported currency (when the platform reports one), plus the exact `reset_at` reset. The platform reports no absolute used value, so used and remaining are derived from the reported percentage and budget.
+- Key sources, each read the way its owning tool resolves it: `MISTRAL_API_KEY` in your environment (which takes precedence over `<VIBE_HOME>/.env`, the Vibe CLI dotenv, `VIBE_HOME` defaults to `~/.vibe`), else the dotenv key; plus the **active** `mistral` API-key login saved in OpenCode 2. One key is one card, and the same key found in both places stays one card.
+- Mistral's billing API reports no account, organization or billing id, so a key is the only identity available. Two different keys stay two accounts; they are never merged because their balances, plan names or reset times match. A saved OpenCode connection that is not active is not read: select it in OpenCode to see it.
+- **Vibe** is the subscription allowance and **Studio** is the pay-as-you-go API budget. Each row shows the reported percentage and the exact `reset_at` reset; the used, limit and remaining amounts (in the reported currency, when the platform reports one) live in the row's percentage tooltip. The platform reports no absolute used value, so used and remaining are derived from the reported percentage and budget.
 - The plan label is display-only: `FREE`, `INDIVIDUAL` (shown as **Pro**), `EDU`, and `TEAM`.
-- **API budget** is a supplementary row shown only when pay-as-you-go billing is enabled; without PAYG it is not a limit you are measured against.
+- **Studio** appears only when pay-as-you-go billing is enabled; without PAYG it is not a limit you are measured against, and no Studio quota is ever derived from the Vibe allowance.
 - A `403` means the credential cannot read this account's usage because the `see_org_inference_usage` permission is missing; the card reports that exact error. `401` means the key was rejected, and `404` means the platform has no billing API.
 - With a manual provider list, include `mistral` in `enabledProviders`.
 

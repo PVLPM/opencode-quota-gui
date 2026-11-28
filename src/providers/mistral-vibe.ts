@@ -2,16 +2,20 @@
  * Mistral Vibe subscription provider wrapper.
  *
  * Reads the Vibe subscription budget (and the pay-as-you-go API budget when it
- * is enabled) for every distinct Mistral credential, using only credentials the
- * user already has: `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, or an OpenCode Mistral
- * login. Nothing is installed, logged into or browsed.
+ * is enabled) for every resolved Mistral credential, using only credentials the
+ * user already has: `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, or OpenCode's active
+ * Mistral login. Nothing is installed, logged into or browsed.
+ *
+ * One credential is one card. The credential resolver reads each slot the way
+ * its owning tool does, because the platform reports no account or billing
+ * identity: one Vibe-side key and OpenCode's active login. Rows of one account
+ * (`Vibe`, and `Studio` when pay-as-you-go is enabled) share that card; two
+ * credentials are never merged on matching balances, plans or reset times.
  */
 
 import {
-  MISTRAL_VIBE_API_BUDGET_INFO,
   MISTRAL_VIBE_API_BUDGET_LABEL,
   MISTRAL_VIBE_API_BUDGET_METRIC_NAME,
-  MISTRAL_VIBE_BUDGET_INFO,
   MISTRAL_VIBE_BUDGET_LABEL,
   MISTRAL_VIBE_BUDGET_METRIC_NAME,
 } from "../contracts/mistral-vibe-quota.js";
@@ -89,7 +93,6 @@ function budgetRow(params: {
   budget: MistralVibeBudget;
   metricName: string;
   label: string;
-  info: string;
   prominence: "primary" | "supplementary";
   group: string;
   sourceId: string;
@@ -105,9 +108,10 @@ function budgetRow(params: {
     name: `${params.group} ${params.label}`,
     group: params.group,
     label: `${params.label}:`,
-    info: params.info,
     percentRemaining: Math.min(100, Math.max(0, 100 - params.budget.usagePercentage)),
-    ...(basis ? { basis } : {}),
+    // The used/limit/remaining amounts belong to the badge tooltip: a budget row
+    // stays one line on the card, and the amounts sit one hover away.
+    ...(basis ? { basis, basisInBadge: true as const } : {}),
     // `reset_at` is an exact provider timestamp; nothing here is derived.
     ...(params.budget.resetTimeIso
       ? { resetTimeIso: params.budget.resetTimeIso, resetPrecision: "exact" as const }
@@ -132,7 +136,6 @@ export function buildMistralVibeEntries(params: {
         budget: params.result.vibeBudget,
         metricName: MISTRAL_VIBE_BUDGET_METRIC_NAME,
         label: MISTRAL_VIBE_BUDGET_LABEL,
-        info: MISTRAL_VIBE_BUDGET_INFO,
         prominence: "primary",
         group: params.group,
         sourceId: params.sourceId,
@@ -146,7 +149,6 @@ export function buildMistralVibeEntries(params: {
         budget: params.result.apiBudget,
         metricName: MISTRAL_VIBE_API_BUDGET_METRIC_NAME,
         label: MISTRAL_VIBE_API_BUDGET_LABEL,
-        info: MISTRAL_VIBE_API_BUDGET_INFO,
         prominence: "supplementary",
         group: params.group,
         sourceId: params.sourceId,

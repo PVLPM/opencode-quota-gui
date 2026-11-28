@@ -104,7 +104,7 @@ async function fetchWith(params: {
     checkedPaths: params.checkedPaths ?? ["/tmp/vibe/.env"],
     credentialDatabasePaths: params.credentialDatabasePaths ?? [],
   });
-  for (const [index, value] of params.results.entries()) {
+  for (const value of params.results) {
     queryMock.queryMistralVibeQuota.mockResolvedValueOnce(value);
   }
   return await mistralVibeProvider.fetch(context());
@@ -136,11 +136,12 @@ describe("Mistral Vibe rows", () => {
     expect(result.entries).toHaveLength(1);
     const [entry] = result.entries;
     expect(entry).toMatchObject({
-      name: "Mistral Vibe Vibe budget",
-      label: "Vibe budget:",
+      name: "Mistral Vibe Vibe",
+      label: "Vibe:",
       percentRemaining: 57.5,
       resetTimeIso: RESET_AT_ISO,
       resetPrecision: "exact",
+      basisInBadge: true,
       semantic: { metric: { kind: "named", name: "Vibe budget" }, prominence: "primary" },
       accounting: {
         resultType: "budget",
@@ -151,6 +152,9 @@ describe("Mistral Vibe rows", () => {
         observedAtIso: OBSERVED_AT_ISO,
       },
     });
+    // The allowance sentence belongs to Settings Visibility, not to the row: the
+    // row keeps a plain label and the amounts move into the badge tooltip.
+    expect(entry?.info).toBeUndefined();
     if (!("basis" in entry) || !entry.basis) throw new Error("expected a basis");
     expect(entry.basis.limit).toEqual({
       quantity: { decimal: "300", unit: { kind: "currency", code: "EUR" } },
@@ -223,6 +227,142 @@ describe("Mistral Vibe rows", () => {
     const [entry] = result.entries;
     expect(entry?.resetTimeIso).toBeUndefined();
     expect(entry?.resetPrecision).toBeUndefined();
+  });
+});
+
+describe("Mistral Vibe card presentation", () => {
+  function apiBudgetResult() {
+    return successResult({
+      apiBudget: {
+        usagePercentage: 10,
+        initialBudget: 50,
+        currency: "EUR",
+        resetTimeIso: RESET_AT_ISO,
+        paygEnabled: true,
+      },
+    });
+  }
+
+  /**
+   * Golden row ids. The metric names stay the identity (`named:Vibe budget`,
+   * `named:API budget`) while the visible labels read `Vibe` and `Studio`, so a
+   * saved Settings choice keeps matching the same row.
+   */
+  it("keeps the golden row ids for the Vibe and Studio rows", async () => {
+    const result = await fetchWith({
+      credentials: [credential({ sourceId: "vibe-dotenv" })],
+      results: [apiBudgetResult()],
+    });
+    const card = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]!;
+
+    expect(card.rows.map((row) => [row.label, row.rowId])).toEqual([
+      ["Vibe", optionalRowId(card.cardId, MISTRAL_VIBE_BUDGET_ROW_KEY, "budget", "percent")],
+      ["Studio", optionalRowId(card.cardId, MISTRAL_VIBE_API_BUDGET_ROW_KEY, "budget", "percent")],
+    ]);
+    expect(card.rows[0]?.rowId.endsWith("#named:Vibe budget|budget:percent")).toBe(true);
+    expect(card.rows[1]?.rowId.endsWith("#named:API budget|budget:percent")).toBe(true);
+    // Declared optional Visibility controls describe the same two fields.
+    expect(card.visibilityRows?.map((row) => row.label)).toEqual(["Vibe", "Studio"]);
+  });
+
+  it("moves used, limit and remaining into the badge tooltip instead of the card face", async () => {
+    const result = await fetchWith({
+      credentials: [credential()],
+      results: [successResult()],
+    });
+    const card = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]!;
+    const [row] = card.rows;
+    expect(row?.detailRows).toBeUndefined();
+    expect(row?.badgeDetails).toEqual([
+      { label: "Used", value: "EUR 127.50" },
+      { label: "Limit", value: "EUR 300.00" },
+      { label: "Remaining", value: "EUR 172.50" },
+    ]);
+    // The percentage and its reset stay on the row itself.
+    expect(row?.percentRemaining).toBe(57.5);
+    expect(row?.resetAtIso).toBe(RESET_AT_ISO);
+  });
+
+  it("omits an unavailable amount from the badge lines", async () => {
+    const result = await fetchWith({
+      credentials: [credential()],
+      results: [
+        successResult({
+          vibeBudget: {
+            usagePercentage: 25,
+            initialBudget: 200,
+            currency: "EUR",
+            paygEnabled: false,
+          },
+        }),
+      ],
+    });
+    const card = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]!;
+    expect(card.rows[0]?.badgeDetails).toEqual([
+      { label: "Used", value: "EUR 50.00" },
+      { label: "Limit", value: "EUR 200.00" },
+      { label: "Remaining", value: "EUR 150.00" },
+    ]);
+    expect(card.rows[0]?.resetAtIso).toBeUndefined();
+  });
+
+  it("keeps the badge lines in both accounting-detail modes and never on the card face", async () => {
+    const result = await fetchWith({
+      credentials: [credential()],
+      results: [successResult()],
+    });
+    const summary = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "summary" },
+      nowMs: NOW,
+    })[0]!;
+    // A tooltip is not card space: the preference never hides the amounts, and
+    // the row never grows a standalone detail table.
+    expect(summary.rows[0]?.badgeDetails).toHaveLength(3);
+    expect(summary.rows[0]?.detailRows).toBeUndefined();
+    expect(summary.rows[0]?.percentRemaining).toBe(57.5);
+  });
+
+  it("shows a Studio row only when the platform reports that budget", async () => {
+    const withStudio = await fetchWith({
+      credentials: [credential()],
+      results: [apiBudgetResult()],
+    });
+    const vibeless = await fetchWith({
+      credentials: [credential()],
+      results: [successResult()],
+    });
+
+    const studioCard = buildProviderCards({
+      probes: [{ providerId: "mistral", result: withStudio }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]!;
+    expect(studioCard.rows.map((row) => row.label)).toEqual(["Vibe", "Studio"]);
+    expect(studioCard.rows[1]?.badgeDetails).toEqual([
+      { label: "Used", value: "EUR 5.00" },
+      { label: "Limit", value: "EUR 50.00" },
+      { label: "Remaining", value: "EUR 45.00" },
+    ]);
+
+    const vibeOnlyCard = buildProviderCards({
+      probes: [{ providerId: "mistral", result: vibeless }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]!;
+    expect(vibeOnlyCard.rows.map((row) => row.label)).toEqual(["Vibe"]);
   });
 });
 

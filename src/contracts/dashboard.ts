@@ -307,6 +307,12 @@ export interface QuotaCardRow {
   countdown?: string;
   runway?: RunwayProjection;
   detailRows?: { label: string; value: string }[];
+  /**
+   * Detail lines carried by the row's value badge tooltip instead of the card
+   * face. A provider opts in through its entry's `basisInBadge`; absent means
+   * the row renders no badge tooltip.
+   */
+  badgeDetails?: { label: string; value: string }[];
   /** Additive OpenAI resets metadata; absent for every other row/provider. */
   bankedResets?: BankedResetAvailability;
 }

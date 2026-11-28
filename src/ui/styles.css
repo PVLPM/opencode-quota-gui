@@ -850,6 +850,40 @@
   text-wrap: pretty;
 }
 
+/* A row's amount lines (used/limit/remaining) live in the value badge tooltip,
+   never on the card face. Two columns keep the labels aligned and the amounts
+   tabular, and the group separates them from the runway sentence above. */
+.qg-row__tooltip-body {
+  display: grid;
+  gap: 4px;
+}
+
+.qg-row__tooltip-line {
+  display: block;
+}
+
+.qg-badge-details {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 12px;
+  justify-content: start;
+}
+
+.qg-badge-detail {
+  display: contents;
+}
+
+.qg-badge-detail__label {
+  color: var(--qg-text-muted);
+}
+
+.qg-badge-detail__value {
+  color: var(--qg-text);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Quota values and the resets count share one badge design. Availability is
    informational, so its count stays green at any value, including zero, and
    never inherits warning/critical quota severity. */

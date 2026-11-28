@@ -77,6 +77,8 @@ function percentEntry(params: {
   resetTimeIso?: string;
   fixedWindow?: FixedWindowProjectionEvidence;
   basis?: AccountingPercentageBasis;
+  basisInBadge?: boolean;
+  metricName?: string;
 }): QuotaPercentEntry {
   const accounting: QuotaPercentEntry["accounting"] = {
     ...TEST_ACCOUNTING,
@@ -90,10 +92,14 @@ function percentEntry(params: {
     percentRemaining: params.percentRemaining ?? 62.5,
     accounting,
     semantic: {
-      metric: { kind: "window", window: params.window ?? "week" },
+      metric:
+        params.metricName === undefined
+          ? { kind: "window", window: params.window ?? "week" }
+          : { kind: "named", name: params.metricName },
       prominence: "primary",
     },
   };
+  if (params.basisInBadge === true) entry.basisInBadge = true;
   if (params.rowKey !== undefined) entry.rowKey = params.rowKey;
   if (params.resetTimeIso !== undefined) entry.resetTimeIso = params.resetTimeIso;
   if (params.fixedWindow !== undefined) entry.fixedWindow = params.fixedWindow;
@@ -657,6 +663,95 @@ describe("gui provider cards — account mapping", () => {
       { label: "Used", value: "USD 12.00" },
       { label: "Limit", value: "USD 100.00" },
     ]);
+  });
+
+  /**
+   * The badge detail lines are a row-data capability: a provider opts in with
+   * `basisInBadge` and its amounts move into the value badge tooltip. Every
+   * other provider keeps the standalone detail rows, unchanged.
+   */
+  it("moves an opted-in row's basis into badge details and leaves other providers alone", () => {
+    const basis: AccountingPercentageBasis = {
+      used: {
+        quantity: { decimal: "12", unit: { kind: "currency", code: "USD" } },
+        authority: "provider_reported",
+      },
+      limit: {
+        quantity: { decimal: "100", unit: { kind: "currency", code: "USD" } },
+        authority: "provider_reported",
+      },
+    };
+    const preferences: ProviderCardPreferences = {
+      ...SUMMARY,
+      accountingDetail: "detailed",
+    };
+    const cards = buildProviderCards({
+      probes: [
+        probe("anthropic", result({ entries: [percentEntry({ window: "month", basis })] })),
+        probe(
+          "mistral",
+          result({
+            entries: [
+              percentEntry({
+                metricName: "Vibe budget",
+                resultType: "budget",
+                basis,
+                basisInBadge: true,
+              }),
+            ],
+          }),
+        ),
+      ],
+      preferences,
+      nowMs: NOW,
+    });
+
+    const plain = cards.find((card) => card.providerId === "anthropic")?.rows[0];
+    expect(plain?.detailRows).toEqual([
+      { label: "Used", value: "USD 12.00" },
+      { label: "Limit", value: "USD 100.00" },
+    ]);
+    expect(plain?.badgeDetails).toBeUndefined();
+
+    const optedIn = cards.find((card) => card.providerId === "mistral")?.rows[0];
+    expect(optedIn?.badgeDetails).toEqual([
+      { label: "Used", value: "USD 12.00" },
+      { label: "Limit", value: "USD 100.00" },
+    ]);
+    expect(optedIn?.detailRows).toBeUndefined();
+    // The row id stays the semantic metric, so the opt-in never touches identity.
+    expect(optedIn?.label).toBe("Vibe");
+    expect(optedIn?.rowId.endsWith("#named:Vibe budget|budget:percent")).toBe(true);
+  });
+
+  it("omits badge detail lines the provider did not report", () => {
+    const basis: AccountingPercentageBasis = {
+      limit: {
+        quantity: { decimal: "100", unit: { kind: "currency", code: "USD" } },
+        authority: "provider_reported",
+      },
+    };
+    const card = buildProviderCards({
+      probes: [
+        probe(
+          "mistral",
+          result({
+            entries: [
+              percentEntry({
+                metricName: "Vibe budget",
+                resultType: "budget",
+                basis,
+                basisInBadge: true,
+              }),
+            ],
+          }),
+        ),
+      ],
+      preferences: { ...SUMMARY, accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0];
+
+    expect(card?.rows[0]?.badgeDetails).toEqual([{ label: "Limit", value: "USD 100.00" }]);
   });
 
   it("keeps mapping when a provider quantity decimal is not canonical", () => {

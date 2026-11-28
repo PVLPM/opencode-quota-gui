@@ -1111,6 +1111,40 @@ describe("home view composition", () => {
     });
     expect(text(html)).toContain(accountLabel);
   });
+  /**
+   * One stored login is named after its provider by default, so an account label
+   * that only restates the provider name adds nothing to the header. A label
+   * that differs in any way still renders, and identity is untouched.
+   */
+  it("does not repeat an account label that only restates the provider", async () => {
+    const html = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+      card: providerCard({ accountLabel: "Synthetic Provider", planLabel: "Pro" }),
+      preferences,
+      hiddenRows: [],
+      stale: false,
+      timeZone: "UTC",
+    });
+    const identity = text(html).slice(
+      html.indexOf('class="qg-card__identity"'),
+      html.indexOf("</header>"),
+    );
+    expect(identity).toContain('class="qg-card__provider">Synthetic Provider</span>');
+    expect(identity).toContain('class="qg-card__account"');
+    expect(identity.match(/class="qg-card__account"/g)).toHaveLength(1);
+    expect(identity).toContain("Pro");
+    // The copy label and the accessible name carry the same suppressed tail.
+    expect(html).toContain('aria-label="Copy quota summary for Synthetic Provider"');
+
+    const distinct = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+      card: providerCard({ accountLabel: "Synthetic Provider 2" }),
+      preferences,
+      hiddenRows: [],
+      stale: false,
+      timeZone: "UTC",
+    });
+    expect(text(distinct)).toContain("Synthetic Provider 2");
+  });
+
   it.each([0, 0.1, 25.125, 100])("renders an honest used-mode bar at %s percent", async (used) => {
     const html = await renderView("/components/quota-card.tsx", "QuotaBar", {
       label: "Synthetic window",
@@ -1552,6 +1586,81 @@ describe("home view composition", () => {
     expect(detailed).toContain("<details");
     expect(summary).toContain("<details");
     expect(summary).toContain("Plan");
+  });
+
+  /**
+   * A row whose provider opted its amounts into the badge tooltip renders no
+   * detail table on the card face; the rows that did not opt in keep theirs.
+   * The tooltip body itself is a plain component, so it renders here directly
+   * (the tooltip host is stubbed out of the SSR graph).
+   */
+  it("renders badge detail lines in the value tooltip, not under the row", async () => {
+    const snapshot = homeSnapshot({
+      providers: {
+        cards: [
+          providerCard({
+            rows: [
+              percentRow({
+                label: "Vibe",
+                resultType: "budget",
+                rowId: composeRowId(
+                  "provider-1#cardhash" as never,
+                  "named:Vibe budget|budget:percent" as never,
+                ),
+                metric: { kind: "named", name: "Vibe budget" },
+                badgeDetails: [
+                  { label: "Used", value: "EUR 45.54" },
+                  { label: "Limit", value: "EUR 255.00" },
+                  { label: "Remaining", value: "EUR 209.46" },
+                ],
+              }),
+              percentRow({
+                rowId: composeRowId("provider-1#cardhash" as never, "window:weekly" as never),
+                label: "Weekly quota",
+                detailRows: [{ label: "Requests", value: "12" }],
+              }),
+            ],
+          }),
+        ],
+        enabledProviders: "auto",
+        polledAtMs: NOW,
+      },
+    });
+    const html = await renderView(
+      "/views/home.tsx",
+      "QuotaView",
+      homeProps({ snapshot, preferences: { ...preferences, detailed: true } }),
+    );
+    // One card, one detail table: only the row that kept standalone details.
+    expect(html.match(/class="qg-detail-rows"/g)).toHaveLength(1);
+    expect(text(html)).toContain("Requests");
+    // The amounts are never printed on the card face.
+    expect(text(html)).not.toContain("EUR 45.54");
+    expect(text(html)).not.toContain("EUR 255.00");
+    expect(html).toContain('class="qg-row__label">Vibe</span>');
+    // The reset and the percentage stay on the row itself.
+    expect(html).toContain("62% remaining");
+
+    const tooltipBody = await renderView("/components/quota-card.tsx", "QuotaBadgeDetails", {
+      details: [
+        { label: "Used", value: "EUR 45.54" },
+        { label: "Limit", value: "EUR 255.00" },
+        { label: "Remaining", value: "EUR 209.46" },
+      ],
+    });
+    expect(tooltipBody.match(/class="qg-badge-detail"/g)).toHaveLength(3);
+    expect(text(tooltipBody)).toContain("Used");
+    expect(text(tooltipBody)).toContain("EUR 45.54");
+    expect(text(tooltipBody)).toContain("Limit");
+    expect(text(tooltipBody)).toContain("EUR 255.00");
+    expect(text(tooltipBody)).toContain("Remaining");
+    expect(text(tooltipBody)).toContain("EUR 209.46");
+
+    const oneLine = await renderView("/components/quota-card.tsx", "QuotaBadgeDetails", {
+      details: [{ label: "Limit", value: "EUR 255.00" }],
+    });
+    expect(oneLine.match(/class="qg-badge-detail"/g)).toHaveLength(1);
+    expect(text(oneLine)).not.toContain("Used");
   });
 
   it("keeps stale card numbers without duplicating chrome status", async () => {
