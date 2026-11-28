@@ -190,17 +190,20 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
     namedMetrics: [{ value: MISTRAL_VIBE_BUDGET_METRIC_NAME, slot: 0 }],
   },
   // Antigravity CLI reports only the buckets this account has, each with its own
-  // stable bucket id as row key (`antigravityCliRowKey`). Its three declared
-  // windows are independent — the two model families' weekly windows and the
-  // third-party five-hour window — so each keeps its own ring, in the order the
-  // provider registration declares them (`src/lib/provider-registration.ts`
-  // 536-556); a missing bucket leaves its track empty instead of shifting the
-  // others.
+  // stable bucket id as row key (`antigravityCliRowKey`). The Slot shows at most
+  // two rings for this card: the Gemini models' five-hour window on the outer
+  // track and the Claude/GPT models' five-hour window on the inner one. The
+  // weekly windows stay supplementary — they remain card and preview rows and
+  // never ring, so a missing five-hour bucket leaves its track empty instead of
+  // letting a weekly window take it. The bucket ids follow the
+  // `<model-group>-<window>` pattern the observed ids spell (`gemini-weekly`,
+  // `3p-weekly`, `3p-5h`); a Gemini five-hour bucket has never been observed on
+  // any account and no public CLI documentation names the `/usage` bucket ids,
+  // so that id is inferred and unverified.
   "antigravity-cli": {
     rowKeys: [
-      { value: "named:gemini-weekly", slot: 0 },
-      { value: "named:3p-weekly", slot: 1 },
-      { value: "named:3p-5h", slot: 2 },
+      { value: "named:gemini-5h", slot: 0 },
+      { value: "named:3p-5h", slot: 1 },
     ],
   },
   // These provider cards compact their quota entries into one aggregate row.

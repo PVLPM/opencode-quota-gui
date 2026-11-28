@@ -106,19 +106,37 @@ describe("Antigravity CLI row identity (golden)", () => {
     const declared = getQuotaProviderRegistration(
       ANTIGRAVITY_CLI_PROVIDER_ID,
     )?.optionalVisibilityRows;
+    // The registration also declares the inferred Gemini five-hour bucket,
+    // which no observed `/usage` read on this account has ever reported.
     expect(declared?.map((row) => row.rowKey)).toEqual([
+      "named:gemini-5h",
       "named:gemini-weekly",
       "named:3p-weekly",
       "named:3p-5h",
     ]);
-    // One declared control per emitted row, named exactly as the row renders.
-    expect(declared?.map((row) => row.label)).toEqual(
-      card()?.rows.map((row) => row.label.replace(/\s*:\s*$/u, "")),
-    );
+    // Every emitted row is named exactly as its declared control renders.
+    const declaredLabels = new Map(declared?.map((row) => [row.rowKey, row.label]) ?? []);
+    for (const row of card()?.rows ?? []) {
+      const key = row.rowId.slice(row.rowId.indexOf("#") + 1).split("|")[0];
+      expect(declaredLabels.get(key)).toBe(row.label.replace(/\s*:\s*$/u, ""));
+    }
     for (const row of declared ?? []) {
       expect(row.resultType).toBe("quota");
       expect(row.kind).toBe("percent");
     }
+  });
+
+  it("rings only the five-hour buckets, never a weekly one", () => {
+    const built = card();
+    // The three observed buckets ring one row: the Claude/GPT 5h window, on
+    // the inner track. The weekly rows keep their row ids but never ring, and
+    // the unobserved Gemini five-hour bucket leaves the outer track empty.
+    expect(built?.primaryQuotaWindows).toEqual([
+      {
+        rowId: `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
+        slot: 1,
+      },
+    ]);
   });
 
   it("claims no plan and no account identity", () => {

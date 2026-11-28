@@ -250,9 +250,16 @@ title and action geometry and measured overflow-chip widths. A host too narrow
 for even one chip can still clip the fallback; real Desktop behavior remains an
 unverified integration check. Mistral Vibe and Antigravity CLI joined the ring
 projection once their row identities were established (typed `Vibe budget`
-named metric, declared CLI bucket ids); a plan allowance that the provider
-reports as spend against a budget is promoted only by that provider's own
-primary-window rule, never by result type alone.
+named metric, declared CLI bucket ids); Antigravity's ring set was later narrowed
+to the account's five-hour windows only — the Gemini five-hour window on the
+outer track and the Claude/GPT five-hour window on the inner one — while the two
+weekly windows stay supplementary card rows that never ring and never substitute
+for a missing five-hour bucket. The Gemini five-hour bucket id `gemini-5h` is
+inferred from the documented `<model-group>-<window>` pattern; no `/usage` read
+on any account has ever reported that bucket and no public CLI documentation
+names the bucket ids, so the outer ring stays empty on this account. A plan
+allowance that the provider reports as spend against a budget is promoted only
+by that provider's own primary-window rule, never by result type alone.
 Reversible: Yes.
 Owner review: owner-directed clarification
 

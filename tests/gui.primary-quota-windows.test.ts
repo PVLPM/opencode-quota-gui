@@ -365,24 +365,47 @@ describe("primary quota-window projection", () => {
     expect(cardFor("opencode", [zenBudget])).not.toHaveProperty("primaryQuotaWindows");
   });
 
-  it("maps each declared Antigravity CLI bucket onto its own slot", () => {
+  it("rings at most the two five-hour buckets and never a weekly one", () => {
+    const geminiFiveHour = percentEntry({ rowKey: "named:gemini-5h", name: "Gemini 5h" });
     const geminiWeekly = percentEntry({ rowKey: "named:gemini-weekly", name: "Gemini weekly" });
     const thirdPartyWeekly = percentEntry({ rowKey: "named:3p-weekly", name: "3P weekly" });
     const thirdPartyFiveHour = percentEntry({ rowKey: "named:3p-5h", name: "3P 5h" });
-    // Emission order is not slot order: the slots come from the rule.
-    const card = cardFor("antigravity-cli", [thirdPartyFiveHour, geminiWeekly, thirdPartyWeekly]);
+    // Four reported buckets ring exactly two: Gemini 5h on the outer track and
+    // Claude/GPT 5h on the inner one. Emission order is not slot order.
+    const card = cardFor("antigravity-cli", [
+      thirdPartyFiveHour,
+      geminiWeekly,
+      thirdPartyWeekly,
+      geminiFiveHour,
+    ]);
 
+    // The weekly rows stay card rows; they never become primary references.
+    expect(card.rows.map((row) => row.rowId)).toContain(rowIdForEntry(card.cardId, geminiWeekly));
+    expect(card.rows.map((row) => row.rowId)).toContain(
+      rowIdForEntry(card.cardId, thirdPartyWeekly),
+    );
     expect(card.primaryQuotaWindows).toEqual([
-      expectedWindow(card, geminiWeekly, 0),
-      expectedWindow(card, thirdPartyWeekly, 1),
-      expectedWindow(card, thirdPartyFiveHour, 2),
+      expectedWindow(card, geminiFiveHour, 0),
+      expectedWindow(card, thirdPartyFiveHour, 1),
     ]);
     expectValidPrimaryReferences(card);
 
-    const onlyFiveHour = cardFor("antigravity-cli", [thirdPartyFiveHour]);
-    expect(onlyFiveHour.primaryQuotaWindows).toEqual([
-      expectedWindow(onlyFiveHour, thirdPartyFiveHour, 2),
+    // Only the observed buckets: 3P 5h rings on its own inner slot, the Gemini
+    // track stays empty, and no weekly window is substituted for either.
+    const observedOnly = cardFor("antigravity-cli", [
+      thirdPartyFiveHour,
+      geminiWeekly,
+      thirdPartyWeekly,
     ]);
+    expect(observedOnly.primaryQuotaWindows).toEqual([
+      expectedWindow(observedOnly, thirdPartyFiveHour, 1),
+    ]);
+    expect(observedOnly.primaryQuotaWindows?.map((window) => window.rowId)).not.toContain(
+      rowIdForEntry(observedOnly.cardId, geminiWeekly),
+    );
+    expect(observedOnly.primaryQuotaWindows?.map((window) => window.rowId)).not.toContain(
+      rowIdForEntry(observedOnly.cardId, thirdPartyWeekly),
+    );
 
     const undeclared = percentEntry({ rowKey: "named:gemini-daily", name: "Gemini daily" });
     expect(cardFor("antigravity-cli", [undeclared])).not.toHaveProperty("primaryQuotaWindows");

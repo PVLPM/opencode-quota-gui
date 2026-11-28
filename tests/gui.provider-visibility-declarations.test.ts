@@ -218,9 +218,11 @@ const FIXTURES = {
     percent({ resultType: "budget", named: "Vibe budget" }),
     percent({ resultType: "budget", named: "API budget" }),
   ],
-  // The CLI's rows carry its own bucket ids as explicit row keys, and only the
-  // buckets the signed-in account has are reported.
+  // The CLI's rows carry their own bucket ids as explicit row keys, and only
+  // the buckets the signed-in account has are reported; `gemini-5h` is the
+  // inferred Gemini five-hour id the provider declares for the outer ring.
   "antigravity-cli": [
+    percent({ resultType: "quota", rowKey: "named:gemini-5h" }),
     percent({ resultType: "quota", rowKey: "named:gemini-weekly" }),
     percent({ resultType: "quota", rowKey: "named:3p-weekly" }),
     percent({ resultType: "quota", rowKey: "named:3p-5h" }),

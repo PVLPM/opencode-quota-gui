@@ -538,6 +538,13 @@ export const QUOTA_PROVIDER_REGISTRATION_SOURCE = [
       // reports a plan, so no row declares one.
       optionalVisibilityRows: [
         {
+          rowKey: "named:gemini-5h",
+          resultType: "quota",
+          kind: "percent",
+          label: "Gemini 5h",
+          info: "Antigravity CLI Gemini models five-hour window, when the CLI reports it.",
+        },
+        {
           rowKey: "named:gemini-weekly",
           resultType: "quota",
           kind: "percent",
