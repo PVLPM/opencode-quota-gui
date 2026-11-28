@@ -256,6 +256,38 @@ describe("Mistral Vibe accounts and identity", () => {
     expect(result.entries.map((entry) => entry.accounting.sourceId)).toEqual(["vibe-env", "row-2"]);
   });
 
+  /**
+   * Identity rule for the case the platform leaves open. Two credentials in two
+   * slots are two accounts, even when one Mistral subscription makes them report
+   * identical budgets, because the billing payload carries no account,
+   * organization or billing id to prove otherwise. One key read from both slots
+   * is the same credential and stays one card (asserted by the resolver tests).
+   */
+  it("keeps two slots as two cards and never merges identical budgets", async () => {
+    const first = credential({ key: "key-one", sourceId: "vibe-env", label: "Mistral Vibe" });
+    const second = credential({
+      key: "key-two",
+      sourceId: "credential-row-1",
+      label: "Mistral Vibe",
+      source: "opencode.db",
+    });
+    const result = await fetchWith({
+      credentials: [first, second],
+      results: [successResult(), successResult()],
+    });
+
+    const cards = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "summary" },
+      nowMs: NOW,
+    });
+    expect(cards).toHaveLength(2);
+    expect(new Set(cards.map((card) => card.cardId)).size).toBe(2);
+    // Both cards report the same numbers; the row keys stay the stable metric.
+    expect(cards.map((card) => card.rows.map((row) => row.label))).toEqual([["Vibe"], ["Vibe"]]);
+    expect(cards[0]?.rows[0]?.rowId.split("#")[1]).toBe(cards[1]?.rows[0]?.rowId.split("#")[1]);
+  });
+
   it("keeps a failed account visible as its own card and error row", async () => {
     const result = await fetchWith({
       credentials: [credential()],

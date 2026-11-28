@@ -7,6 +7,13 @@
  * auth store, so a Vibe subscription can be read without installing or logging
  * into anything here.
  *
+ * Each source is a slot its owning tool resolves itself: the environment
+ * outranks the Vibe dotenv, and OpenCode contributes the active connection of
+ * its `mistral` integration. Mistral's billing API reports no account,
+ * organization or billing id, so a key fingerprint is the only identity
+ * available; two slots are therefore never assumed to be one account, and they
+ * are never merged because their balances, plan names or reset times match.
+ *
  * A key value is only ever held in memory to build one request header. No
  * value is returned in diagnostics, errors, status details or test fixtures;
  * account identity is a domain-separated sha256 fingerprint of the key, which
@@ -178,8 +185,22 @@ function pushCredential(
  * `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, then OpenCode's stored Mistral logins.
  *
  * Identical keys from several sources produce one credential, so one account is
- * one card. Distinct keys stay separate accounts rather than being claimed as
- * the same account.
+ * one card.
+ *
+ * A credential is read from the slot its owning tool actually uses, because the
+ * platform reports no account or billing identity to tell two keys of one
+ * account apart:
+ *
+ * - the process environment wins over `<VIBE_HOME>/.env`, which is how the Vibe
+ *   CLI loads its dotenv (python-dotenv never overrides an existing variable),
+ *   so a stale environment key cannot become a second card;
+ * - OpenCode contributes the single active connection of its `mistral`
+ *   integration, the login OpenCode itself calls with. A stored connection the
+ *   user has not selected is a saved credential, not a second account.
+ *
+ * Nothing is merged on balances, plan names or reset times: two different
+ * credentials in different slots stay two accounts, because the platform never
+ * proves they are one.
  */
 export async function resolveMistralVibeCredentials(params: {
   env?: NodeJS.ProcessEnv;
@@ -191,11 +212,14 @@ export async function resolveMistralVibeCredentials(params: {
   const readEnvFile = params.readEnvFile ?? readEnvFileContent;
   const storedRows = await (
     params.readStoredRows ??
-    (() => readCredentialRows(MISTRAL_OPENCODE_INTEGRATION_IDS, { methods: ["key"] }))
+    (() =>
+      readCredentialRows(MISTRAL_OPENCODE_INTEGRATION_IDS, {
+        methods: ["key"],
+        firstOnly: true,
+      }))
   )();
 
   const envPath = getVibeEnvFilePath(env, params.homeDir);
-  const content = await readEnvFile(envPath);
   const credentials: MistralVibeCredential[] = [];
   const seenKeys = new Set<string>();
 
@@ -209,6 +233,9 @@ export async function resolveMistralVibeCredentials(params: {
     });
   }
 
+  // The environment key is the one the Vibe CLI would use, so the dotenv is
+  // only consulted when the environment supplies none.
+  const content = fromEnv ? null : await readEnvFile(envPath);
   const fromDotenv =
     content === null ? undefined : parseDotenvValue(content, MISTRAL_API_KEY_ENV_VAR);
   if (fromDotenv) {
@@ -243,7 +270,10 @@ export async function resolveMistralVibeCredentials(params: {
 
   return {
     credentials,
-    checkedPaths: [envPath],
+    // Only a path this run actually inspected: an environment key shadows the
+    // dotenv, so reporting the file as checked would claim a read that did not
+    // happen.
+    checkedPaths: fromEnv ? [] : [envPath],
     credentialDatabasePaths: getCredentialDatabasePaths(),
   };
 }

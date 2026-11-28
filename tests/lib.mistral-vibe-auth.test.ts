@@ -10,7 +10,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   getVibeEnvFilePath,
   getVibeHomeDir,
@@ -181,7 +181,7 @@ describe("Mistral Vibe credential discovery", () => {
     expect(resolution.credentials[0]?.sourceId).toBe("vibe-env");
   });
 
-  it("collapses the same key from every source into one account", async () => {
+  it("collapses the same key from both slots into one account", async () => {
     const vibeHome = await makeRoot();
     await writeDotenv(vibeHome, "MISTRAL_API_KEY=shared-key\n");
     const resolution = await resolveMistralVibeCredentials({
@@ -193,25 +193,78 @@ describe("Mistral Vibe credential discovery", () => {
     expect(resolution.credentials[0]?.source).toBe("env");
   });
 
-  it("keeps different keys as separate accounts and never invents identity", async () => {
+  it("keeps two different slots as separate accounts and never invents identity", async () => {
     const vibeHome = await makeRoot();
-    await writeDotenv(vibeHome, "MISTRAL_API_KEY=second-key\n");
     const resolution = await resolveMistralVibeCredentials({
       env: { VIBE_HOME: vibeHome, MISTRAL_API_KEY: "first-key" },
-      readStoredRows: async () => [storedRow({ value: { type: "api", key: "third-key" } })],
+      readStoredRows: async () => [storedRow({ value: { type: "api", key: "second-key" } })],
     });
 
     expect(resolution.credentials.map((credential) => credential.sourceId)).toEqual([
       "vibe-env",
-      "vibe-dotenv",
       "credential-row-1",
     ]);
     const identities = resolution.credentials.map((credential) => credential.identityKey);
-    expect(new Set(identities).size).toBe(3);
+    expect(new Set(identities).size).toBe(2);
     for (const identity of identities) {
       expect(identity).toMatch(/^[a-f0-9]{64}$/u);
     }
     expect(mistralVibeIdentityKey("first-key")).toBe(identities[0]);
+  });
+
+  /**
+   * One Mistral subscription cannot be observed twice. The platform reports no
+   * account or billing id, so the resolver keeps exactly one Vibe-side slot: the
+   * environment key when it exists, otherwise `<VIBE_HOME>/.env`. A stale
+   * environment key therefore cannot become a second card, and a differing
+   * dotenv key is never claimed as another account.
+   */
+  it("lets the environment key shadow the dotenv instead of reading both", async () => {
+    const vibeHome = await makeRoot();
+    await writeDotenv(vibeHome, "MISTRAL_API_KEY=dotenv-key\n");
+    const resolution = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome, MISTRAL_API_KEY: "env-key" },
+      readStoredRows: async () => [],
+    });
+
+    expect(resolution.credentials.map((credential) => credential.sourceId)).toEqual(["vibe-env"]);
+    expect(resolution.credentials[0]?.identityKey).toBe(mistralVibeIdentityKey("env-key"));
+    // The dotenv was never read, so it is not reported as an inspected path.
+    expect(resolution.checkedPaths).toEqual([]);
+  });
+
+  /**
+   * A saved OpenCode connection the user has not selected is a credential, not a
+   * second account. Reading it produced one card per stored key for a single
+   * subscription, so the resolver asks for OpenCode's active login only (the
+   * connection OpenCode itself calls with).
+   */
+  it("asks OpenCode for its active Mistral login only", async () => {
+    const calls: Array<{ integrationIds: readonly string[]; firstOnly?: boolean }> = [];
+    vi.resetModules();
+    vi.doMock("../src/lib/opencode-auth.js", async (importOriginal) => ({
+      ...(await importOriginal<typeof import("../src/lib/opencode-auth.js")>()),
+      readCredentialRows: async (
+        integrationIds: readonly string[],
+        options: { firstOnly?: boolean } = {},
+      ) => {
+        calls.push({ integrationIds, firstOnly: options.firstOnly });
+        return [storedRow()];
+      },
+    }));
+    try {
+      const { resolveMistralVibeCredentials: resolveFresh } = await import(
+        "../src/lib/mistral-vibe-auth.js"
+      );
+      const resolution = await resolveFresh({ env: {}, homeDir: await makeRoot() });
+      expect(resolution.credentials.map((credential) => credential.sourceId)).toEqual([
+        "credential-row-1",
+      ]);
+      expect(calls).toEqual([{ integrationIds: ["mistral"], firstOnly: true }]);
+    } finally {
+      vi.doUnmock("../src/lib/opencode-auth.js");
+      vi.resetModules();
+    }
   });
 
   it("uses OpenCode's stored Mistral login when no environment key exists", async () => {
@@ -253,17 +306,29 @@ describe("Mistral Vibe credential discovery", () => {
     expect(mistral?.shape.authFallbacks).toEqual(["env_api_key"]);
 
     // The resolver reads the environment variable, the Vibe dotenv and
-    // OpenCode's stored Mistral logins, and nothing else: the registration must
-    // not advertise a source this resolver never reads.
+    // OpenCode's active Mistral login, and nothing else: the registration must
+    // not advertise a source this resolver never reads. Each slot is observed
+    // where it applies, because the environment now shadows the dotenv.
     const vibeHome = await makeRoot();
     await writeDotenv(vibeHome, "MISTRAL_API_KEY=dotenv-key\n");
-    const resolution = await resolveMistralVibeCredentials({
+    const fromDotenv = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome },
+      readStoredRows: async () => [],
+    });
+    expect(fromDotenv.credentials.map((credential) => credential.source)).toEqual(["vibe_dotenv"]);
+
+    const fromEnv = await resolveMistralVibeCredentials({
       env: { VIBE_HOME: vibeHome, MISTRAL_API_KEY: "env-key" },
+      readStoredRows: async () => [],
+    });
+    expect(fromEnv.credentials.map((credential) => credential.source)).toEqual(["env"]);
+
+    const fromOpencode = await resolveMistralVibeCredentials({
+      env: {},
+      homeDir: await makeRoot(),
       readStoredRows: async () => [storedRow()],
     });
-    expect(resolution.credentials.map((credential) => credential.source)).toEqual([
-      "env",
-      "vibe_dotenv",
+    expect(fromOpencode.credentials.map((credential) => credential.source)).toEqual([
       "opencode.db",
     ]);
   });
