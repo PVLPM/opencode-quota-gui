@@ -3452,12 +3452,84 @@ describe("Claude usage refusal diagnostics", () => {
     expect(offline.httpStatus).toBeUndefined();
   });
 
-  it("reports an unreadable or unexpected response body", async () => {
+  it("reports an unreadable or unexpected response body with the status it arrived with", async () => {
     fetchResponseMock.mockResolvedValueOnce(mockInvalidJsonResponse(200));
     const unreadable = await firstAttemptDiagnostics();
     expect(unreadable.failureKind).toBe("response-body");
     expect(unreadable.attemptOutcome).toBe("transient");
-    expect(unreadable.httpStatus).toBeUndefined();
+    expect(unreadable.httpStatus).toBe(200);
+  });
+
+  it("keeps the status of a response whose body never arrives", async () => {
+    // Headers arrive, then the body stalls past the deadline: the status is
+    // already proven and must survive the timeout.
+    fetchWithTimeoutMock.mockImplementationOnce(
+      async (
+        _url: string,
+        options: {
+          consume: (response: Response, signal: AbortSignal) => Promise<unknown>;
+        },
+      ) => {
+        const controller = new AbortController();
+        controller.abort();
+        return await options.consume(
+          {
+            ok: false,
+            status: 503,
+            headers: new Headers(),
+            text: vi.fn().mockRejectedValue(new RequestTimeoutError("Request timeout after 30s")),
+          } as unknown as Response,
+          controller.signal,
+        );
+      },
+    );
+    const stalled = await firstAttemptDiagnostics();
+    expect(stalled).toMatchObject({
+      quotaSupported: false,
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      failureKind: "timeout",
+    });
+    expect(stalled.httpStatus).toBe(503);
+  });
+
+  it("describes a stalled 5xx by the status the service returned", async () => {
+    fetchWithTimeoutMock.mockImplementationOnce(
+      async (
+        _url: string,
+        options: {
+          consume: (response: Response, signal: AbortSignal) => Promise<unknown>;
+        },
+      ) => {
+        const controller = new AbortController();
+        controller.abort();
+        return await options.consume(
+          {
+            ok: false,
+            status: 503,
+            headers: new Headers(),
+            text: vi.fn().mockRejectedValue(new RequestTimeoutError("Request timeout after 30s")),
+          } as unknown as Response,
+          controller.signal,
+        );
+      },
+    );
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    // The 503 explains the refusal better than the deadline did; the body is
+    // still never read into the message.
+    expect(result.errors[0]?.message).toBe("Claude usage service error (HTTP 503)");
+    expect(result.errors[0]?.httpStatus).toBe(503);
+  });
+
+  it("names an unreadable body instead of its bare 200 status", async () => {
+    fetchResponseMock.mockResolvedValueOnce(mockInvalidJsonResponse(200));
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.httpStatus).toBe(200);
+    expect(result.errors[0]?.message).toBe("Claude returned an unreadable usage response");
   });
 
   it("keeps a cooldown skip out of the failure categories", async () => {

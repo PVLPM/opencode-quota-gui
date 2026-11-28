@@ -111,12 +111,19 @@ function claudeAgentProviderApiMessage(diagnostics: AnthropicDiagnostics): strin
       ? "Claude rate limited the usage request (HTTP 429)"
       : `Claude rate limited the usage request (HTTP 429) · retrying after ${retryClock}`;
   }
+  // An error status the service itself returned outranks the timeout or body
+  // failure that followed it: the 5xx/4xx explains the refusal, and the
+  // deadline only says how we stopped waiting. A 2xx keeps the body wording,
+  // because "failed (HTTP 200)" would say nothing.
+  if (diagnostics.httpStatus !== undefined && diagnostics.httpStatus >= 500) {
+    return `Claude usage service error (HTTP ${diagnostics.httpStatus})`;
+  }
+  if (diagnostics.httpStatus !== undefined && diagnostics.httpStatus >= 400) {
+    return `Claude usage request failed (HTTP ${diagnostics.httpStatus})`;
+  }
   if (diagnostics.failureKind === "timeout") return "Claude usage request timed out";
   if (diagnostics.failureKind === "response-body") {
     return "Claude returned an unreadable usage response";
-  }
-  if (diagnostics.httpStatus !== undefined && diagnostics.httpStatus >= 500) {
-    return `Claude usage service error (HTTP ${diagnostics.httpStatus})`;
   }
   if (diagnostics.httpStatus !== undefined) {
     return `Claude usage request failed (HTTP ${diagnostics.httpStatus})`;

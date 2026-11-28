@@ -1399,6 +1399,9 @@ async function requestAnthropicOAuthUsage(
   enhanced: boolean,
   publishRateLimit?: AnthropicRateLimitPublisher,
 ): Promise<AnthropicFallbackQuota> {
+  // Captured from the response headers, before any body read: a body that then
+  // stalls past the deadline must not lose the status the service answered with.
+  let observedStatus: number | undefined;
   try {
     return await fetchWithTimeout(enhanced ? ANTHROPIC_USAGE_ENHANCED_URL : ANTHROPIC_USAGE_URL, {
       request: {
@@ -1410,6 +1413,7 @@ async function requestAnthropicOAuthUsage(
       },
       timeoutMs: requestTimeoutMs,
       consume: async (response, timeoutSignal): Promise<AnthropicFallbackQuota> => {
+        observedStatus = response.status;
         if (response.status === 429) {
           anthropicOAuthRecent.delete(tokenFingerprint);
           const nowMs = Date.now();
@@ -1492,6 +1496,8 @@ async function requestAnthropicOAuthUsage(
             detail: "Failed to parse Anthropic quota response",
             failureCategory: "provider_api",
             failureKind: "response-body",
+            // The status arrived before the body did; keep it beside the kind.
+            httpStatus: response.status,
             attempt: "transient",
           };
         }
@@ -1503,6 +1509,7 @@ async function requestAnthropicOAuthUsage(
             detail: "Unexpected Anthropic quota response shape",
             failureCategory: "provider_api",
             failureKind: "response-body",
+            httpStatus: response.status,
             attempt: "transient",
           };
         }
@@ -1528,6 +1535,8 @@ async function requestAnthropicOAuthUsage(
       ),
       failureCategory: "provider_api",
       ...(timedOut ? { failureKind: "timeout" as const } : {}),
+      // A response arrived before this failure: its status still describes it.
+      ...(observedStatus !== undefined ? { httpStatus: observedStatus } : {}),
       attempt: "transient",
     };
   }
@@ -1697,7 +1706,14 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
         )}`.trim(),
         retryAtMs: nextAttemptAtMs,
       };
-    } else if (result.httpStatus !== undefined) {
+    } else if (
+      result.httpStatus !== undefined &&
+      // A status now also rides along with a body that never parsed or timed
+      // out. Those attempts were network errors before, so they keep that
+      // classification and the 429 streak cannot change because of this field.
+      result.failureKind !== "timeout" &&
+      result.failureKind !== "response-body"
+    ) {
       // Any response other than 429 ends the previous 429 streak.
       await claim.complete({ kind: "response" });
     } else {
