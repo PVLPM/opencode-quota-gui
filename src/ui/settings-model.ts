@@ -587,11 +587,21 @@ export function cardIdentityLabel(card: {
   providerLabel: string;
   planLabel?: string;
   accountLabel?: string;
+  accountSourceLabel?: string;
 }): string {
+  // An account label that only repeats the provider name adds nothing, and two
+  // connections of one provider are told apart by their own source name.
+  const account = card.accountLabel
+    ? visibilityAccountLabel(card.providerLabel, card.accountLabel)
+    : undefined;
   return [
     card.providerLabel,
     card.planLabel,
-    card.accountLabel ? visibilityAccountLabel(card.providerLabel, card.accountLabel) : undefined,
+    account !== undefined &&
+    account.trim().toLowerCase() !== card.providerLabel.trim().toLowerCase()
+      ? account
+      : undefined,
+    card.accountSourceLabel,
   ]
     .filter(Boolean)
     .join(" · ");

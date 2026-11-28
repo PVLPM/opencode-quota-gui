@@ -476,6 +476,9 @@ function buildAccountCard(params: {
   const planLabel = params.account.planLabel
     ? sanitizeSingleLineDisplayText(params.account.planLabel).trim()
     : "";
+  const sourceLabel = params.account.sourceLabel
+    ? sanitizeSingleLineDisplayText(params.account.sourceLabel).trim()
+    : "";
   const mapped = mapEntryRows({
     entries: params.entries,
     providerId: params.providerId,
@@ -492,6 +495,8 @@ function buildAccountCard(params: {
     // Display-only fallback numbering; never an identity input.
     accountLabel: sanitizedLabel || `Account ${params.accountIndex + 1}`,
     ...(planLabel ? { planLabel } : {}),
+    // Settings-only: which of the user's own connections this card is.
+    ...(sourceLabel ? { accountSourceLabel: sourceLabel } : {}),
     ...(params.duplicateOf !== undefined && params.duplicateOf !== cardId
       ? { presentation: { duplicateOf: params.duplicateOf } }
       : {}),

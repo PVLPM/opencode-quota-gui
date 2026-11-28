@@ -326,6 +326,41 @@ describe("Mistral Vibe credential discovery", () => {
     expect(resolution.credentials.map((credential) => credential.active)).toEqual([true, false]);
   });
 
+  it("names each credential's origin for Settings while the card keeps the provider name", async () => {
+    const vibeHome = await makeRoot();
+    await writeDotenv(vibeHome, "MISTRAL_API_KEY=dotenv-key");
+    // The dotenv is only read when the environment supplies no key.
+    const fromDotenv = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome },
+      readStoredRows: async () => [],
+    });
+    expect(fromDotenv.credentials.map(({ label, sourceLabel }) => [label, sourceLabel])).toEqual([
+      [MISTRAL_VIBE_DEFAULT_LABEL, "Vibe .env"],
+    ]);
+
+    const fromEnv = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome, MISTRAL_API_KEY: "env-key" },
+      readStoredRows: async () => [],
+    });
+    expect(fromEnv.credentials.map(({ label, sourceLabel }) => [label, sourceLabel])).toEqual([
+      [MISTRAL_VIBE_DEFAULT_LABEL, "MISTRAL_API_KEY"],
+    ]);
+
+    // A saved OpenCode login is named by the user's own connection alias; one
+    // without an alias falls back to the credential source, never to an id.
+    const stored = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: path.join(await makeRoot(), "no-dotenv") },
+      readStoredRows: async () => [
+        storedRow({ label: "work-laptop" }),
+        storedRow({ id: "credential-row-2", label: "  ", value: { type: "api", key: "other" } }),
+      ],
+    });
+    expect(stored.credentials.map(({ label, sourceLabel }) => [label, sourceLabel])).toEqual([
+      [MISTRAL_VIBE_DEFAULT_LABEL, "work-laptop"],
+      [MISTRAL_VIBE_DEFAULT_LABEL, "OpenCode"],
+    ]);
+  });
+
   it("never returns a credential value in its diagnostics-shaped output", async () => {
     const vibeHome = path.join(await makeRoot(), "vibe-home");
     await writeDotenv(vibeHome, "MISTRAL_API_KEY=secret-value-that-must-not-leak\n");

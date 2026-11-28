@@ -173,6 +173,7 @@ function accountDescriptor(
     sourceId: credential.sourceId,
     identityKey: credential.identityKey,
     label: credential.label,
+    sourceLabel: credential.sourceLabel,
     ...(credential.active === undefined ? {} : { active: credential.active }),
     ...(duplicateOfSourceId === undefined ? {} : { duplicateOfSourceId }),
   };

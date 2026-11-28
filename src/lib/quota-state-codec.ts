@@ -386,6 +386,7 @@ function isQuotaProviderAccount(value: unknown): boolean {
       "identityKey",
       "label",
       "planLabel",
+      "sourceLabel",
       "active",
       "duplicateOfSourceId",
     ]) &&
@@ -393,6 +394,7 @@ function isQuotaProviderAccount(value: unknown): boolean {
     (value.identityKey === undefined || typeof value.identityKey === "string") &&
     (value.label === undefined || typeof value.label === "string") &&
     (value.planLabel === undefined || typeof value.planLabel === "string") &&
+    (value.sourceLabel === undefined || typeof value.sourceLabel === "string") &&
     (value.active === undefined || typeof value.active === "boolean") &&
     (value.duplicateOfSourceId === undefined || typeof value.duplicateOfSourceId === "string")
   );
@@ -572,6 +574,9 @@ export function normalizeQuotaProviderResult(value: unknown): QuotaProviderResul
               : {}),
             ...(account.planLabel !== undefined
               ? { planLabel: sanitizeSingleLineDisplayText(account.planLabel) }
+              : {}),
+            ...(account.sourceLabel !== undefined
+              ? { sourceLabel: sanitizeSingleLineDisplayText(account.sourceLabel) }
               : {}),
           })),
         }

@@ -60,7 +60,15 @@ export interface MistralVibeCredential {
   identityKey: string;
   /** Stable account source id for row grouping and failure attribution. */
   sourceId: string;
+  /** Card name: the provider's own, because the platform proves no account name. */
   label: string;
+  /**
+   * Where this credential comes from, for Settings and only when a user must
+   * tell two of their own connections apart: the saved login's own alias when
+   * one exists, else the source (`OpenCode`, `MISTRAL_API_KEY`, `Vibe .env`).
+   * Never a key, e-mail, id or an "active" marker.
+   */
+  sourceLabel: string;
   active?: boolean;
 }
 
@@ -225,6 +233,7 @@ export async function resolveMistralVibeCredentials(params: {
       source: "env",
       sourceId: "vibe-env",
       label: MISTRAL_VIBE_DEFAULT_LABEL,
+      sourceLabel: MISTRAL_API_KEY_ENV_VAR,
     });
   }
 
@@ -239,6 +248,7 @@ export async function resolveMistralVibeCredentials(params: {
       source: "vibe_dotenv",
       sourceId: "vibe-dotenv",
       label: MISTRAL_VIBE_DEFAULT_LABEL,
+      sourceLabel: "Vibe .env",
     });
   }
 
@@ -259,6 +269,9 @@ export async function resolveMistralVibeCredentials(params: {
       // a Vibe or a Studio key, so a card never repeats an unprovable key type or
       // an "active" marker the header would read as an account fact.
       label: MISTRAL_VIBE_DEFAULT_LABEL,
+      // The user's own name for the saved connection when they gave it one;
+      // the credential source otherwise. Never the row id.
+      sourceLabel: row.label.trim() || "OpenCode",
       active: row.active,
     });
   }

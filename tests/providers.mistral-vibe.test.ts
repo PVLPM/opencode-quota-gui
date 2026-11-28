@@ -40,6 +40,7 @@ import type { MistralVibeCredential } from "../src/lib/mistral-vibe-auth.js";
 import { mistralVibeIdentityKey } from "../src/lib/mistral-vibe-auth.js";
 import { getQuotaProviderRegistration } from "../src/lib/provider-metadata.js";
 import { mistralVibeProvider } from "../src/providers/mistral-vibe.js";
+import { cardIdentityLabel } from "../src/ui/settings-model.js";
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
 const OBSERVED_AT_ISO = "2026-12-02T12:00:00.000Z";
@@ -67,6 +68,7 @@ function credential(overrides: Partial<MistralVibeCredential> = {}): MistralVibe
     sourceId: "vibe-dotenv",
     identityKey: mistralVibeIdentityKey(key),
     label: "Mistral Vibe",
+    sourceLabel: "Vibe .env",
     ...overrides,
   };
 }
@@ -415,9 +417,17 @@ describe("Mistral Vibe accounts and identity", () => {
         sourceId: "vibe-env",
         identityKey: first.identityKey,
         label: "Personal",
+        // The origin the descriptor carries for Settings; never the card name.
+        sourceLabel: "Vibe .env",
         planLabel: "Pro",
       },
-      { sourceId: "row-2", identityKey: second.identityKey, label: "Work", active: false },
+      {
+        sourceId: "row-2",
+        identityKey: second.identityKey,
+        label: "Work",
+        sourceLabel: "Vibe .env",
+        active: false,
+      },
     ]);
     // The plan is display-only: it never changes the account identity.
     expect(result.accounts?.[0]?.identityKey).toBe(mistralVibeIdentityKey("key-one"));
@@ -454,6 +464,48 @@ describe("Mistral Vibe accounts and identity", () => {
     // Both cards report the same numbers; the row keys stay the stable metric.
     expect(cards.map((card) => card.rows.map((row) => row.label))).toEqual([["Vibe"], ["Vibe"]]);
     expect(cards[0]?.rows[0]?.rowId.split("#")[1]).toBe(cards[1]?.rows[0]?.rowId.split("#")[1]);
+  });
+
+  it("keeps a card title provider-only while Settings names the credential's origin", async () => {
+    const first = credential({
+      key: "key-one",
+      sourceId: "credential-row-1",
+      source: "opencode.db",
+      sourceLabel: "work-laptop",
+      active: true,
+    });
+    const second = credential({
+      key: "key-two",
+      sourceId: "vibe-env",
+      source: "env",
+      sourceLabel: "MISTRAL_API_KEY",
+    });
+    const result = await fetchWith({
+      credentials: [first, second],
+      // One plan, two organizations: the cards' own numbers and labels match.
+      results: [
+        successResult({ identity: { organizationId: "organization-one" } }),
+        successResult({ identity: { organizationId: "organization-two" } }),
+      ],
+    });
+
+    const cards = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "summary" },
+      nowMs: NOW,
+    });
+
+    expect(cards).toHaveLength(2);
+    // The card title stays provider-only: no login alias, no "(active)" marker.
+    expect(cards.map((card) => [card.providerLabel, card.planLabel, card.accountLabel])).toEqual([
+      ["Mistral Vibe", "Pro", "Mistral Vibe"],
+      ["Mistral Vibe", "Pro", "Mistral Vibe"],
+    ]);
+    // Settings still tells the two credentials apart by their own origin.
+    expect(cards.map((card) => cardIdentityLabel(card))).toEqual([
+      "Mistral Vibe · Pro · work-laptop",
+      "Mistral Vibe · Pro · MISTRAL_API_KEY",
+    ]);
   });
 
   it("keeps a failed account visible as its own card and error row", async () => {

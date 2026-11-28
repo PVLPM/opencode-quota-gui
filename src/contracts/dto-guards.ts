@@ -294,6 +294,7 @@ function isProviderCard(value: unknown): value is ProviderCard {
   }
   if (!isOptional(value.planLabel, isText)) return false;
   if (!isOptional(value.accountLabel, isText)) return false;
+  if (!isOptional(value.accountSourceLabel, isText)) return false;
   if (!isOptional(value.stale, (stale) => stale === true)) return false;
   if (!isOptional(value.providerScopeId, isText)) return false;
   if (!isOptional(value.providerScopeHash, isText)) return false;

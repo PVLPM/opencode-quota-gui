@@ -612,6 +612,12 @@ function readCard(value: JsonValue, endpoint: string): ProviderCard {
   }
   const accountLabel = readOptionalText(card.accountLabel, endpoint, `${detail}.accountLabel`);
   if (accountLabel !== undefined) parsed.accountLabel = accountLabel;
+  const accountSourceLabel = readOptionalText(
+    card.accountSourceLabel,
+    endpoint,
+    `${detail}.accountSourceLabel`,
+  );
+  if (accountSourceLabel !== undefined) parsed.accountSourceLabel = accountSourceLabel;
   const planLabel = readOptionalText(card.planLabel, endpoint, `${detail}.planLabel`);
   if (planLabel !== undefined) parsed.planLabel = planLabel;
   if (card.providerScopeId !== undefined) {

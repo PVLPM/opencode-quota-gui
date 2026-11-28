@@ -433,6 +433,12 @@ export interface QuotaProviderAccount {
   label?: string;
   /** Optional display-only plan; kept separate from the account label and identity. */
   planLabel?: string;
+  /**
+   * Display-only origin of the credential (the saved connection's own alias,
+   * else its source name). Settings uses it to tell two of the user's own
+   * connections apart; it is never a card title and never an identity.
+   */
+  sourceLabel?: string;
   /** Whether OpenCode marks this login as the active one. */
   active?: boolean;
   /**

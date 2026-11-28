@@ -30,6 +30,7 @@ import {
   TextInput,
   Tooltip,
 } from "../opencode-ui";
+import { accountLabelDisambiguates } from "../quota-semantics";
 import {
   applyConflict,
   applyWriteResult,
@@ -740,10 +741,16 @@ export function SettingsView(props: {
                           </Show>
                           <Show when={card.accountLabel}>
                             {(account) => (
-                              <span class="qg-vis-provider__account">
-                                · {visibilityAccountLabel(card.providerLabel, account())}
-                              </span>
+                              <Show when={accountLabelDisambiguates(card.providerLabel, account())}>
+                                <span class="qg-vis-provider__account">
+                                  · {visibilityAccountLabel(card.providerLabel, account())}
+                                </span>
+                              </Show>
                             )}
+                          </Show>
+                          {/* The credential's own origin tells two connections apart. */}
+                          <Show when={card.accountSourceLabel}>
+                            {(source) => <span class="qg-vis-provider__account">· {source()}</span>}
                           </Show>
                         </div>
                         <EyeToggle
