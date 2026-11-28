@@ -4787,7 +4787,12 @@ describe("analytics engine: interval activity", () => {
     await engine.close();
   });
 
-  it("refreshes at once when a restart finds the presentation newer than the index", async () => {
+  /**
+   * A worker restarted well inside the refresh interval (no refresh is due by
+   * time) whose presentation was saved after its last index checkpoint, as a
+   * close does.
+   */
+  async function restartedAfterClose() {
     const db = baseDb();
     const first = harness(db);
     await first.engine.home("24h");
@@ -4796,13 +4801,11 @@ describe("analytics engine: interval activity", () => {
     const persisted = first.savedStates.at(-1);
     const presentation = first.savedPresentations.at(-1);
     if (!persisted || !presentation) throw new Error("expected persisted state");
-    // A close writes the presentation after the last index checkpoint.
     const warm: WarmAnalyticsPresentation = {
       ...structuredClone(presentation),
       sourceIdentity: db.identity,
       savedAtMs: (persisted.savedAtMs ?? NOW) + 60_000,
     };
-    // Restarted well inside the refresh interval: no refresh is due by time.
     const second = harness(db, {
       now: NOW + 2 * 60_000,
       loadSnapshot: async () => cloneState(persisted),
@@ -4812,6 +4815,11 @@ describe("analytics engine: interval activity", () => {
       intervals: [{ startMs: NOW - 2 * HOUR, endMs: NOW - HOUR }],
       providerIds: ["openai"],
     };
+    return { db, second, query };
+  }
+
+  it("refreshes at once when a restart finds the presentation newer than the index", async () => {
+    const { second, query } = await restartedAfterClose();
     expect((await second.engine.activity(query)).coverage).toEqual({
       complete: false,
       stale: false,
@@ -4821,6 +4829,30 @@ describe("analytics engine: interval activity", () => {
         complete: true,
         stale: false,
       }),
+    );
+    await second.engine.close();
+  });
+
+  it("retries a failed restart refresh only when the interval is due", async () => {
+    const { db, second, query } = await restartedAfterClose();
+    const snapshotReads = () =>
+      second.calls.filter((call) => call.method === "withSnapshot").length;
+    db.status = "unreadable";
+    // The first read starts the restart refresh at once; it fails.
+    await second.engine.activity(query);
+    await vi.waitFor(() => expect(snapshotReads()).toBe(1));
+    await flushAsync();
+    // Further reads inside the interval neither force nor queue another read.
+    for (let index = 0; index < 5; index += 1) {
+      expect((await second.engine.activity(query)).coverage?.complete).toBe(false);
+    }
+    await flushAsync();
+    expect(snapshotReads()).toBe(1);
+    // Once the interval is due and the source is back, coverage recovers.
+    db.status = "ok";
+    second.setNow(NOW + 2 * 60_000 + INTERVAL);
+    await vi.waitFor(async () =>
+      expect((await second.engine.activity(query)).coverage?.complete).toBe(true),
     );
     await second.engine.close();
   });
@@ -5025,6 +5057,36 @@ describe("analytics engine: activity without full model hydration", () => {
     );
     expect(result.intervals[0]?.unpricedTokens).toBe(0);
     await scoped.engine.close();
+  });
+
+  it("sums an hour in index order when a read widens inside that hour", async () => {
+    const db = baseDb();
+    const hour = Math.floor((NOW - 3 * HOUR) / HOUR) * HOUR;
+    // Recorded costs whose float sum depends on the addition order.
+    const costs = [0.2, 0.3, 0.1];
+    costs.forEach((cost, index) => {
+      const entry = row(
+        "ses_other",
+        `msg_float_${index}`,
+        hour + (index + 1) * 10 * 60_000,
+        { input: 5 },
+        { modelID: "no-model", cost },
+      );
+      db.rows.push(entry);
+      db.updatedAt.set(rowKey(entry.sessionID, entry.messageID), entry.completedAtMs);
+    });
+    const persisted = await persistedIndex(db);
+    const { engine } = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    const query = (startMs: number) => ({
+      intervals: [{ startMs, endMs: hour + HOUR }],
+      providerIds: ["openai"],
+    });
+    // The first read starts after the first two steps; the second covers all.
+    await engine.activity(query(hour + 25 * 60_000));
+    const widened = await engine.activity(query(hour));
+    expect(phaseCount(await engine.stats(), "modelUpdate")).toBe(0);
+    expect(widened).toEqual(await hydratedActivity(db, persisted, query(hour)));
+    await engine.close();
   });
 
   it("uses the full model once it is hydrated", async () => {

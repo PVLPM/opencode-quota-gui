@@ -85,6 +85,8 @@ const MAX_PROJECT_CACHE = 12;
 const MAX_GROUP_CACHE = 24;
 const PRESENTATION_SAVE_INTERVAL_MS = 60_000;
 const DAY_MS = 24 * 60 * 60_000;
+/** The analytics model's hour bucket width (epoch-aligned). */
+const ACTIVITY_HOUR_MS = 60 * 60_000;
 const HOME_PRECOMPUTE_RANGES: readonly RangeKey[] = ["24h", "7d", "30d"];
 
 /**
@@ -777,12 +779,16 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
    * model when it is current, otherwise the activity model, built or extended
    * back to `sinceMs` from the compact index. Extending adds only rows older
    * than the current bound, which form whole ownership groups of their own.
+   * The bound is the start of the model's hour bucket, so every bucket holds
+   * all of its rows in index order, exactly as a full hydration would, and
+   * the per-hour sums are added in the same order.
    */
-  function activityModelFor(sinceMs: number): AnalyticsModel {
+  function activityModelFor(requestedSinceMs: number): AnalyticsModel {
     if (modelHydrated && !modelDirty) {
       activityModel = undefined;
       return model;
     }
+    const sinceMs = Math.floor(requestedSinceMs / ACTIVITY_HOUR_MS) * ACTIVITY_HOUR_MS;
     const current = activityModel;
     if (current !== undefined && current.sinceMs <= sinceMs) return current.model;
     return measureSync("activityModelUpdate", () => {
@@ -1441,6 +1447,9 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     warmIdentityVerifiedGeneration = -1;
     sidecarNewerThanIndex = false;
     lastPresentationSaveAtMs = 0;
+    // Release the old-rate steps now: an activity read may build a scoped
+    // model before anything rehydrates this one.
+    model.clear();
     modelHydrated = false;
     modelDirty = true;
     activityModel = undefined;
@@ -3039,16 +3048,17 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       const { coverage, refreshNow } = activityCoverage(span, atMs);
       if (span !== undefined && (!coverage.complete || coverage.stale)) {
         // Same bounded background path as a Home/group read: it never scans in
-        // the foreground, and an already scheduled refresh is merged. Like
-        // Home, a presentation saved after the index (every restart after a
-        // close) refreshes now: until then the index cannot certify coverage.
+        // the foreground, and an already scheduled refresh is merged. A
+        // presentation saved after the index (every restart after a close)
+        // cannot certify coverage, so the first global attempt starts now;
+        // once one has started (running or failed), the usual interval applies.
         requestBackground(
           {
             globalRange: activityRange(span.sinceMs, atMs),
             detailSessionIds: [],
             projectScopes: [],
           },
-          refreshNow || sidecarNewerThanIndex,
+          refreshNow || (sidecarNewerThanIndex && lastGlobalAttemptAtMs === 0),
         );
       }
       // An activity read never hydrates the full model: it uses the full model
