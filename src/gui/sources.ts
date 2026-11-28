@@ -669,8 +669,10 @@ export function createDashboardReadSource(
       for (const key of rateLimited)
         if (entries.has(key)) {
           retained.add(key);
-          // A failed refresh proves neither eligibility nor expiry, so retained rows drop saved resets.
-          const old = withoutClaudeAgentSavedResets(store?.bySource.get(key) ?? []);
+          // A failed refresh proves neither eligibility nor expiry, so retained rows drop saved
+          // resets. The probe's own rows are this cycle's last-good measurement, so they are kept
+          // for the next cycle too instead of only when an earlier cycle already stored some.
+          const old = withoutClaudeAgentSavedResets(store?.bySource.get(key) ?? entries.get(key)!);
           if (old.length > 0) next.set(key, old);
         }
       // A failure that is neither transient nor rate-limited (a credential rejection) proves the

@@ -124,6 +124,59 @@ function liveSnapshot(): QuotaSnapshot {
   return markQuotaObservationLive(value);
 }
 
+/**
+ * The shape a rate-limited Claude Agent cycle produces: the login's earlier measurement beside the
+ * failure that kept the card from re-measuring it.
+ */
+function retainedSnapshot(): QuotaSnapshot {
+  const measuredAtMs = BASE - 10 * MINUTE;
+  const value: QuotaSnapshot = {
+    generatedAtMs: BASE,
+    stale: true,
+    timeZone: "UTC",
+    providers: {
+      cards: [
+        {
+          cardId: "anthropic:aaaaaa" as never,
+          providerId: "anthropic",
+          providerLabel: "Anthropic",
+          labelSource: "provider",
+          stale: true,
+          observedAtIso: new Date(measuredAtMs).toISOString(),
+          rows: [
+            {
+              rowId: "anthropic:aaaaaa#window:five_hour|quota:percent" as RowId,
+              label: "5h",
+              kind: "percent",
+              resultType: "quota",
+              percentRemaining: 80,
+              metric: { kind: "window", window: "five_hour" },
+            },
+          ],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Claude quota request failed.",
+              failureCategory: "provider_api",
+              attemptOutcome: "transient",
+              retryable: true,
+              retryAtMs: BASE + 240_000,
+            },
+          ],
+        },
+      ],
+      enabledProviders: "auto",
+      polledAtMs: BASE,
+    },
+  };
+  markQuotaObservationCycle(value, {
+    measuredAtByCard: new Map([["anthropic:aaaaaa", measuredAtMs]]),
+    intervalMs: MINUTE,
+    providerIds: ["anthropic"],
+  });
+  return markQuotaObservationLive(value);
+}
+
 describe("usage lifecycle wiring", () => {
   it("exposes usage and activity on the delegating source without polling providers", async () => {
     const workspace = createGuiConfigWorkspace("ocq-usage-lifecycle-");
@@ -167,6 +220,27 @@ describe("usage lifecycle wiring", () => {
     expect(snapshots.sourceChanged).toHaveBeenCalledTimes(1);
     expect(quotaNotifications.sourceChanged).toHaveBeenCalledTimes(1);
     expect(usage.sourceChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("records a retained cycle as an interruption, never as a new sample", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ocq-usage-retained-"));
+    roots.push(root);
+    const db: UsageStore = await openUsageStore(join(root, "usage-history.sqlite"));
+    try {
+      const recorder = createUsageRecorder({ store: db, now: () => BASE });
+      // The card shows rows a refused request could not re-measure: the rows keep their own,
+      // earlier observation time and the card is retained.
+      recorder.observe(retainedSnapshot(), recorder.epoch());
+      await recorder.flush();
+      const slice = db.query({ startMs: 0, endMs: BASE + MINUTE });
+      expect(slice.series).toEqual([]);
+      expect(slice.interruptions.map((item) => [item.cardId, item.kind])).toEqual([
+        ["anthropic:aaaaaa", "retained"],
+      ]);
+      await recorder.close();
+    } finally {
+      db.close();
+    }
   });
 
   it("drops a capture queued before the source changed", async () => {

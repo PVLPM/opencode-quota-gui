@@ -901,6 +901,52 @@ describe("quota read source", () => {
     expect(card?.errors[0]?.attemptOutcome).toBe("transient");
   });
 
+  it("keeps a rate-limited Claude measurement at its own observation time and deadline", async () => {
+    let cycle = 0;
+    // The provider keeps its last valid measurement through the refusal; the source must show it
+    // as retained, never as a new measurement.
+    const measuredAtIso = new Date(NOW - 600_000).toISOString();
+    const test = harness({
+      collect: async () => {
+        cycle += 1;
+        if (cycle === 1) {
+          return [probe("claude-agent", result({ entries: [percentEntry(73, "Claude 5h")] }))];
+        }
+        const retainedEntry = percentEntry(73, "Claude 5h");
+        retainedEntry.accounting.observedAtIso = measuredAtIso;
+        return [
+          probe(
+            "claude-agent",
+            result({
+              entries: [retainedEntry],
+              errors: [
+                {
+                  label: "Claude Agent",
+                  message: "Claude quota request failed.",
+                  failureCategory: "provider_api",
+                  attemptOutcome: "transient",
+                  retryable: true,
+                  retryAtMs: NOW + 240_000,
+                },
+              ],
+            }),
+          ),
+        ];
+      },
+    });
+
+    await test.source.quota();
+    const retained = await test.source.quota();
+    const card = retained.providers.cards.find((item) => item.providerId === "claude-agent");
+    expect(card?.rows.map((row) => row.percentRemaining)).toEqual([73]);
+    expect(card?.stale).toBe(true);
+    // The rows keep the time they were measured: the card shows an age, not a fresh reading.
+    expect(card?.observedAtIso).toBe(measuredAtIso);
+    // The deadline survives, so the snapshot service still withholds its early retry.
+    expect(card?.errors[0]?.retryAtMs).toBe(NOW + 240_000);
+    expect(card?.errors[0]?.attemptOutcome).toBe("transient");
+  });
+
   it("counts consecutive errors when the only provider retains last-good rows", async () => {
     let cycle = 0;
     const test = harness({

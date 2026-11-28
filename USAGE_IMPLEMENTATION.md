@@ -378,6 +378,39 @@ path next to the notification observer. No provider request is added, and
 Usage reads never trigger provider polling. Budget rows with a scheduled
 reset are recorded.
 
+### D12 Claude Agent: a refused attempt keeps the last measurement
+`src/lib/anthropic.ts` reads the Claude CLI login and calls the account-scoped
+usage endpoint once per claim (`ANTHROPIC_USAGE_URL`, enhanced form first).
+Requests are spaced and de-duplicated per credential (`recent`), and
+cross-process by `src/lib/anthropic-oauth-throttle.ts`, which stores timing
+only: `issuedAtMs`, `lastAttemptAtMs`, `blockedUntilMs`, `failureCount`.
+`Retry-After` is honored in full (up to a 24 h sanity bound); our own backoff
+is `60 s · 2^failures` capped at 5 min, and the spacing (default 3 min, floor
+1 min) applies to every attempt. Nothing here polls faster than that.
+
+A refusal proves nothing about the account's quota, so the login's last valid
+measurement is kept (`lastGood`, one entry per credential, replaced only by the
+next measurement) and reported beside the failure as `retainedQuota`. The card
+then shows those rows with their own `observedAtIso`, marked retained/stale,
+with the failure muted behind "Updated … ago · retrying in …". A card never
+re-reads a retained value as a new measurement: the failure keeps its
+`failureCategory`/`attemptOutcome` (`transient`, `cooldown`) and `retryAtMs`,
+`quota-state` refuses to serve an error-bearing snapshot from cache (so no
+replay), and the usage recorder stores a `retained` interruption instead of a
+sample. A credential rejection (401/403) carries nothing: the account may have
+changed, so the rows go and the error stays red.
+
+Limitation (external, not fixable here): the endpoint is rate limited per
+account, and this plugin can only coordinate its own instances on one machine
+through the shared throttle file. Another Claude client on the same
+subscription — including a desktop app hosting Claude Code — may call the same
+endpoint with the same login, and its requests are invisible and uncontrollable
+here. A 429 can therefore still occur; the plugin degrades to the retained
+measurement plus a cooldown deadline instead of an empty error card. The status
+that produced a historical failure is not recorded anywhere durable, so the
+exact HTTP status on a machine is only observable live (a 429 shows the
+"paused after HTTP 429" cooldown text in the diagnostics message).
+
 ## Provider capability matrix
 
 ### Polled providers
@@ -489,6 +522,10 @@ imported in v1.4.0 (deferred, below).
   reader takes the bucket groups only, real output named no account or plan, and
   the documented `/usage` payload defines none. Remaining quota never becomes a
   plan claim in either direction, so an unknown plan stays unknown.
+- The Claude Agent usage endpoint is account-scoped and shared with every other
+  Claude client on the same login. Requests from outside this plugin cannot be
+  seen or spaced, so a 429 remains possible; the card keeps its last
+  measurement and a cooldown deadline (D12) instead of losing the rows.
 
 ## Open product questions (owner)
 
@@ -559,3 +596,12 @@ imported in v1.4.0 (deferred, below).
   activity seam and `usage()` reads only stored history plus imported activity.
   Regression tests pin that no analytics service is created for any range and
   that burn, points and links are unchanged.
+- Claude Agent refusal round: a refused usage attempt (429/5xx/network/timeout,
+  or a cooldown/busy skip) now keeps the login's last valid measurement
+  (`retainedQuota`) and the provider reports it beside the failure, so the card
+  is retained/stale with `retrying in …` instead of a bare provider-level error.
+  The measurement keeps its own observation time, a credential rejection still
+  drops the rows, `quota-state` never serves the error-bearing snapshot from
+  cache, and the usage recorder stores a `retained` interruption. Documented
+  external limitation (D12): other Claude clients on the same account are not
+  observable.

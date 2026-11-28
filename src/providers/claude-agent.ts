@@ -13,6 +13,7 @@ import type {
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
+  QuotaToastError,
 } from "../lib/entries.js";
 import { QUOTA_FORCE_REFRESH } from "../lib/entries.js";
 import { isAnyProviderIdAvailable } from "../lib/provider-availability.js";
@@ -81,6 +82,26 @@ function safeDiagnosticMessage(diagnostics: AnthropicDiagnostics): string {
   if (diagnostics.authStatus === "unknown")
     return "Claude authentication could not be verified. Retry; if it persists, run `claude auth login`.";
   return "Claude Agent usage is unavailable.";
+}
+
+/**
+ * The one failure record a refused attempt produces. It is the current outcome whether or not the
+ * login's last measurement can be shown beside it.
+ */
+function claudeAgentFailure(diagnostics: AnthropicDiagnostics): QuotaToastError {
+  return {
+    label: CLAUDE_AGENT_GROUP,
+    message: safeDiagnosticMessage(diagnostics),
+    ...(diagnostics.failureCategory !== undefined
+      ? { failureCategory: diagnostics.failureCategory }
+      : {}),
+    ...(diagnostics.attemptOutcome !== undefined
+      ? { attemptOutcome: diagnostics.attemptOutcome }
+      : {}),
+    ...(diagnostics.retryAtMs !== undefined
+      ? { retryable: true, retryAtMs: diagnostics.retryAtMs }
+      : {}),
+  };
 }
 
 /** The Claude Agent route selected by `onlyCurrentModel`, if any. */
@@ -248,19 +269,24 @@ export const claudeAgentProvider: QuotaProvider = {
       );
     }
 
-    return withStatusDetails(
-      attemptedErrorResult(CLAUDE_AGENT_GROUP, safeDiagnosticMessage(diagnostics), {
-        ...(diagnostics.failureCategory !== undefined
-          ? { failureCategory: diagnostics.failureCategory }
-          : {}),
-        ...(diagnostics.attemptOutcome !== undefined
-          ? { attemptOutcome: diagnostics.attemptOutcome }
-          : {}),
-        ...(diagnostics.retryAtMs !== undefined
-          ? { retryable: true, retryAtMs: diagnostics.retryAtMs }
-          : {}),
-      }),
-      statusDetails,
-    );
+    // A refused attempt still carries this login's last measurement. It is reported beside the
+    // failure, keeping its own observation time, so the card shows it as retained and stale: the
+    // failure is the current outcome, the rows are an older measurement, never a new one.
+    const retained = diagnostics.retainedQuota;
+    if (retained !== undefined) {
+      return withStatusDetails(
+        attemptedResult(
+          anthropicQuotaEntries(retained.quota, {
+            group: CLAUDE_AGENT_GROUP,
+            acquisitionMethod: "remote_api",
+            observedAtMs: retained.measuredAtMs,
+          }),
+          [claudeAgentFailure(diagnostics)],
+        ),
+        statusDetails,
+      );
+    }
+
+    return withStatusDetails(attemptedResult([], [claudeAgentFailure(diagnostics)]), statusDetails);
   },
 };

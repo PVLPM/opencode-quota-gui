@@ -237,6 +237,48 @@ describe("claude agent provider", () => {
     ]);
   });
 
+  it("keeps the login's last measurement beside the refusal, never as a fresh one", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: "Anthropic API returned 429",
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      retryAtMs: 1_700_000_000_000,
+      retainedQuota: {
+        measuredAtMs: 1_699_000_000_000,
+        quota: { success: true, five_hour: { percentRemaining: 73 } },
+      },
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.entries).toEqual([
+      expect.objectContaining({
+        name: "Claude Agent 5h",
+        percentRemaining: 73,
+        accounting: expect.objectContaining({
+          acquisitionMethod: "remote_api",
+          observedAtIso: new Date(1_699_000_000_000).toISOString(),
+        }),
+      }),
+    ]);
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        label: "Claude Agent",
+        message: "Claude quota request failed.",
+        failureCategory: "provider_api",
+        attemptOutcome: "transient",
+        retryable: true,
+        retryAtMs: 1_700_000_000_000,
+      }),
+    ]);
+  });
+
   // Regression: errors carrying `attemptOutcome` were rejected by the codec, so every cooldown or
   // transient failure replaced the card (and its last-good rows) with "Invalid normalized provider
   // result".
