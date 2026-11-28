@@ -270,6 +270,13 @@ function isQuotaCardRow(value: unknown): value is QuotaCardRow {
   return isOptional(value.bankedResets, isBankedResets);
 }
 
+function isCardPresentation(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (!isOptional(value.duplicateOf, isText)) return false;
+  // An empty marker (no key at all) claims nothing and is refused outright.
+  return value.duplicateOf !== undefined;
+}
+
 function isProviderCard(value: unknown): value is ProviderCard {
   if (!isRecord(value)) return false;
   if (
@@ -286,6 +293,7 @@ function isProviderCard(value: unknown): value is ProviderCard {
   if (!isOptional(value.stale, (stale) => stale === true)) return false;
   if (!isOptional(value.providerScopeId, isText)) return false;
   if (!isOptional(value.providerScopeHash, isText)) return false;
+  if (!isOptional(value.presentation, isCardPresentation)) return false;
   if (!isOptional(value.observedAtIso, isText)) return false;
   if (
     !isOptional(

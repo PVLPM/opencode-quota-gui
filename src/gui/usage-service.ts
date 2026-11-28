@@ -24,6 +24,7 @@
  */
 import { existsSync } from "node:fs";
 
+import { isPresentationDuplicate } from "../contracts/card-visibility.js";
 import type {
   AccountingMetric,
   CostedTokens,
@@ -388,6 +389,10 @@ export function createUsageSnapshotBuilder(
     const accounts: WorkingAccount[] = [];
     for (const group of groups) {
       const card = cardById.get(group.cardId);
+      // A card that another card stands in for belongs to the same billing
+      // account, so this list names that account once. Its rows stay recorded
+      // under its own id and return the moment the provider stops marking it.
+      if (card !== undefined && isPresentationDuplicate(card)) continue;
       const providerLabel = card?.providerLabel ?? group.providerLabel;
       const account: WorkingAccount = {
         cardId: group.cardId,

@@ -464,6 +464,11 @@ function buildAccountCard(params: {
   providerScopeHash: string;
   account: QuotaProviderAccount;
   accountIndex: number;
+  /**
+   * Card id this account's card stands in for on every list, when the provider
+   * proved another account of the same billing group represents it instead.
+   */
+  duplicateOf?: CardId;
   entries: readonly QuotaToastEntry[];
   errors: readonly QuotaToastError[];
   secrets: readonly string[];
@@ -495,11 +500,42 @@ function buildAccountCard(params: {
     // Display-only fallback numbering; never an identity input.
     accountLabel: sanitizedLabel || `Account ${params.accountIndex + 1}`,
     ...(planLabel ? { planLabel } : {}),
+    ...(params.duplicateOf !== undefined && params.duplicateOf !== cardId
+      ? { presentation: { duplicateOf: params.duplicateOf } }
+      : {}),
     labelSource: sanitizedLabel ? "connection" : "account",
     rows: mapped.rows,
     errors: params.errors.map((error) => mapProviderError(error, params.secrets)),
   };
   return finishCard(card, mapped, params.entries);
+}
+
+/**
+ * Resolve each account's presentation hint to the card id it is replaced by.
+ *
+ * A hint survives only when it names another account of this same result, that
+ * account carries no hint of its own (one hop, never a chain) and the two cards
+ * differ. Anything else is dropped, so a malformed hint can never hide every
+ * card of a provider.
+ */
+function duplicateCardIds(
+  providerId: string,
+  accounts: readonly QuotaProviderAccount[],
+): Map<string, CardId> {
+  const bySourceId = new Map(accounts.map((account) => [account.sourceId, account] as const));
+  const resolved = new Map<string, CardId>();
+  for (const account of accounts) {
+    const targetSourceId = account.duplicateOfSourceId;
+    if (targetSourceId === undefined || targetSourceId === account.sourceId) continue;
+    const shown = bySourceId.get(targetSourceId);
+    if (shown === undefined || shown.duplicateOfSourceId !== undefined) continue;
+    const shownIdentityKey = shown.identityKey?.trim() ? shown.identityKey : shown.sourceId;
+    const duplicateOf = buildCardId(providerId, shownIdentityKey);
+    const ownIdentityKey = account.identityKey?.trim() ? account.identityKey : account.sourceId;
+    if (duplicateOf === buildCardId(providerId, ownIdentityKey)) continue;
+    resolved.set(account.sourceId, duplicateOf);
+  }
+  return resolved;
 }
 
 /**
@@ -522,6 +558,7 @@ export function buildProviderCards(input: BuildProviderCardsInput): ProviderCard
     const providerScopeHash = hashQuotaCardIdentity(providerId, PROVIDER_SCOPE_IDENTITY_KEY);
     const accounts = dedupeAccounts(probe.result.accounts ?? []);
     const accountSourceIds = new Set(accounts.map((account) => account.sourceId));
+    const duplicateOfBySourceId = duplicateCardIds(providerId, accounts);
     const secrets = collectRawIdentities(probe);
     const preferences = input.preferences;
     const nowMs = input.nowMs;
@@ -571,6 +608,7 @@ export function buildProviderCards(input: BuildProviderCardsInput): ProviderCard
     }
 
     for (const [accountIndex, account] of accounts.entries()) {
+      const duplicateOf = duplicateOfBySourceId.get(account.sourceId);
       const card = buildAccountCard({
         providerId,
         providerLabel,
@@ -578,6 +616,7 @@ export function buildProviderCards(input: BuildProviderCardsInput): ProviderCard
         providerScopeHash,
         account,
         accountIndex,
+        ...(duplicateOf === undefined ? {} : { duplicateOf }),
         entries: entriesBySource.get(account.sourceId) ?? [],
         errors: errorsBySource.get(account.sourceId) ?? [],
         secrets,

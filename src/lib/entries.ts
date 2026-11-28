@@ -429,6 +429,15 @@ export interface QuotaProviderAccount {
   planLabel?: string;
   /** Whether OpenCode marks this login as the active one. */
   active?: boolean;
+  /**
+   * Additive presentation hint: the `sourceId` of the account whose card
+   * represents this one on every list, when the provider proves both credentials
+   * bill one account (Mistral: one organization, one set of budgets). The card,
+   * its rows, its id and its history stay this account's own; only display
+   * surfaces hide it while the hint stands, and a later cycle that reports a
+   * different identity drops it.
+   */
+  duplicateOfSourceId?: string;
 }
 
 export interface QuotaProviderResult {

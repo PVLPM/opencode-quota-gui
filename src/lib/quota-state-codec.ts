@@ -376,12 +376,20 @@ function isQuotaToastError(value: unknown): boolean {
 function isQuotaProviderAccount(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return (
-    hasOnlyKeys(value, ["sourceId", "identityKey", "label", "planLabel", "active"]) &&
+    hasOnlyKeys(value, [
+      "sourceId",
+      "identityKey",
+      "label",
+      "planLabel",
+      "active",
+      "duplicateOfSourceId",
+    ]) &&
     typeof value.sourceId === "string" &&
     (value.identityKey === undefined || typeof value.identityKey === "string") &&
     (value.label === undefined || typeof value.label === "string") &&
     (value.planLabel === undefined || typeof value.planLabel === "string") &&
-    (value.active === undefined || typeof value.active === "boolean")
+    (value.active === undefined || typeof value.active === "boolean") &&
+    (value.duplicateOfSourceId === undefined || typeof value.duplicateOfSourceId === "string")
   );
 }
 

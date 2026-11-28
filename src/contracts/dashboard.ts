@@ -360,6 +360,21 @@ export interface PrimaryQuotaWindowRef {
   slot: PrimaryQuotaWindowSlot;
 }
 
+/**
+ * Additive presentation metadata for one card (optional for backwards
+ * compatibility).
+ *
+ * A card is never renamed, merged into another card or deleted by this: its id,
+ * rows and recorded history stay its own. `duplicateOf` names the card that
+ * represents the same billing account instead, and every surface that lists
+ * cards hides this one for as long as the marker stands. The card remains
+ * reachable through Settings and diagnostics.
+ */
+export interface CardPresentation {
+  /** Id of the card shown in place of this one. */
+  duplicateOf?: CardId;
+}
+
 export interface ProviderCard {
   /** Rows are retained from the last successful measurement. */
   stale?: true;
@@ -378,6 +393,8 @@ export interface ProviderCard {
    */
   providerScopeId?: CardId;
   providerScopeHash?: string;
+  /** Additive: this card stands in for another account's card on every list. */
+  presentation?: CardPresentation;
   rows: QuotaCardRow[];
   /**
    * Primary quota-window references for the native `session.header` rings

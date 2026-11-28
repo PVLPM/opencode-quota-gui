@@ -623,6 +623,15 @@ function readCard(value: JsonValue, endpoint: string): ProviderCard {
   if (providerScopeHash !== undefined) parsed.providerScopeHash = providerScopeHash;
   const observedAtIso = readOptionalText(card.observedAtIso, endpoint, `${detail}.observedAtIso`);
   if (observedAtIso !== undefined) parsed.observedAtIso = observedAtIso;
+  if (card.presentation !== undefined) {
+    const presentation = readRecord(card.presentation, endpoint, `${detail}.presentation`);
+    const duplicateOf = presentation.duplicateOf;
+    if (duplicateOf !== undefined) {
+      parsed.presentation = {
+        duplicateOf: readCardId(duplicateOf, endpoint, `${detail}.presentation.duplicateOf`),
+      };
+    }
+  }
   if (card.details !== undefined) {
     parsed.details = readDetailRows(card.details, endpoint, `${detail}.details`);
   }
