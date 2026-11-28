@@ -160,7 +160,11 @@ export interface SnapshotService
    * current selected-provider set.
    */
   notifySettingsChanged(options?: { scope?: "visibility" }): void;
-  /** Local usage history changed outside a quota cycle (import completion). */
+  /**
+   * Local usage history changed outside a quota cycle (an import, or the
+   * imported-history delete). Emitted as `quota.changed` with the scope
+   * `usage-history`, so a client drops the rows a delete may have removed.
+   */
   notifyUsageChanged(): void;
   /**
    * Viewer-scoped interest signal. An explicit `signal` (UI route change) wins
@@ -186,6 +190,12 @@ interface CacheEntry {
   invalidated?: boolean;
   /** Source identity that produced this entry; old entries are only last-good. */
   sourceGeneration: number;
+  /**
+   * Usage-history version this entry was computed under (usage-history keys
+   * only). A payload older than the current version predates a delete, so it is
+   * last-good at most and never a fallback for a failed read.
+   */
+  usageVersion?: number;
 }
 
 interface InflightTask {
@@ -251,7 +261,8 @@ function isAnalyticsKey(key: string): boolean {
  * Reads derived from the local usage history. Both are versioned by
  * `staleUsageEntries`: an observation landing, an import switch or an
  * imported-history delete invalidates them, so a read that started before the
- * invalidation is never joined and never caches its pre-invalidation result.
+ * invalidation is never joined, never caches its pre-invalidation result, and is
+ * never a fallback after a later failure.
  */
 function isUsageHistoryKey(key: string): boolean {
   const kind = kindOf(key);
@@ -430,6 +441,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
   let quotaTicking = false;
   let analyticsTicking = false;
   let analyticsRetryPending = false;
+  /** A pending retry keeps the Usage derivation an arrived notification asked for. */
+  let analyticsRetryDerivesActivity = false;
   let closed = false;
   let unsubscribeAnalytics: (() => void) | undefined;
   let analyticsNotifyChain: Promise<void> | undefined;
@@ -720,8 +733,12 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         // A previous owner's last-good entry may be served only when the DTO
         // can carry the stale marker. Session snapshots cannot, so their
         // failure is surfaced rather than presented as fresh old-owner data.
+        // A usage-history payload computed before the latest invalidation is
+        // older than the current history (a delete removed its rows), so it is
+        // never served either.
         if (
           !fallback ||
+          (isUsageHistoryKey(key) && fallback.usageVersion !== usageVersionCounter) ||
           (fallback.sourceGeneration !== sourceGeneration && !hasStaleMarker(fallback.snapshot))
         ) {
           if (!closed) {
@@ -772,6 +789,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
           // stale data as fresh until the next poll.
           stale: payloadIsStale(snapshot),
           sourceGeneration: task.sourceGeneration,
+          ...(isUsageHistoryKey(key) ? { usageVersion: task.usageVersion } : {}),
         });
         return snapshot;
       }
@@ -806,6 +824,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     onSnapshot?: (snapshot: unknown) => void,
   ): Promise<boolean> {
     const generation = sourceGeneration;
+    const usageVersion = usageVersionCounter;
     if (closed || viewerEpoch !== epoch || viewers === 0) return false;
     if (computes.get(key) !== compute) return true;
     if (inflight.has(key)) return true;
@@ -833,6 +852,14 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     if (closed || viewerEpoch !== epoch || viewers === 0) return false;
     if (sourceGeneration !== generation) return false;
     if (tracked.get(key) !== version || computes.get(key) !== compute) return true;
+    // A usage-history derivation that read the history before the latest
+    // invalidation must not publish or cache its result: the imported rows it
+    // counted are gone, so the entry stays stale and the next read recomputes.
+    if (isUsageHistoryKey(key) && usageVersion !== usageVersionCounter) {
+      const entry = cache.get(key);
+      if (entry) entry.stale = true;
+      return true;
+    }
     const substantive = substantiveOf(snapshot);
     const entry = cache.get(key);
     const stale = payloadIsStale(snapshot);
@@ -848,6 +875,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       substantive,
       stale,
       sourceGeneration: generation,
+      ...(isUsageHistoryKey(key) ? { usageVersion } : {}),
     });
     onSnapshot?.(snapshot);
     if (changedNow) changed.add(topicFor(key));
@@ -939,7 +967,12 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // A periodic tick or another notification tick is still running. Only a
       // generation notification retries after it; periodic ticks still skip
       // (the running tick already covers their interval).
-      if (retryIfBusy && !closed && viewers > 0) analyticsRetryPending = true;
+      if (retryIfBusy && !closed && viewers > 0) {
+        analyticsRetryPending = true;
+        // The pending request keeps the derivation scope it asked for, even
+        // when the tick that is running was a periodic one that never derives.
+        if (deriveUsageActivity) analyticsRetryDerivesActivity = true;
+      }
       return;
     }
     if (closed || viewers === 0) return;
@@ -978,11 +1011,15 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       }
     } finally {
       analyticsTicking = false;
+      // OR-merge the scopes: a notification that arrived while this tick ran
+      // must still derive the Usage enrichment, whatever this tick asked for.
+      const retryDerivesUsageActivity = deriveUsageActivity || analyticsRetryDerivesActivity;
+      analyticsRetryDerivesActivity = false;
       if (analyticsRetryPending) {
         analyticsRetryPending = false;
         if (!closed && viewers > 0 && viewerEpoch === epoch) {
           queueMicrotask(() => {
-            void tickAnalytics(false, true, deriveUsageActivity);
+            void tickAnalytics(false, true, retryDerivesUsageActivity);
           });
         }
       }
@@ -1231,7 +1268,9 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     notifyUsageChanged(): void {
       if (closed) return;
       staleUsageEntries();
-      emit({ topic: "quota.changed", at: now() });
+      // The scope tells a client this is a local history change, not a poll: a
+      // delete may have removed rows it still shows, so it drops that payload.
+      emit({ topic: "quota.changed", at: now(), scope: "usage-history" });
     },
 
     notifySettingsChanged(settingsOptions?: { scope?: "visibility" }): void {

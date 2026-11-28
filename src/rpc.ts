@@ -314,7 +314,7 @@ export type DashboardRpcCacheObserverEvent =
 export type DashboardRpcEventData = {
   topic: DashboardEventTopic | "cache.observer";
   at: number;
-  scope?: "visibility";
+  scope?: "visibility" | "usage-history";
   cacheObserverEvent?: DashboardRpcCacheObserverEvent;
 };
 export type DashboardRpcQuotaNotificationKind = "low" | "exhausted" | "reset" | "provider-error";
@@ -455,8 +455,12 @@ export const DashboardRpc = {
         ) {
           return "topic must be a dashboard event topic";
         }
-        if (value.scope !== undefined && value.scope !== "visibility") {
-          return "scope must be visibility";
+        if (
+          value.scope !== undefined &&
+          value.scope !== "visibility" &&
+          value.scope !== "usage-history"
+        ) {
+          return "scope must be visibility or usage-history";
         }
         if (value.cacheObserverEvent !== undefined) {
           return "cache observer payload requires the cache.observer topic";

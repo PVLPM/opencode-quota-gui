@@ -501,6 +501,152 @@ describe("GUI snapshot service", () => {
     }
   });
 
+  it("never caches a background derivation that read imported activity before a delete", async () => {
+    let generation: (() => void) | undefined;
+    let reads = 0;
+    const pending: (() => void)[] = [];
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) => {
+        reads += 1;
+        if (reads === 1) return usageActivitySnapshot(range, "unavailable");
+        if (reads === 2) {
+          // The generation derivation read the imported rows the delete removes
+          // and only settles afterwards.
+          return await new Promise((resolve) => {
+            pending.push(() => resolve(usageActivitySnapshot(range, "recorded")));
+          });
+        }
+        return usageActivitySnapshot(range, "unavailable");
+      },
+      subscribeAnalytics: (listener) => {
+        generation = listener;
+        return () => {
+          generation = undefined;
+        };
+      },
+    });
+    const service = makeService(source);
+    const release = service.addViewer();
+    try {
+      service.setViewScope("analytics");
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "unavailable" })],
+      });
+      generation?.();
+      await vi.waitFor(() => expect(reads).toBe(2));
+
+      // Imported history is deleted while the derivation is still reading.
+      service.notifyUsageChanged();
+      pending[0]!();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // The pre-deletion result is neither cached nor published as fresh: the
+      // next read recomputes instead of serving the deleted rows.
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "unavailable" })],
+      });
+      expect(reads).toBe(3);
+    } finally {
+      release();
+      service.close();
+    }
+  });
+
+  it("never serves a usage payload cached before the last history invalidation as fallback", async () => {
+    let fail = false;
+    let reads = 0;
+    const pending: (() => void)[] = [];
+    const { source } = fakeSource({
+      usage: async ({ range }) => {
+        reads += 1;
+        if (!fail) return usageSnapshot(range);
+        return await new Promise((_resolve, reject) => {
+          pending.push(() => reject(new Error("history read failed")));
+        });
+      },
+    });
+    const service = makeService(source);
+    await service.usage({ range: "7d" });
+    expect(reads).toBe(1);
+
+    // Imported history is deleted, then the replacement read fails.
+    service.notifyUsageChanged();
+    fail = true;
+    const second = service.usage({ range: "7d" });
+    service.notifyUsageChanged();
+    pending[0]!();
+
+    // A payload stored before the delete is older than the current history
+    // version, so the failure surfaces instead of painting deleted data.
+    await expect(second).rejects.toThrow("history read failed");
+    service.close();
+  });
+
+  it("keeps the pending derivation scope when a generation notification outlives a busy tick", async () => {
+    vi.useFakeTimers();
+    let generation: (() => void) | undefined;
+    let activityReads = 0;
+    let homeReads = 0;
+    const pendingHome: (() => void)[] = [];
+    const { source } = fakeSource({
+      home: async ({ range }) => {
+        homeReads += 1;
+        if (homeReads === 1) return home(range);
+        return await new Promise((resolve) => {
+          pendingHome.push(() => resolve(home(range)));
+        });
+      },
+      usageActivity: async ({ range }) => {
+        activityReads += 1;
+        return usageActivitySnapshot(range, activityReads === 1 ? "unavailable" : "recorded");
+      },
+      subscribeAnalytics: (listener) => {
+        generation = listener;
+        return () => {
+          generation = undefined;
+        };
+      },
+    });
+    const service = makeService(source, { analyticsIntervalMs: 1_000 });
+    const release = service.addViewer();
+    const settle = async (): Promise<void> => {
+      for (let hop = 0; hop < 20; hop += 1) await Promise.resolve();
+    };
+    try {
+      service.setViewScope("analytics");
+      await service.home({ range: "7d" });
+
+      // The periodic analytics tick blocks on its home read.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+      expect(pendingHome).toHaveLength(1);
+
+      // The Usage enrichment loads while that tick is still busy, and every
+      // remaining viewer moves to Quota.
+      await service.usageActivity({ range: "7d" });
+      expect(activityReads).toBe(1);
+      service.setViewScope("quota");
+      generation?.();
+      await settle();
+
+      pendingHome[0]!();
+      await settle();
+
+      // The notification's derivation scope survives the retry, so the
+      // enrichment is re-derived even though no viewer wants analytics.
+      expect(activityReads).toBe(2);
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "recorded" })],
+      });
+      // The post-retry read is served from the cache that derivation refreshed.
+      expect(activityReads).toBe(2);
+    } finally {
+      release();
+      service.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("answers a controlled unavailable error when the source has no usage read", async () => {
     const { source } = fakeSource();
     const service = makeService(source);

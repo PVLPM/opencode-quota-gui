@@ -394,6 +394,13 @@ export interface ProviderCard {
   /** Display-only plan shown before the account; never an identity input. */
   planLabel?: string;
   accountLabel?: string;
+  /**
+   * Display-only origin of this card's credential (the user's own connection
+   * alias, else the credential source name). Settings shows it to tell two
+   * connections with one name apart; it is never a card title and never an
+   * identity input.
+   */
+  accountSourceLabel?: string;
   labelSource: "connection" | "org" | "account" | "provider";
   /**
    * Additive presentation metadata (optional for backwards compatibility): the
@@ -708,7 +715,12 @@ export type DashboardEventTopic = "quota.changed" | "sessions.changed" | "settin
 export interface DashboardEvent {
   topic: DashboardEventTopic;
   at: number;
-  scope?: "visibility";
+  /**
+   * What invalidated, when the topic alone cannot say: a visibility-only
+   * settings write, or a local usage-history change (an import, or the
+   * imported-history delete) that may have removed rows a client still shows.
+   */
+  scope?: "visibility" | "usage-history";
 }
 
 /** Transport-neutral browser seam (spec §5.1); every member has a producer. */
