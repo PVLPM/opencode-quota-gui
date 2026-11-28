@@ -4810,6 +4810,200 @@ describe("analytics engine: interval activity", () => {
   });
 });
 
+describe("analytics engine: activity without full model hydration", () => {
+  function without<K extends keyof OpenCodeRawAssistantRow>(
+    value: OpenCodeRawAssistantRow,
+    key: K,
+  ): OpenCodeRawAssistantRow {
+    const copy = { ...value };
+    delete copy[key];
+    return copy;
+  }
+
+  function activityDb(): FakeDb {
+    const db = baseDb();
+    const extra = [
+      // One fork group whose copies record different efforts: the owner
+      // selection, not the first copy, decides the reported effort.
+      row("ses_root", "msg_effort_fork", NOW - 3 * HOUR, { input: 30 }, { variant: "high" }),
+      row("ses_other", "msg_effort_copy", NOW - 3 * HOUR, { input: 30 }, { variant: "low" }),
+      without(row("ses_root", "msg_unidentified", NOW - 4 * HOUR, { input: 40 }), "modelID"),
+      without(row("ses_root", "msg_unmatched", NOW - 4 * HOUR, { input: 50 }), "providerID"),
+      without(
+        row("ses_other", "msg_unpriced", NOW - 5 * HOUR, { input: 60 }, { modelID: "no-model" }),
+        "cost",
+      ),
+      row("ses_other", "msg_zero", NOW - 2 * HOUR, { input: 0, output: 0 }),
+      row("ses_other", "msg_month", NOW - 20 * DAY, { input: 70 }),
+      row(
+        "ses_other",
+        "msg_year",
+        NOW - 200 * DAY,
+        { input: 80 },
+        { providerID: "anthropic", modelID: "claude-sonnet-4-5" },
+      ),
+    ];
+    for (const entry of extra) {
+      db.rows.push(entry);
+      db.updatedAt.set(rowKey(entry.sessionID, entry.messageID), entry.completedAtMs);
+    }
+    return db;
+  }
+
+  // The first interval ends exactly at the fork group's completion, the second
+  // starts there: the group belongs to the first interval only.
+  const recent = {
+    intervals: [
+      { startMs: NOW - 6 * HOUR, endMs: NOW - 3 * HOUR },
+      { startMs: NOW - 3 * HOUR, endMs: NOW },
+    ],
+    providerIds: ["openai", "anthropic"],
+  };
+  const older = {
+    intervals: [
+      { startMs: NOW - 300 * DAY, endMs: NOW - 10 * DAY },
+      { startMs: NOW - 6 * HOUR, endMs: NOW },
+    ],
+    providerIds: ["openai", "anthropic"],
+  };
+
+  async function persistedIndex(db: FakeDb): Promise<AnalyticsState> {
+    const first = harness(db);
+    await first.engine.home("lifetime");
+    await flushAsync();
+    await first.engine.close();
+    const saved = first.savedStates.at(-1);
+    if (!saved) throw new Error("expected a persisted index");
+    return cloneState(saved);
+  }
+
+  /** Activity from an engine whose full model is hydrated before the read. */
+  async function hydratedActivity(
+    db: FakeDb,
+    persisted: AnalyticsState,
+    query: typeof recent,
+    now = NOW,
+  ) {
+    const reference = harness(db, { now, loadSnapshot: async () => cloneState(persisted) });
+    await reference.engine.home("lifetime");
+    const result = await reference.engine.activity(query);
+    expect((await reference.engine.stats()).phases?.modelUpdate?.count).toBeGreaterThan(0);
+    await reference.engine.close();
+    return result;
+  }
+
+  function phaseCount(stats: { phases?: Record<string, { count: number }> }, label: string) {
+    return stats.phases?.[label]?.count ?? 0;
+  }
+
+  it("answers activity reads exactly without hydrating the full model", async () => {
+    const db = activityDb();
+    const persisted = await persistedIndex(db);
+    const { engine } = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+
+    const first = await engine.activity(recent);
+    // An older start extends the activity model instead of rebuilding it.
+    const second = await engine.activity(older);
+    const again = await engine.activity(recent);
+    const stats = await engine.stats();
+    expect(phaseCount(stats, "modelUpdate")).toBe(0);
+    expect(phaseCount(stats, "activityModelUpdate")).toBe(2);
+
+    expect(first).toEqual(await hydratedActivity(db, persisted, recent));
+    expect(second).toEqual(await hydratedActivity(db, persisted, older));
+    expect(again).toEqual(first);
+
+    const [before, after] = first.intervals;
+    // The fork group is owned once, with the owner's recorded effort.
+    expect(before?.entries.filter((entry) => entry.modelId === "gpt-5")).toHaveLength(1);
+    expect(before?.entries.find((entry) => entry.modelId === "gpt-5")?.stepCount).toBe(1);
+    expect(before?.unidentifiedSteps).toBe(1);
+    expect(before?.unmatchedSteps).toBe(1);
+    expect(before?.incomplete).toBe(true);
+    expect(after?.entries.map((entry) => entry.stepCount)).toEqual([3]);
+    expect(second.intervals[0]?.entries.map((entry) => entry.modelId)).toEqual([
+      "claude-sonnet-4-5",
+      "gpt-5",
+    ]);
+    expect(first.coverage).toEqual({ complete: true, stale: false });
+    await engine.close();
+  });
+
+  it("keeps the activity model exact across incremental refreshes", async () => {
+    const db = activityDb();
+    const persisted = await persistedIndex(db);
+    const scoped = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    await scoped.engine.activity(recent);
+
+    // New activity, an in-place revision, a removal, a changed effort and a
+    // step whose revised completion moves it before the activity model's bound.
+    const added = row("ses_root", "msg_new", NOW + 5 * 60_000, { input: 11 });
+    db.rows.push(added);
+    db.updatedAt.set(rowKey(added.sessionID, added.messageID), NOW + 5 * 60_000);
+    const update = (messageId: string, change: Partial<OpenCodeRawAssistantRow>, at: number) => {
+      const index = db.rows.findIndex((entry) => entry.messageID === messageId);
+      const current = db.rows[index];
+      if (!current) throw new Error(`expected ${messageId}`);
+      db.rows[index] = { ...current, ...change };
+      db.updatedAt.set(rowKey(current.sessionID, messageId), at);
+    };
+    update(
+      "msg_b",
+      { tokens: { input: 200, output: 77, reasoning: 0, cacheRead: 0, cacheWrite: 0 } },
+      NOW + 6 * 60_000,
+    );
+    update("msg_effort_fork", { variant: "medium" }, NOW + 7 * 60_000);
+    update("msg_effort_copy", { variant: "medium" }, NOW + 7 * 60_000);
+    update(
+      "msg_unpriced",
+      { createdAtMs: NOW - 9 * HOUR, completedAtMs: NOW - 9 * HOUR },
+      NOW + 8 * 60_000,
+    );
+    db.rows = db.rows.filter((entry) => entry.messageID !== "msg_o");
+    const later = NOW + INTERVAL + 10 * 60_000;
+    scoped.setNow(later);
+    const shifted = {
+      ...recent,
+      intervals: [
+        { startMs: NOW - 6 * HOUR, endMs: NOW - 3 * HOUR },
+        { startMs: NOW - 3 * HOUR, endMs: later },
+      ],
+    };
+    // A stale read schedules the bounded background refresh on its own.
+    const generations = scoped.generations.length;
+    expect((await scoped.engine.activity(shifted)).coverage?.stale).toBe(true);
+    await vi.waitFor(() => expect(scoped.generations.length).toBeGreaterThan(generations));
+    await flushAsync();
+
+    const result = await scoped.engine.activity(shifted);
+    expect(result.coverage).toEqual({ complete: true, stale: false });
+    const stats = await scoped.engine.stats();
+    expect(phaseCount(stats, "modelUpdate")).toBe(0);
+    const saved = scoped.savedStates.at(-1);
+    if (!saved) throw new Error("expected a persisted index");
+    expect(result).toEqual(await hydratedActivity(db, cloneState(saved), shifted, later));
+    expect(result.intervals[0]?.entries.find((entry) => entry.modelId === "gpt-5")?.effort).toBe(
+      "medium",
+    );
+    expect(result.intervals[0]?.unpricedTokens).toBe(0);
+    await scoped.engine.close();
+  });
+
+  it("uses the full model once it is hydrated", async () => {
+    const db = activityDb();
+    const persisted = await persistedIndex(db);
+    const { engine } = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    const scoped = await engine.activity(recent);
+    await engine.home("lifetime");
+    const builds = phaseCount(await engine.stats(), "activityModelUpdate");
+
+    expect(await engine.activity(older)).toEqual(await hydratedActivity(db, persisted, older));
+    expect(await engine.activity(recent)).toEqual(scoped);
+    expect(phaseCount(await engine.stats(), "activityModelUpdate")).toBe(builds);
+    await engine.close();
+  });
+});
+
 describe("SQLite analytics store parity with the JSON baseline", () => {
   type Mode = "json" | "sqlite";
 

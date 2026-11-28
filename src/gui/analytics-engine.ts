@@ -98,6 +98,8 @@ const HOME_PRECOMPUTE_RANGES: readonly RangeKey[] = ["24h", "7d", "30d"];
  *   global extent windows, scoped project/tree reads, and compaction markers.
  * - `changedPayloadRead`: `messageIDs`-keyed payload reads after revision diffs.
  * - `modelUpdate`: model clear/setMetadata/apply work, including hydration.
+ * - `activityModelUpdate`: building, extending or updating the completion-
+ *   bounded activity model that answers activity reads without the full model.
  * - `dtoAggregation`: model home/project derivation and session DTO assembly;
  *   `ensureModel()` is excluded and counted under `modelUpdate` instead.
  * - `persistenceWrite`: each awaited snapshot/presentation save.
@@ -114,6 +116,7 @@ const PHASE_LABELS = [
   "historicalPayloadRead",
   "changedPayloadRead",
   "modelUpdate",
+  "activityModelUpdate",
   "dtoAggregation",
   "persistenceWrite",
 ] as const;
@@ -467,6 +470,15 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
   let closePromise: Promise<void> | undefined;
   let modelHydrated = false;
   let modelDirty = true;
+  /**
+   * Answers activity reads while the full model is not hydrated: the positive
+   * steps that completed at or after `sinceMs`. A fingerprint includes the
+   * completion time, so every fork copy of a step completed at the same instant
+   * and a completion bound never splits an ownership group. For any interval
+   * after `sinceMs` this model therefore owns, prices and groups exactly the
+   * steps the full model would, without building the rest of the history.
+   */
+  let activityModel: { model: AnalyticsModel; sinceMs: number } | undefined;
   /** Exact combined pricing fingerprint the model and derived DTOs were built from. */
   let pricingRevision = getAnalyticsPricingFingerprint();
   let lastPresentationSaveAtMs = 0;
@@ -742,6 +754,48 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     });
     modelHydrated = true;
     modelDirty = false;
+    // The full model now answers activity reads; keep one copy of the steps.
+    activityModel = undefined;
+  }
+
+  /** Positive-token rows completed in `[sinceMs, beforeMs)`, in index order. */
+  function positiveRowsCompletedIn(sinceMs: number, beforeMs: number): OpenCodeRawAssistantRow[] {
+    const rows: OpenCodeRawAssistantRow[] = [];
+    for (const occurrence of state.occurrences.values()) {
+      const fingerprint = state.fingerprints[occurrence.fingerprintIndex];
+      if (!fingerprint) continue;
+      const completedAtMs = fingerprint[1];
+      if (completedAtMs < sinceMs || completedAtMs >= beforeMs) continue;
+      const row = rowFromFingerprint(fingerprint, occurrence);
+      if (rawAssistantRowHasTokenUsage(row)) rows.push(row);
+    }
+    return rows;
+  }
+
+  /**
+   * The model that answers an activity read starting at `sinceMs`: the full
+   * model when it is current, otherwise the activity model, built or extended
+   * back to `sinceMs` from the compact index. Extending adds only rows older
+   * than the current bound, which form whole ownership groups of their own.
+   */
+  function activityModelFor(sinceMs: number): AnalyticsModel {
+    if (modelHydrated && !modelDirty) {
+      activityModel = undefined;
+      return model;
+    }
+    const current = activityModel;
+    if (current !== undefined && current.sinceMs <= sinceMs) return current.model;
+    return measureSync("activityModelUpdate", () => {
+      if (current === undefined) {
+        const scoped = createAnalyticsModel({ timeZone });
+        scoped.apply(positiveRowsCompletedIn(sinceMs, Number.POSITIVE_INFINITY), []);
+        activityModel = { model: scoped, sinceMs };
+        return scoped;
+      }
+      current.model.apply(positiveRowsCompletedIn(sinceMs, current.sinceMs), []);
+      current.sinceMs = sinceMs;
+      return current.model;
+    });
   }
 
   /**
@@ -1389,6 +1443,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     lastPresentationSaveAtMs = 0;
     modelHydrated = false;
     modelDirty = true;
+    activityModel = undefined;
     invalidateGroupSnapshots();
   }
 
@@ -2440,6 +2495,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       measureSync("modelUpdate", () => model.clear());
       modelHydrated = false;
       modelDirty = true;
+      activityModel = undefined;
       scopedLifetimeReadAtMs = undefined;
     }
 
@@ -2662,11 +2718,11 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       if (dataChanged || candidate.extentChanged) invalidateGroupSnapshots();
     }
 
+    const modelUpserts = (agentUpserts.length > 0 ? [...upserts, ...agentUpserts] : upserts).filter(
+      rawAssistantRowHasTokenUsage,
+    );
+    const modelRemovals = removals.filter(rawAssistantRowHasTokenUsage);
     if (modelHydrated) {
-      const modelUpserts = (
-        agentUpserts.length > 0 ? [...upserts, ...agentUpserts] : upserts
-      ).filter(rawAssistantRowHasTokenUsage);
-      const modelRemovals = removals.filter(rawAssistantRowHasTokenUsage);
       if (
         modelRemovals.length > 0 ||
         modelUpserts.length > 0 ||
@@ -2684,6 +2740,18 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
     } else {
       modelDirty = true;
+    }
+    const scoped = activityModel;
+    if (scoped !== undefined) {
+      // The same changes, bounded like the activity model itself. A row that
+      // moved across the bound is removed by its old copy or added by its new.
+      const inScope = (row: OpenCodeRawAssistantRow): boolean =>
+        row.completedAtMs >= scoped.sinceMs;
+      const scopedUpserts = modelUpserts.filter(inScope);
+      const scopedRemovals = modelRemovals.filter(inScope);
+      if (scopedUpserts.length > 0 || scopedRemovals.length > 0) {
+        measureSync("activityModelUpdate", () => scoped.model.apply(scopedUpserts, scopedRemovals));
+      }
     }
     if (removals.length > 0 && state.fingerprints.length > state.occurrences.size + 32) {
       pruneFingerprints();
@@ -2981,8 +3049,10 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           refreshNow,
         );
       }
-      ensureModel();
-      const result = measureSync("dtoAggregation", () => model.activity(query));
+      // An activity read never hydrates the full model: it uses the full model
+      // only when that is already current.
+      const source = span === undefined ? model : activityModelFor(span.sinceMs);
+      const result = measureSync("dtoAggregation", () => source.activity(query));
       return { ...result, coverage };
     },
 
@@ -3198,6 +3268,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           });
         });
         closed = true;
+        activityModel = undefined;
         ownedStore?.close();
         lastDetailSessionIds.clear();
         lastProjectScopes.clear();

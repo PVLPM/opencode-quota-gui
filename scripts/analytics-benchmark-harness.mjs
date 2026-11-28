@@ -21,6 +21,7 @@ export const WORKER_PHASE_LABELS = [
   "historicalPayloadRead",
   "changedPayloadRead",
   "modelUpdate",
+  "activityModelUpdate",
   "dtoAggregation",
   "persistenceWrite",
 ];
