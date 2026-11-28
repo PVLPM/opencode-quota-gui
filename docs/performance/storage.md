@@ -59,7 +59,10 @@ reproduced, and a regression test covers it.
     The result is exactly this process's state and order (last writer wins),
     but only real differences are written. A handle whose dictionary cache was
     dropped by a rolled-back write reloads it first, so a retry does not
-    rewrite unchanged rows.
+    rewrite unchanged rows. The measurements below are for small deltas (40
+    rows per write). Two indexes that differ in many rows stage every
+    difference and apply them in one transaction, so such a write holds the
+    worker and the write lock longer, as a full rewrite does.
   - **full**: the delta is a replacement (a rebuild), or the stored index is
     incomplete or of another version.
 
@@ -99,7 +102,8 @@ active; with the normal 3 s timeout it blocked the worker for about 3 s behind
 another process's open read. A checkpoint that cannot complete is skipped, and
 a later write retries it. The limit is not a hard bound: the log can exceed
 8 MiB while a reader holds it, and shrinks after the reader finishes and the
-next write checkpoints. In the 3-writer stress run below, the largest log seen
+next write checkpoints. Index and presentation commits both run this check.
+In the 3-writer stress run below, the largest log seen
 was 1.5 MB (149 MB before reconcile).
 
 ## Loads
@@ -132,9 +136,11 @@ safely needs engine changes.
 - On the first load without a SQLite index, a valid `analytics-v3.json` is
   decoded with the existing JSON decoder and written as a whole index with its
   original `savedAt`; a valid sidecar is imported into the presentation slots.
-- The row count is verified. Only after a committed, verified SQLite index do
-  the legacy file, its sidecar and their orphaned temp files get removed, and
-  only once the database holds a presentation: a valid sidecar not yet imported
+- The direct import reads the committed index back and compares its row count.
+  The legacy file, its sidecar and their orphaned temp files are removed only
+  once the database holds a committed index: the verified import, a later
+  successful load of the SQLite index, or the first checkpoint of a source
+  rebuild. The database must also hold a presentation: a valid sidecar not yet imported
   is imported first, whichever of the two loads runs first. A sidecar that
   cannot be read keeps both legacy files for the next start. An unreadable or
   older-version legacy index stays until a SQLite index commits from a source
@@ -152,13 +158,18 @@ safely needs engine changes.
 
 - A corrupt database (`SQLITE_CORRUPT`, `SQLITE_NOTADB`) is replaced, never
   repaired: the store removes only `analytics.sqlite` and its `-wal`, `-shm`
-  and `-journal` files, then rebuilds from source. When it detects the
-  corruption it records the file's identity (device, inode, birth and change
-  time). It removes the database only if the file is still that same file, so
-  a database another process has already rebuilt is never deleted. The journals
+  and `-journal` files, then rebuilds from source. Each connection records the
+  device and inode of the file it opened. While the connection is open that
+  inode cannot be freed, so a matching device and inode proves the path still
+  names the file that reported the corruption. Only then does the store take
+  the file's full identity (device, inode, birth and change time) and remove
+  the database, and only if the identity is still unchanged at removal. A
+  database another process has already rebuilt is never deleted: recovery just
+  closes its connection and reopens through the guarded open path. The journals
   are removed only after the database file, and only while no database exists
-  again. If the removal fails (another process still has the file open on
-  Windows), its journals are left alone.
+  again. Each existence check is followed at once by its synchronous unlink. If
+  the removal fails (another process still has the file open on Windows), its
+  journals are left alone.
 - A database whose `schema_version` is newer than this build is never written,
   migrated or rebuilt, and its journal mode is not changed; the engine runs
   from source in memory instead, so two installed versions cannot destroy each
@@ -191,11 +202,14 @@ user's state directory and only that user can change it.
   sidecar stored them. Outside Windows the database is created `0600` in a
   `0700` directory, like Usage history.
 - Recovery is not locked across processes (by design: no distributed lock).
-  The identity check above closes the race in which one process removed
-  another's fresh rebuild. A narrow window remains between the check and the
-  `unlink` calls. If another process recreates the file inside it, the worst
-  case is one more rebuild of derived data. Every writer rewrites a complete
-  index, and Usage history is never involved.
+  The identity checks above stop one process from removing another's rebuild
+  because of a corruption it saw in an older file. What remains is the
+  interval between a synchronous existence check and the `unlink` right after
+  it. Outside Windows, another process that creates the database and its WAL
+  in exactly that interval can lose the journal it just opened. Windows refuses
+  to unlink an open file, so the removal fails instead. The worst case is a
+  corrupt or stale derived index, which the next open detects and rebuilds
+  from source. Usage history is never involved.
 
 ## Returning to the baseline
 
