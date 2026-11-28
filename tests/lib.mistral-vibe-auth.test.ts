@@ -15,6 +15,7 @@ import {
   getVibeEnvFilePath,
   getVibeHomeDir,
   MISTRAL_API_KEY_ENV_VAR,
+  MISTRAL_VIBE_DEFAULT_LABEL,
   mistralVibeIdentityKey,
   parseDotenvValue,
   resolveMistralVibeCredentials,
@@ -297,6 +298,32 @@ describe("Mistral Vibe credential discovery", () => {
     expect(resolution.credentials[0]?.source).toBe("opencode.db");
     expect(resolution.credentials[0]?.sourceId).toBe("credential-row-1");
     expect(resolution.credentials[0]?.active).toBe(true);
+  });
+
+  it("labels every credential with the provider name, never the login alias or an active marker", async () => {
+    const vibeHome = await makeRoot();
+    const resolution = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome },
+      readStoredRows: async () => [
+        storedRow({ label: "Mistral Studio?" }),
+        storedRow({
+          id: "credential-row-2",
+          label: "default",
+          active: false,
+          value: { type: "api", key: "second-stored-key" },
+        }),
+      ],
+    });
+
+    // Nothing proves whether a key is a Vibe or a Studio key, so a card is never
+    // labelled with the connection's own alias, and the header shows no "active"
+    // marker: the account is the organization's, not the login's.
+    expect(resolution.credentials.map((credential) => credential.label)).toEqual([
+      MISTRAL_VIBE_DEFAULT_LABEL,
+      MISTRAL_VIBE_DEFAULT_LABEL,
+    ]);
+    // The active flag itself stays available to the consolidation rule.
+    expect(resolution.credentials.map((credential) => credential.active)).toEqual([true, false]);
   });
 
   it("never returns a credential value in its diagnostics-shaped output", async () => {

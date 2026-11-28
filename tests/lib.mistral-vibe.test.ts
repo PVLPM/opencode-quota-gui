@@ -101,7 +101,10 @@ describe("Mistral Vibe budget reads", () => {
     const { fetchFn, calls } = fetchStub({
       budget: {
         status: 200,
-        body: { vibe_budget: VIBE_BUDGET, api_budget: { ...API_BUDGET, payg_enabled: false } },
+        body: {
+          vibe_budget: VIBE_BUDGET,
+          api_budget: { ...API_BUDGET, initial_budget: 0, payg_enabled: false },
+        },
       },
       subscription: { status: 200, body: SUBSCRIPTION },
     });
@@ -124,14 +127,76 @@ describe("Mistral Vibe budget reads", () => {
       resetTimeIso: "2026-12-01T00:00:00.000Z",
       paygEnabled: false,
     });
-    // PAYG is disabled, so the API budget is not a limit this account is measured against.
+    // A zero limit with no PAYG billing is not a limit this account is measured
+    // against, so no empty Studio row is invented.
     expect(result.apiBudget).toBeUndefined();
     expect(result.subscription?.planLabel).toBe("Pro");
     expect(result.subscription?.planName).toBe("INDIVIDUAL");
     expect(Number.isNaN(Date.parse(result.observedAtIso))).toBe(false);
   });
 
-  it("reports the API budget only when pay-as-you-go billing is enabled", async () => {
+  it("reports the Studio API budget the platform reports a limit for, pay-as-you-go or not", async () => {
+    const { fetchFn } = fetchStub({
+      budget: {
+        status: 200,
+        body: {
+          vibe_budget: VIBE_BUDGET,
+          api_budget: { ...API_BUDGET, initial_budget: 25.5, payg_enabled: false },
+        },
+      },
+      subscription: { status: 200, body: SUBSCRIPTION },
+    });
+
+    const result = await queryMistralVibeQuota({ apiKey: API_KEY, fetchFn });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    // The owner's organization has a €25.5 Studio limit without PAYG billing
+    // enabled: a real limit is shown even when the flag is absent.
+    expect(result.apiBudget?.initialBudget).toBe(25.5);
+    expect(result.apiBudget?.paygEnabled).toBe(false);
+  });
+
+  it("reports a zero-limit API budget only while the platform bills it as pay-as-you-go", async () => {
+    const enabled = fetchStub({
+      budget: {
+        status: 200,
+        body: {
+          vibe_budget: VIBE_BUDGET,
+          api_budget: { ...API_BUDGET, initial_budget: 0, payg_enabled: true },
+        },
+      },
+      subscription: { status: 200, body: SUBSCRIPTION },
+    });
+    const onTheBudget = await queryMistralVibeQuota({ apiKey: API_KEY, fetchFn: enabled.fetchFn });
+    expect(onTheBudget.success && onTheBudget.apiBudget?.initialBudget).toBe(0);
+
+    const viaSubscription = fetchStub({
+      budget: {
+        status: 200,
+        body: {
+          vibe_budget: VIBE_BUDGET,
+          api_budget: { ...API_BUDGET, initial_budget: 0, payg_enabled: false },
+        },
+      },
+      subscription: { status: 200, body: { ...SUBSCRIPTION, payg_enabled: true } },
+    });
+    const onTheSubscription = await queryMistralVibeQuota({
+      apiKey: API_KEY,
+      fetchFn: viaSubscription.fetchFn,
+    });
+    expect(onTheSubscription.success && onTheSubscription.apiBudget?.initialBudget).toBe(0);
+
+    const absent = fetchStub({
+      budget: { status: 200, body: { vibe_budget: VIBE_BUDGET } },
+      subscription: { status: 200, body: { ...SUBSCRIPTION, payg_enabled: true } },
+    });
+    const withoutObject = await queryMistralVibeQuota({ apiKey: API_KEY, fetchFn: absent.fetchFn });
+    // A pay-as-you-go flag alone never invents a budget object to show.
+    expect(withoutObject.success && withoutObject.apiBudget).toBeUndefined();
+  });
+
+  it("reports the API budget when the platform enables pay-as-you-go billing", async () => {
     const { fetchFn } = fetchStub({
       budget: { status: 200, body: { vibe_budget: VIBE_BUDGET, api_budget: API_BUDGET } },
       subscription: { status: 200, body: SUBSCRIPTION },

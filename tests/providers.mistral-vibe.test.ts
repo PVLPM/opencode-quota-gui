@@ -335,6 +335,34 @@ describe("Mistral Vibe card presentation", () => {
     expect(summary.rows[0]?.percentRemaining).toBe(57.5);
   });
 
+  it("shows the Studio row for a reported limit even without pay-as-you-go", async () => {
+    // The read layer decides whether an `api_budget` is a real limit (a positive
+    // `initial_budget`, or PAYG on either object); the mapping adds the row
+    // without asking about PAYG a second time.
+    const result = await fetchWith({
+      credentials: [credential()],
+      results: [
+        successResult({
+          apiBudget: {
+            usagePercentage: 10,
+            initialBudget: 25.5,
+            currency: "EUR",
+            resetTimeIso: RESET_AT_ISO,
+            paygEnabled: false,
+          },
+        }),
+      ],
+    });
+
+    const card = buildProviderCards({
+      probes: [{ providerId: "mistral", result }],
+      preferences: { accountingDetail: "detailed" },
+      nowMs: NOW,
+    })[0]!;
+    expect(card.rows.map((row) => row.label)).toEqual(["Vibe", "Studio"]);
+    expect(card.rows[1]?.badgeDetails).toContainEqual({ label: "Limit", value: "EUR 25.50" });
+  });
+
   it("shows a Studio row only when the platform reports that budget", async () => {
     const withStudio = await fetchWith({
       credentials: [credential()],

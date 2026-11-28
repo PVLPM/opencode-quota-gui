@@ -29,7 +29,6 @@ import { join } from "node:path";
 
 import {
   type CredentialRow,
-  formatCredentialDisplayNames,
   getCredentialDatabasePaths,
   readCredentialRows,
 } from "./opencode-auth.js";
@@ -248,18 +247,18 @@ export async function resolveMistralVibeCredentials(params: {
       row.integrationId as (typeof MISTRAL_OPENCODE_INTEGRATION_IDS)[number],
     ),
   );
-  const names = formatCredentialDisplayNames(
-    MISTRAL_VIBE_DEFAULT_LABEL,
-    stored.map((row) => ({ row, fallbackName: MISTRAL_VIBE_DEFAULT_LABEL })),
-  );
-  for (const [index, row] of stored.entries()) {
+  for (const row of stored) {
     const key = row.value.key;
     if (typeof key !== "string" || !key.trim()) continue;
     pushCredential(credentials, seenKeys, {
       key,
       source: "opencode.db",
       sourceId: row.id,
-      label: names[index] ?? MISTRAL_VIBE_DEFAULT_LABEL,
+      // Every credential is labelled with the provider name: an OpenCode login
+      // alias is the connection's own name, and nothing proves whether its key is
+      // a Vibe or a Studio key, so a card never repeats an unprovable key type or
+      // an "active" marker the header would read as an account fact.
+      label: MISTRAL_VIBE_DEFAULT_LABEL,
       active: row.active,
     });
   }

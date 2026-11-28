@@ -1,10 +1,11 @@
 /**
  * Mistral Vibe subscription provider wrapper.
  *
- * Reads the Vibe subscription budget (and the pay-as-you-go API budget when it
- * is enabled) for every resolved Mistral credential, using only credentials the
- * user already has: `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, or the `mistral`
- * logins saved in OpenCode. Nothing is installed, logged into or browsed.
+ * Reads the Vibe subscription budget (and the Studio API budget when the
+ * platform reports a limit for it) for every resolved Mistral credential, using
+ * only credentials the user already has: `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`,
+ * or the `mistral` logins saved in OpenCode. Nothing is installed, logged into
+ * or browsed.
  *
  * One credential is one card. The platform bills an organization, though, not a
  * key, so two credentials of one organization report one set of budgets. When
@@ -126,7 +127,8 @@ function budgetRow(params: {
 
 /**
  * Rows for one successfully read account. The Vibe budget is the primary row;
- * the API budget is supplementary and only present when PAYG is enabled.
+ * the API budget is supplementary and only present when the platform reports it
+ * as a limit (see `queryMistralVibeQuota`).
  */
 export function buildMistralVibeEntries(params: {
   result: Extract<MistralVibeQuotaResult, { success: true }>;

@@ -14,6 +14,7 @@ import type {
 } from "../contracts/temporal.js";
 import { formatPercent } from "../ui/format.js";
 import {
+  accountLabelDisambiguates,
   type DisplayPreferences,
   quotaSeverity,
   quotaUsedPercent,
@@ -451,7 +452,15 @@ function cardAriaLabel(
   preferences: DisplayPreferences,
   peak: HeaderPeak | undefined,
 ): string {
-  const identity = [card.providerLabel, card.planLabel, card.accountLabel]
+  const identity = [
+    card.providerLabel,
+    card.planLabel,
+    // A card labelled with its own provider name says nothing extra here, and
+    // the visible header already hides it (`accountLabelDisambiguates`).
+    accountLabelDisambiguates(card.providerLabel, card.accountLabel)
+      ? card.accountLabel
+      : undefined,
+  ]
     .filter((value): value is string => value !== undefined && value.trim().length > 0)
     .join(", ");
   const ringText =

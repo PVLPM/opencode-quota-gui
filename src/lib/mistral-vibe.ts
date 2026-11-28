@@ -4,7 +4,8 @@
  * Three documented platform endpoints describe one Mistral credential:
  *
  * - `GET /v1/billing/budget` reports the Vibe budget (the subscription
- *   allowance) and, when the account has pay-as-you-go billing, the API budget;
+ *   allowance) and the Studio API budget when the platform reports a limit for
+ *   it;
  * - `GET /v1/billing/subscription` reports the plan label and PAYG flags;
  * - `GET /v1/whoami` reports the identity behind the credential: the
  *   organization it bills and, when one is selected, the billing customer.
@@ -137,7 +138,10 @@ export type MistralVibeQuotaResult =
       observedAtIso: string;
       /** The subscription allowance. Absent when the platform reports none. */
       vibeBudget?: MistralVibeBudget;
-      /** The pay-as-you-go API budget. Absent unless PAYG is enabled. */
+      /**
+       * The Studio API budget. Absent when the platform reports no limit and the
+       * account has no pay-as-you-go billing.
+       */
       apiBudget?: MistralVibeBudget;
       subscription?: MistralVibeSubscription;
       /**
@@ -430,12 +434,17 @@ export async function queryMistralVibeQuota(params: {
   const root = isRecord(budget.body) ? budget.body : {};
   const vibeBudget = parseMistralVibeBudget(root.vibe_budget);
   const rawApiBudget = parseMistralVibeBudget(root.api_budget);
-  // The API budget describes pay-as-you-go spend. Without PAYG billing it is
-  // not a limit the account is measured against, so it is never shown.
-  const apiBudget = rawApiBudget?.paygEnabled ? rawApiBudget : undefined;
   const plan =
     subscription && "ok" in subscription && subscription.ok
       ? parseMistralVibeSubscription(subscription.body)
+      : undefined;
+  // The Studio API budget is a limit the account is measured against when the
+  // platform reports one, and a pay-as-you-go account is measured against it even
+  // at a zero limit; with neither, no empty Studio row is invented.
+  const apiBudget =
+    rawApiBudget !== undefined &&
+    (rawApiBudget.initialBudget > 0 || rawApiBudget.paygEnabled || plan?.paygEnabled === true)
+      ? rawApiBudget
       : undefined;
   const accountIdentity =
     identity && "ok" in identity && identity.ok

@@ -25,7 +25,7 @@
  *   documented fallback for a credential whose organization is not exposed.
  * - One group shows exactly one card, chosen deterministically by
  *   `mistralBillingPreference`: the most complete and reliable measurement first
- *   (a read that succeeded, then one that reports the pay-as-you-go API budget),
+ *   (a read that succeeded, then one that reports the Studio API budget),
  *   then the active OpenCode connection, then the Vibe environment key, the Vibe
  *   dotenv key and the remaining sources, and finally the stable source id.
  *   Labels and array order never decide it.
@@ -84,7 +84,7 @@ function compareText(left: string, right: string): number {
  * user reads: a successful read outranks a failed one, a credential that reports
  * a budget outranks one that reports none (an organization whose budget is
  * momentarily absent must not hide the sibling that has one), and a credential
- * carrying the pay-as-you-go API budget outranks one that reports only the Vibe
+ * carrying the Studio API budget outranks one that reports only the Vibe
  * budget. The remaining keys are stable slots, never labels or arrival order.
  */
 function compareCandidates(left: MistralBillingCandidate, right: MistralBillingCandidate): number {
