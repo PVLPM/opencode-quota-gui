@@ -319,6 +319,27 @@ export type RunwayProjection =
 export const PRIMARY_QUOTA_WINDOW_LIMIT = 3;
 
 /**
+ * Result types a primary quota-window reference may point at: a percentage of
+ * an allowance the provider granted for a window. `spend`, `usage`, `balance`
+ * and `status` rows are amounts or states, never an allowance percentage, so a
+ * reference to one is malformed. `budget` covers the providers that report
+ * their plan allowance as spend against a budget (Mistral Vibe); which
+ * allowance is the plan's primary window stays the provider rule's decision.
+ */
+export const PRIMARY_QUOTA_WINDOW_RESULT_TYPES = [
+  "quota",
+  "rate_limit",
+  "budget",
+] as const satisfies readonly AccountingResultType[];
+
+/** True when a row of this result type can back a primary quota-window ring. */
+export function isPrimaryQuotaWindowResultType(resultType: AccountingResultType): boolean {
+  return (PRIMARY_QUOTA_WINDOW_RESULT_TYPES as readonly AccountingResultType[]).includes(
+    resultType,
+  );
+}
+
+/**
  * Stable provider-defined ring slot: 0 outermost, 1 middle, 2 innermost.
  * Slots are per-card family positions in full-card order, not global time-unit
  * ranks. They are assigned from established window semantics, never from
@@ -354,10 +375,10 @@ export interface ProviderCard {
   rows: QuotaCardRow[];
   /**
    * Primary quota-window references for the native `session.header` rings
-   * (additive, optional): unique existing percent rows, at most three, never
-   * budget/spend/auxiliary percentages. Each entry carries the stable
-   * provider-defined `slot` (0..2), so a missing earlier window does not move
-   * later rings. Absent means the provider/card has no defensible primary
+   * (additive, optional): unique existing allowance percent rows, at most
+   * three, never spend/balance/auxiliary percentages. Each entry carries the
+   * stable provider-defined `slot` (0..2), so a missing earlier window does not
+   * move later rings. Absent means the provider/card has no defensible primary
    * mapping, not an empty quota.
    */
   primaryQuotaWindows?: PrimaryQuotaWindowRef[];

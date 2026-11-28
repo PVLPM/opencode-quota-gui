@@ -44,7 +44,7 @@ import type {
   StepPoint,
   Usage,
 } from "./dashboard.js";
-import { PRIMARY_QUOTA_WINDOW_LIMIT } from "./dashboard.js";
+import { isPrimaryQuotaWindowResultType, PRIMARY_QUOTA_WINDOW_LIMIT } from "./dashboard.js";
 import { isCostedTokens, isTokenStack } from "./guards.js";
 import type { BankedResetAvailability } from "./openai-quota.js";
 import {
@@ -373,7 +373,7 @@ function isProviderCard(value: unknown): value is ProviderCard {
       if (
         row === undefined ||
         row.kind !== "percent" ||
-        (row.resultType !== "quota" && row.resultType !== "rate_limit") ||
+        !isPrimaryQuotaWindowResultType(row.resultType) ||
         !isFiniteNumber(row.percentRemaining)
       ) {
         return false;

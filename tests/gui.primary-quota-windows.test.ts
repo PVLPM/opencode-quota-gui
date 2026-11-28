@@ -6,6 +6,7 @@
  */
 import { describe, expect, it } from "vitest";
 import type { PrimaryQuotaWindowRef, ProviderCard } from "../src/contracts/dashboard.js";
+import { PRIMARY_QUOTA_WINDOW_RESULT_TYPES } from "../src/contracts/dashboard.js";
 import { isQuotaSnapshot } from "../src/contracts/dto-guards.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
 import { rowIdForEntry } from "../src/gui/identity.js";
@@ -109,7 +110,7 @@ function expectValidPrimaryReferences(card: ProviderCard): void {
     const row = rows.get(window.rowId);
     expect(row, `${window.rowId} must reference an existing row`).toBeDefined();
     expect(row?.kind).toBe("percent");
-    expect(["quota", "rate_limit"]).toContain(row?.resultType);
+    expect(PRIMARY_QUOTA_WINDOW_RESULT_TYPES as readonly string[]).toContain(row?.resultType);
     expect(Number.isFinite(row?.percentRemaining)).toBe(true);
     expect(window.rowId.startsWith(`${card.cardId}#`)).toBe(true);
   }
@@ -320,6 +321,73 @@ describe("primary quota-window projection", () => {
     expect(cardFor(providerId, [dynamic])).not.toHaveProperty("primaryQuotaWindows");
   });
 
+  it("maps the Mistral Vibe allowance and omits the pay-as-you-go budget", () => {
+    const vibe = percentEntry({ resultType: "budget", named: "Vibe budget", name: "Vibe budget" });
+    const api = percentEntry({
+      resultType: "budget",
+      named: "API budget",
+      prominence: "supplementary",
+      name: "API budget",
+    });
+    const card = cardFor("mistral", [vibe, api]);
+
+    expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, vibe, 0)]);
+    expect(card.primaryQuotaWindows?.map((window) => window.rowId)).not.toContain(
+      expectedWindow(card, api, 0).rowId,
+    );
+    expectValidPrimaryReferences(card);
+  });
+
+  it("keeps the Mistral reference stable for an entry cached before typed semantics", () => {
+    const cachedVibe = percentEntry({
+      resultType: "budget",
+      rowKey: "named:Vibe budget",
+      name: "Vibe budget",
+    });
+    const cachedApi = percentEntry({
+      resultType: "budget",
+      rowKey: "named:API budget",
+      name: "API budget",
+    });
+    const card = cardFor("mistral", [cachedVibe, cachedApi]);
+
+    expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, cachedVibe, 0)]);
+  });
+
+  it("does not promote a provider's budget percentage without a rule that names it", () => {
+    // Zen's monthly budget is a primary-semantic `budget` percentage, but its
+    // rule admits the quota/rate-limit result types only.
+    const zenBudget = percentEntry({
+      resultType: "budget",
+      window: "month",
+      name: "Monthly budget",
+    });
+    expect(cardFor("opencode", [zenBudget])).not.toHaveProperty("primaryQuotaWindows");
+  });
+
+  it("maps each declared Antigravity CLI bucket onto its own slot", () => {
+    const geminiWeekly = percentEntry({ rowKey: "named:gemini-weekly", name: "Gemini weekly" });
+    const thirdPartyWeekly = percentEntry({ rowKey: "named:3p-weekly", name: "3P weekly" });
+    const thirdPartyFiveHour = percentEntry({ rowKey: "named:3p-5h", name: "3P 5h" });
+    // Emission order is not slot order: the slots come from the rule.
+    const card = cardFor("antigravity-cli", [thirdPartyFiveHour, geminiWeekly, thirdPartyWeekly]);
+
+    expect(card.primaryQuotaWindows).toEqual([
+      expectedWindow(card, geminiWeekly, 0),
+      expectedWindow(card, thirdPartyWeekly, 1),
+      expectedWindow(card, thirdPartyFiveHour, 2),
+    ]);
+    expectValidPrimaryReferences(card);
+
+    const onlyFiveHour = cardFor("antigravity-cli", [thirdPartyFiveHour]);
+    expect(onlyFiveHour.primaryQuotaWindows).toEqual([
+      expectedWindow(onlyFiveHour, thirdPartyFiveHour, 2),
+    ]);
+
+    const undeclared = percentEntry({ rowKey: "named:gemini-daily", name: "Gemini daily" });
+    expect(cardFor("antigravity-cli", [undeclared])).not.toHaveProperty("primaryQuotaWindows");
+  });
+
   it("omits providers with no finite percentage quota row", () => {
     const balance: QuotaToastEntry = {
       kind: "quantity",
@@ -510,10 +578,10 @@ function invalidPrimaryRows(): ProviderCard["rows"] {
       value: "text",
     },
     {
-      rowId: "openai:card#budget|budget:percent" as RowId,
-      label: "Budget",
+      rowId: "openai:card#spend|spend:percent" as RowId,
+      label: "Spend",
       kind: "percent",
-      resultType: "budget",
+      resultType: "spend",
       percentRemaining: 50,
       percentUsed: 50,
     },
@@ -615,6 +683,39 @@ describe("primary quota-window DTO validation", () => {
     expect(
       isQuotaSnapshot(snapshotWith(dtoCard({ primaryQuotaWindows: [windowRef(second, 2)] }))),
     ).toBe(true);
+  });
+
+  it("accepts an allowance budget reference and still rejects a spend percentage", () => {
+    const budgetRow: ProviderCard["rows"][number] = {
+      rowId: "openai:card#named:Vibe budget|budget:percent" as RowId,
+      label: "Vibe budget",
+      kind: "percent",
+      resultType: "budget",
+      percentRemaining: 57.5,
+      percentUsed: 42.5,
+    };
+    const allowed = dtoCard({
+      rows: [...dtoCard().rows, budgetRow],
+      primaryQuotaWindows: [windowRef(budgetRow.rowId, 2)],
+    });
+    expect(isQuotaSnapshot(snapshotWith(allowed))).toBe(true);
+    const parsed = parseQuotaSnapshot(snapshotWith(allowed) as never);
+    expect(parsed.providers.cards[0]?.primaryQuotaWindows).toEqual([windowRef(budgetRow.rowId, 2)]);
+
+    const spendRow: ProviderCard["rows"][number] = {
+      rowId: "openai:card#named:Spend|spend:percent" as RowId,
+      label: "Spend",
+      kind: "percent",
+      resultType: "spend",
+      percentRemaining: 40,
+      percentUsed: 60,
+    };
+    const rejected = dtoCard({
+      rows: [...dtoCard().rows, spendRow],
+      primaryQuotaWindows: [windowRef(spendRow.rowId, 2)],
+    });
+    expect(isQuotaSnapshot(snapshotWith(rejected))).toBe(false);
+    expect(() => parseQuotaSnapshot(snapshotWith(rejected) as never)).toThrow(DashboardError);
   });
 
   it("rejects wrong types, duplicate ids/slots, over-limit, unknown and invalid rows", () => {

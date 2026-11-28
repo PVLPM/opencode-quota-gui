@@ -248,7 +248,11 @@ Correction: Peak status is refreshed by a local one-shot timer at relevant
 temporal boundaries, without backend polling. Header fit uses measured host
 title and action geometry and measured overflow-chip widths. A host too narrow
 for even one chip can still clip the fallback; real Desktop behavior remains an
-unverified integration check.
+unverified integration check. Mistral Vibe and Antigravity CLI joined the ring
+projection once their row identities were established (typed `Vibe budget`
+named metric, declared CLI bucket ids); a plan allowance that the provider
+reports as spend against a budget is promoted only by that provider's own
+primary-window rule, never by result type alone.
 Reversible: Yes.
 Owner review: owner-directed clarification
 

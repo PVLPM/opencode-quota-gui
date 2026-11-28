@@ -452,16 +452,18 @@ describe("session.header rings", () => {
 
   it("ignores malformed references and repeated references", () => {
     const quota = row("card-malformed", "quota", { label: "Quota" });
-    const budget = row("card-malformed", "budget", {
-      label: "Budget",
-      resultType: "budget",
+    // A spend percentage is never an allowance row, so a reference to it stays
+    // malformed even though an allowance `budget` percentage may be referenced.
+    const spend = row("card-malformed", "spend", {
+      label: "Spend",
+      resultType: "spend",
       percentUsed: 60,
       percentRemaining: 40,
     });
     const cardValue = card({
       cardId: "card-malformed",
-      rows: [quota, budget],
-      windows: [windowRef(budget, 0), windowRef(quota, 1), windowRef(quota, 2)],
+      rows: [quota, spend],
+      windows: [windowRef(spend, 0), windowRef(quota, 1), windowRef(quota, 2)],
     });
     const view = viewFor([cardValue]);
     expect(view.cards[0]?.rings.map((ring) => ring.label)).toEqual(["Quota"]);
