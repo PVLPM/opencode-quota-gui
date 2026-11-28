@@ -1,16 +1,19 @@
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
-import type { UsageSnapshot } from "../src/contracts/usage";
+import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
+import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
 import { formatPercentExact } from "../src/ui/format";
+import { createQuotaQuery } from "../src/ui/quota-query";
+import { UsageRoute } from "../src/ui/routes";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 
 /**
  * Usage is a Quota-area view: one card per account, every quota window stacked
- * full-width, one focusable inspection surface per chart, and a collapsible
- * model-first breakdown with an explicit Unattributed row.
+ * full-width, one focusable inspection surface per chart, no attribution
+ * surface at all, and the same runway projection the Quota cards show.
  */
 
 const NOW = Date.UTC(2026, 10, 27, 12, 0, 0);
@@ -400,5 +403,110 @@ describe("Usage view DOM", () => {
     expect(target.textContent).not.toContain("attributed");
     expect(target.querySelectorAll(".qg-usage-account")).toHaveLength(3);
     dispose();
+  });
+});
+
+describe("Usage route", () => {
+  const CARD_ID = "synthetic-openai-work";
+  const ROW_ID = "five_hour";
+
+  function quotaSnapshot(cards: ProviderCard[], stale = false): QuotaSnapshot {
+    return {
+      generatedAtMs: NOW,
+      stale,
+      timeZone: "UTC",
+      providers: { cards, enabledCards: "auto", enabledProviders: "auto", polledAtMs: NOW },
+    } as unknown as QuotaSnapshot;
+  }
+
+  function runwayCard(): ProviderCard {
+    return providerCard({
+      cardId: CARD_ID as never,
+      rows: [
+        percentRow({
+          rowId: ROW_ID as never,
+          resetAtIso: new Date(NOW + 3 * HOUR_MS).toISOString(),
+          runway: {
+            kind: "before_reset",
+            projectedAtIso: new Date(NOW + 2 * HOUR_MS).toISOString(),
+          },
+        }),
+      ],
+    });
+  }
+
+  function mountUsageRoute(options: {
+    cards?: ProviderCard[];
+    stale?: boolean;
+    withQuotaQuery: boolean;
+  }): { target: HTMLElement; quotaCalls: () => { count: number; refreshed: boolean } } {
+    const snapshot = buildSyntheticUsageSnapshot({
+      range: "current",
+      nowMs: NOW,
+      runwayLink: { accountKey: CARD_ID, rowId: ROW_ID },
+    });
+    const calls = { count: 0, refreshed: false };
+    const client = {
+      usage: async (input: { range: UsageRangeKey }) => ({ ...snapshot, range: input.range }),
+      quota: async (input?: { refresh?: boolean }) => {
+        calls.count += 1;
+        calls.refreshed = calls.refreshed || input?.refresh === true;
+        return quotaSnapshot(options.cards ?? [], options.stale ?? false);
+      },
+    } as unknown as DashboardDataSource;
+    const quotaQuery = createQuotaQuery((refresh) =>
+      client.quota(refresh ? { refresh: true } : undefined),
+    );
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    render(
+      () =>
+        createComponent(UsageRoute, {
+          client,
+          route: { name: "usage", usageRange: "current" } as never,
+          reloadToken: 0,
+          reconnectEpoch: 0,
+          preferences: { percentMode: "remaining", detailed: false },
+          onStale: () => {},
+          ...(options.withQuotaQuery ? { quotaQuery } : {}),
+        }),
+      target,
+    );
+    return { target, quotaCalls: () => calls };
+  }
+
+  it("shows the runway when /usage is opened directly, from the shared quota query", async () => {
+    const { target, quotaCalls } = mountUsageRoute({ cards: [runwayCard()], withQuotaQuery: true });
+
+    await vi.waitFor(() =>
+      expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
+    );
+    // An ordinary quota read: the same cached snapshot the Quota route serves,
+    // never a forced provider refresh.
+    expect(quotaCalls().count).toBeGreaterThan(0);
+    expect(quotaCalls().refreshed).toBe(false);
+    document.body.replaceChildren();
+  });
+
+  it("suppresses the runway on a stale quota payload, as the quota cards do", async () => {
+    const { target } = mountUsageRoute({
+      cards: [runwayCard()],
+      stale: true,
+      withQuotaQuery: true,
+    });
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+    document.body.replaceChildren();
+  });
+
+  it("keeps working without a shared query and without cards", async () => {
+    const { target } = mountUsageRoute({ withQuotaQuery: false });
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+    expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
+    document.body.replaceChildren();
   });
 });

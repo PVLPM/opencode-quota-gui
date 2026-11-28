@@ -444,7 +444,13 @@ export interface UsageRouteProps extends RouteLifecycleProps {
   client: DashboardDataSource;
   route: Extract<Route, { name: "usage" }>;
   preferences: ReturnType<typeof displayPreferencesFromValues>;
-  /** Already-loaded quota cards; their runway is reused, never persisted. */
+  /**
+   * The shell's one quota query, shared with the Quota route. Usage joins its
+   * single-flight cycle for the runway hint instead of owning a second poll; a
+   * plain read is served from the snapshot cache and never asks a provider.
+   */
+  quotaQuery?: QuotaQuery;
+  /** Quota cards already handed down by the shell; their runway is reused. */
   cards?: readonly ProviderCard[];
   cardsStale?: boolean;
 }
@@ -453,11 +459,27 @@ export interface UsageRouteProps extends RouteLifecycleProps {
  * Usage is range-scoped by its own `UsageRangeKey`, not the Analytics
  * `RangeKey`. A quota change (the poll that fills history) re-reads it; the
  * read itself never asks a provider for anything.
+ *
+ * The runway projection comes from the quota cards, which the Quota route
+ * normally loads. Opening `/usage` directly must still show it, so this route
+ * reads the same shared quota query (an ordinary read, never `refresh: true`)
+ * and joins its single-flight cycle rather than starting a second poll.
  */
 export function UsageRoute(props: UsageRouteProps): JSX.Element {
   const query = createQuery<UsageSnapshot>(() =>
     props.client.usage({ range: props.route.usageRange }),
   );
+  const quotaSnapshot = () => props.quotaQuery?.data();
+  /** A missing or stale quota payload suppresses runway, exactly as on Quota. */
+  const cards = (): readonly ProviderCard[] | undefined =>
+    quotaSnapshot()?.providers.cards ?? props.cards;
+  const cardsStale = (): boolean | undefined => {
+    const quota = props.quotaQuery;
+    if (quota === undefined) return props.cardsStale;
+    const snapshot = quota.data();
+    if (snapshot === undefined) return true;
+    return snapshot.stale === true || quota.error() !== undefined;
+  };
   const [freshEpoch, setFreshEpoch] = createSignal(0);
   const busy = createBusyIndicator();
   const displayed = () => {
@@ -478,6 +500,12 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
 
   createEffect(() => {
     if (!routeEnabled(props)) return;
+    const quota = props.quotaQuery;
+    if (quota !== undefined) {
+      // An invalidation (a reconnect bumps the epoch) may postdate a read still
+      // in flight, so `changed` joins it and owes exactly one follow-up.
+      void quota.read({ changed: true });
+    }
     const epoch = props.reconnectEpoch;
     // Read through the range and both refresh tokens so a quota.changed tick,
     // a reconnect or a new history range starts exactly one new read.
@@ -510,8 +538,8 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
           <UsageView
             snapshot={snapshot}
             preferences={props.preferences}
-            cards={props.cards}
-            cardsStale={props.cardsStale}
+            cards={cards()}
+            cardsStale={cardsStale()}
           />
         )}
       />
