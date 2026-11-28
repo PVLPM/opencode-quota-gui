@@ -244,8 +244,9 @@ describe("Usage view DOM", () => {
       undefined;
 
     const readouts: { x: number; cx: number; tooltip: string | undefined }[] = [];
-    // Three distinct stored observations, read left to right across the plot.
-    for (const fraction of [0.2, 0.45, 0.7]) {
+    // Four distinct stored units, read left to right across the plot: three
+    // observations and one monitoring gap.
+    for (const fraction of [0.2, 0.33, 0.45, 0.7]) {
       surface?.dispatchEvent(
         new PointerEvent("pointermove", { clientX: plotWidth * fraction, bubbles: true }),
       );
@@ -270,6 +271,9 @@ describe("Usage view DOM", () => {
     // Left to right, the selected instant moves right: the mapping is not stuck.
     expect(readouts[1]?.x).toBeGreaterThan(readouts[0]?.x as number);
     expect(readouts[2]?.x).toBeGreaterThan(readouts[1]?.x as number);
+    expect(readouts[3]?.x).toBeGreaterThan(readouts[2]?.x as number);
+    // A monitoring gap is inspectable in its own right, never interpolated.
+    expect(readouts[1]?.tooltip).toContain("Monitoring gap");
     // The mark rides a stored observation, never an interpolated value.
     const stored = (SNAPSHOT.accounts[0]?.windows[0]?.points ?? []).map((entry) =>
       formatPercentExact(entry.remainingPercent),
@@ -277,6 +281,39 @@ describe("Usage view DOM", () => {
     for (const readout of readouts) {
       expect(stored.some((value) => readout.tooltip?.includes(value))).toBe(true);
     }
+
+    // Touch input selects the same way; the plot keeps vertical panning.
+    surface?.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: plotWidth * 0.45,
+        pointerType: "touch",
+        bubbles: true,
+      }),
+    );
+    await Promise.resolve();
+    expect(cursorX()).toBe(readouts[2]?.x);
+    expect(tooltipText()).toBe(readouts[2]?.tooltip);
+
+    // A resize only moves the same pointer to the same plot fraction: the
+    // mapping is read from the live box, never cached at mount.
+    if (surface) {
+      surface.getBoundingClientRect = () => ({
+        left: 0,
+        top: 0,
+        right: plotWidth / 2,
+        bottom: 100,
+        width: plotWidth / 2,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      surface.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: (plotWidth / 2) * 0.7, bubbles: true }),
+      );
+    }
+    await Promise.resolve();
+    expect(cursorX()).toBe(readouts[3]?.x);
 
     // Leaving the plot clears the selection instead of parking the readout.
     surface?.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
