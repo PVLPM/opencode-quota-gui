@@ -239,6 +239,59 @@ unchanged: the slowest write in the 3-writer stress took 2.75 s, and a
 timed-out write loses nothing. B's two alternating runs differ (p50 0.82 s
 and 1.16 s) because of machine load; both are full rewrites.
 
+## Single-process measurements (three builds)
+
+`scripts/benchmark-analytics-ab.mjs`, Bun 1.3.14, Windows, identical pricing
+data, alternating run order. A is the JSON baseline `186452b7`, B the reviewed
+candidate `94c4b7e6`, C this design. Real history: 3 runs per build, median.
+Other work on the machine disturbed single runs (one run took 6× as long), so
+only differences larger than the spread are reported.
+
+| Real history (median ms) | A JSON | B | C |
+| --- | ---: | ---: | ---: |
+| Cold Home 7d | 601 | 511 | 481–541 |
+| Lifetime Home | 15,696 | 13,772 | 11,953–12,041 |
+| Project long lifetime | 7,132 | 5,977 | 4,451–4,461 |
+| Warm reopen Home 7d | 96 | 72 | 66–70 |
+| Warm reopen Project 30d | 7 | 34 | 33–34 |
+| Footprint after deltas | 51.8 MB | 42.6 MB | 42.6 MB |
+| Worker peak heap | 845 MiB | 816 MiB | 816–817 MiB |
+| Worker peak RSS | 2,047 MiB | 2,095 MiB | 2,092–2,094 MiB |
+
+C ranges cover its two series (against A and against B). The warm Project
+reopen is about 26 ms slower than JSON (already in B, unchanged in C); the
+owner accepted it, and it was not optimized further. No-change refresh times overlap between
+builds (spread larger than the difference).
+
+Synthetic profiles (2 runs per build, min–max) give the write volume of one
+incremental refresh, measured as OS-reported bytes written:
+
+| Profile, add 100 rows | A JSON | C |
+| --- | ---: | ---: |
+| dense-30d | 45–68 MB | 0.5–4.3 MB |
+| long-lifetime | 19.9 MB | 2.5 MB |
+| heavy-history | 93.6 MB | 0.5 MB |
+| deep-session-tree | 2.7–4.0 MB | 3.3 MB |
+
+The JSON writer rewrites the whole index on every checkpoint; SQLite writes
+the changed rows and pages. On the smallest profile the two are equal, and
+SQLite's page granularity makes the store larger than the JSON file (4.3 MB
+against 1.9 MB). B and C write comparable bytes in a single process; C's changes
+only affect multi-process writes. Synthetic peak RSS is 18–25% higher for
+SQLite than JSON on three of four profiles, while peak heap is lower; RSS
+counts SQLite's native page cache and the dirty pages a large write holds
+until `COMMIT` (`cache_spill` off). That attribution is not separately
+measured.
+
+Two benchmark checks fail in every build and are not regressions:
+`workerRetainedBounded`, and an occasional off-by-one step count in the
+relative 7-day window (a step leaves the window while the run is in
+progress). The JSON baseline additionally misses the 1,000-row and two-day
+insertions on its first refresh and counts them one refresh later. The engine
+is identical apart from persistence, so its timings for those two scenarios
+measure a refresh that did not ingest the rows. They are excluded from the
+comparison.
+
 ## Deferred
 
 - Executing Analytics queries in SQL instead of over the in-memory model (the
