@@ -14,7 +14,7 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 |---|---|---|
 | A | Investigation, contracts, plan | done (this file) |
 | B | Observation store + polling capture | done: SQLite store, recorder, budget rows with a scheduled reset (D11) |
-| C | Effort on owned steps + interval activity query + attribution | done: certified activity coverage, presence-span account eligibility (D8.1), uncertain reset boundaries (D4) |
+| C | Effort on owned steps + interval activity query + attribution | done, attribution deferred: certified activity coverage and presence-span eligibility (D7/D8) landed but are not read by the Usage view in v1.4.0 (D7.2); uncertain reset boundaries (D4) |
 | D | Claude Code / Codex opt-in import + dedupe | done: parsers/readers, settings, schema v3, scheduling, exclusions, activity query, per-session unknown Codex accounts, per-harness delete (D10.3) |
 | E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta) |
 | F | Integration, benchmarks, review, screenshots, draft PR | done: Oracle + security reviews fixed, integrated verify, responsive screenshots; draft PR #41 awaiting external acceptance |
@@ -186,7 +186,42 @@ trusted (loaded index, trusted coverage, no newer sidecar, readable source); an
 uncovered or stale read schedules the same bounded background refresh a group
 snapshot schedules, never a foreground scan. Until a read certifies coverage the
 snapshot reports `activityUnavailable`: burn, links and stored points stay
-displayed and no interval is reported as completely attributed.
+displayed and no interval is reported as completely attributed. Superseded in
+v1.4.0 by D7.2: the Usage view no longer reads activity at all, so it neither
+certifies coverage nor reports `activityUnavailable`.
+
+### D7.2 Attribution deferred to v1.5.0 (release blocker)
+Opening the Usage view took ~130 s on the owner's machine. Measured cause:
+`usage()` joined recorded activity through the analytics worker, and that worker
+is single-threaded, so its scan of the 7.6 GB OpenCode database (cold index:
+revision discovery ~1-4 s plus historical payload read ~9-10 s on an idle
+machine, far longer with live sessions) outlived the 60 s host RPC timeout.
+Every `dashboard/usage` request ended at ~60 s with status 499 and the client
+re-joined. With a warm index the quota-history query is 3-7 ms and a whole
+snapshot 8-15 ms for every range; only the activity read was expensive, and the
+first reply after an 11 s cold wait still came back `activityUnavailable`, i.e.
+unattributed.
+
+Owner decision: defer model attribution to v1.5.0. Most activity happens outside
+OpenCode (T3 Code through Claude Code or Codex), and those transcripts carry no
+quota account identity, so that activity cannot be reliably attributed to a
+quota account in the first place.
+
+Implemented in `src/gui/usage-service.ts` and `src/gui/sources.ts`: the builder
+has no activity seam, `usage()` never starts or awaits the analytics worker, and
+the snapshot reports the deferred shape — `models: []`, no per-interval
+`activity`, no `breakdown` rows, `attributedBurnPercentPoints` 0. It does **not**
+set `activityUnavailable`: that flag means a failed read, and nothing failed.
+`unattributedReason` stays absent for observed intervals, because no activity
+read happened and no reason may be claimed; `unobserved-interval` is still
+derived from the observations themselves and is unaffected.
+
+Unchanged: burn, points, links, resets, conflicts, monitoring gaps, the
+`importedActivity` sections read from the plugin's own SQLite store, and the
+quota-history store schema. `usage-attribution.ts` and the worker `activity`
+command stay in place as reusable implementation for v1.5.0. The D8.1
+presence-span rival eligibility left the snapshot builder with the deferral
+(it only ever fed attribution); the store still computes the spans.
 
 ### D8 Account eligibility
 OpenCode serves a provider through one credential at a time and records no
@@ -406,7 +441,10 @@ imported in v1.4.0 (deferred, below).
 - Multi-account history uses presence spans (D8.1) rather than a provider-wide
   ambiguity switch.
 - Stale-but-covered intervals stay attributed; only uncertified activity
-  coverage makes an interval `activityUnavailable`.
+  coverage makes an interval `activityUnavailable`. (Superseded in v1.4.0 by
+  the D7.2 deferral: the Usage view no longer reads activity at all.)
+- Model attribution is deferred to v1.5.0 (D7.2): the Usage view reports stored
+  history without attribution rather than waiting for the analytics worker.
 - Budget rows are recorded in Usage history only when they carry a scheduled
   reset (D11); prepaid balances without a reset are not.
 - Orphaned analytics snapshot `*.tmp` files are reclaimed on load in v1.4.0.
@@ -416,6 +454,10 @@ imported in v1.4.0 (deferred, below).
 
 ## Deferred (not in v1.4.0)
 
+- Model attribution in the Usage view (D7.2): the analytics activity read made
+  opening Usage time out behind the worker's cold index scan, and activity from
+  other harnesses carries no quota account identity. `usage-attribution.ts`, the
+  worker `activity` command and the isolated `importedActivity` sections remain.
 - Mistral Vibe and Antigravity CLI local session import.
 - Analytics model persistence in SQLite instead of `analytics-v3.json`:
   v1.5, gated on a benchmark against the current JSON snapshot.
@@ -511,3 +553,9 @@ imported in v1.4.0 (deferred, below).
   buckets are reported but not proven usable on this account. No plan label was
   added, and no live provider read was run for this follow-up (mocked CLI output
   only).
+- Release blocker: the Usage view timed out behind the analytics worker's cold
+  index scan (~130 s observed: 499 at the 60 s RPC timeout, client re-join).
+  Attribution deferred to v1.5.0 (D7.2); the snapshot builder no longer takes an
+  activity seam and `usage()` reads only stored history plus imported activity.
+  Regression tests pin that no analytics service is created for any range and
+  that burn, points and links are unchanged.
