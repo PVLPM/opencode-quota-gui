@@ -14,7 +14,7 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 |---|---|---|
 | A | Investigation, contracts, plan | done (this file) |
 | B | Observation store + polling capture | done: SQLite store, recorder, budget rows with a scheduled reset (D11) |
-| C | Effort on owned steps + interval activity query + attribution | done, attribution deferred: certified activity coverage and presence-span eligibility (D7/D8) landed but are not read by the Usage view in v1.4.0 (D7.2); uncertain reset boundaries (D4) |
+| C | Effort on owned steps + interval activity query + attribution | done, attribution deferred: the certified activity coverage (D7.1) now feeds the separate recorded-activity read (D13), while model attribution itself stays deferred (D7.2); uncertain reset boundaries (D4) |
 | D | Claude Code / Codex opt-in import + dedupe | done: parsers/readers, settings, schema v3, scheduling, exclusions, activity query, per-session unknown Codex accounts, per-harness delete (D10.3) |
 | E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta); model breakdown UI removed with the D7.2 deferral |
 | F | Integration, benchmarks, review, screenshots, draft PR | done: Oracle + security reviews fixed, integrated verify, responsive screenshots; draft PR #41 awaiting external acceptance |
@@ -186,9 +186,10 @@ trusted (loaded index, trusted coverage, no newer sidecar, readable source); an
 uncovered or stale read schedules the same bounded background refresh a group
 snapshot schedules, never a foreground scan. Until a read certifies coverage the
 snapshot reports `activityUnavailable`: burn, links and stored points stay
-displayed and no interval is reported as completely attributed. Superseded in
-v1.4.0 by D7.2: the Usage view no longer reads activity at all, so it neither
-certifies coverage nor reports `activityUnavailable`.
+displayed and no interval is reported as completely attributed. Superseded for
+attribution in v1.4.0 by D7.2: the chart read no longer certifies coverage and
+never reports `activityUnavailable`. The same certified coverage is what the
+separate recorded-activity read requires (D13).
 
 ### D7.2 Attribution deferred to v1.5.0 (release blocker)
 Opening the Usage view took ~130 s on the owner's machine. Measured cause:
@@ -207,9 +208,9 @@ OpenCode (T3 Code through Claude Code or Codex), and those transcripts carry no
 quota account identity, so that activity cannot be reliably attributed to a
 quota account in the first place.
 
-Implemented in `src/gui/usage-service.ts` and `src/gui/sources.ts`: the builder
-has no activity seam, `usage()` never starts or awaits the analytics worker, and
-the snapshot reports the deferred shape — `models: []`, no per-interval
+Implemented in `src/gui/usage-service.ts` and `src/gui/sources.ts`: `usage()`
+has no activity seam, never starts or awaits the analytics worker, and the
+snapshot reports the deferred shape — `models: []`, no per-interval
 `activity`, no `breakdown` rows, `attributedBurnPercentPoints` 0. It does **not**
 set `activityUnavailable`: that flag means a failed read, and nothing failed.
 `unattributedReason` stays absent for observed intervals, because no activity
@@ -435,9 +436,30 @@ of the owner's history). `usageActivity()` is a new read with its own snapshot
 key (`usageActivity\0\0<range>`), HTTP `GET /api/v1/usage/activity?range=`, RPC
 `usageActivity`, and the native adapter — so a cold analytics worker (10+ s
 first scan) can never hold up, invalidate or re-trigger the charts. It is an
-analytics-fed key: it refreshes on analytics generation notifications and when
-the Usage range changes, and the client re-joins it across host RPC timeouts
-like any other analytics query.
+analytics-fed key: it refreshes when the Usage range changes, when a quota
+observation lands or imported history changes, and on an analytics generation
+notification — regardless of the view scope, because Usage signals the quota
+scope and would otherwise never see the generation that certifies its span. A
+generation notification re-derives only the `usageActivity` keys that are
+already loaded (no timer, no polling, no read for a page that was never
+opened), and the emitted `sessions.changed` reruns only the route's enrichment
+query in both the browser shell and the native panel — never the chart read and
+never quota. The client re-joins it across host RPC timeouts like any other
+analytics query.
+
+In-flight work is versioned by the usage-history invalidation counter, exactly
+like the chart read: an enrichment read that started before an observation, an
+import switch or an imported-history delete is never joined, painted or cached,
+and retries instead. That is what keeps a deleted import out of the next
+payload.
+
+Query bounds stop at the read time. A `current` chart projects an open window to
+its future reset, and nothing has been recorded after `now`, so the activity
+query is clamped while the chart's axis keeps the projection; the clamped
+interval's totals still map to the chart interval by ordinal. Without the clamp
+a 5h window resetting later that day made the whole provider group's recorded
+activity unavailable, because the worker can only certify history its index
+already reaches.
 
 Imported Claude Code / Codex activity moved with it. On the owner's history with
 imports enabled (11,253 imported invocations) the chart read had grown from
@@ -446,19 +468,31 @@ imports enabled (11,253 imported invocations) the chart read had grown from
 sections now arrive with the enrichment. Import status (`imports`) stays in the
 chart snapshot because it is cheap.
 
-Scope rules, from D8 presence spans. Activity is queried once per provider, over
-the union of that provider's card window axes plus their interval boundaries, so
-a step is counted once no matter how many overlapping quota windows cover it.
-Each card's range total is the sum over that whole segment set, never the sum of
-its own windows; each interval total is the same segments re-cut to that window's
-intervals, keyed by `index` and carrying the boundaries the client re-verifies
-before showing numbers. A card is labelled **account-scoped** only when no rival
-presence span overlaps its envelope (open-ended for a live rival, conservative
-for a configured rival without evidence): then the tokens cover that account
-only. Otherwise it is **provider-scoped** — "Recorded via OpenAI, all accounts" —
-because OpenCode records activity per provider, not per account. Imported
-harness activity has no verified account identity: it stays in its own
-harness-scoped sections and is never merged into OpenCode totals.
+Scope rules. Activity is queried once per provider group, over the union of
+that provider's card window axes plus their interval boundaries, so a step is
+counted once no matter how many overlapping quota windows cover it. Each card's
+range total is the sum over that whole segment set, never the sum of its own
+windows. Every recorded total is **provider-scoped** — "Recorded via OpenAI, all
+accounts" — because OpenCode records activity per provider and a recorded step
+carries no credential or account: nothing in the analytics data can be verified
+as this card's own account. `UsageActivityScope` keeps its `account` member in
+the contract, but the host never emits it; presence spans (D8) say only that no
+rival was observed, which is not account identity, so they no longer decide a
+label. Imported harness activity has no verified account identity either: it
+stays in its own harness-scoped sections and is never merged into OpenCode
+totals.
+
+Per-row eligibility, reused from the attribution map. Interval totals are not
+the card's totals copied onto every row: each window row is narrowed by
+`attributionScopeForRow(providerId, rowKey)` — the row's runtime provider ids and
+its model scope. A row with no proven billing link (Mistral's `named:Vibe
+budget`, OpenAI `window:code_review`, an unknown Antigravity family) carries no
+interval totals at all, so OpenCode's Mistral API activity never appears on the
+Vibe subscription row; a model-scoped row (`named:Fable weekly`) keeps only the
+models it bills and drops tokens whose model was never recorded. Cardinality:
+the card total still counts each step once, and a step that several rows of one
+card can bill is shown on each of those rows (they are separate quota meters),
+never added twice into a card total.
 
 Missing is not zero. The enrichment reports `not-recorded` (no provider mapping
 for the card, or an imported-only series), `unavailable` (no worker, uncertified
@@ -470,12 +504,25 @@ equivalent`); tokens whose model identity was never recorded are counted beside
 the named stack as `unidentifiedTokens` and are never summed into a
 `CostedTokens.total`, so the named stack always adds up.
 
+The tooltip matches its interval by ordinal and then re-verifies the bounds,
+because the chart and the enrichment are two reads generated moments apart. A
+failed match shows a neutral "Recorded activity unavailable" instead of "No
+recorded activity" — the mismatch proves nothing about that interval — and a
+window the enrichment lists no totals for says nothing at all. Only an
+enrichment that certified the span and returned the matching interval may say an
+interval recorded nothing.
+
 Totals only: no model breakdown rows, no per-model burn estimate. Tests pin
-`tests/gui.usage-activity-service.test.ts` (isolation, scope, dedupe, partial
-pricing, unavailable states), the D13 DOM cases in `tests/gui.usage-dom.test.ts`
+`tests/gui.usage-activity-service.test.ts` (isolation, provider-only scope,
+per-row eligibility, dedupe, partial pricing, unavailable states, the read-time
+clamp on a future-ended window), the D13 DOM cases in `tests/gui.usage-dom.test.ts`
 (header line, tooltip rows, charts paint while enrichment loads, enrichment
-failure leaves charts intact, re-join), and `tests/gui.usage-read-isolation.test.ts`
-(enrichment is the only read that creates analytics).
+failure leaves charts intact, re-join, a failed interval match, a row with no
+billing link, dropping a superseded enrichment, an analytics generation rerunning
+only the enrichment), `tests/gui.snapshot.test.ts` (the enrichment's own key, its
+invalidation guard and the generation re-derivation), and
+`tests/gui.usage-read-isolation.test.ts` (enrichment is the only read that
+creates analytics).
 
 ## Provider capability matrix
 
@@ -544,7 +591,8 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   ambiguity switch.
 - Stale-but-covered intervals stay attributed; only uncertified activity
   coverage makes an interval `activityUnavailable`. (Superseded in v1.4.0 by
-  the D7.2 deferral: the Usage view no longer reads activity at all.)
+  the D7.2 deferral: the Usage view no longer reads activity *for attribution*.
+  D13 reads recorded tokens and cost in its own read instead.)
 - Model attribution is deferred to v1.5.0 (D7.2): the Usage view reports stored
   history without attribution rather than waiting for the analytics worker.
 - Budget rows are recorded in Usage history only when they carry a scheduled
@@ -677,10 +725,9 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   read was run for this change (mocked CLI output only).
 - Release blocker: the Usage view timed out behind the analytics worker's cold
   index scan (~130 s observed: 499 at the 60 s RPC timeout, client re-join).
-  Attribution deferred to v1.5.0 (D7.2); the snapshot builder no longer takes an
-  activity seam and `usage()` reads only stored history plus imported activity.
-  Regression tests pin that no analytics service is created for any range and
-  that burn, points and links are unchanged.
+  Attribution deferred to v1.5.0 (D7.2); `usage()` reads only stored history and
+  never takes the analytics seam. Regression tests pin that no analytics service
+  is created for any range and that burn, points and links are unchanged.
 - Claude Agent refusal round: a refused usage attempt (429/5xx/network/timeout,
   or a cooldown/busy skip) now keeps the login's last valid measurement
   (`retainedQuota`) and the provider reports it beside the failure, so the card
@@ -723,12 +770,20 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   a copy of the owner's history, `activityCalled: false`, no imported activity.
   Importing moved with it — on the imports-enabled copy (Claude Code 3,902 steps
   / 700.6 M tokens and Codex 362 steps / 30.6 M tokens in the 7d window) the 7d
-  chart read is 17–21 ms where it had been 47–114 ms. Scope follows the D8
-  presence spans (account only when the account was the sole observed account of
-  its provider for the span, else "Recorded via OpenAI, all accounts"), imported
-  activity keeps its own harness-scoped sections, and missing or partially
-  priced data renders as a state or a `≥ $8.42, partly unpriced` bound instead
-  of zero. `pnpm verify` passes: 416 test files / 7,046 tests passed (53 skipped),
-  four-surface suite 5 passed, `dup:check` clean. Screenshots at 1440, 1070 and
-  390 px against the synthetic smoke server (provider-scoped, account-scoped with
-  partial pricing, unavailable, and both imported sections).
+  chart read is 17–21 ms where it had been 47–114 ms. Every card was labelled
+  from the D8 presence spans at first (account-scoped while the account was its
+  provider's only observed one); that claim is withdrawn in the D13 review round
+  below, because a presence span proves nothing about the credential a recorded
+  step used. Imported activity keeps its own harness-scoped sections, and missing
+  or partially priced data renders as a state or a `≥ $8.42, partly unpriced`
+  bound instead of zero. `pnpm verify` passes: 416 test files / 7,046 tests passed
+  (53 skipped), four-surface suite 5 passed, `dup:check` clean. Screenshots at
+  1440, 1070 and 390 px against the synthetic smoke server (provider-scoped,
+  account-scoped with partial pricing, unavailable, and both imported sections).
+- D13 review round: the enrichment never claims account scope (no verified link
+  exists between a recorded step and a card), scopes interval totals by each
+  row's reviewed billing scope, clamps its query to the read time so an open
+  window's future reset cannot suppress the group, refuses pre-invalidation
+  in-flight work after an import delete, re-derives on an analytics generation
+  even while the quota view scope is active, and never reads a failed tooltip
+  match as "no recorded activity".
