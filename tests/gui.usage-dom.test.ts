@@ -1,4 +1,4 @@
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
@@ -535,6 +535,84 @@ describe("Usage route", () => {
 
     await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
     expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+    document.body.replaceChildren();
+  });
+
+  it("never consumes a pending forced quota retry from the Usage read", async () => {
+    const forcedFlags: boolean[] = [];
+    let settleFirst: ((snapshot: QuotaSnapshot) => void) | undefined;
+    const quotaQuery = createQuotaQuery((refresh) => {
+      forcedFlags.push(refresh);
+      if (forcedFlags.length === 1) {
+        return new Promise<QuotaSnapshot>((resolve) => {
+          settleFirst = resolve;
+        });
+      }
+      return Promise.resolve(quotaSnapshot([runwayCard()], false));
+    });
+    // A manual refresh on Quota is cut off by a reconnect before it settles.
+    void quotaQuery.refresh();
+    quotaQuery.reconnected();
+    settleFirst?.(quotaSnapshot([runwayCard()], false));
+
+    // Usage is the first reader after the reconnect: an ordinary read only.
+    await quotaQuery.read({ changed: true, passive: true });
+    expect(forcedFlags).toEqual([true, false]);
+    // The forced retry is still owed to the Quota surface.
+    await quotaQuery.read({ changed: true });
+    expect(forcedFlags).toEqual([true, false, true]);
+  });
+
+  it("hides a pre-reconnect runway until a quota read in the new epoch applies", async () => {
+    const snapshot = buildSyntheticUsageSnapshot({
+      range: "current",
+      nowMs: NOW,
+      runwayLink: { accountKey: CARD_ID, rowId: ROW_ID },
+    });
+    let pending: ((value: QuotaSnapshot) => void) | undefined;
+    let quotaReads = 0;
+    const quotaQuery = createQuotaQuery(() => {
+      quotaReads += 1;
+      if (quotaReads === 1) return Promise.resolve(quotaSnapshot([runwayCard()], false));
+      return new Promise<QuotaSnapshot>((resolve) => {
+        pending = resolve;
+      });
+    });
+    const client = {
+      usage: async (input: { range: UsageRangeKey }) => ({ ...snapshot, range: input.range }),
+    } as unknown as DashboardDataSource;
+    const [reconnectEpoch, setReconnectEpoch] = createSignal(0);
+    const target = document.createElement("div");
+    document.body.append(target);
+    render(
+      () =>
+        createComponent(UsageRoute, {
+          client,
+          route: { name: "usage", usageRange: "current" } as never,
+          reloadToken: 0,
+          get reconnectEpoch() {
+            return reconnectEpoch();
+          },
+          preferences: { percentMode: "remaining", detailed: false },
+          onStale: () => {},
+          quotaQuery,
+        }),
+      target,
+    );
+    await vi.waitFor(() =>
+      expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
+    );
+
+    // Reconnect: the shell keeps the old payload, but the new quota read is slow.
+    quotaQuery.reconnected();
+    setReconnectEpoch(1);
+    await vi.waitFor(() => expect(pending).toBeDefined());
+    expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+
+    pending?.(quotaSnapshot([runwayCard()], false));
+    await vi.waitFor(() =>
+      expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
+    );
     document.body.replaceChildren();
   });
 

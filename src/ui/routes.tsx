@@ -478,9 +478,16 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     if (quota === undefined) return props.cardsStale;
     const snapshot = quota.data();
     if (snapshot === undefined) return true;
-    return snapshot.stale === true || quota.error() !== undefined;
+    // A payload kept across a reconnect is not fresh until a quota read in
+    // the current epoch applies, exactly as the Quota route gates its display.
+    return (
+      snapshot.stale === true ||
+      quota.error() !== undefined ||
+      isStaleAfterReconnect(props.reconnectEpoch, quotaFreshEpoch())
+    );
   };
   const [freshEpoch, setFreshEpoch] = createSignal(0);
+  const [quotaFreshEpoch, setQuotaFreshEpoch] = createSignal(0);
   const busy = createBusyIndicator();
   const displayed = () => {
     const data = query.data();
@@ -504,7 +511,11 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     if (quota !== undefined) {
       // An invalidation (a reconnect bumps the epoch) may postdate a read still
       // in flight, so `changed` joins it and owes exactly one follow-up.
-      void quota.read({ changed: true });
+      // `passive` leaves a pending forced retry to the Quota route.
+      const quotaEpoch = props.reconnectEpoch;
+      void quota.read({ changed: true, passive: true }).then((applied) => {
+        if (applied && quotaEpoch === props.reconnectEpoch) setQuotaFreshEpoch(quotaEpoch);
+      });
     }
     const epoch = props.reconnectEpoch;
     // Read through the range and both refresh tokens so a quota.changed tick,
