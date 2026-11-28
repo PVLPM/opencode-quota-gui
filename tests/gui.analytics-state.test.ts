@@ -11,6 +11,8 @@ import {
   ANALYTICS_SNAPSHOT_SCHEMA,
   ANALYTICS_SNAPSHOT_VERSION,
   type AnalyticsState,
+  type CompactFingerprint,
+  compactFingerprintKey,
   compactFingerprintOf,
   decodeAnalyticsPresentation,
   decodeAnalyticsState,
@@ -256,6 +258,49 @@ describe("analytics snapshot codec v3", () => {
       JSON.parse(JSON.stringify(encodeAnalyticsState(withRows(), NOW))) as unknown,
     );
     expect(plain?.occurrences.get("msg_a")).not.toHaveProperty("variant");
+  });
+
+  it("keys a compact fingerprint exactly like the runtime fingerprint of its row", () => {
+    const tuples: CompactFingerprint[] = [
+      [1, 2, "openai", "gpt-5", 10, 20, 3, 4, 5, 0.125, 0],
+      [1, 2, null, null, 0, 0, 0, 0, 0, null, 0],
+      [1, 2, "anthropic", null, 1, 0, 0, 0, 0, 0, 1],
+      [1, 2, null, "m", 1, 0, 0, 0, 0, 1e-9, 2],
+      [-0, 0, "p", "m", 1, 2, 3, 4, 5, 100, 3],
+    ];
+    for (const tuple of tuples) {
+      expect(compactFingerprintKey(tuple)).toBe(
+        fingerprintOf(rowFromFingerprint(tuple, { sessionID: "s", messageID: "m" })),
+      );
+    }
+  });
+
+  it("finds a cache-missing fingerprint again after a legacy decode", () => {
+    const state = baseState();
+    const known = row("ses_parent", "msg_known");
+    const missing: OpenCodeRawAssistantRow = {
+      ...row("ses_parent", "msg_missing"),
+      cacheReadMissing: true,
+      cacheWriteMissing: true,
+    };
+    for (const entry of [known, missing]) {
+      const index = state.fingerprints.length;
+      state.fingerprints.push(compactFingerprintOf(entry));
+      state.fingerprintIndex.set(fingerprintOf(entry), index);
+      state.occurrences.set(entry.messageID, {
+        fingerprintIndex: index,
+        sessionID: entry.sessionID,
+        messageID: entry.messageID,
+        updatedAtMs: null,
+      });
+    }
+    const decoded = decodeAnalyticsState(
+      JSON.parse(JSON.stringify(encodeAnalyticsState(state, NOW))) as unknown,
+    );
+    // The runtime looks contributions up by `fingerprintOf`; the two tuples
+    // differ only in their cache-missing bits and keep separate keys.
+    expect(decoded?.fingerprintIndex.get(fingerprintOf(known))).toBe(0);
+    expect(decoded?.fingerprintIndex.get(fingerprintOf(missing))).toBe(1);
   });
 
   it("never infers a source cursor from wall freshness or cached occurrence times", () => {

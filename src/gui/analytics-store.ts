@@ -41,10 +41,10 @@ import {
   ANALYTICS_SNAPSHOT_VERSION,
   type AnalyticsState,
   type CompactFingerprint,
+  compactFingerprintKey,
   decodeAnalyticsPresentation,
   defaultAnalyticsPresentationPath,
   encodeAnalyticsPresentation,
-  fingerprintOf,
   identityFromTuple,
   identityToTuple,
   isSourceIdentityTuple,
@@ -53,7 +53,6 @@ import {
   type PersistedPresentationFile,
   PRESENTATION_MAX_SIDECAR_BYTES,
   removeLegacyAnalyticsFiles,
-  rowFromFingerprint,
   sessionColumns,
   type WarmAnalyticsPresentation,
 } from "./analytics-state.js";
@@ -1008,7 +1007,7 @@ export function createAnalyticsStore(options: AnalyticsStoreOptions): AnalyticsS
           row.cache_missing,
         ];
         // Intern exactly like the engine's runtime `internFingerprint`.
-        const key = fingerprintOf(rowFromFingerprint(tuple, { sessionID: "", messageID: "" }));
+        const key = compactFingerprintKey(tuple);
         let index = fingerprintIndex.get(key);
         if (index === undefined) {
           index = fingerprints.length;

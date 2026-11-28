@@ -177,6 +177,28 @@ export function fingerprintOf(row: OpenCodeRawAssistantRow): string {
     : `${rawAssistantRowFingerprint(row)}|${bits}`;
 }
 
+/**
+ * `fingerprintOf(rowFromFingerprint(fingerprint, …))` without building the row:
+ * the same JSON array `rawAssistantRowFingerprint` serializes (absent provider,
+ * model and cost are `null` in both) plus the same cache-missing suffix.
+ */
+export function compactFingerprintKey(fingerprint: CompactFingerprint): string {
+  const base = JSON.stringify([
+    fingerprint[0],
+    fingerprint[1],
+    fingerprint[2],
+    fingerprint[3],
+    fingerprint[4],
+    fingerprint[5],
+    fingerprint[6],
+    fingerprint[7],
+    fingerprint[8],
+    fingerprint[9],
+  ]);
+  const bits = fingerprint[10] & 3;
+  return bits === 0 ? base : `${base}|${bits}`;
+}
+
 export function compactFingerprintOf(row: OpenCodeRawAssistantRow): CompactFingerprint {
   return [
     row.createdAtMs,
@@ -577,10 +599,9 @@ export function decodeAnalyticsState(value: unknown): AnalyticsState | undefined
   for (let index = 0; index < fingerprints.length; index += 1) {
     const fingerprint = fingerprints[index];
     if (!fingerprint) return undefined;
-    const key = rawAssistantRowFingerprint(
-      rowFromFingerprint(fingerprint, { sessionID: "decoded", messageID: "decoded" }),
-    );
-    fingerprintIndex.set(key, index);
+    // Keyed exactly like the engine's runtime `internFingerprint`, so a
+    // cache-missing tuple is found again after a restart.
+    fingerprintIndex.set(compactFingerprintKey(fingerprint), index);
   }
 
   const occurrences = new Map<string, Occurrence>();
