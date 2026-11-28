@@ -68,7 +68,6 @@ import {
   openUsageStoreReadOnly,
   USAGE_IMPORT_PROVIDER_IDS,
   type UsageHistorySlice,
-  type UsagePresenceSpan,
   type UsageReadStore,
   type UsageSeriesInfo,
   type UsageStoredRun,
