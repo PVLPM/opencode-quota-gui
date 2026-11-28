@@ -314,6 +314,12 @@ export interface QuotaToastError {
   /** Deadline observed in an upstream Retry-After response. */
   retryAtMs?: number;
   /**
+   * HTTP status of the failed provider response, as a bare number, when a
+   * response was received. Absent when none did (timeout, network error,
+   * cooldown skip). Never carries response text.
+   */
+  httpStatus?: number;
+  /**
    * Outcome of the attempt that produced this error. A `cooldown` skip made no
    * request, so it is not a failure observation. Absence means unknown.
    */

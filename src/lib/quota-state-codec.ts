@@ -359,6 +359,7 @@ function isQuotaToastError(value: unknown): boolean {
       "kind",
       "sourceId",
       "retryAtMs",
+      "httpStatus",
       "attemptOutcome",
     ]) &&
     typeof value.label === "string" &&
@@ -366,6 +367,10 @@ function isQuotaToastError(value: unknown): boolean {
     typeof value.message === "string" &&
     (value.retryAtMs === undefined ||
       (Number.isSafeInteger(value.retryAtMs) && (value.retryAtMs as number) >= 0)) &&
+    (value.httpStatus === undefined ||
+      (Number.isSafeInteger(value.httpStatus) &&
+        (value.httpStatus as number) >= 100 &&
+        (value.httpStatus as number) <= 599)) &&
     (value.retryable === undefined || typeof value.retryable === "boolean") &&
     (value.failureCategory === undefined || isProviderFailureCategory(value.failureCategory)) &&
     (value.kind === undefined || value.kind === "intentional-filter") &&

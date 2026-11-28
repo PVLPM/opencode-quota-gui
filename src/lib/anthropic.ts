@@ -165,6 +165,17 @@ export interface AnthropicDiagnostics {
   probeFailure?: true;
   /** Epoch ms when a rate-limited usage request may be retried; absent otherwise. */
   retryAtMs?: number;
+  /**
+   * HTTP status of a failed usage request that received a response, as a bare
+   * number. Absent when no response arrived. Never carries response text.
+   */
+  httpStatus?: number;
+  /**
+   * Safe sub-classification of a `provider_api` refusal, assigned only where
+   * the request path itself observed the evidence: `timeout` for a request
+   * timeout, `response-body` for an unreadable or unexpected usage body.
+   */
+  failureKind?: "timeout" | "response-body";
   /** True when the usage request returned 401 and the stored token's own expiry is in the past. */
   storedAccessTokenExpired?: true;
   quota?: AnthropicQuotaResult;
@@ -302,7 +313,7 @@ type AnthropicFallbackQuota =
   | {
       state: "unavailable";
       detail?: string;
-      failureKind?: "authentication";
+      failureKind?: "authentication" | "timeout" | "response-body";
       /** HTTP status of a rejected usage request. */
       httpStatus?: number;
       failureCategory?: ProviderFailureCategory;
@@ -1434,6 +1445,9 @@ async function requestAnthropicOAuthUsage(
             detail: errorDetail,
             failureCategory: "provider_api",
             rateLimited: true,
+            // The status line is the proof of the rate limit; keep the number
+            // for diagnostics even when the body read failed.
+            httpStatus: response.status,
             ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
             attempt: "transient",
           };
@@ -1477,6 +1491,7 @@ async function requestAnthropicOAuthUsage(
             state: "unavailable",
             detail: "Failed to parse Anthropic quota response",
             failureCategory: "provider_api",
+            failureKind: "response-body",
             attempt: "transient",
           };
         }
@@ -1487,6 +1502,7 @@ async function requestAnthropicOAuthUsage(
             state: "unavailable",
             detail: "Unexpected Anthropic quota response shape",
             failureCategory: "provider_api",
+            failureKind: "response-body",
             attempt: "transient",
           };
         }
@@ -1500,6 +1516,10 @@ async function requestAnthropicOAuthUsage(
       },
     });
   } catch (error) {
+    // The timeout is identified by the stable error name `fetchWithTimeout`
+    // assigns, not by the message text, so classification never depends on
+    // display text.
+    const timedOut = error instanceof Error && error.name === "RequestTimeoutError";
     return {
       state: "unavailable",
       detail: sanitizeAnthropicRequestError(
@@ -1507,6 +1527,7 @@ async function requestAnthropicOAuthUsage(
         accessToken,
       ),
       failureCategory: "provider_api",
+      ...(timedOut ? { failureKind: "timeout" as const } : {}),
       attempt: "transient",
     };
   }
@@ -1628,6 +1649,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
         detail: "Anthropic API returned 429",
         failureCategory: "provider_api",
         rateLimited: true,
+        httpStatus: 429,
         ...(publishedRetryAfterMs !== undefined ? { retryAfterMs: publishedRetryAfterMs } : {}),
         attempt: "transient",
       };
@@ -1645,6 +1667,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
         detail: "Anthropic API returned 429",
         failureCategory: "provider_api",
         rateLimited: true,
+        httpStatus: 429,
         ...(publishedRetryAfterMs !== undefined ? { retryAfterMs: publishedRetryAfterMs } : {}),
         attempt: "transient",
       };
@@ -2335,6 +2358,10 @@ export async function getAnthropicDiagnostics(
       attemptOutcome: fallbackQuota.attempt,
       ...(fallbackQuota.failureCategory !== undefined
         ? { failureCategory: fallbackQuota.failureCategory }
+        : {}),
+      ...(fallbackQuota.httpStatus !== undefined ? { httpStatus: fallbackQuota.httpStatus } : {}),
+      ...(fallbackQuota.failureKind === "timeout" || fallbackQuota.failureKind === "response-body"
+        ? { failureKind: fallbackQuota.failureKind }
         : {}),
       ...(fallbackQuota.retryAtMs !== undefined ? { retryAtMs: fallbackQuota.retryAtMs } : {}),
       // A refused attempt keeps what this login already reported, so the card can retain it as
