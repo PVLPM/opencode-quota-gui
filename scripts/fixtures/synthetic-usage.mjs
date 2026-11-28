@@ -530,10 +530,11 @@ function intervalTotals(window, totalsFor) {
  * The recorded-activity enrichment for the same synthetic range (D13).
  *
  * Four states are deliberately present:
- * - provider scope: OpenAI has two accounts, so neither card may claim the
- *   activity as its own; the totals cover every OpenAI account.
- * - account scope with partial pricing: Claude Agent is the only account of its
- *   provider, and one model is unpriced, so the cost prints as a lower bound.
+ * - provider scope, two accounts: OpenAI has two accounts, so neither card may
+ *   claim the activity as its own; the totals cover every OpenAI account.
+ * - provider scope with partial pricing: one model is unpriced, so the cost
+ *   prints as a lower bound. No entry ever claims account scope: nothing links
+ *   a recorded step's credential to a card.
  * - unavailable: the second OpenAI card's read is not certified, which is a
  *   state of its own and never zero activity.
  * - imported harness activity stays in its own two sections.
@@ -575,7 +576,7 @@ export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayL
         accountKey: claudeAgent.accountKey,
         providerId: claudeAgent.providerId,
         state: "recorded",
-        scope: "account",
+        scope: "provider",
         tokens: ACTIVITY_TOTALS.accountPartial,
         stepCount: 11,
         incomplete: true,

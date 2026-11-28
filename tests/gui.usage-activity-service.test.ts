@@ -340,7 +340,7 @@ describe("usage activity enrichment: read isolation", () => {
 });
 
 describe("usage activity enrichment: scope", () => {
-  it("claims account scope only while the card is its provider's only account", async () => {
+  it("never claims account scope: a sole presence span is not account verification", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
     record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
@@ -359,7 +359,9 @@ describe("usage activity enrichment: scope", () => {
 
     const entry = accountEntry(snapshot, "anthropic:aaaaaa");
     expect(entry?.state).toBe("recorded");
-    expect(entry?.scope).toBe("account");
+    // Nothing links a recorded step's credential to this card: presence spans
+    // prove only that no rival was observed, so the claim is never made.
+    expect(entry?.scope).toBe("provider");
     expect(entry?.tokens?.total).toBe(1000);
     expect(isUsageActivitySnapshot(snapshot)).toBe(true);
   });
@@ -415,7 +417,7 @@ describe("usage activity enrichment: scope", () => {
     expect(accountEntry(snapshot, "anthropic:aaaaaa")?.scope).toBe("provider");
   });
 
-  it("keeps account scope when the rival's evidence ended before the range", async () => {
+  it("stays provider-scoped when the rival's evidence ended before the range", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
     // The rival was present two days before the 24h range starts.
@@ -428,7 +430,7 @@ describe("usage activity enrichment: scope", () => {
 
     const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
 
-    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.scope).toBe("account");
+    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.scope).toBe("provider");
   });
 
   it("treats a configured rival with no recorded evidence yet as present", async () => {
@@ -550,6 +552,97 @@ describe("usage activity enrichment: totals", () => {
     expect((entry as { unidentifiedTokens?: number } | undefined)?.unidentifiedTokens).toBe(250);
     expect(entry?.tokens?.apiEquivalentCostUsd).toBeNull();
     expect(entry?.incomplete).toBe(true);
+  });
+
+  it("shows interval totals only for the rows their activity can be billed to", async () => {
+    const db = await store();
+    const vibeBudget = series("mistral:aaaaaa", "named:Vibe budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    const apiBudget = series("mistral:aaaaaa", "named:API budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "API budget" }),
+    });
+    record(db, at(0), [
+      { series: vibeBudget, remaining: 80 },
+      { series: apiBudget, remaining: 70 },
+    ]);
+    record(db, at(60), [
+      { series: vibeBudget, remaining: 70 },
+      { series: apiBudget, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "mistral",
+        modelId: "mistral-large",
+        tokenCount: 1200,
+        costUsd: 12,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "mistral:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    // The Vibe subscription budget is a subscription meter: OpenCode's Mistral
+    // activity bills the API budget, so the Vibe row shows no interval rows at
+    // all rather than a card total copied onto it.
+    expect(entry?.windows?.map((window) => window.rowId)).toEqual([apiBudget.rowId]);
+    expect(entry?.windows?.[0]?.intervals.some((interval) => interval.tokens.total === 1200)).toBe(
+      true,
+    );
+  });
+
+  it("narrows a model-scoped row to the models that row bills", async () => {
+    const db = await store();
+    const fable = series("claude-agent:aaaaaa", "named:Fable weekly", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "named", name: "Fable weekly" }),
+    });
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+    });
+    record(db, at(0), [
+      { series: fable, remaining: 80 },
+      { series: fiveHour, remaining: 70 },
+    ]);
+    record(db, at(60), [
+      { series: fable, remaining: 70 },
+      { series: fiveHour, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "claude-agent",
+        modelId: "claude-fable-5",
+        tokenCount: 100,
+        costUsd: 1,
+      },
+      {
+        atMs: at(30),
+        providerId: "claude-agent",
+        modelId: "claude-sonnet-4-5",
+        tokenCount: 900,
+        costUsd: 9,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const windows = accountEntry(snapshot, "claude-agent:aaaaaa")?.windows ?? [];
+    const fableTotals = windows.find((window) => window.rowId === fable.rowId);
+    const fiveHourTotals = windows.find((window) => window.rowId === fiveHour.rowId);
+    // The Fable weekly row is model-scoped, so only its own models' tokens land
+    // on it; the whole-provider 5h window keeps every model.
+    expect(fableTotals?.intervals.some((interval) => interval.tokens.total === 100)).toBe(true);
+    expect(fableTotals?.intervals.every((interval) => interval.tokens.total <= 100)).toBe(true);
+    expect(fiveHourTotals?.intervals.some((interval) => interval.tokens.total === 1000)).toBe(true);
   });
 
   it("aligns interval totals with the chart's own intervals", async () => {

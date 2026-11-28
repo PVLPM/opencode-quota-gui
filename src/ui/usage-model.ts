@@ -123,9 +123,9 @@ export function activityCostText(tokens: CostedTokens, incomplete: boolean): str
 }
 
 /**
- * The card's one recorded-activity sentence. `account` scope is only ever
- * claimed when the card was the provider's sole observed account; otherwise the
- * totals cover every account of that provider and the sentence says so.
+ * The card's one recorded-activity sentence. The totals always cover every
+ * account of the provider: nothing in the analytics rows links a recorded step
+ * to one credential, so the sentence never claims this account alone.
  */
 export function usageActivityLine(input: {
   record: UsageAccountActivity | undefined;
@@ -147,10 +147,10 @@ export function usageActivityLine(input: {
     return { text: usageActivityStateText("recorded"), muted: true };
   }
   const cost = `${activityCostText(record.tokens, record.incomplete)} API equivalent`;
-  const head =
-    record.scope === "account" ? "Recorded" : `Recorded via ${input.providerLabel}, all accounts`;
-  const tail = record.scope === "account" ? " · this account only" : "";
-  return { text: `${head} · ${tokenText(total)} · ${cost}${tail}`, muted: false };
+  return {
+    text: `Recorded via ${input.providerLabel}, all accounts · ${tokenText(total)} · ${cost}`,
+    muted: false,
+  };
 }
 
 /** The interval's visible token total, unnamed-model tokens included. */

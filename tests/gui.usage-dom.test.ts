@@ -469,12 +469,12 @@ describe("Usage recorded activity (D13)", () => {
     expect(lines[0]).toContain("Recorded via OpenAI, all accounts");
     expect(lines[0]).toContain("31.2M tokens");
     expect(lines[0]).toContain("≈ $18.60 API equivalent");
-    // Claude Agent is its provider's only account, and one model is unpriced.
-    expect(lines[2]).toContain("Recorded");
-    expect(lines[2]).not.toContain("Recorded via");
+    // Claude Agent is its provider's only account, and one model is unpriced —
+    // which is still never an account claim: no recorded step names a credential.
+    expect(lines[2]).toContain("Recorded via Claude Agent, all accounts");
     expect(lines[2]).toContain("13.3M tokens");
     expect(lines[2]).toContain("≥ $8.42, partly unpriced");
-    expect(lines[2]).toContain("this account only");
+    expect(lines[2]).not.toContain("this account only");
     // An uncertified read is a state, never zero tokens or $0.00.
     expect(lines[1]).toBe("Recorded activity unavailable");
     expect(target.textContent).not.toContain("$0.00");

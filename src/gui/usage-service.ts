@@ -74,7 +74,7 @@ import {
   type UsageStoredRun,
 } from "../lib/usage-store.js";
 import { resolveHostTimeZone } from "./time-zone.js";
-import { attributionScopeForRow } from "./usage-attribution.js";
+import { attributionScopeForRow, type UsageAttributionScope } from "./usage-attribution.js";
 import type { UsageImportStatus } from "./usage-import-service.js";
 import {
   buildUsageWindowSeries,
@@ -170,10 +170,8 @@ interface WorkingAccount {
   windows: UsageWindowSeries[];
   /** Runtime provider ids whose recorded activity bills this card (D7 scope). */
   activityProviderIds: string[];
-  /** Presence spans of this provider's other accounts, for the D8 sole check. */
-  rivalSpans: { firstAtMs: number; lastAtMs: number }[];
-  /** A rival card is configured now but has recorded no evidence at all yet. */
-  liveRivalWithoutEvidence: boolean;
+  /** Billing scope per window row, reused from the reviewed attribution map. */
+  rowScopes: Map<RowId, UsageAttributionScope>;
 }
 
 /** One provider's elementary activity segments and their aligned read. */
@@ -519,47 +517,6 @@ function sumActivity(parts: readonly UsageActivityInterval[]): {
   };
 }
 
-/**
- * Rival presence spans of one provider, this card excluded (D8.1). A rival that
- * is still configured keeps an open end: it is present from its first evidence
- * onward, so a later span can never be called sole.
- */
-function rivalPresence(
-  providerId: string,
-  cardId: string,
-  spans: readonly UsagePresenceSpan[],
-  configuredCardIds: ReadonlySet<string> | undefined,
-): { spans: { firstAtMs: number; lastAtMs: number }[]; liveWithoutEvidence: boolean } {
-  const rivals: { firstAtMs: number; lastAtMs: number }[] = [];
-  const recorded = new Set<string>();
-  for (const span of spans) {
-    if (span.providerId !== providerId || span.cardId === cardId) continue;
-    recorded.add(span.cardId);
-    rivals.push({
-      firstAtMs: span.firstAtMs,
-      lastAtMs:
-        configuredCardIds?.has(span.cardId) === true ? Number.POSITIVE_INFINITY : span.lastAtMs,
-    });
-  }
-  // A configured rival that has recorded nothing yet is present from this read
-  // onward only: the store keeps no configuration time (D8.1).
-  const liveWithoutEvidence =
-    configuredCardIds !== undefined &&
-    [...configuredCardIds].some((other) => other !== cardId && !recorded.has(other));
-  return { spans: rivals, liveWithoutEvidence };
-}
-
-/** True while no rival of the same provider overlapped the whole span (D8). */
-function soleObservedAccount(
-  account: WorkingAccount,
-  span: { startMs: number; endMs: number },
-): boolean {
-  if (account.liveRivalWithoutEvidence) return false;
-  return account.rivalSpans.every(
-    (rival) => rival.lastAtMs < span.startMs || rival.firstAtMs > span.endMs,
-  );
-}
-
 /** Union of every window axis, the span one card's totals are counted over. */
 function axisEnvelope(
   windows: readonly UsageWindowSeries[],
@@ -647,17 +604,6 @@ export function createUsageSnapshotBuilder(
     const cardRank = new Map<string, number>(
       cards.map((card, index) => [card.cardId, index] as const),
     );
-    // Presence spans (D8) decide whether a card was its provider's sole observed
-    // account; live cards are the configuration evidence, so a rival keeps an
-    // open span while it is still configured.
-    const configuredCardIdsByProvider = new Map<string, Set<string>>();
-    for (const card of cards) {
-      const ids = configuredCardIdsByProvider.get(card.providerId);
-      if (ids === undefined)
-        configuredCardIdsByProvider.set(card.providerId, new Set([card.cardId]));
-      else ids.add(card.cardId);
-    }
-
     groups.sort((left, right) => {
       const leftRank = cardRank.get(left.cardId) ?? Number.POSITIVE_INFINITY;
       const rightRank = cardRank.get(right.cardId) ?? Number.POSITIVE_INFINITY;
@@ -679,17 +625,9 @@ export function createUsageSnapshotBuilder(
       // under its own id and return the moment the provider stops marking it.
       if (card !== undefined && isPresentationDuplicate(card)) continue;
       const providerLabel = card?.providerLabel ?? group.providerLabel;
-      // Imported quota history is not an OpenCode account: it has no rivals and
-      // no OpenCode activity, even when a legacy row carries a live provider id.
+      // Imported quota history is not an OpenCode account: it has no OpenCode
+      // activity, even when a legacy row carries a live provider id.
       const imported = group.source === "codex-import";
-      const rival = imported
-        ? { spans: [], liveWithoutEvidence: false }
-        : rivalPresence(
-            group.providerId,
-            group.cardId,
-            slice.presenceSpans,
-            configuredCardIdsByProvider.get(group.providerId),
-          );
       const account: WorkingAccount = {
         cardId: group.cardId,
         providerId: group.providerId,
@@ -705,8 +643,7 @@ export function createUsageSnapshotBuilder(
         source: group.source,
         windows: [],
         activityProviderIds: [],
-        rivalSpans: rival.spans,
-        liveRivalWithoutEvidence: rival.liveWithoutEvidence,
+        rowScopes: new Map(),
       };
 
       for (const plan of orderPlans(group.plans, card)) {
@@ -739,9 +676,11 @@ export function createUsageSnapshotBuilder(
         if (imported) continue;
         // Billing scope per row, reused from the reviewed attribution map: a
         // row no OpenCode runtime provider bills contributes no ids, so its card
-        // reports "not recorded" instead of a guessed activity scope.
-        for (const providerId of attributionScopeForRow(group.providerId, plan.series.rowKey)
-          .providerIds) {
+        // reports "not recorded" instead of a guessed activity scope, and that
+        // row shows no interval totals either.
+        const rowScope = attributionScopeForRow(group.providerId, plan.series.rowKey);
+        account.rowScopes.set(plan.series.rowId as RowId, rowScope);
+        for (const providerId of rowScope.providerIds) {
           if (!account.activityProviderIds.includes(providerId)) {
             account.activityProviderIds.push(providerId);
           }
@@ -929,12 +868,10 @@ export function createUsageSnapshotBuilder(
   ): Promise<{
     groups: Map<string, ProviderActivity>;
     groupKeyByAccount: Map<string, string>;
-    groupEnvelopes: Map<string, { startMs: number; endMs: number }>;
   }> {
     const clamp = (timeMs: number): number => Math.min(timeMs, nowMs);
     const groups = new Map<string, ProviderActivity>();
     const groupKeyByAccount = new Map<string, string>();
-    const groupEnvelopes = new Map<string, { startMs: number; endMs: number }>();
     const boundaries = new Map<string, Set<number>>();
     for (const account of accounts) {
       if (account.activityProviderIds.length === 0) continue;
@@ -958,16 +895,6 @@ export function createUsageSnapshotBuilder(
           points.add(clamp(interval.endMs));
         }
       }
-      const merged = groupEnvelopes.get(key);
-      groupEnvelopes.set(
-        key,
-        merged === undefined
-          ? envelope
-          : {
-              startMs: Math.min(merged.startMs, envelope.startMs),
-              endMs: Math.max(merged.endMs, envelope.endMs),
-            },
-      );
     }
 
     for (const [key, group] of groups) {
@@ -978,7 +905,7 @@ export function createUsageSnapshotBuilder(
     const read = options.activity;
     const pending = [...groups.entries()].filter(([, group]) => group.segments.length > 0);
     if (read === undefined || pending.length === 0) {
-      return { groups, groupKeyByAccount, groupEnvelopes };
+      return { groups, groupKeyByAccount };
     }
     const settled = await Promise.allSettled(
       pending.map(([, group]) =>
@@ -1001,36 +928,54 @@ export function createUsageSnapshotBuilder(
       if (!aligned || result.coverage?.complete !== true) return;
       group.result = result;
     });
-    return { groups, groupKeyByAccount, groupEnvelopes };
+    return { groups, groupKeyByAccount };
+  }
+
+  /**
+   * One interval narrowed to what a single row can bill. The row's provider ids
+   * and its model scope are the reviewed attribution rules, reused rather than
+   * restated: anything they exclude is not this row's recorded activity.
+   */
+  function rowActivity(
+    part: UsageActivityInterval,
+    providerIds: ReadonlySet<string>,
+    isEligibleModel: ((modelId: string) => boolean) | undefined,
+  ): UsageActivityInterval {
+    const entries = part.entries.filter(
+      (entry) =>
+        providerIds.has(entry.providerId) &&
+        (isEligibleModel === undefined || isEligibleModel(entry.modelId)),
+    );
+    // A model-scoped row cannot claim tokens whose model was never recorded.
+    return isEligibleModel === undefined
+      ? { ...part, entries }
+      : { ...part, entries, unidentifiedTokens: 0, unidentifiedSteps: 0 };
   }
 
   function accountActivity(
     account: WorkingAccount,
     group: ProviderActivity | undefined,
-    envelope: { startMs: number; endMs: number } | undefined,
-    fallbackSpan: { startMs: number; endMs: number } | undefined,
   ): UsageAccountActivity {
     const base = { accountKey: account.cardId as CardId, providerId: account.providerId };
     if (group === undefined) return { ...base, state: "not-recorded" };
     if (group.result === undefined) return { ...base, state: "unavailable" };
     const totals = sumActivity(group.result.intervals);
-    return {
-      ...base,
-      state: "recorded",
-      // Account scope needs positive proof that no rival existed over the span.
-      scope: soleObservedAccount(account, envelope ?? fallbackSpan ?? { startMs: 0, endMs: 0 })
-        ? "account"
-        : "provider",
-      tokens: totals.tokens,
-      ...(totals.unidentifiedTokens !== undefined
-        ? { unidentifiedTokens: totals.unidentifiedTokens }
-        : {}),
-      stepCount: totals.stepCount,
-      incomplete: totals.incomplete,
-      windows: account.windows.map((window) => ({
+    const windows: UsageActivityWindowTotals[] = [];
+    for (const window of account.windows) {
+      const scope = account.rowScopes.get(window.rowId);
+      // No verified billing link for this row: it carries no recorded-activity
+      // rows at all instead of the card's provider-wide totals.
+      if (scope === undefined || !scope.known) continue;
+      const providerIds = new Set(scope.providerIds);
+      windows.push({
         rowId: window.rowId,
         intervals: window.intervals.map((interval, index) => {
-          const part = sumActivity([activityForInterval(group, interval)]);
+          const narrowed = rowActivity(
+            activityForInterval(group, interval),
+            providerIds,
+            scope.isEligibleModel,
+          );
+          const part = sumActivity([narrowed]);
           const output: UsageActivityIntervalTotals = {
             index,
             startMs: interval.startMs,
@@ -1044,7 +989,23 @@ export function createUsageSnapshotBuilder(
           };
           return output;
         }),
-      })),
+      });
+    }
+    return {
+      ...base,
+      state: "recorded",
+      // OpenCode records activity per provider and a recorded step carries no
+      // credential or account, so nothing here verifies this card's own
+      // account. Presence spans only say no rival was observed: the claim is
+      // never made.
+      scope: "provider",
+      tokens: totals.tokens,
+      ...(totals.unidentifiedTokens !== undefined
+        ? { unidentifiedTokens: totals.unidentifiedTokens }
+        : {}),
+      stepCount: totals.stepCount,
+      incomplete: totals.incomplete,
+      windows,
     };
   }
 
@@ -1100,18 +1061,10 @@ export function createUsageSnapshotBuilder(
         imports,
         importedSpan(query.range, span, nowMs, accounts),
       );
-      const { groups, groupKeyByAccount, groupEnvelopes } = await readProviderActivity(
-        accounts,
-        nowMs,
-      );
+      const { groups, groupKeyByAccount } = await readProviderActivity(accounts, nowMs);
       const items: UsageAccountActivity[] = accounts.map((account) => {
         const key = groupKeyByAccount.get(account.cardId);
-        return accountActivity(
-          account,
-          key === undefined ? undefined : groups.get(key),
-          key === undefined ? undefined : groupEnvelopes.get(key),
-          span,
-        );
+        return accountActivity(account, key === undefined ? undefined : groups.get(key));
       });
 
       return {
