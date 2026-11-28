@@ -247,6 +247,17 @@ function isAnalyticsKey(key: string): boolean {
   return kind !== "quota" && kind !== "usage";
 }
 
+/**
+ * Reads derived from the local usage history. Both are versioned by
+ * `staleUsageEntries`: an observation landing, an import switch or an
+ * imported-history delete invalidates them, so a read that started before the
+ * invalidation is never joined and never caches its pre-invalidation result.
+ */
+function isUsageHistoryKey(key: string): boolean {
+  const kind = kindOf(key);
+  return kind === "usage" || kind === "usageActivity";
+}
+
 function topicFor(key: string): DashboardEventTopic {
   // Home used to include provider cards and emit quota.changed. It is now
   // analytics-only (usage/projects), so the independent quota read and the
@@ -650,9 +661,9 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       pending &&
       pending.epoch === epoch &&
       pending.sourceGeneration === generation &&
-      // A usage read must not join work that started before the latest local
-      // history invalidation: that result may already be known stale.
-      (kindOf(key) !== "usage" || pending.usageVersion === usageVersion)
+      // A usage-history read must not join work that started before the latest
+      // local history invalidation: that result may already be known stale.
+      (!isUsageHistoryKey(key) || pending.usageVersion === usageVersion)
     ) {
       if (foreground && pending.promote) {
         pending.promote();
@@ -732,7 +743,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // Local history changed while this usage read was computed: the result
       // may predate the newest observation. Drop it and retry rather than paint
       // or cache it; a bounded retry prevents a pathological livelock.
-      if (kindOf(key) === "usage" && task.usageVersion !== usageVersionCounter) {
+      if (isUsageHistoryKey(key) && task.usageVersion !== usageVersionCounter) {
         if (usageRetry >= MAX_USAGE_INVALIDATION_RETRIES) {
           throw new Error("usage snapshot invalidated");
         }
@@ -1014,8 +1025,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     // work or cache its result, and retry instead.
     usageVersionCounter += 1;
     for (const [key, entry] of cache) {
-      const kind = kindOf(key);
-      if (kind === "usage" || kind === "usageActivity") entry.stale = true;
+      if (isUsageHistoryKey(key)) entry.stale = true;
     }
   }
 

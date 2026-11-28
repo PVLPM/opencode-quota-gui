@@ -13,7 +13,11 @@ import type {
 import type { CardId, RowId } from "../src/contracts/identity.js";
 import type { RangeKey } from "../src/contracts/ranges.js";
 import { planRangeBuckets, rangeBucketUnit, rangeWindow } from "../src/contracts/ranges.js";
-import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage.js";
+import type {
+  UsageActivitySnapshot,
+  UsageRangeKey,
+  UsageSnapshot,
+} from "../src/contracts/usage.js";
 import { createGuiLogger } from "../src/gui/log.js";
 import {
   createSnapshotService,
@@ -260,6 +264,37 @@ describe("GUI snapshot service", () => {
     };
   }
 
+  function usageActivitySnapshot(
+    range: UsageRangeKey,
+    state: "unavailable" | "recorded" = "unavailable",
+  ): UsageActivitySnapshot {
+    return {
+      generatedAtMs: NOW,
+      range,
+      timeZone: "UTC",
+      accounts: [
+        state === "recorded"
+          ? {
+              accountKey: "anthropic:aaaaaa" as CardId,
+              providerId: "anthropic",
+              state: "recorded",
+              scope: "provider",
+              tokens: costed(10),
+              stepCount: 1,
+              incomplete: false,
+              windows: [],
+            }
+          : {
+              accountKey: "anthropic:aaaaaa" as CardId,
+              providerId: "anthropic",
+              state: "unavailable",
+            },
+      ],
+      imports: [],
+      importedActivity: [],
+    };
+  }
+
   it("delegates usage, caches per range and marks it stale after a quota poll", async () => {
     vi.useFakeTimers();
     try {
@@ -377,6 +412,45 @@ describe("GUI snapshot service", () => {
     await expect(service.usage({ range: "7d" })).resolves.toMatchObject({
       generatedAtMs: NOW + 2,
     });
+    expect(reads).toBe(2);
+    service.close();
+  });
+
+  it("does not join or cache usageActivity work invalidated while in flight", async () => {
+    const pending: (() => void)[] = [];
+    let reads = 0;
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) => {
+        reads += 1;
+        const state = reads === 1 ? "unavailable" : "recorded";
+        return new Promise((resolve) => {
+          pending.push(() => resolve(usageActivitySnapshot(range, state)));
+        });
+      },
+    });
+    const service = makeService(source);
+
+    const first = service.usageActivity({ range: "7d" });
+    expect(reads).toBe(1);
+
+    // Imported history was deleted while the first enrichment was still reading.
+    service.notifyUsageChanged();
+    const second = service.usageActivity({ range: "7d" });
+    // The new read must not join work that predates the invalidation.
+    expect(reads).toBe(2);
+
+    pending[0]!();
+    await Promise.resolve();
+    // The pre-invalidation enrichment is neither painted nor cached: it retries
+    // by joining the newer read instead of issuing a third compute.
+    expect(reads).toBe(2);
+
+    pending[1]!();
+    const expected = { accounts: [expect.objectContaining({ state: "recorded" })] };
+    await expect(first).resolves.toMatchObject(expected);
+    await expect(second).resolves.toMatchObject(expected);
+    // Only the post-invalidation result is cached.
+    await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject(expected);
     expect(reads).toBe(2);
     service.close();
   });
