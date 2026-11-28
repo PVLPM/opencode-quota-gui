@@ -1,20 +1,27 @@
 import type { UsageBoundaryKind, UsageInterval, UsageLink, UsagePoint } from "../contracts/usage";
 import type { PlotRect } from "./chart-geometry";
+import { toMonotoneLinePath } from "./chart-geometry";
 
 /**
- * Step-path geometry for one quota window.
+ * Path geometry for one quota window.
  *
  * Quota percentages are stored as *remaining* percent; `mode` flips them to
  * used at render time without touching the data. The requested axis is always
  * drawn in full: a point never invents a value before its first sample or after
  * its last, and the untouched axis ends are returned as unavailable bands.
  *
- * Solid runs include the horizontal flat run of each `UsagePoint`
- * (`startMs` → `endMs`). An `unobserved` link becomes one dashed neutral
- * connector because the trajectory in between is unknown. A `boundary` link
- * ends the observed run, starts a new one and yields a marker at the precise
- * `atMs` when the provider fixed it, otherwise halfway between observations.
- * No simplification drops a stored change, reset or gap.
+ * A solid run is a sequence of `UsagePoint` plateaus joined by `observed`
+ * links. It is drawn as one monotone cubic through every plateau corner, so the
+ * line is continuous and rounded at each change while it never leaves the range
+ * of the stored values: the curve is flat across a run and only eases between
+ * runs. Smoothing is presentation only; the knots are the stored observations
+ * and nothing is added between them.
+ *
+ * A break is never smoothed. An `unobserved` link becomes a shaded band plus
+ * one dashed straight connector because the trajectory in between is unknown. A
+ * `boundary` link ends the observed run, starts a new one and yields a marker at
+ * the precise `atMs` when the provider fixed it, otherwise halfway between
+ * observations. No simplification drops a stored change, reset or gap.
  */
 
 export interface UsageStepAxis {
@@ -57,8 +64,11 @@ export interface UsageProjectionGeometry {
 
 export interface UsageStepGeometry {
   plot: PlotRect;
+  /** One monotone cubic per continuously observed run. */
   solidPaths: string[];
   unobservedPaths: string[];
+  /** Spans whose trajectory was not observed: shaded, then crossed by a dash. */
+  gapBands: { startMs: number; endMs: number }[];
   /** Zero-width single samples, drawn as small marks so they stay visible. */
   isolated: { x: number; y: number }[];
   markers: UsageBoundaryMarker[];
@@ -77,12 +87,12 @@ export interface UsageStepGeometry {
   unitAtX: (x: number) => number | undefined;
 }
 
-function coordinate(value: number): string {
-  return (Number.isFinite(value) ? value : 0).toFixed(2);
-}
-
 function clamp(value: number, minimum: number, maximum: number): number {
   return Math.max(minimum, Math.min(maximum, value));
+}
+
+function coordinate(value: number): string {
+  return (Number.isFinite(value) ? value : 0).toFixed(2);
 }
 
 export function buildUsageStepGeometry(input: {
@@ -116,6 +126,7 @@ export function buildUsageStepGeometry(input: {
 
   const solidPaths: string[] = [];
   const unobservedPaths: string[] = [];
+  const gapBands: { startMs: number; endMs: number }[] = [];
   const isolated: { x: number; y: number }[] = [];
   const markers: UsageBoundaryMarker[] = [];
 
@@ -141,31 +152,34 @@ export function buildUsageStepGeometry(input: {
     else if (!times.includes(conflict.atMs)) times.push(conflict.atMs);
   }
 
-  let path = "";
-  let open = false;
+  // One open run accumulates its plateau corners; each corner is a stored
+  // observation, so the curve passes exactly through them and nothing else.
+  let knots: { x: number; y: number }[] = [];
+  const addKnot = (x: number, y: number): void => {
+    const last = knots.at(-1);
+    // A monotone curve needs a rising x, so a zero-width run adds one corner.
+    if (last === undefined || x > last.x + 0.005) knots.push({ x, y });
+  };
+  const closeRun = (): void => {
+    if (knots.length >= 2) solidPaths.push(toMonotoneLinePath(knots));
+    knots = [];
+  };
+
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index];
     if (!point) continue;
     const y = yForPercent(point.remainingPercent);
     const startX = xAt(point.startMs);
     const endX = xAt(point.endMs);
-    if (!open) {
-      path = `M ${coordinate(startX)} ${coordinate(y)}`;
-      open = true;
-    } else {
-      // The previous observed link already extended the horizontal run here.
-      path += ` L ${coordinate(startX)} ${coordinate(y)}`;
-    }
     const conflictTimes = conflictsByPoint.get(index);
     if (conflictTimes === undefined) {
-      if (endX > startX + 0.005) path += ` L ${coordinate(endX)} ${coordinate(y)}`;
+      addKnot(startX, y);
+      addKnot(endX, y);
       if (endX - startX < 0.5) isolated.push({ x: endX, y });
     } else {
-      // End the trustworthy path at the measured endpoint; do not draw the
-      // uncertain flat span. A path that never left its start is not solid.
-      if (open && path.includes(" L ")) solidPaths.push(path);
-      open = false;
-      path = "";
+      // End the trustworthy run at the measured endpoint; do not draw the
+      // uncertain flat span. The measured corners stay as marks.
+      closeRun();
       isolated.push({ x: startX, y });
       if (endX > startX + 0.005) isolated.push({ x: endX, y });
       for (const atMs of conflictTimes) {
@@ -175,34 +189,23 @@ export function buildUsageStepGeometry(input: {
 
     const link = links[index];
     if (!link) {
-      if (open) solidPaths.push(path);
-      open = false;
-      path = "";
+      closeRun();
       break;
     }
-    if (link.kind === "observed") {
-      const next = points[index + 1];
-      if (next) {
-        const nextX = xAt(next.startMs);
-        if (!open) {
-          path = `M ${coordinate(endX)} ${coordinate(y)}`;
-          open = true;
-        }
-        if (nextX > endX + 0.005) path += ` L ${coordinate(nextX)} ${coordinate(y)}`;
-      }
-      continue;
-    }
+    if (link.kind === "observed") continue;
 
-    if (open) solidPaths.push(path);
-    open = false;
-    path = "";
+    closeRun();
     const next = points[index + 1];
     if (!next) continue;
     const nextX = xAt(next.startMs);
     if (link.kind === "unobserved") {
+      // Unknown trajectory: shade the span and cross it with one straight dash.
       unobservedPaths.push(
         `M ${coordinate(endX)} ${coordinate(y)} L ${coordinate(nextX)} ${coordinate(yForPercent(next.remainingPercent))}`,
       );
+      if (nextX > endX + 0.005) {
+        gapBands.push({ startMs: point.endMs, endMs: next.startMs });
+      }
       continue;
     }
     markers.push({
@@ -212,7 +215,7 @@ export function buildUsageStepGeometry(input: {
       between: link.atMs === undefined,
     });
   }
-  if (open && path.length > 0) solidPaths.push(path);
+  closeRun();
 
   const first = points[0];
   const last = points[points.length - 1];
@@ -302,6 +305,7 @@ export function buildUsageStepGeometry(input: {
     plot,
     solidPaths,
     unobservedPaths,
+    gapBands,
     isolated,
     markers,
     unavailable,

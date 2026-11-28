@@ -351,10 +351,30 @@ export function UsageWindowChart(props: {
           role="img"
           aria-label={chartAriaLabel()}
         >
+          <rect
+            class="qg-usage-chart__stage"
+            x={geometry().plot.left}
+            y={geometry().plot.top}
+            width={geometry().plot.width}
+            height={geometry().plot.height}
+          />
+
           <For each={geometry().unavailable}>
             {(band) => (
               <rect
                 class="qg-usage-chart__unavailable"
+                x={geometry().xForMs(band.startMs)}
+                y={geometry().plot.top}
+                width={Math.max(0, geometry().xForMs(band.endMs) - geometry().xForMs(band.startMs))}
+                height={geometry().plot.height}
+              />
+            )}
+          </For>
+
+          <For each={geometry().gapBands}>
+            {(band) => (
+              <rect
+                class="qg-usage-chart__gap-band"
                 x={geometry().xForMs(band.startMs)}
                 y={geometry().plot.top}
                 width={Math.max(0, geometry().xForMs(band.endMs) - geometry().xForMs(band.startMs))}
@@ -408,7 +428,7 @@ export function UsageWindowChart(props: {
             {(path) => <path class="qg-usage-chart__gap" d={path} />}
           </For>
           <For each={geometry().isolated}>
-            {(point) => <circle class="qg-usage-chart__sample" cx={point.x} cy={point.y} r="1.6" />}
+            {(point) => <circle class="qg-usage-chart__sample" cx={point.x} cy={point.y} r="2.2" />}
           </For>
 
           <Show when={geometry().projectionPath}>
@@ -417,7 +437,7 @@ export function UsageWindowChart(props: {
 
           <Show when={geometry().latest}>
             {(point) => (
-              <circle class="qg-usage-chart__latest" cx={point().x} cy={point().y} r="2.6" />
+              <circle class="qg-usage-chart__latest" cx={point().x} cy={point().y} r="3.2" />
             )}
           </Show>
 
@@ -438,14 +458,14 @@ export function UsageWindowChart(props: {
             {(marker) => (
               <g class="qg-usage-chart__boundary" data-boundary={marker.boundary}>
                 <line
-                  class="qg-usage-chart__reset"
+                  class="qg-usage-chart__boundary-line"
                   x1={marker.x}
                   x2={marker.x}
                   y1={geometry().plot.top}
                   y2={geometry().plot.bottom}
                 />
                 <rect
-                  class="qg-usage-chart__reset-mark"
+                  class="qg-usage-chart__boundary-mark"
                   x={marker.x - 3}
                   y={geometry().plot.top + 2}
                   width="6"
@@ -470,7 +490,7 @@ export function UsageWindowChart(props: {
                   class="qg-usage-chart__active-point"
                   cx={activeX()}
                   cy={geometry().yForPercent(view().remaining)}
-                  r="2.2"
+                  r="3.4"
                 />
               </>
             )}
