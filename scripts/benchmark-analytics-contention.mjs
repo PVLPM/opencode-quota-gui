@@ -223,15 +223,17 @@ function summarize(writes) {
 async function runParent(options) {
   const root = mkdtempSync(join(tmpdir(), "ocq-analytics-contention-"));
   const snapshotPath = join(root, "analytics-v3.json");
+  const children = [];
   try {
     // Seed the shared store once with the common starting index.
     const modules = await loadModules(options.distRoot);
     const seedStore = modules.createAnalyticsStore({ snapshotPath });
     const seeded = buildState(modules, options.rows);
-    await seedStore.saveSnapshot(seeded.state, NOW, seeded.delta);
+    if (!(await seedStore.saveSnapshot(seeded.state, NOW, seeded.delta))) {
+      throw new Error("the seed checkpoint failed");
+    }
     seedStore.close();
     const runtime = process.execPath;
-    const children = [];
     for (let id = 0; id < options.writers; id += 1) {
       const child = spawn(
         runtime,
@@ -267,9 +269,22 @@ async function runParent(options) {
           waiting?.();
         }
       });
-      const exited = new Promise((done) => child.on("exit", done));
+      let ended = false;
+      const end = () => {
+        ended = true;
+        waiting?.();
+      };
+      child.on("error", end);
+      const exited = new Promise((done) =>
+        child.on("exit", (code) => {
+          end();
+          done(code);
+        }),
+      );
       const nextMessage = async () => {
         while (messages.length === 0) {
+          // A writer that died before reporting would otherwise strand the run.
+          if (ended) throw new Error("a writer process exited before reporting");
           await new Promise((done) => {
             waiting = done;
           });
@@ -320,6 +335,8 @@ async function runParent(options) {
     if (options.jsonOut) writeFileSync(options.jsonOut, `${text}\n`);
     process.stdout.write(`${text}\n`);
   } finally {
+    for (const entry of children) if (entry.child.exitCode === null) entry.child.kill();
+    await Promise.all(children.map((entry) => entry.exited));
     if (!process.env.KEEP_CONTENTION_DB) rmSync(root, { recursive: true, force: true });
     else
       process.stderr.write(`kept ${root}
