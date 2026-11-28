@@ -916,12 +916,22 @@ export function createUsageSnapshotBuilder(
    * Per-provider elementary segments plus one aligned worker read. Everything
    * that can prove coverage is required before any total is shown: a partial or
    * uncertified read leaves that provider's cards `unavailable`, never zero.
+   *
+   * Bounds stop at the read time. A `current` chart projects an open window to
+   * its future reset, but nothing has been recorded after `now` and the worker
+   * can only certify history its index already reaches, so a future end would
+   * make every total of that provider unavailable. The chart's axis keeps its
+   * projection; only the activity query is clamped.
    */
-  async function readProviderActivity(accounts: readonly WorkingAccount[]): Promise<{
+  async function readProviderActivity(
+    accounts: readonly WorkingAccount[],
+    nowMs: number,
+  ): Promise<{
     groups: Map<string, ProviderActivity>;
     groupKeyByAccount: Map<string, string>;
     groupEnvelopes: Map<string, { startMs: number; endMs: number }>;
   }> {
+    const clamp = (timeMs: number): number => Math.min(timeMs, nowMs);
     const groups = new Map<string, ProviderActivity>();
     const groupKeyByAccount = new Map<string, string>();
     const groupEnvelopes = new Map<string, { startMs: number; endMs: number }>();
@@ -939,13 +949,13 @@ export function createUsageSnapshotBuilder(
       if (points === undefined || envelope === undefined) continue;
       // The axes are boundaries too, so the segments cover the whole span once
       // even where a window was not continuously observed.
-      points.add(envelope.startMs);
-      points.add(envelope.endMs);
+      points.add(clamp(envelope.startMs));
+      points.add(clamp(envelope.endMs));
       for (const window of account.windows) {
         for (const interval of window.intervals) {
           if (interval.endMs <= interval.startMs) continue;
-          points.add(interval.startMs);
-          points.add(interval.endMs);
+          points.add(clamp(interval.startMs));
+          points.add(clamp(interval.endMs));
         }
       }
       const merged = groupEnvelopes.get(key);
@@ -1090,7 +1100,10 @@ export function createUsageSnapshotBuilder(
         imports,
         importedSpan(query.range, span, nowMs, accounts),
       );
-      const { groups, groupKeyByAccount, groupEnvelopes } = await readProviderActivity(accounts);
+      const { groups, groupKeyByAccount, groupEnvelopes } = await readProviderActivity(
+        accounts,
+        nowMs,
+      );
       const items: UsageAccountActivity[] = accounts.map((account) => {
         const key = groupKeyByAccount.get(account.cardId);
         return accountActivity(

@@ -118,7 +118,7 @@ interface Step {
 /** One aligned worker answer: a step lands in the interval that contains it. */
 function activityReader(
   steps: readonly Step[],
-  options: { complete?: boolean; unpricedTokens?: number } = {},
+  options: { complete?: boolean; unpricedTokens?: number; certifyUntilMs?: number } = {},
 ) {
   const calls: UsageActivityQuery[] = [];
   const read = async (query: UsageActivityQuery) => {
@@ -168,8 +168,16 @@ function activityReader(
           unknownTokens: 0,
         };
       }),
-      // A stub read spans exactly what it was asked for, so it certifies it.
-      coverage: { complete: options.complete ?? true, stale: false },
+      // A stub read spans exactly what it was asked for, so it certifies it —
+      // unless the caller pins the extent its index actually reaches.
+      coverage: {
+        complete:
+          (options.complete ?? true) &&
+          query.intervals.every(
+            (interval) => interval.endMs <= (options.certifyUntilMs ?? Number.POSITIVE_INFINITY),
+          ),
+        stale: false,
+      },
     };
   };
   return { read, calls };
@@ -187,7 +195,7 @@ function build(db: UsageStore | undefined, overrides: Partial<UsageSnapshotBuild
 function record(
   db: UsageStore,
   atMs: number,
-  items: readonly { series: UsageSeriesMetadata; remaining: number }[],
+  items: readonly { series: UsageSeriesMetadata; remaining: number; resetAtMs?: number }[],
   extras: {
     interruptions?: UsageCycleInterruption[];
     observedCards?: readonly { cardId: string; providerId: string; atMs: number }[];
@@ -206,6 +214,9 @@ function record(
     series: item.series,
     remainingPercent: item.remaining,
     measuredAtMs: atMs,
+    ...(item.resetAtMs === undefined
+      ? {}
+      : { resetAtMs: item.resetAtMs, resetPrecision: "exact" as const }),
   }));
   db.recordCycle({
     collectorRunId: `run-${runSequence}`,
@@ -568,6 +579,52 @@ describe("usage activity enrichment: totals", () => {
       expect(interval.startMs).toBe(chartWindow?.intervals[index]?.startMs);
       expect(interval.endMs).toBe(chartWindow?.intervals[index]?.endMs);
     });
+  });
+});
+
+describe("usage activity enrichment: a window that ends in the future", () => {
+  it("queries only up to the read time and keeps the chart's projected axis", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    // The epoch is still open: its scheduled reset is two hours after the read.
+    record(db, at(0), [{ series: fiveHour, remaining: 80, resetAtMs: at(360) }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70, resetAtMs: at(360) }]);
+    const reader = activityReader(
+      [
+        {
+          atMs: at(30),
+          providerId: "anthropic",
+          modelId: "claude-sonnet",
+          tokenCount: 600,
+          costUsd: 6,
+        },
+      ],
+      // The worker certifies only a span its index already reaches.
+      { certifyUntilMs: NOW },
+    );
+    const builder = build(db, { activity: reader.read });
+
+    const chart = await builder.usage({ range: "current" });
+    const window = chart.accounts[0]?.windows[0];
+    // The chart still projects the whole open window, future reset included.
+    expect(window?.axis.endMs).toBe(at(360));
+    expect(window?.intervals[0]).toMatchObject({ startMs: at(0), endMs: at(60) });
+
+    const snapshot = await builder.activity({ range: "current" });
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    // A future-ended window no longer suppresses the whole provider's activity.
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(600);
+    // Interval totals stay keyed to the chart's interval ordinal and bounds.
+    expect(entry?.windows?.[0]?.intervals[0]).toMatchObject({
+      index: 0,
+      startMs: at(0),
+      endMs: at(60),
+    });
+    expect(entry?.windows?.[0]?.intervals[0]?.tokens.total).toBe(600);
+    // Never a request the index cannot certify.
+    expect(reader.calls).toHaveLength(1);
+    expect(reader.calls[0]?.intervals.every((interval) => interval.endMs <= NOW)).toBe(true);
   });
 });
 
