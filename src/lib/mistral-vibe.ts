@@ -1,15 +1,23 @@
 /**
  * Mistral Vibe subscription billing reads.
  *
- * Two documented platform endpoints describe one Mistral account:
+ * Three documented platform endpoints describe one Mistral credential:
  *
  * - `GET /v1/billing/budget` reports the Vibe budget (the subscription
  *   allowance) and, when the account has pay-as-you-go billing, the API budget;
- * - `GET /v1/billing/subscription` reports the plan label and PAYG flags.
+ * - `GET /v1/billing/subscription` reports the plan label and PAYG flags;
+ * - `GET /v1/whoami` reports the identity behind the credential: the
+ *   organization it bills and, when one is selected, the billing customer.
  *
  * A budget object carries `usage_percentage`, `initial_budget`, `currency`,
  * `reset_at` and `payg_enabled`. It carries no absolute used value and no period
  * start, so `used` is derived locally from the two reported facts.
+ *
+ * Neither budget payload carries an account, organization or billing id, so a
+ * budget response alone cannot tell two keys of one subscription apart. The
+ * identity read exists only for that question and is asked only when the caller
+ * has more than one credential to compare. It is read for ids alone: no name,
+ * e-mail, principal or plan field is parsed, returned or logged.
  *
  * This module performs no caching and starts no timer; the provider registry
  * collector owns the cadence. It never logs, returns or embeds the credential in
@@ -22,6 +30,8 @@ import { fetchWithTimeout, RequestTimeoutError } from "./http.js";
 export const MISTRAL_VIBE_API_BASE_URL = "https://api.mistral.ai";
 export const MISTRAL_VIBE_BUDGET_URL = `${MISTRAL_VIBE_API_BASE_URL}/v1/billing/budget`;
 export const MISTRAL_VIBE_SUBSCRIPTION_URL = `${MISTRAL_VIBE_API_BASE_URL}/v1/billing/subscription`;
+/** Documented principal-agnostic identity read; ids only, never a profile. */
+export const MISTRAL_VIBE_IDENTITY_URL = `${MISTRAL_VIBE_API_BASE_URL}/v1/whoami`;
 
 /**
  * The official Vibe CLI allows 3 seconds for these billing reads; a longer
@@ -105,6 +115,21 @@ export interface MistralVibeSubscription {
   enterprise: boolean;
 }
 
+/**
+ * The billing identity behind one credential, as documented by
+ * `GET /v1/whoami`.
+ *
+ * `organizationId` is the organization that owns the plan and the budgets;
+ * `customerId` is the documented billing customer, which is explicitly *not*
+ * the organization id. Both are opaque platform ids, so they are compared for
+ * equality and never displayed, formatted or used as a label. A credential that
+ * reports neither has no proven billing identity and is never grouped.
+ */
+export interface MistralVibeAccountIdentity {
+  organizationId?: string;
+  customerId?: string;
+}
+
 export type MistralVibeQuotaResult =
   | {
       success: true;
@@ -115,6 +140,11 @@ export type MistralVibeQuotaResult =
       /** The pay-as-you-go API budget. Absent unless PAYG is enabled. */
       apiBudget?: MistralVibeBudget;
       subscription?: MistralVibeSubscription;
+      /**
+       * Billing identity from this cycle's identity read. Absent when the read
+       * was not requested, failed or reported no id.
+       */
+      identity?: MistralVibeAccountIdentity;
     }
   | {
       success: false;
@@ -193,6 +223,44 @@ export function parseMistralVibeSubscription(
     paygEnabled: payload.payg_enabled === true,
     vibePaygEnabled: payload.vibe_payg_enabled === true,
     enterprise: payload.enterprise === true,
+  };
+}
+
+/**
+ * One opaque platform id, or nothing.
+ *
+ * The documented ids are UUIDs; the bound only stops an unexpected body from
+ * becoming an unbounded comparison key. A value with whitespace or a control
+ * character is refused rather than trimmed, because a malformed id would
+ * otherwise be compared as if it were a proven one.
+ */
+function identityIdOrUndefined(value: unknown): string | undefined {
+  return typeof value === "string" && /^[\x21-\x7e]{1,64}$/u.test(value) ? value : undefined;
+}
+
+/**
+ * Read the billing identity out of `GET /v1/whoami`.
+ *
+ * Only the two documented id fields are read: `organization.id` (the
+ * organization that owns the plan and the budgets) and `customer_id` (the
+ * billing customer, which the platform documents as a different identifier).
+ * Names, e-mails, principals, tiers and workspaces are deliberately not parsed,
+ * so no profile field can reach a card, an error, a status detail or a log.
+ *
+ * `undefined` means "no proven identity": the caller must then treat the
+ * credential as its own account rather than guess.
+ */
+export function parseMistralVibeAccountIdentity(
+  payload: unknown,
+): MistralVibeAccountIdentity | undefined {
+  if (!isRecord(payload)) return undefined;
+  const organization = isRecord(payload.organization) ? payload.organization : undefined;
+  const organizationId = identityIdOrUndefined(organization?.id);
+  const customerId = identityIdOrUndefined(payload.customer_id);
+  if (!organizationId && !customerId) return undefined;
+  return {
+    ...(organizationId ? { organizationId } : {}),
+    ...(customerId ? { customerId } : {}),
   };
 }
 
@@ -321,11 +389,16 @@ function transportFailure(error: unknown): MistralVibeQuotaResult {
  *
  * The budget read is the quota source: when it fails the account reports that
  * failure. The subscription read only adds a plan label, so its own failure
- * never hides a budget that was read successfully.
+ * never hides a budget that was read successfully. The identity read exists only
+ * to tell two credentials of one billing organization apart, so it is requested
+ * explicitly by a caller that holds more than one credential; its failure, too,
+ * never hides a successful budget.
  */
 export async function queryMistralVibeQuota(params: {
   apiKey: string;
   requestTimeoutMs?: number;
+  /** Ask the documented identity read; one extra request in this same cycle. */
+  readAccountIdentity?: boolean;
   fetchFn?: typeof fetch;
 }): Promise<MistralVibeQuotaResult> {
   if (!isWellFormedMistralVibeApiKey(params.apiKey)) return invalidKeyFailure();
@@ -335,12 +408,18 @@ export async function queryMistralVibeQuota(params: {
 
   let budget: JsonResponse;
   let subscription: JsonResponse | { thrown: true };
+  let identity: JsonResponse | { skipped: true } | { thrown: true };
   try {
-    [budget, subscription] = await Promise.all([
+    [budget, subscription, identity] = await Promise.all([
       getJson({ ...params, url: MISTRAL_VIBE_BUDGET_URL, timeoutMs }),
       getJson({ ...params, url: MISTRAL_VIBE_SUBSCRIPTION_URL, timeoutMs }).catch(
         () => ({ thrown: true }) as const,
       ),
+      params.readAccountIdentity === true
+        ? getJson({ ...params, url: MISTRAL_VIBE_IDENTITY_URL, timeoutMs }).catch(
+            () => ({ thrown: true }) as const,
+          )
+        : Promise.resolve({ skipped: true } as const),
     ]);
   } catch (error) {
     return transportFailure(error);
@@ -358,6 +437,10 @@ export async function queryMistralVibeQuota(params: {
     subscription && "ok" in subscription && subscription.ok
       ? parseMistralVibeSubscription(subscription.body)
       : undefined;
+  const accountIdentity =
+    identity && "ok" in identity && identity.ok
+      ? parseMistralVibeAccountIdentity(identity.body)
+      : undefined;
 
   return {
     success: true,
@@ -365,5 +448,6 @@ export async function queryMistralVibeQuota(params: {
     ...(vibeBudget ? { vibeBudget } : {}),
     ...(apiBudget ? { apiBudget } : {}),
     ...(plan ? { subscription: plan } : {}),
+    ...(accountIdentity ? { identity: accountIdentity } : {}),
   };
 }
