@@ -1213,6 +1213,12 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     bucketStarts?: readonly number[];
   }
 
+  /** The first hour start a range scan from `sinceMs` can find a step in. */
+  function firstScannedHour(sinceMs: number | undefined): number {
+    const requested = Math.floor((sinceMs ?? 0) / HOUR_MS) * HOUR_MS;
+    return earliestHourMs === undefined ? requested : Math.max(requested, earliestHourMs);
+  }
+
   function accumulateRange(
     sinceMs: number | undefined,
     untilMs: number,
@@ -1227,11 +1233,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     if (untilMs <= (sinceMs ?? Number.NEGATIVE_INFINITY)) {
       return { totals, stepCount, sessions: sessionsSet, bucketTotals };
     }
-    const requestedFirstHour = Math.floor((sinceMs ?? 0) / HOUR_MS) * HOUR_MS;
-    const firstHour =
-      earliestHourMs === undefined
-        ? requestedFirstHour
-        : Math.max(requestedFirstHour, earliestHourMs);
+    const firstHour = firstScannedHour(sinceMs);
     const lastHour = Math.floor((untilMs - 1) / HOUR_MS) * HOUR_MS;
     if (firstHour > lastHour) return { totals, stepCount, sessions: sessionsSet, bucketTotals };
     const unfiltered =
@@ -1265,6 +1267,60 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       }
     }
     return { totals, stepCount, sessions: sessionsSet, bucketTotals };
+  }
+
+  /**
+   * `accumulateRange` for many disjoint step subsets in one pass: each step in
+   * the range is summed into the subset `keyOf` names (none when undefined).
+   * The per-key result, including the order each accumulator sees its steps,
+   * is exactly what `accumulateRange` returns for that subset's filter. Callers
+   * with one subset per project or root session tree would otherwise visit
+   * every step of the range once per subset.
+   */
+  function accumulateRangeBy<K>(
+    sinceMs: number | undefined,
+    untilMs: number,
+    keyOf: (step: OwnedStep) => K | undefined,
+    bucketStarts?: readonly number[],
+  ): Map<K, RangeSum> {
+    const sums = new Map<K, RangeSum>();
+    if (untilMs <= (sinceMs ?? Number.NEGATIVE_INFINITY)) return sums;
+    const firstHour = firstScannedHour(sinceMs);
+    const lastHour = Math.floor((untilMs - 1) / HOUR_MS) * HOUR_MS;
+    for (let startMs = firstHour; startMs <= lastHour; startMs += HOUR_MS) {
+      const bucket = hours.get(startMs);
+      if (!bucket) continue;
+      const hourEnd = startMs + HOUR_MS;
+      for (const step of bucket.steps.values()) {
+        if (step.completedAtMs < startMs || step.completedAtMs >= hourEnd) continue;
+        if (sinceMs !== undefined && step.completedAtMs < sinceMs) continue;
+        if (step.completedAtMs >= untilMs) continue;
+        const key = keyOf(step);
+        if (key === undefined) continue;
+        let sum = sums.get(key);
+        if (sum === undefined) {
+          sum = emptyRangeSum(bucketStarts);
+          sums.set(key, sum);
+        }
+        addStepToAccumulator(sum.totals, step);
+        sum.stepCount += 1;
+        if (sum.bucketTotals !== undefined && bucketStarts !== undefined) {
+          const bucketIndex = bucketIndexAt(bucketStarts, step.completedAtMs);
+          if (bucketIndex >= 0) addStepToBucket(sum.bucketTotals, step, bucketIndex);
+        }
+      }
+    }
+    return sums;
+  }
+
+  /** What `accumulateRange` returns for a subset with no step in the range. */
+  function emptyRangeSum(bucketStarts?: readonly number[]): RangeSum {
+    return {
+      totals: createAccumulator(),
+      stepCount: 0,
+      sessions: new Set(),
+      bucketTotals: bucketStarts === undefined ? undefined : new Map(),
+    };
   }
 
   /** Populated hour starts intersecting the window, chronologically ordered. */
@@ -1827,24 +1883,20 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     const window = rangeWindow(range, nowMs);
     const usage = buildUsage(range, nowMs);
     const bucketStarts = usage.buckets.map((bucket) => bucket.startMs);
+    const sums = accumulateRangeBy(
+      window.sinceMs,
+      window.untilMs,
+      (step) => step.projectID,
+      bucketStarts,
+    );
     const rows: ProjectActivityRow[] = [];
     for (const projectId of projectIds()) {
       const latest = projectLatestInWindow(projectId, window);
-      let sum: RangeSum | undefined;
-      const rangeSum = (): RangeSum => {
-        if (sum === undefined) {
-          sum = accumulateRange(window.sinceMs, window.untilMs, {
-            projectId,
-            collectSessions: false,
-            bucketStarts,
-          });
-        }
-        return sum;
-      };
+      const sum = sums.get(projectId) ?? emptyRangeSum(bucketStarts);
       // A project is active when its metadata, its newest step, or any owned
       // step falls inside the range. The last check keeps the row available
       // for the tokens global usage already counts.
-      if (range !== "lifetime" && latest === undefined && rangeSum().stepCount === 0) continue;
+      if (range !== "lifetime" && latest === undefined && sum.stepCount === 0) continue;
       const stepLatest =
         latest === undefined || projectHasOutOfWindowLatestStep(projectId, window)
           ? projectLatestOwnedStepInWindow(projectId, window)
@@ -1867,8 +1919,8 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       rows.push({
         projectId,
         name: projectName(projectId),
-        tokens: finalize(rangeSum().totals),
-        buckets: materializeBuckets(rangeSum().bucketTotals, bucketStarts.length),
+        tokens: finalize(sum.totals),
+        buckets: materializeBuckets(sum.bucketTotals, bucketStarts.length),
         rootSessionCount,
         latestActivityAtMs: latestActivity ?? 0,
       });
@@ -1891,13 +1943,18 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       projectEarliestActivity(projectId, nowMs),
     );
     const roots: ProjectRootRow[] = [];
-    for (const tree of treesFor(projectId)) {
+    const trees = treesFor(projectId);
+    const treeOfSession = new Map<string, number>();
+    trees.forEach((tree, index) => {
+      for (const sessionId of tree.memberIds) treeOfSession.set(sessionId, index);
+    });
+    const treeSums = accumulateRangeBy(window.sinceMs, window.untilMs, (step) =>
+      treeOfSession.get(step.sessionID),
+    );
+    for (const [index, tree] of trees.entries()) {
       const latest = treeLatestInWindow(tree, window);
       if (range !== "lifetime" && latest === undefined) continue;
-      const sum = accumulateRange(window.sinceMs, window.untilMs, {
-        sessionIds: new Set(tree.memberIds),
-        collectSessions: false,
-      });
+      const sum = treeSums.get(index) ?? emptyRangeSum();
       const rootSession = sessions[tree.rootId];
       if (!rootSession) continue;
       const row: ProjectRootRow = {
