@@ -10,13 +10,7 @@
  * diagnostics are never copied into a payload.
  */
 import { orderCardsByPreference } from "../contracts/card-order.js";
-import {
-  PRIMARY_QUOTA_WINDOW_LIMIT,
-  type PrimaryQuotaWindowRef,
-  type PrimaryQuotaWindowSlot,
-  type ProviderCard,
-  type QuotaCardRow,
-} from "../contracts/dashboard.js";
+import type { PrimaryQuotaWindowRef, ProviderCard, QuotaCardRow } from "../contracts/dashboard.js";
 import type { CardId } from "../contracts/identity.js";
 import { optionalRowId, rowIdForEntry } from "../contracts/identity.js";
 import {
@@ -57,7 +51,7 @@ import {
 } from "../lib/quota-identity.js";
 import type { QuotaStatusLiveProbe } from "../lib/quota-render-data.js";
 import type { QuotaToastConfig } from "../lib/types.js";
-import { primaryQuotaWindowSlot } from "./primary-quota-windows.js";
+import { primaryQuotaWindowSlots } from "./primary-quota-windows.js";
 
 /** Controlled fallback for unknown/unsafe provider errors (spec §9 R38). */
 export const PROVIDER_ERROR_GENERIC_MESSAGE =
@@ -332,7 +326,7 @@ function mapEntryRows(params: {
   visibilityRows: ProviderCard["visibilityRows"];
 } {
   const rows: QuotaCardRow[] = [];
-  const windowsBySlot = new Map<PrimaryQuotaWindowSlot, PrimaryQuotaWindowRef>();
+  const keptEntries: QuotaToastEntry[] = [];
   const seen = new Set<string>();
   for (const entry of params.entries) {
     const { row, sanitizedEntry } = mapEntryRow({
@@ -344,21 +338,19 @@ function mapEntryRows(params: {
     if (seen.has(row.rowId)) continue;
     seen.add(row.rowId);
     rows.push(row);
-    const slot = primaryQuotaWindowSlot(params.providerId, sanitizedEntry);
-    if (
-      slot !== undefined &&
-      windowsBySlot.size < PRIMARY_QUOTA_WINDOW_LIMIT &&
-      !windowsBySlot.has(slot)
-    ) {
-      windowsBySlot.set(slot, { rowId: row.rowId, slot });
-    }
+    keptEntries.push(sanitizedEntry);
   }
+  // Ring tracks come from the windows this card actually kept, packed from the
+  // outermost track, so the slots are read after deduplication.
+  const primaryQuotaWindows: PrimaryQuotaWindowRef[] = [];
+  for (const [index, slot] of primaryQuotaWindowSlots(params.providerId, keptEntries).entries()) {
+    const row = rows[index];
+    if (slot === undefined || row === undefined) continue;
+    primaryQuotaWindows.push({ rowId: row.rowId, slot });
+  }
+  primaryQuotaWindows.sort((left, right) => left.slot - right.slot);
   const visibilityRows = optionalVisibilityRowsFor(params.providerId, params.cardId, rows);
-  return {
-    rows,
-    primaryQuotaWindows: [...windowsBySlot.values()].sort((left, right) => left.slot - right.slot),
-    visibilityRows,
-  };
+  return { rows, primaryQuotaWindows, visibilityRows };
 }
 
 /** The stable row id an optional declared row carries once the provider emits it. */

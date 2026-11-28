@@ -45,6 +45,10 @@ export const SYNTHETIC_OPENAI_PROVIDER_LABEL = "OpenAI";
 export const SYNTHETIC_MISTRAL_PROVIDER_ID = "mistral";
 export const SYNTHETIC_MISTRAL_PROVIDER_LABEL = "Mistral Vibe";
 
+/** The real Antigravity CLI provider id, used only for quota-ring QA. */
+export const SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID = "antigravity-cli";
+export const SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_LABEL = "Antigravity CLI";
+
 /** Stable synthetic ids the smoke test asserts on. */
 export const SYNTHETIC_IDS = {
   projects: { alpha: "proj_alpha", beta: "proj_beta", empty: "proj_empty" },
@@ -544,12 +548,18 @@ export function seedSyntheticFixture(rootDir, nowMs) {
 }
 
 /**
- * Two providers, both plain DTOs: one wholly synthetic provider with two
- * discovered accounts and a provider-reported currency row, plus one
- * provider-scope card under a real public brand id with fake quota data. No
- * provider implementation, credential, or network is used.
+ * Plain DTO probes: one wholly synthetic provider with two discovered accounts
+ * and a provider-reported currency row, one provider-scope card under a real
+ * public brand id with fake quota data, one Mistral card with both budget rows,
+ * and one Antigravity CLI card. No provider implementation, credential, or
+ * network is used.
+ *
+ * `antigravityWindows` picks the Antigravity account's reported bucket set,
+ * because the ring rule depends on how many windows an account has: `3` is the
+ * only account observed so far (`gemini-weekly`, `3p-weekly`, `3p-5h`), and `4`
+ * adds the inferred `gemini-5h` bucket.
  */
-export function buildSyntheticProviderProbes(nowMs) {
+export function buildSyntheticProviderProbes(nowMs, options = {}) {
   const observedAtIso = new Date(nowMs).toISOString();
   return [
     {
@@ -731,5 +741,75 @@ export function buildSyntheticProviderProbes(nowMs) {
         errors: [],
       },
     },
+    {
+      providerId: SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID,
+      result: {
+        attempted: true,
+        accounts: [],
+        entries: buildSyntheticAntigravityEntries({
+          windowCount: options.antigravityWindows === 4 ? 4 : 3,
+          observedAtIso,
+        }),
+        errors: [],
+      },
+    },
   ];
+}
+
+/**
+ * The `agy /usage` buckets an Antigravity account reports, mapped the way the
+ * reader maps them: the CLI's own bucket ids as `named:` row keys, and the
+ * window labels the reader derives. `windowCount` 3 is the account observed so
+ * far; 4 adds the inferred `gemini-5h` bucket, which stops the weekly windows
+ * from ringing.
+ *
+ * The entries arrive in the provider's own card order (model group, shorter
+ * window first), because this probe stands in for the provider's output: the
+ * order comes from `sortAgyBucketsByDisplayOrder`, not from this fixture.
+ */
+export function buildSyntheticAntigravityEntries({ windowCount, observedAtIso }) {
+  const buckets = [
+    ...(windowCount >= 4
+      ? [
+          {
+            bucketId: "gemini-5h",
+            groupName: "Gemini Models",
+            window: "5h",
+            percentRemaining: 71,
+          },
+        ]
+      : []),
+    {
+      bucketId: "gemini-weekly",
+      groupName: "Gemini Models",
+      window: "weekly",
+      percentRemaining: 88,
+    },
+    { bucketId: "3p-5h", groupName: "Claude and GPT models", window: "5h", percentRemaining: 64 },
+    {
+      bucketId: "3p-weekly",
+      groupName: "Claude and GPT models",
+      window: "weekly",
+      percentRemaining: 42,
+    },
+  ];
+  return buckets.map((bucket) => {
+    const label = bucket.window === "weekly" ? "Weekly" : "5h";
+    const modelGroup = bucket.bucketId.startsWith("gemini") ? "Gemini" : "Claude/GPT";
+    return {
+      kind: "percent",
+      name: `${modelGroup} ${label}`,
+      group: bucket.groupName,
+      label: `${modelGroup} ${label}:`,
+      rowKey: `named:${bucket.bucketId}`,
+      percentRemaining: bucket.percentRemaining,
+      accounting: {
+        resultType: "quota",
+        acquisitionMethod: "local_cli",
+        ownership: "maintained",
+        authority: "provider_reported",
+        observedAtIso,
+      },
+    };
+  });
 }

@@ -344,6 +344,54 @@ function agyBucketModelGroup(bucketId: string): string | undefined {
   return Object.hasOwn(AGY_MODEL_GROUP_TOKENS, prefix) ? AGY_MODEL_GROUP_TOKENS[prefix] : undefined;
 }
 
+/**
+ * Card-row order: both Gemini windows first, then both Claude/GPT ones.
+ *
+ * A bucket id whose model group this reader does not name has no place in that
+ * order, so it sorts after the named groups instead of guessing one.
+ */
+const AGY_MODEL_GROUP_RANKS: Readonly<Record<string, number>> = {
+  Gemini: 0,
+  "Claude/GPT": 1,
+};
+
+/** Shorter window first, the same order the header rings pack outward. */
+const AGY_WINDOW_RANKS: Readonly<Record<string, number>> = {
+  "5h": 0,
+  daily: 1,
+  weekly: 2,
+  monthly: 3,
+};
+
+const UNRANKED = Number.MAX_SAFE_INTEGER;
+
+function agyRankOf(ranks: Readonly<Record<string, number>>, key: string | undefined): number {
+  return key === undefined ? UNRANKED : (ranks[key] ?? UNRANKED);
+}
+
+function compareBucketText(left: string | undefined, right: string | undefined): number {
+  const leftText = left ?? "";
+  const rightText = right ?? "";
+  return leftText === rightText ? 0 : leftText < rightText ? -1 : 1;
+}
+
+/**
+ * Deterministic card-row order from the reported model group and window, never
+ * from the CLI's array order: a card lists Gemini 5h, Gemini Weekly, Claude/GPT
+ * 5h and Claude/GPT Weekly whatever sequence `/usage` prints. The bucket id
+ * breaks the remaining ties, so two reads of one account always agree.
+ */
+export function sortAgyBucketsByDisplayOrder(buckets: readonly AgyUsageBucket[]): AgyUsageBucket[] {
+  return [...buckets].sort(
+    (left, right) =>
+      agyRankOf(AGY_MODEL_GROUP_RANKS, left.modelGroup) -
+        agyRankOf(AGY_MODEL_GROUP_RANKS, right.modelGroup) ||
+      agyRankOf(AGY_WINDOW_RANKS, left.window) - agyRankOf(AGY_WINDOW_RANKS, right.window) ||
+      compareBucketText(left.window, right.window) ||
+      compareBucketText(left.bucketId, right.bucketId),
+  );
+}
+
 /** Clamp the reported remaining fraction into a percent value. */
 function fractionToPercent(fraction: number): number {
   return Math.min(100, Math.max(0, fraction * 100));

@@ -351,17 +351,22 @@ export function isPrimaryQuotaWindowResultType(resultType: AccountingResultType)
 }
 
 /**
- * Stable provider-defined ring slot: 0 outermost, 1 middle, 2 innermost.
- * Slots are per-card family positions in full-card order, not global time-unit
- * ranks. They are assigned from established window semantics, never from
- * current utilization, and remain fixed when earlier windows are absent.
+ * Painted ring track: 0 outermost, 1 middle, 2 innermost.
+ *
+ * Slots are packed per card: the referenced windows are ordered by the provider
+ * rule's window ranks (shortest window outermost, then the provider's model
+ * group order) and the surviving rings start at track 0 with no gap between
+ * them, so one or two ring windows always occupy the outer tracks. The track is
+ * assigned from the card's own set of reported windows, never from current
+ * utilization. A window the user hides is a client display choice and leaves
+ * its track empty instead of moving the other rings.
  */
 export type PrimaryQuotaWindowSlot = 0 | 1 | 2;
 
 export interface PrimaryQuotaWindowRef {
   /** Existing row on the owning card. */
   rowId: RowId;
-  /** Stable provider-defined ring slot, not the array position. */
+  /** Packed ring track, not the array position. */
   slot: PrimaryQuotaWindowSlot;
 }
 
@@ -404,10 +409,10 @@ export interface ProviderCard {
   /**
    * Primary quota-window references for the native `session.header` rings
    * (additive, optional): unique existing allowance percent rows, at most
-   * three, never spend/balance/auxiliary percentages. Each entry carries the
-   * stable provider-defined `slot` (0..2), so a missing earlier window does not
-   * move later rings. Absent means the provider/card has no defensible primary
-   * mapping, not an empty quota.
+   * three, never spend/balance/auxiliary percentages. Each entry carries its
+   * packed `slot` (0..2), so the rings of this card always start at the
+   * outermost track with none empty between them. Absent means the
+   * provider/card has no defensible primary mapping, not an empty quota.
    */
   primaryQuotaWindows?: PrimaryQuotaWindowRef[];
   errors: {

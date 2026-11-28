@@ -534,8 +534,9 @@ export const QUOTA_PROVIDER_REGISTRATION_SOURCE = [
       // Each window is optional because the CLI reports only the buckets it
       // knows; the declared row keys are its own bucket ids. The labels name the
       // model group and window, because the CLI reports the same window for two
-      // groups. Neither the CLI output nor its documented `/usage` payload
-      // reports a plan, so no row declares one.
+      // groups, and the declarations follow the card's own row order (model
+      // group, shorter window first). Neither the CLI output nor its documented
+      // `/usage` payload reports a plan, so no row declares one.
       optionalVisibilityRows: [
         {
           rowKey: "named:gemini-5h",
@@ -552,18 +553,18 @@ export const QUOTA_PROVIDER_REGISTRATION_SOURCE = [
           info: "Antigravity CLI Gemini models weekly window, when the CLI reports it.",
         },
         {
-          rowKey: "named:3p-weekly",
-          resultType: "quota",
-          kind: "percent",
-          label: "Claude/GPT Weekly",
-          info: "Antigravity CLI Claude and GPT models (third-party group) weekly window, when the CLI reports it.",
-        },
-        {
           rowKey: "named:3p-5h",
           resultType: "quota",
           kind: "percent",
           label: "Claude/GPT 5h",
           info: "Antigravity CLI Claude and GPT models (third-party group) five-hour window, when the CLI reports it.",
+        },
+        {
+          rowKey: "named:3p-weekly",
+          resultType: "quota",
+          kind: "percent",
+          label: "Claude/GPT Weekly",
+          info: "Antigravity CLI Claude and GPT models (third-party group) weekly window, when the CLI reports it.",
         },
       ],
     },

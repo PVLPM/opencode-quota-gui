@@ -53,6 +53,7 @@ interface ProviderCardPayload {
   accountLabel?: string;
   labelSource: string;
   rows: CardRow[];
+  primaryQuotaWindows?: { rowId: string; slot: number }[];
 }
 
 interface HomePayload {
@@ -147,7 +148,11 @@ interface SmokeHandle {
 }
 
 interface SmokeModule {
-  startSyntheticDashboard(options?: { port?: number; nowMs?: number }): Promise<SmokeHandle>;
+  startSyntheticDashboard(options?: {
+    port?: number;
+    nowMs?: number;
+    antigravityWindows?: 3 | 4;
+  }): Promise<SmokeHandle>;
 }
 
 let dashboard: SmokeHandle | undefined;
@@ -189,6 +194,11 @@ function putJson<Payload>(
     headers: { "content-type": "application/json" },
     body: JSON.stringify(payload),
   });
+}
+
+/** Row identity after the card prefix, so a payload assertion never hardcodes a hash. */
+function rowIdSuffix(rowId: string): string {
+  return rowId.slice(rowId.indexOf("#") + 1);
 }
 
 function groupRowId(row: GroupRowPayload): string {
@@ -291,10 +301,10 @@ describe("synthetic GUI smoke", () => {
     expect(quota.body.providers.polledAtMs).toBe(FIXED_NOW_MS);
     const cards = quota.body.providers.cards;
 
-    expect(cards).toHaveLength(5);
-    expect(new Set(cards.map((card) => card.cardId)).size).toBe(5);
+    expect(cards).toHaveLength(6);
+    expect(new Set(cards.map((card) => card.cardId)).size).toBe(6);
     expect(cards.filter((card) => card.accountLabel !== undefined)).toHaveLength(3);
-    expect(cards.filter((card) => card.labelSource === "provider")).toHaveLength(2);
+    expect(cards.filter((card) => card.labelSource === "provider")).toHaveLength(3);
 
     // One card deliberately uses a real public provider id so the known-brand
     // header label and logo are exercised; every value on it is invented.
@@ -326,6 +336,28 @@ describe("synthetic GUI smoke", () => {
     expect(mistral?.rows[0]?.resetAtIso).toBeDefined();
     expect(JSON.stringify(mistral)).not.toContain("synthetic-mistral-account");
 
+    // The Antigravity card is the conditional-ring fixture. Its three reported
+    // buckets ring every window packed outward-in, and the rows arrive in the
+    // provider's display order: model group, shorter window first.
+    const antigravity = cards.find((card) => card.providerId === "antigravity-cli");
+    expect(antigravity).toMatchObject({
+      providerLabel: "Antigravity CLI",
+      labelSource: "provider",
+    });
+    expect(antigravity?.accountLabel).toBeUndefined();
+    expect(antigravity?.rows.map((row) => rowIdSuffix(row.rowId))).toEqual([
+      "named:gemini-weekly|quota:percent",
+      "named:3p-5h|quota:percent",
+      "named:3p-weekly|quota:percent",
+    ]);
+    expect(
+      antigravity?.primaryQuotaWindows?.map((window) => [rowIdSuffix(window.rowId), window.slot]),
+    ).toEqual([
+      ["named:3p-5h|quota:percent", 0],
+      ["named:gemini-weekly|quota:percent", 1],
+      ["named:3p-weekly|quota:percent", 2],
+    ]);
+
     const quantityRows = cards
       .flatMap((card) => card.rows)
       .filter((row) => row.kind === "quantity");
@@ -346,6 +378,38 @@ describe("synthetic GUI smoke", () => {
     const serializedCards = JSON.stringify(cards);
     expect(serializedCards).not.toContain("acct_synthetic_one");
     expect(serializedCards).not.toContain("acct_synthetic_two");
+  });
+
+  it("rings only the five-hour windows once the Antigravity card reports four", async () => {
+    const smoke = (await import(SMOKE_SCRIPT_URL)) as SmokeModule;
+    const fourWindows = await smoke.startSyntheticDashboard({
+      port: 0,
+      nowMs: FIXED_NOW_MS,
+      antigravityWindows: 4,
+    });
+    try {
+      const quota = await requestJson<QuotaPayload>(`${fourWindows.url}/api/v1/quota`);
+      expect(quota.status).toBe(200);
+      const card = quota.body.providers.cards.find(
+        (entry) => entry.providerId === "antigravity-cli",
+      );
+      expect(card?.rows.map((row) => rowIdSuffix(row.rowId))).toEqual([
+        "named:gemini-5h|quota:percent",
+        "named:gemini-weekly|quota:percent",
+        "named:3p-5h|quota:percent",
+        "named:3p-weekly|quota:percent",
+      ]);
+      // Four reported windows: a weekly window never substitutes for a missing
+      // five-hour bucket, so only the two 5h rows ring, packed outward-in.
+      expect(
+        card?.primaryQuotaWindows?.map((window) => [rowIdSuffix(window.rowId), window.slot]),
+      ).toEqual([
+        ["named:gemini-5h|quota:percent", 0],
+        ["named:3p-5h|quota:percent", 1],
+      ]);
+    } finally {
+      await fourWindows.close();
+    }
   });
 
   it("serves model analytics with one shared raw model across three providers and Other", async () => {

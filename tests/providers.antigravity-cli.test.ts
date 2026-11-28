@@ -182,15 +182,88 @@ describe("Antigravity CLI rows", () => {
     });
 
     // Two weekly windows stay distinguishable, and the ids are still bucket ids.
+    // The shorter window comes first inside its model group.
     expect(result.entries.map((entry) => entry.label)).toEqual([
       "Gemini Weekly:",
-      "Claude/GPT Weekly:",
       "Claude/GPT 5h:",
+      "Claude/GPT Weekly:",
     ]);
     expect(result.entries.map((entry) => entry.rowKey)).toEqual([
       "named:gemini-weekly",
-      "named:3p-weekly",
       "named:3p-5h",
+      "named:3p-weekly",
+    ]);
+  });
+
+  it("orders the rows by model group and window, never by the CLI's array order", async () => {
+    const buckets = [
+      bucket({
+        groupName: "Claude and GPT models",
+        bucketId: "3p-weekly",
+        label: "Weekly",
+        modelGroup: "Claude/GPT",
+        window: "weekly",
+      }),
+      bucket({ bucketId: "gemini-5h", label: "5h", window: "5h" }),
+      bucket({
+        groupName: "Claude and GPT models",
+        bucketId: "3p-5h",
+        label: "5h",
+        modelGroup: "Claude/GPT",
+        window: "5h",
+      }),
+      bucket(),
+    ];
+    const forward = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets,
+    });
+    const backward = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [...buckets].reverse(),
+    });
+
+    // Group by model group with the shorter window first: both Gemini windows,
+    // then both Claude/GPT ones. The array order the CLI printed never decides.
+    const expected = ["named:gemini-5h", "named:gemini-weekly", "named:3p-5h", "named:3p-weekly"];
+    expect(forward.entries.map((entry) => entry.rowKey)).toEqual(expected);
+    expect(backward.entries.map((entry) => entry.rowKey)).toEqual(expected);
+
+    // The Quota card lists the rows in that same order.
+    expect(cardsFor(forward)[0]?.rows.map((row) => row.label)).toEqual([
+      "Gemini 5h",
+      "Gemini Weekly",
+      "Claude/GPT 5h",
+      "Claude/GPT Weekly",
+    ]);
+  });
+
+  it("keeps an undocumented bucket behind the model groups it cannot name", async () => {
+    const result = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [
+        bucket({
+          groupName: "Unannounced models",
+          bucketId: "partner-weekly",
+          label: "Weekly",
+          modelGroup: undefined,
+        }),
+        bucket({
+          groupName: "Claude and GPT models",
+          bucketId: "3p-5h",
+          label: "5h",
+          modelGroup: "Claude/GPT",
+          window: "5h",
+        }),
+      ],
+    });
+
+    expect(result.entries.map((entry) => entry.rowKey)).toEqual([
+      "named:3p-5h",
+      "named:partner-weekly",
     ]);
   });
 

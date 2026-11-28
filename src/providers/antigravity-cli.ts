@@ -14,6 +14,7 @@ import {
   type AgyUsageBucket,
   readAgyUsage,
   resolveAgyBinaryPath,
+  sortAgyBucketsByDisplayOrder,
 } from "../lib/antigravity-cli.js";
 import type { QuotaProvider, QuotaProviderResult, QuotaToastEntry } from "../lib/entries.js";
 import {
@@ -55,11 +56,16 @@ export function antigravityCliRowLabel(
   return bucket.modelGroup ? `${bucket.modelGroup} ${bucket.label}` : bucket.label;
 }
 
+/**
+ * Rows in one deterministic order: model group, then shorter window, never the
+ * CLI's array order (`sortAgyBucketsByDisplayOrder`). Order is presentation
+ * only; the row key stays the provider bucket id.
+ */
 export function buildAntigravityCliEntries(params: {
   buckets: readonly AgyUsageBucket[];
   observedAtIso: string;
 }): QuotaToastEntry[] {
-  return params.buckets.map((bucket) => {
+  return sortAgyBucketsByDisplayOrder(params.buckets).map((bucket) => {
     const rowLabel = antigravityCliRowLabel(bucket);
     return {
       accounting: {

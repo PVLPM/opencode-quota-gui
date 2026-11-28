@@ -234,7 +234,7 @@ describe("session.header rings for every provider with a primary quota window", 
     }
   });
 
-  it("leaves the Gemini track empty when only the observed 5h bucket is reported", () => {
+  it("packs the one reported bucket onto the outer track", () => {
     const entries = buildAntigravityCliEntries({
       buckets: [
         antigravityBucket({
@@ -250,8 +250,9 @@ describe("session.header rings for every provider with a primary quota window", 
     const [card] = cardsFor([probe("antigravity-cli", result({ entries }))]);
 
     const [token] = viewFor([card as ProviderCard]).cards;
-    // The weekly rows present on the card do not substitute for either 5h ring.
-    expect(ringIds(token as HeaderCard)).toEqual([["named:3p-5h|quota:percent", 1]]);
+    // One reported window occupies the outermost ring; the tracks an absent
+    // Gemini bucket would have claimed stay unpainted instead of empty.
+    expect(ringIds(token as HeaderCard)).toEqual([["named:3p-5h|quota:percent", 0]]);
   });
 
   it("ignores an Antigravity bucket id the provider registration does not declare", () => {
