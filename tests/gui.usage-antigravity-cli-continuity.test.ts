@@ -10,7 +10,6 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { UsageRangeKey } from "../src/contracts/usage.js";
-import type { UsageActivityQuery } from "../src/contracts/usage-activity.js";
 import { createUsageSnapshotBuilder } from "../src/gui/usage-service.js";
 import { hasUnconfirmedUsageAccountContinuity } from "../src/lib/provider-metadata.js";
 import { buildCardId, buildProviderScopeCardId } from "../src/lib/quota-identity.js";
@@ -108,17 +107,6 @@ async function windowFor(db: UsageStore, range: UsageRangeKey) {
     store: db,
     now: () => at(10),
     timeZone: "UTC",
-    activity: async (query: UsageActivityQuery) => ({
-      intervals: query.intervals.map((interval) => ({
-        startMs: interval.startMs,
-        endMs: interval.endMs,
-        entries: [],
-        incomplete: false,
-        unpricedTokens: 0,
-        unknownTokens: 0,
-      })),
-      coverage: { complete: true, stale: false },
-    }),
   }).usage({ range });
   expect(snapshot.accounts).toHaveLength(1);
   return snapshot.accounts[0]?.windows[0];
