@@ -3786,8 +3786,7 @@
   font-weight: 400;
 }
 
-.qg-usage-window__change,
-.qg-usage-window__estimate {
+.qg-usage-window__change {
   color: var(--qg-text-muted);
   font-size: 11px;
 }
@@ -3972,48 +3971,7 @@
   overflow-wrap: anywhere;
 }
 
-.qg-usage-breakdown {
-  margin: 0 16px;
-  padding-top: 10px;
-  padding-bottom: 12px;
-  border-top: 1px solid var(--qg-border);
-}
-
-.qg-usage-breakdown > summary {
-  cursor: pointer;
-  color: var(--qg-text-secondary);
-  font-size: var(--font-size-small);
-  font-weight: 550;
-  list-style-position: inside;
-}
-
-.qg-usage-breakdown > summary:focus-visible {
-  outline: 1px solid var(--qg-accent-border);
-  outline-offset: 2px;
-}
-
-.qg-usage-breakdown__content {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-}
-
-.qg-usage-breakdown__controls {
-  display: flex;
-  align-items: center;
-  gap: 6px 10px;
-  flex-wrap: wrap;
-  color: var(--qg-text-muted);
-  font-size: var(--font-size-small);
-}
-
-.qg-usage-breakdown__select {
-  width: auto;
-  min-width: 130px;
-}
-
-.qg-usage-breakdown__coverage,
+/* Model rows are only the imported harnesses' own activity now. */
 .qg-usage-breakdown__meta,
 .qg-usage-breakdown__note {
   margin: 0;
@@ -4077,13 +4035,8 @@
 }
 
 .qg-usage-breakdown__tokens,
-.qg-usage-breakdown__cost,
-.qg-usage-breakdown__estimate {
+.qg-usage-breakdown__cost {
   font-variant-numeric: tabular-nums;
-}
-
-.qg-usage-breakdown__estimate {
-  color: var(--qg-text-muted);
 }
 
 .qg-usage-breakdown__body {
@@ -4117,34 +4070,9 @@
   padding-left: 14px;
 }
 
-/* Inline so the step count and its token categories share one sentence
-   instead of the block-level list breaking after the separator. */
-.qg-usage-breakdown__categories {
-  display: inline-flex;
-  gap: 4px 10px;
-  flex-wrap: wrap;
-}
-
-.qg-usage-breakdown__unattributed {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 2fr);
-  gap: 4px 14px;
-  align-items: baseline;
-  padding: 8px 12px;
-  border: 1px dashed var(--qg-border-strong);
-  border-radius: var(--qg-radius);
-  font-size: var(--font-size-small);
-}
-
-.qg-usage-breakdown__reason {
-  color: var(--qg-text-muted);
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 700px) {
   .qg-usage-breakdown__model > summary,
-  .qg-usage-breakdown__effort,
-  .qg-usage-breakdown__unattributed {
+  .qg-usage-breakdown__effort {
     grid-template-columns: minmax(0, 1fr);
   }
 }

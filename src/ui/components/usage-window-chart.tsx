@@ -3,7 +3,6 @@ import { createMemo, For, Show } from "solid-js";
 import type {
   UsageInterval,
   UsageLink,
-  UsageModelKey,
   UsageRangeKey,
   UsageWindowSeries,
 } from "../../contracts/usage";
@@ -16,7 +15,6 @@ import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
 import { buildUsageStepGeometry } from "../usage-chart-geometry";
 import {
   displayPercent,
-  formatPp,
   observedChangeText,
   percentModeLabel,
   type QuotaPercentMode,
@@ -75,13 +73,12 @@ function stateLabel(link: UsageLink | undefined): string | undefined {
   }
 }
 
-/** Interval activity when the server supplied it; a measured point otherwise. */
+/** The stored interval a pointer or key is inspecting; a measured point otherwise. */
 interface ActiveView {
   startMs: number;
   endMs: number;
   remaining: number;
   burnPercentPoints: number | null;
-  attributed: number;
   linkKind: UsageLink["kind"];
   /** Boundary link for this interval, when one exists. */
   link: UsageLink | undefined;
@@ -93,7 +90,6 @@ function viewFromInterval(interval: UsageInterval, link: UsageLink | undefined):
     endMs: interval.endMs,
     remaining: interval.currentRemainingPercent,
     burnPercentPoints: interval.burnPercentPoints,
-    attributed: interval.attributedBurnPercentPoints,
     linkKind: interval.link,
     link,
   };
@@ -101,7 +97,6 @@ function viewFromInterval(interval: UsageInterval, link: UsageLink | undefined):
 
 export function UsageWindowChart(props: {
   window: UsageWindowSeries;
-  models?: UsageModelKey[];
   accountLabel: string;
   mode: QuotaPercentMode;
   timeZone: string;
@@ -193,7 +188,6 @@ export function UsageWindowChart(props: {
         endMs: point.endMs,
         remaining: point.remainingPercent,
         burnPercentPoints: 0,
-        attributed: 0,
         linkKind: "observed",
         link: undefined,
       };
@@ -209,7 +203,6 @@ export function UsageWindowChart(props: {
       remaining: to.remainingPercent,
       burnPercentPoints:
         link.kind === "boundary" ? null : Math.max(0, from.remainingPercent - to.remainingPercent),
-      attributed: 0,
       linkKind: link.kind,
       link,
     };
@@ -269,9 +262,6 @@ export function UsageWindowChart(props: {
     if (view.burnPercentPoints !== null && view.burnPercentPoints > 0) {
       parts.push(`observed change ${observedChangeText(view.burnPercentPoints, props.mode)}`);
     }
-    if (view.attributed > 0) {
-      parts.push(`estimated ${formatPp(view.attributed)}`);
-    }
     const note = stateNote();
     parts.push(note ?? "Observed");
     return parts.join(", ");
@@ -327,14 +317,6 @@ export function UsageWindowChart(props: {
           >
             {observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)}
           </span>
-          <Show when={props.window.totals.attributedBurnPercentPoints > 0}>
-            <span
-              class="qg-usage-window__estimate"
-              title="Estimated share of the observed change from recorded OpenCode activity"
-            >
-              est. {formatPp(props.window.totals.attributedBurnPercentPoints)}
-            </span>
-          </Show>
         </div>
       </header>
 
@@ -535,12 +517,6 @@ export function UsageWindowChart(props: {
                 <div class="qg-usage-tooltip__row">
                   <span>Change</span>
                   <span>{observedChangeText(view().burnPercentPoints as number, props.mode)}</span>
-                </div>
-              </Show>
-              <Show when={view().attributed > 0}>
-                <div class="qg-usage-tooltip__row">
-                  <span>Est.</span>
-                  <span>{formatPp(view().attributed)}</span>
                 </div>
               </Show>
               <Show when={stateNote()}>

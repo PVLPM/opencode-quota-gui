@@ -59,7 +59,6 @@ describe("Usage view DOM", () => {
     expect(target.textContent).toContain("Weekly");
     expect(target.textContent).toContain("Fable weekly");
     expect(target.textContent).toContain("Unknown effort");
-    expect(target.textContent).toContain("Default effort (recorded)");
 
     dispose();
   });
@@ -337,42 +336,47 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("expands the model breakdown, switches quota windows and keeps Unattributed explicit", async () => {
+  it("keeps no model breakdown or attribution wording while accepting older payloads", () => {
+    // The fixture is the older payload shape: it still carries models,
+    // per-interval activity, breakdown rows and attributed points.
+    const window = SNAPSHOT.accounts[0]?.windows[0];
+    expect(SNAPSHOT.models.length).toBeGreaterThan(0);
+    expect(window?.breakdown.length).toBeGreaterThan(0);
+    expect(window?.intervals.some((entry) => entry.activity.length > 0)).toBe(true);
+
     const { target, dispose } = mount("remaining");
-    const breakdown = target.querySelector<HTMLDetailsElement>(
-      ".qg-usage-account .qg-usage-breakdown",
-    );
-    expect(breakdown).not.toBeNull();
-    if (breakdown) breakdown.open = true;
-    await Promise.resolve();
 
-    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__model")).toHaveLength(2);
-    expect(breakdown?.textContent).toContain("Unknown effort");
-    expect(breakdown?.textContent).toContain("Default effort (recorded)");
-    expect(breakdown?.textContent).toContain("estimated");
-    expect(breakdown?.textContent).toContain("tokens");
+    // Nothing in a quota card claims, or fails to claim, an attribution.
+    const card = target.querySelector(".qg-usage-account");
+    expect(card).not.toBeNull();
+    expect(card?.querySelector(".qg-usage-breakdown")).toBeNull();
+    expect(card?.querySelector("details")).toBeNull();
+    const cardText = card?.textContent ?? "";
+    expect(cardText).not.toContain("Model breakdown");
+    expect(cardText).not.toContain("Unattributed");
+    expect(cardText).not.toContain("unattributed");
+    expect(cardText).not.toContain("est.");
+    expect(cardText).not.toContain("gpt-5.2-codex");
+    expect(cardText).not.toContain("steps");
 
-    const select = breakdown?.querySelector<HTMLSelectElement>("select");
-    expect(select?.value).toBe("five_hour");
-    expect(select?.querySelectorAll("option")).toHaveLength(2);
-    const coverage = breakdown?.querySelector(".qg-usage-breakdown__coverage")?.textContent;
-    expect(coverage).toContain("53% observed");
+    // The charts still work: every window plots its history and stays inspectable.
+    expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
+    expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
 
-    if (select) {
-      select.value = "weekly";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    await Promise.resolve();
-    expect(select?.value).toBe("weekly");
-    expect(breakdown?.querySelector(".qg-usage-breakdown__coverage")?.textContent).toContain(
-      "38% observed",
-    );
+    // The separate imported-activity sections are untouched.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
+    dispose();
+  });
 
-    const unattributed = breakdown?.querySelector(".qg-usage-breakdown__unattributed");
-    expect(unattributed?.textContent).toContain("Unattributed");
-    expect(unattributed?.textContent).toContain("7.00 pp");
-    expect(unattributed?.textContent).toContain("zero API-equivalent weight");
+  it("says nothing about attribution when recorded activity is unavailable", () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: { ...SNAPSHOT, activityUnavailable: true },
+    });
 
+    expect(target.querySelector(".qg-usage-view__notice")).toBeNull();
+    expect(target.textContent).not.toContain("attribution");
+    expect(target.textContent).not.toContain("attributed");
+    expect(target.querySelectorAll(".qg-usage-account")).toHaveLength(3);
     dispose();
   });
 });
