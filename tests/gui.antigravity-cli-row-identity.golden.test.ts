@@ -1,0 +1,133 @@
+/**
+ * Golden row identity for the official Antigravity CLI provider.
+ *
+ * The acceptance round found two indistinguishable "Weekly" rows: the CLI
+ * reports the same window for its Gemini and its Claude/GPT model groups, and
+ * the card carries no group header. Row labels now name the model group, so
+ * this test pins both halves of the change: the labels are the compact
+ * model-group-and-window text, and every row id stays byte-identical to the
+ * bucket-id id persisted `dashboard.hiddenRows` entries already use.
+ */
+import { describe, expect, it } from "vitest";
+import { buildProviderScopeCardId } from "../src/gui/identity.js";
+import { buildProviderCards } from "../src/gui/provider-cards.js";
+import { getQuotaProviderRegistration } from "../src/lib/provider-metadata.js";
+import {
+  ANTIGRAVITY_CLI_PROVIDER_ID,
+  buildAntigravityCliEntries,
+} from "../src/providers/antigravity-cli.js";
+
+const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
+const OBSERVED_AT_ISO = "2026-12-02T12:00:00.000Z";
+
+/**
+ * The provider-scope card id: a domain-separated sha256 of the provider id and
+ * the `provider` scope marker, so it carries no account data.
+ */
+const GOLDEN_CARD_ID =
+  "antigravity-cli:edbc23513a67fb59ae191cae95067b58764e4f4fb1b9af6ebb167c310ce29422";
+
+/**
+ * The three buckets a real `agy` 1.5.19 `/usage` read reported, mapped exactly
+ * as the reader maps them: the CLI's own bucket ids, the window tokens it
+ * printed, and the model group each id names.
+ */
+const GOLDEN_BUCKETS = [
+  {
+    groupName: "Gemini Models",
+    bucketId: "gemini-weekly",
+    label: "Weekly",
+    modelGroup: "Gemini",
+    window: "weekly",
+    percentRemaining: 98,
+    resetTimeIso: "2026-12-09T21:40:30.000Z",
+  },
+  {
+    groupName: "Claude and GPT models",
+    bucketId: "3p-weekly",
+    label: "Weekly",
+    modelGroup: "Claude/GPT",
+    window: "weekly",
+    percentRemaining: 100,
+  },
+  {
+    groupName: "Claude and GPT models",
+    bucketId: "3p-5h",
+    label: "5h",
+    modelGroup: "Claude/GPT",
+    window: "5h",
+    percentRemaining: 100,
+  },
+] as const;
+
+function card() {
+  const [built] = buildProviderCards({
+    probes: [
+      {
+        providerId: ANTIGRAVITY_CLI_PROVIDER_ID,
+        result: {
+          attempted: true,
+          entries: buildAntigravityCliEntries({
+            buckets: GOLDEN_BUCKETS.map((bucket) => ({ ...bucket })),
+            observedAtIso: OBSERVED_AT_ISO,
+          }),
+          errors: [],
+        },
+      },
+    ],
+    preferences: { accountingDetail: "summary" },
+    nowMs: NOW,
+  });
+  return built;
+}
+
+describe("Antigravity CLI row identity (golden)", () => {
+  it("composes the same row ids as before the label change", () => {
+    const built = card();
+
+    expect(built?.cardId).toBe(GOLDEN_CARD_ID);
+    expect(buildProviderScopeCardId(ANTIGRAVITY_CLI_PROVIDER_ID)).toBe(GOLDEN_CARD_ID);
+    expect(built?.rows.map((row) => row.rowId)).toEqual([
+      `${GOLDEN_CARD_ID}#named:gemini-weekly|quota:percent`,
+      `${GOLDEN_CARD_ID}#named:3p-weekly|quota:percent`,
+      `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
+    ]);
+  });
+
+  it("labels each row with its model group and window, never with its order", () => {
+    expect(card()?.rows.map((row) => row.label)).toEqual([
+      "Gemini Weekly",
+      "Claude/GPT Weekly",
+      "Claude/GPT 5h",
+    ]);
+  });
+
+  it("shows the same labels in Settings as the card shows", () => {
+    const declared = getQuotaProviderRegistration(
+      ANTIGRAVITY_CLI_PROVIDER_ID,
+    )?.optionalVisibilityRows;
+    expect(declared?.map((row) => row.rowKey)).toEqual([
+      "named:gemini-weekly",
+      "named:3p-weekly",
+      "named:3p-5h",
+    ]);
+    // One declared control per emitted row, named exactly as the row renders.
+    expect(declared?.map((row) => row.label)).toEqual(
+      card()?.rows.map((row) => row.label.replace(/\s*:\s*$/u, "")),
+    );
+    for (const row of declared ?? []) {
+      expect(row.resultType).toBe("quota");
+      expect(row.kind).toBe("percent");
+    }
+  });
+
+  it("claims no plan and no account identity", () => {
+    const built = card();
+    // The payload reports quota buckets only: no plan field exists to show.
+    expect(built && "planLabel" in built).toBe(false);
+    // The CLI names no account, so the card stays provider-scoped and carries
+    // no account label; leftover quota never becomes a plan claim either.
+    expect(built?.cardId).toBe(buildProviderScopeCardId(ANTIGRAVITY_CLI_PROVIDER_ID));
+    expect(built?.accountLabel).toBeUndefined();
+  });
+});

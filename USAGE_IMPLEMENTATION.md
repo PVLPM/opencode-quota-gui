@@ -355,7 +355,7 @@ loop or scheduler of their own.
 | Provider | Polled | Quota windows | Reset precision | Identity source | Attribution eligibility |
 |---|---|---|---|---|---|
 | Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per fetch, 3 s short timeout | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus an optional `named:API budget` budget row that is emitted only while pay-as-you-go is enabled | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key, and the same key found in `MISTRAL_API_KEY`, `<VIBE_HOME>/.env` or an OpenCode `mistral` login stays one card | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
-| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`); no typed window semantic, so two weekly buckets never collide | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy` | None — the CLI has no OpenCode runtime id, so no recorded activity is attributed |
+| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI has no OpenCode runtime id, so no recorded activity is attributed |
 
 Notification eligibility follows from those row shapes:
 
@@ -438,6 +438,15 @@ imported in v1.4.0 (deferred, below).
 - While an Antigravity CLI window is unused the CLI reports its reset as
   "now + window length", so each poll stores a new run (no burn, no false
   reset); it stops once the window starts.
+- An Antigravity CLI bucket is the CLI's report, not an entitlement: a real
+  free-account read listed the third-party `3p-weekly` and `3p-5h` buckets at
+  100% with no scheduled reset, while the docs grant third-party models to paid
+  plans only. The payload cannot distinguish "unusable on this plan" from
+  "available but unused", so those rows stay and no availability is claimed.
+- No Antigravity plan label is shown, because no plan field exists to show: the
+  reader takes the bucket groups only, real output named no account or plan, and
+  the documented `/usage` payload defines none. Remaining quota never becomes a
+  plan claim in either direction, so an unknown plan stays unknown.
 
 ## Open product questions (owner)
 
@@ -489,3 +498,16 @@ imported in v1.4.0 (deferred, below).
   had no readable credential on this machine (no `MISTRAL_API_KEY`, no
   `~/.vibe/.env`, no stored OpenCode key), so personal Pro budget acquisition is
   unverified live.
+- Antigravity CLI row labels (acceptance follow-up): the CLI reports `weekly`
+  for two model groups, so the card rendered two indistinguishable "Weekly"
+  rows. Every row now names the model group its bucket id starts with plus the
+  window (`Gemini Weekly`, `Claude/GPT Weekly`, `Claude/GPT 5h`); row keys and
+  row ids are unchanged (`named:gemini-weekly`, `named:3p-weekly`,
+  `named:3p-5h`), pinned by a golden row-identity test, and the declared
+  Settings controls use the same labels. Documentation basis: the `/usage`
+  command page lists "Gemini models" and "Claude and GPT models" groups that
+  each share a weekly and a five-hour limit, and the plans page lists free and
+  Google AI Plus accounts with a weekly Gemini quota only, so the third-party
+  buckets are reported but not proven usable on this account. No plan label was
+  added, and no live provider read was run for this follow-up (mocked CLI output
+  only).

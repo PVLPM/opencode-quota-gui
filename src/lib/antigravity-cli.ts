@@ -151,6 +151,11 @@ export interface AgyUsageBucket {
   bucketId: string;
   /** Display label derived from the reported window. */
   label: string;
+  /**
+   * Compact model group the bucket id names (`Gemini`, `Claude/GPT`); absent for
+   * a bucket id whose model-group prefix this reader does not document.
+   */
+  modelGroup?: string;
   /** Typed window token exactly as the CLI reports it (`weekly`, `5h`). */
   window?: string;
   percentRemaining: number;
@@ -317,6 +322,28 @@ function windowLabel(window: string | undefined): string {
   }
 }
 
+/**
+ * Compact display tokens for the model groups the CLI's bucket ids name.
+ *
+ * Each bucket id starts with the model group it measures: `gemini-*` is the
+ * Gemini models group, and `3p-*` is the third-party group the CLI names
+ * "Claude and GPT models". Window-only labels made the two weekly rows
+ * indistinguishable, so a row label also names its model group. A bucket id
+ * with another prefix gets no token, and its row shows the reported window
+ * alone: guessing a model group would fabricate a fact the CLI never reported.
+ */
+const AGY_MODEL_GROUP_TOKENS: Readonly<Record<string, string>> = {
+  gemini: "Gemini",
+  "3p": "Claude/GPT",
+};
+
+/** Compact model group named by a provider bucket id, or undefined when unknown. */
+function agyBucketModelGroup(bucketId: string): string | undefined {
+  const separator = bucketId.indexOf("-");
+  const prefix = (separator === -1 ? bucketId : bucketId.slice(0, separator)).toLowerCase();
+  return Object.hasOwn(AGY_MODEL_GROUP_TOKENS, prefix) ? AGY_MODEL_GROUP_TOKENS[prefix] : undefined;
+}
+
 /** Clamp the reported remaining fraction into a percent value. */
 function fractionToPercent(fraction: number): number {
   return Math.min(100, Math.max(0, fraction * 100));
@@ -352,10 +379,12 @@ function readBuckets(usageData: unknown): AgyUsageBucket[] {
           ? sanitizeLine(bucket.window)
           : undefined;
       const resetTimeIso = parseAgyResetTimeIso(bucket.reset_time);
+      const modelGroup = agyBucketModelGroup(bucketId);
       buckets.push({
         groupName,
         bucketId,
         label: windowLabel(window),
+        ...(modelGroup ? { modelGroup } : {}),
         ...(window ? { window } : {}),
         percentRemaining: fractionToPercent(bucket.remaining_fraction),
         ...(resetTimeIso ? { resetTimeIso } : {}),

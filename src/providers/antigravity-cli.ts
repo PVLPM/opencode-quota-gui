@@ -39,28 +39,47 @@ export function antigravityCliRowKey(bucket: Pick<AgyUsageBucket, "bucketId">): 
   return `named:${bucket.bucketId}`;
 }
 
+/**
+ * Display label for one bucket: its model group and window, e.g. `Gemini
+ * Weekly` or `Claude/GPT 5h`.
+ *
+ * The CLI reports the same window (`weekly`) for two model groups, and the GUI
+ * card has no group header, so a window-only label rendered two identical
+ * "Weekly" rows. The model group comes from the bucket id's documented prefix,
+ * never from the bucket's position in the payload; a bucket id whose prefix is
+ * not documented keeps its reported window label alone.
+ */
+export function antigravityCliRowLabel(
+  bucket: Pick<AgyUsageBucket, "modelGroup" | "label">,
+): string {
+  return bucket.modelGroup ? `${bucket.modelGroup} ${bucket.label}` : bucket.label;
+}
+
 export function buildAntigravityCliEntries(params: {
   buckets: readonly AgyUsageBucket[];
   observedAtIso: string;
 }): QuotaToastEntry[] {
-  return params.buckets.map((bucket) => ({
-    accounting: {
-      resultType: "quota",
-      acquisitionMethod: "local_cli",
-      ownership: "maintained",
-      authority: "provider_reported",
-      observedAtIso: params.observedAtIso,
-    },
-    name: `${bucket.groupName} ${bucket.label}`,
-    group: bucket.groupName,
-    label: `${bucket.label}:`,
-    rowKey: antigravityCliRowKey(bucket),
-    percentRemaining: bucket.percentRemaining,
-    // The CLI prints exact UTC reset instants; an unscheduled reset is absent.
-    ...(bucket.resetTimeIso
-      ? { resetTimeIso: bucket.resetTimeIso, resetPrecision: "exact" as const }
-      : {}),
-  }));
+  return params.buckets.map((bucket) => {
+    const rowLabel = antigravityCliRowLabel(bucket);
+    return {
+      accounting: {
+        resultType: "quota",
+        acquisitionMethod: "local_cli",
+        ownership: "maintained",
+        authority: "provider_reported",
+        observedAtIso: params.observedAtIso,
+      },
+      name: rowLabel,
+      group: bucket.groupName,
+      label: `${rowLabel}:`,
+      rowKey: antigravityCliRowKey(bucket),
+      percentRemaining: bucket.percentRemaining,
+      // The CLI prints exact UTC reset instants; an unscheduled reset is absent.
+      ...(bucket.resetTimeIso
+        ? { resetTimeIso: bucket.resetTimeIso, resetPrecision: "exact" as const }
+        : {}),
+    } satisfies QuotaToastEntry;
+  });
 }
 
 export const antigravityCliProvider: QuotaProvider = {

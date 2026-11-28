@@ -487,8 +487,10 @@ agy --output-format json -p "/usage"
 ```
 
 - Requires `agy` 1.1.11 or newer (`agy --version`). An older build shows an update hint instead of quota. Nothing is installed, signed in to, or opened in a browser.
-- It shows one percentage for each bucket the CLI reports, for example **Gemini Models** weekly and **Claude and GPT models** weekly and five-hour. Each row is keyed by the CLI's own bucket id, so a renamed label never creates a new row.
-- A reset is shown only when the CLI reports a real one; `1970-01-01T00:00:00Z` means no reset is scheduled.
+- It shows one percentage for each bucket the CLI reports, and every row names its model group and window: **Gemini Weekly**, **Claude/GPT Weekly**, and **Claude/GPT 5h**. The model group comes from the CLI's own bucket id (`gemini-*` is the Gemini group, `3p-*` the third-party Claude and GPT group), never from the row's order; each row is keyed by that bucket id, so a renamed label never creates a new row.
+- No plan is shown. The usage output reports quota buckets only, and neither it nor its documented `/usage` payload names a plan, so the card states none: remaining quota never implies a paid plan, and [free and Google AI Plus accounts](https://antigravity.google/docs/plans) also receive a weekly Gemini quota.
+- A row can describe a model group this account cannot use. The CLI reports a bucket for each model group and window it knows, so the third-party `Claude/GPT` buckets can appear at 100% with no scheduled reset on an account without those models. A row is the CLI's report, never an availability or entitlement claim.
+- A reset is shown only when the CLI reports a real one; `1970-01-01T00:00:00Z` means no reset is scheduled. While a window is unused the CLI reports its reset as a rolling "now plus one window", so an unused window's reset follows the poll rather than a real boundary.
 - Exit code 2 means the CLI has no account quota (for example API-key mode). The card says so rather than reporting a failure.
 - It is a separate card from [Google AGY](#google-agy-quick-setup): the CLI output carries no account identity, so nothing links it to that login. Both cards may appear.
 - It never adds `--disable-slash-commands`; that flag would turn `/usage` into a real prompt that spends quota.

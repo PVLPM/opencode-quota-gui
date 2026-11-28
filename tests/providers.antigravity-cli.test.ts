@@ -55,6 +55,7 @@ function bucket(overrides: Record<string, unknown> = {}) {
     groupName: "Gemini Models",
     bucketId: "gemini-weekly",
     label: "Weekly",
+    modelGroup: "Gemini",
     window: "weekly",
     percentRemaining: 100,
     resetTimeIso: RESET_AT_ISO,
@@ -123,6 +124,7 @@ describe("Antigravity CLI rows", () => {
           groupName: "Claude and GPT models",
           bucketId: "3p-5h",
           label: "5h",
+          modelGroup: "Claude/GPT",
           window: "5h",
           percentRemaining: 80,
           resetTimeIso: undefined,
@@ -134,9 +136,9 @@ describe("Antigravity CLI rows", () => {
     expect(result.entries).toHaveLength(2);
     const [weekly, fiveHour] = result.entries;
     expect(weekly).toMatchObject({
-      name: "Gemini Models Weekly",
+      name: "Gemini Weekly",
       group: "Gemini Models",
-      label: "Weekly:",
+      label: "Gemini Weekly:",
       rowKey: "named:gemini-weekly",
       percentRemaining: 100,
       resetTimeIso: RESET_AT_ISO,
@@ -150,9 +152,83 @@ describe("Antigravity CLI rows", () => {
       },
     });
     expect(fiveHour?.rowKey).toBe("named:3p-5h");
+    expect(fiveHour?.label).toBe("Claude/GPT 5h:");
     // Epoch-zero resets are absent, so no precision claim is made for them.
     expect(fiveHour?.resetTimeIso).toBeUndefined();
     expect(fiveHour?.resetPrecision).toBeUndefined();
+  });
+
+  it("labels each row with its own model group and window and never with its position", async () => {
+    const result = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [
+        bucket(),
+        bucket({
+          groupName: "Claude and GPT models",
+          bucketId: "3p-weekly",
+          label: "Weekly",
+          modelGroup: "Claude/GPT",
+          window: "weekly",
+        }),
+        bucket({
+          groupName: "Claude and GPT models",
+          bucketId: "3p-5h",
+          label: "5h",
+          modelGroup: "Claude/GPT",
+          window: "5h",
+        }),
+      ],
+    });
+
+    // Two weekly windows stay distinguishable, and the ids are still bucket ids.
+    expect(result.entries.map((entry) => entry.label)).toEqual([
+      "Gemini Weekly:",
+      "Claude/GPT Weekly:",
+      "Claude/GPT 5h:",
+    ]);
+    expect(result.entries.map((entry) => entry.rowKey)).toEqual([
+      "named:gemini-weekly",
+      "named:3p-weekly",
+      "named:3p-5h",
+    ]);
+  });
+
+  it("shows the reported window alone when the bucket names no known model group", async () => {
+    const result = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [
+        bucket({
+          groupName: "Unannounced models",
+          bucketId: "partner-weekly",
+          label: "Weekly",
+          modelGroup: undefined,
+        }),
+      ],
+    });
+
+    // No guessed model group: an undocumented bucket keeps its window label.
+    expect(result.entries[0]).toMatchObject({
+      name: "Weekly",
+      label: "Weekly:",
+      rowKey: "named:partner-weekly",
+    });
+  });
+
+  it("reports no plan, because the CLI output and its documented payload carry none", async () => {
+    const result = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [bucket()],
+    });
+
+    expect(result.planLabel).toBeUndefined();
+    const card = cardsFor(result)[0];
+    // No plan field is derived from the quota: a nonzero "Claude/GPT" bucket
+    // never becomes a paid-plan claim, and the owner's plan is unknown.
+    expect(card).toBeDefined();
+    expect(card && "planLabel" in card).toBe(false);
   });
 
   it("derives the row key from the bucket id only", () => {
@@ -244,7 +320,8 @@ describe("Antigravity CLI notifications and companion compatibility", () => {
     expect(second.notifications.map((notification) => notification.kind)).toEqual(["low"]);
     expect(second.notifications[0]).toMatchObject({
       providerId: ANTIGRAVITY_CLI_PROVIDER_ID,
-      rowLabel: "Weekly",
+      // The notification names the row exactly as the card does.
+      rowLabel: "Gemini Weekly",
       thresholdPercent: 10,
       percentRemaining: 5,
     });
@@ -334,5 +411,12 @@ describe("Antigravity CLI notifications and companion compatibility", () => {
       ?.rows.map((row) => row.rowId);
     expect(cliCardIds?.[0]?.endsWith("#named:gemini-weekly|quota:percent")).toBe(true);
     expect(cliCardIds?.[0]).not.toBe(companionCardIds?.[0]);
+
+    // The compact label belongs to this provider only: the companion card keeps
+    // its own window-only label, so neither surface changes the other.
+    const rowsOf = (providerId: string) =>
+      cards.find((card) => card.providerId === providerId)?.rows.map((row) => row.label);
+    expect(rowsOf(ANTIGRAVITY_CLI_PROVIDER_ID)).toEqual(["Gemini Weekly"]);
+    expect(rowsOf("google-agy")).toEqual(["Weekly"]);
   });
 });
