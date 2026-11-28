@@ -19,6 +19,7 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 | E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta) |
 | F | Integration, benchmarks, review, screenshots, draft PR | done: Oracle + security reviews fixed, integrated verify, responsive screenshots; draft PR #41 awaiting external acceptance |
 | G | New providers: Mistral Vibe, Antigravity CLI | done (see capability matrix) |
+| H | Analytics index and warm presentation in `analytics.sqlite` (D12) | v1.4.0 integration candidate: draft PR #42 into `feat/v1.4.0`, awaiting external acceptance |
 
 ## Investigation findings (summary)
 
@@ -42,8 +43,9 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 - Analytics worker keeps deduplicated owned steps in hour buckets with
   precomputed API-equivalent cost; effort (`variant`) is staged but dropped
   in `toOwnedStep` (`src/gui/analytics-model.ts`).
-- The plugin writes JSON only today; read-only SQLite wrapper exists for
-  `bun:sqlite` (OpenCode host) and `node:sqlite` (Node CLI).
+- At the start of v1.4.0 the plugin wrote JSON only; a read-only SQLite
+  wrapper existed for `bun:sqlite` (OpenCode host) and `node:sqlite` (Node
+  CLI). Usage history (D1) and the Analytics store (D12) now write SQLite.
 
 Full capability matrix: see [Provider capability matrix](#provider-capability-matrix).
 
@@ -343,6 +345,26 @@ path next to the notification observer. No provider request is added, and
 Usage reads never trigger provider polling. Budget rows with a scheduled
 reset are recorded.
 
+### D12 Analytics storage: `analytics.sqlite` (recoverable)
+The Analytics worker's compact index and warm presentation cache move from
+`analytics-v3.json` and its `.presentation.json` sidecar into
+`<private state dir>/analytics.sqlite`. The owner decided to integrate this in
+v1.4.0. It is derived data, rebuildable from the OpenCode database, and fully
+separate from `usage-history.sqlite`: it never opens, rebuilds or removes
+Usage history, and a schema change drops and rebuilds only its own tables.
+
+- Checkpoints write the engine's marked changes inside `BEGIN IMMEDIATE`.
+  A writer that another process overtook (`(epoch, revision)` fence)
+  reconciles the stored rows to its own state instead of rewriting them all.
+- Legacy JSON files are migrated once and removed only after a committed,
+  count-verified SQLite index exists; the JSON writers are gone, the decoders
+  stay for migration.
+- JSON remains for settings, configuration, pricing catalogues and the small
+  provider quota caches; live Cache Observer state stays in memory.
+
+Layout, migration, recovery, limits and measurements:
+[`docs/performance/storage.md`](docs/performance/storage.md).
+
 ## Provider capability matrix
 
 ### Polled providers
@@ -413,12 +435,19 @@ imported in v1.4.0 (deferred, below).
 - Performance fix `a3762d56` (analytics warm reopen) is **not** merged: the fair
   3-way benchmark measured warm reopen medians of 166.55 ms (v1.3.3), 176.29 ms
   (v1.4.0) and 197.30 ms (v1.4.0 + fix), so the fix did not justify itself.
+- SQLite Analytics storage (D12) is integrated in v1.4.0. Its warm Project
+  reopen is about 30 ms slower than the JSON baseline; that is accepted, and
+  already-fast UI paths are not optimized for benchmark percentages. Provider
+  quota caches stay JSON.
 
 ## Deferred (not in v1.4.0)
 
 - Mistral Vibe and Antigravity CLI local session import.
-- Analytics model persistence in SQLite instead of `analytics-v3.json`:
-  v1.5, gated on a benchmark against the current JSON snapshot.
+- Analytics queries executed in SQL (filtering history by range or scope in
+  the database instead of loading the whole index into memory) and selective
+  loading of single warm presentations. Both need engine changes; see
+  "Deferred" in `docs/performance/storage.md`. (Moving Analytics persistence
+  itself to SQLite is no longer deferred: D12.)
 - Deriving a window start from a known window duration when no reset was
   observed (the current axis starts at the first observation or at an exact
   proven reset).
@@ -489,3 +518,10 @@ imported in v1.4.0 (deferred, below).
   had no readable credential on this machine (no `MISTRAL_API_KEY`, no
   `~/.vibe/.env`, no stored OpenCode key), so personal Pro budget acquisition is
   unverified live.
+- D12 SQLite Analytics final round (PR #42): fenced writes reconcile instead
+  of rewriting the whole index; a large WAL is checkpointed without waiting on
+  another process's reader; corruption recovery never removes a database
+  another process rebuilt; loaded fingerprints are keyed from the compact
+  tuple (faster load, and the legacy decoder's cache-missing key collision is
+  fixed); the JSON index and sidecar writers are removed (decoders and
+  migration kept); multi-process write benchmark added.

@@ -13,8 +13,9 @@ Analytics store.
 ## Layout
 
 `<state>/opencode-quota-gui/analytics.sqlite`, beside the legacy
-`analytics-v3.json`. WAL journal, `synchronous=NORMAL`, a 3 s busy timeout and
-an 8 MiB journal size limit.
+`analytics-v3.json` (which exists only until it is migrated). WAL journal,
+`synchronous=NORMAL`, a 3 s busy timeout and an 8 MiB journal size limit (see
+"WAL size" below for what that limit does and does not bound).
 
 | Table | Contents |
 | --- | --- |
@@ -24,11 +25,19 @@ an 8 MiB journal size limit.
 | `analytics_session`, `analytics_project` | Index metadata rows |
 | `analytics_presentation` | One row per warm DTO slot (`home:<range>`, `project:["<id>","<range>"]`, `session:<id>`) with a content hash |
 
-Fingerprints are not stored separately. Loading re-interns each occurrence with
-`fingerprintOf`, exactly as the engine's runtime `internFingerprint` does, so
-fork-copy ownership and every derived view match the JSON path. (The JSON
-decoder keys its index without the cache-missing bits; occurrences still point
-at the right tuples, so this only affects which key a later lookup finds.)
+Fingerprints are not stored separately. Loading re-interns each occurrence
+under `compactFingerprintKey(tuple)`, which is by construction the key the
+engine's runtime `internFingerprint` computes (`fingerprintOf` of the row), but
+built from the tuple without materializing a row. That cut a 253K-row index
+load from about 1.0 s to about 0.73 s (median of 5, synthetic). Fork-copy
+ownership and every derived view match the JSON path.
+
+The legacy JSON decoder used to key its fingerprint index without the
+cache-missing bits. Two tuples that differed only in whether a cache counter was
+missing or zero then shared one key, so after a JSON restart a new row could
+be interned onto the wrong tuple (its missing counters read as zero, or the
+reverse). The decoder now uses the same key; the defect is fixed rather than
+reproduced, and a regression test covers it.
 
 ## Writes
 
@@ -40,11 +49,25 @@ at the right tuples, so this only affects which key a later lookup finds.)
 - An incremental write upserts changed rows in place (keeping `ord`),
   deletes removed rows and re-inserts a removed-then-re-added row at the end,
   matching `Map` order. Sessions and projects are upserted only when changed.
-- The write becomes a whole-index rewrite when the delta is a replacement, the
-  stored index is incomplete or of another version, or the `(epoch, revision)`
-  this process last loaded or wrote no longer matches. The fence means two
-  processes never interleave their rows: the last writer wins with a complete
-  index.
+- Every write is one of three modes, chosen inside the transaction:
+  - **delta**: the `(epoch, revision)` this process last loaded or wrote still
+    matches; only the persist delta is applied.
+  - **reconcile**: another process wrote since (the fence moved). The store
+    walks the stored rows in `ord` order next to the in-memory Map, updates
+    rows that differ, deletes stored rows the Map no longer has, and from the
+    first row out of Map order deletes the stored tail and appends the rest.
+    The result is exactly this process's state and order (last writer wins),
+    but only real differences are written. A handle whose dictionary cache was
+    dropped by a rolled-back write reloads it first, so a retry does not
+    rewrite unchanged rows.
+  - **full**: the delta is a replacement (a rebuild), or the stored index is
+    incomplete or of another version.
+
+  Two processes therefore never interleave their rows. Before reconcile, a
+  fenced write rewrote the whole index. With two writers alternating on a
+  253K-row index, that was 19 full rewrites in 10 rounds (940 MB written,
+  p50 0.8–1.2 s per write); reconcile wrote 0.39 MB in total (p50 about
+  0.38 s, dominated by the ordered scan). See "Multi-process measurements".
 - Presentation slots are rewritten only when their hash changed. Session DTOs
   are evicted oldest-first to keep the presentation (header plus slots) under
   4 MiB of UTF-8. The JSON sidecar additionally capped itself at the compact
@@ -63,6 +86,22 @@ at the right tuples, so this only affects which key a later lookup finds.)
   frontier because an earlier, slower write was still in flight; that was
   latency, not a contract.)
 
+### WAL size
+
+`journal_size_limit` only truncates the `-wal` file after a checkpoint that
+reset it; it does not bound how large the log grows. A long reader (another
+process's load) keeps automatic checkpoints from resetting the log, and the
+log can grow past the limit during a large write. After each committed write
+the store therefore checks the `-wal` size. Only when the size exceeds the same
+8 MiB limit does it run `wal_checkpoint(TRUNCATE)`, with the busy timeout set
+to 0 for that call. TRUNCATE waits on the busy handler while readers are
+active; with the normal 3 s timeout it blocked the worker for about 3 s behind
+another process's open read. A checkpoint that cannot complete is skipped, and
+a later write retries it. The limit is not a hard bound: the log can exceed
+8 MiB while a reader holds it, and shrinks after the reader finishes and the
+next write checkpoints. In the 3-writer stress run below, the largest log seen
+was 1.5 MB (149 MB before reconcile).
+
 ## Loads
 
 - One read transaction covers the whole load, so a concurrent writer can never
@@ -80,6 +119,14 @@ at the right tuples, so this only affects which key a later lookup finds.)
   write queued during a load waits for the load's read transaction to end. A
   `close()` during an operation takes effect when that operation returns.
 
+Selective presentation loading (reading only the slot a request needs) is
+deferred. The whole presentation is read once per worker start (the measured
+real presentation is about 2.7 MB; reading it took about 59 ms against 39 ms
+for the JSON sidecar). The engine also writes its complete presentation, so a
+partially loaded set would make the next write delete the slots it did not
+load. The possible saving is about 50 ms once per worker start, and doing it
+safely needs engine changes.
+
 ## Migration from analytics-v3.json
 
 - On the first load without a SQLite index, a valid `analytics-v3.json` is
@@ -94,14 +141,24 @@ at the right tuples, so this only affects which key a later lookup finds.)
   rebuild.
 - Migration is idempotent and resumable: an interrupted migration leaves the
   legacy files in place and repeats on the next start.
+- The JSON writers (`saveAnalyticsSnapshot`, `saveAnalyticsPresentation`) and
+  the sidecar budget fitting are removed; nothing writes `analytics-v3.json`
+  any more. The decoders, `loadAnalyticsSnapshot`, legacy-file and orphaned
+  temp cleanup and the DTO serialization the SQLite slots share are kept for
+  migration. Tests create legacy files with
+  `tests/helpers/legacy-analytics-files.ts`.
 
 ## Recovery, concurrency and versions
 
 - A corrupt database (`SQLITE_CORRUPT`, `SQLITE_NOTADB`) is replaced, never
   repaired: the store removes only `analytics.sqlite` and its `-wal`, `-shm`
-  and `-journal` files, then rebuilds from source. The journals are removed
-  only after the database file itself; if that fails (another process still
-  has it open on Windows), its journals are left alone.
+  and `-journal` files, then rebuilds from source. When it detects the
+  corruption it records the file's identity (device, inode, birth and change
+  time). It removes the database only if the file is still that same file, so
+  a database another process has already rebuilt is never deleted. The journals
+  are removed only after the database file, and only while no database exists
+  again. If the removal fails (another process still has the file open on
+  Windows), its journals are left alone.
 - A database whose `schema_version` is newer than this build is never written,
   migrated or rebuilt, and its journal mode is not changed; the engine runs
   from source in memory instead, so two installed versions cannot destroy each
@@ -133,10 +190,12 @@ user's state directory and only that user can change it.
 - Session titles and project paths are stored exactly as the JSON index and
   sidecar stored them. Outside Windows the database is created `0600` in a
   `0700` directory, like Usage history.
-- Recovery is not coordinated across processes. Two processes that both find
-  a corrupt database may both remove and recreate it, and one may remove the
-  other's fresh rebuild; each then rewrites a complete index, so the last
-  writer wins. Only derived data is lost, and Usage history is never involved.
+- Recovery is not locked across processes (by design: no distributed lock).
+  The identity check above closes the race in which one process removed
+  another's fresh rebuild. A narrow window remains between the check and the
+  `unlink` calls. If another process recreates the file inside it, the worst
+  case is one more rebuild of derived data. Every writer rewrites a complete
+  index, and Usage history is never involved.
 
 ## Returning to the baseline
 
@@ -145,6 +204,36 @@ gone, so the baseline rebuilds its index from the OpenCode database on first
 start (a full read: minutes on a multi-GB history) and writes a new JSON file.
 Nothing else is lost; `analytics.sqlite` is ignored by the baseline and may be
 deleted. There is no dual-write.
+
+## Multi-process measurements
+
+`scripts/benchmark-analytics-contention.mjs` runs N writer processes against one
+store (Bun, Windows, synthetic 253K-row index, 40 changed rows per write).
+Builds: B is the reviewed candidate `94c4b7e6`, C is this design.
+
+| Scenario | Build | Full rewrites | Reconciles | Write p50 | Write p95 | Written | Max WAL |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2 writers, alternating, 10 rounds | B | 19 | 0 | 0.8–1.2 s | 0.9–1.3 s | 940 MB | 24 KB |
+| 2 writers, alternating, 10 rounds | C | 0 | 19 | ~0.37 s | ~0.45 s | 0.39 MB | 321 KB |
+| 3 writers, 15 rounds, ~300 ms apart | B | 42 | 0 | 2.8 s | 5.4 s | not measured | 149 MB |
+| 3 writers, 15 rounds, ~300 ms apart | C | 0 | 41 | 0.59 s | 1.9 s | 1.6 MB | 1.5 MB |
+
+A single writer's delta write measured p50 5.5 ms. In the free-running C run
+one write timed out on the lock; a failed write keeps its delta and the next
+checkpoint retries it (covered by the store tests). The 3 s busy timeout is
+unchanged: the slowest write in the 3-writer stress took 2.75 s, and a
+timed-out write loses nothing. B's two alternating runs differ (p50 0.82 s
+and 1.16 s) because of machine load; both are full rewrites.
+
+## Deferred
+
+- Executing Analytics queries in SQL instead of over the in-memory model (the
+  index is still loaded whole; this is the remaining cost of a cold start on a
+  large history).
+- Selective presentation loading (see "Loads").
+- A reconcile scan that avoids reading every stored row's `ord` and `id` when
+  only a few rows differ; today it costs about 65 ms of the reconcile on 253K
+  rows.
 
 ## Provider quota disk cache (not migrated)
 
