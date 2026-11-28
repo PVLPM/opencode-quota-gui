@@ -3039,14 +3039,16 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       const { coverage, refreshNow } = activityCoverage(span, atMs);
       if (span !== undefined && (!coverage.complete || coverage.stale)) {
         // Same bounded background path as a Home/group read: it never scans in
-        // the foreground, and an already scheduled refresh is merged.
+        // the foreground, and an already scheduled refresh is merged. Like
+        // Home, a presentation saved after the index (every restart after a
+        // close) refreshes now: until then the index cannot certify coverage.
         requestBackground(
           {
             globalRange: activityRange(span.sinceMs, atMs),
             detailSessionIds: [],
             projectScopes: [],
           },
-          refreshNow,
+          refreshNow || sidecarNewerThanIndex,
         );
       }
       // An activity read never hydrates the full model: it uses the full model

@@ -4787,6 +4787,44 @@ describe("analytics engine: interval activity", () => {
     await engine.close();
   });
 
+  it("refreshes at once when a restart finds the presentation newer than the index", async () => {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    await first.engine.close();
+    const persisted = first.savedStates.at(-1);
+    const presentation = first.savedPresentations.at(-1);
+    if (!persisted || !presentation) throw new Error("expected persisted state");
+    // A close writes the presentation after the last index checkpoint.
+    const warm: WarmAnalyticsPresentation = {
+      ...structuredClone(presentation),
+      sourceIdentity: db.identity,
+      savedAtMs: (persisted.savedAtMs ?? NOW) + 60_000,
+    };
+    // Restarted well inside the refresh interval: no refresh is due by time.
+    const second = harness(db, {
+      now: NOW + 2 * 60_000,
+      loadSnapshot: async () => cloneState(persisted),
+      loadPresentation: async () => structuredClone(warm),
+    });
+    const query = {
+      intervals: [{ startMs: NOW - 2 * HOUR, endMs: NOW - HOUR }],
+      providerIds: ["openai"],
+    };
+    expect((await second.engine.activity(query)).coverage).toEqual({
+      complete: false,
+      stale: false,
+    });
+    await vi.waitFor(async () =>
+      expect((await second.engine.activity(query)).coverage).toEqual({
+        complete: true,
+        stale: false,
+      }),
+    );
+    await second.engine.close();
+  });
+
   it("notifies the host when a refresh only advances the activity coverage", async () => {
     const db = baseDb();
     const { engine, setNow, generations } = harness(db);
