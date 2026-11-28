@@ -3320,6 +3320,21 @@ describe("Claude Agent retained measurement", () => {
     expect(rejected.attemptOutcome).toBe("credentials");
     expect(rejected.retainedQuota).toBeUndefined();
     expect(rejected.quota).toBeUndefined();
+
+    // A read inside the request spacing makes no request and must not bring the old rows back.
+    const duringSpacing = await getAnthropicDiagnostics();
+    expect(fetchResponseMock).toHaveBeenCalledTimes(2);
+    expect(duringSpacing.quota).toBeUndefined();
+    expect(duringSpacing.retainedQuota).toBeUndefined();
+
+    // Nor may a later transient refusal for the same login.
+    await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(503, "server error"));
+    const transient = await getAnthropicDiagnostics();
+    expect(fetchResponseMock).toHaveBeenCalledTimes(3);
+    expect(transient.attemptOutcome).toBe("transient");
+    expect(transient.quota).toBeUndefined();
+    expect(transient.retainedQuota).toBeUndefined();
   });
 
   it("honors another instance's published cooldown without making a request", async () => {

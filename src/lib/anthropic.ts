@@ -1681,7 +1681,12 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
       await claim.complete({ kind: "network-error" });
     }
 
-    if (result.state !== "success") {
+    if (result.state !== "success" && result.failureCategory === "credentials") {
+      // A rejected credential ends this login's measurements for good: neither the spacing-window
+      // reuse nor a later refusal may bring the old rows back.
+      anthropicOAuthRecent.delete(tokenFingerprint);
+      anthropicOAuthLastGood.delete(tokenFingerprint);
+    } else if (result.state !== "success") {
       const cached = anthropicOAuthRecent.get(tokenFingerprint);
       if (cached?.quota.saved_resets) {
         const { saved_resets: _savedResets, ...quota } = cached.quota;
