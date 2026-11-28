@@ -361,6 +361,12 @@ Usage history, and a schema change drops and rebuilds only its own tables.
   stay for migration.
 - JSON remains for settings, configuration, pricing catalogues and the small
   provider quota caches; live Cache Observer state stays in memory.
+- Usage activity reads do not hydrate the full Analytics model. Unless that
+  model is already current, they use a scoped model built from the compact
+  index from the query's first hour on. Ownership, effort, pricing,
+  unidentified and unmatched counts, and coverage are as in a full hydration.
+  A 30-day read after restart takes about 1.4 s and 0.72 GB peak RSS, against
+  2.6 s and 1.35 GB before. Usage quota charts stay independent of it.
 
 Layout, migration, recovery, limits and measurements:
 [`docs/performance/storage.md`](docs/performance/storage.md).
@@ -525,3 +531,9 @@ imported in v1.4.0 (deferred, below).
   tuple (faster load, and the legacy decoder's cache-missing key collision is
   fixed); the JSON index and sidecar writers are removed (decoders and
   migration kept); multi-process write benchmark added.
+- D12 database-backed processing round (PR #42): activity reads use a scoped,
+  incrementally maintained model instead of full hydration (hour-aligned bound
+  for exact sums). Home and Project sum every project and root tree in one
+  pass. After a restart the first activity read refreshes at once; a failed
+  attempt is retried on the normal interval. No new persisted data or schema
+  change; A/B/C measurements in `docs/performance/storage.md`.

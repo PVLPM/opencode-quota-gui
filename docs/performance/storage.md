@@ -292,11 +292,132 @@ is identical apart from persistence, so its timings for those two scenarios
 measure a refresh that did not ingest the rows. They are excluded from the
 comparison.
 
+## Activity reads without full hydration
+
+The Usage activity read (`activity()`) used to hydrate the full Analytics
+model: every positive occurrence of the whole history was applied before any
+interval was answered. It now uses the full model only when that model is
+already hydrated and current. Otherwise it builds a scoped model from the
+compact index that holds only the rows completed at or after the query's
+first interval, aligned down to the model's hour bucket.
+
+- Ownership stays exact. Fork copies share one fingerprint, and the
+  fingerprint includes the completion time, so a completion-time bound
+  includes or excludes a whole ownership group. Owner selection depends only
+  on the group, not on session metadata.
+- Sums stay exact. The bound is an hour-bucket start, so every bucket holds
+  all of its rows in index order, as in a full hydration. Floating-point cost
+  totals are therefore added in the same order.
+- A wider read extends the scoped model with the older rows only.
+- Incremental refreshes apply the same upserts and removals to it, filtered
+  by its bound. This covers new, revised and removed rows, effort changes and
+  completion times that move across the bound.
+- It is dropped on full hydration (the full model then answers), on a pricing
+  revision, on source replacement and on close. A pricing revision also
+  clears the stale full model, so the two are never resident together with
+  old rates.
+- Coverage is unchanged: it is still certified only by the loaded index's
+  trusted extent. After a restart the presentation is newer than the index,
+  so coverage stays uncertified until a global refresh. The first activity
+  read starts that refresh at once, as Home does. If it fails or is still
+  running, later reads follow the normal refresh interval.
+
+No processed activity is persisted. Building a 30-day scoped model on the
+real history costs about 0.36 s, while loading the index costs about 0.8 s.
+Persisted aggregates would need invalidation for pricing, ownership, forks and
+source replacement for that saving. An index on `completed_at` makes a 1-day
+SQL range scan 7 ms instead of 92 ms and a 30-day scan 155 ms instead of
+233 ms, for 1.15 MB (2.7%). But the background refresh loads the whole index
+anyway, so it is deferred.
+
+Home and Project also sum every project, or every root tree, in one pass
+over the window's steps, instead of one pass per project or tree. Output is
+byte-identical on the real history: Home and all 19 projects, 7-day and
+Lifetime. Model-side aggregation for the largest Project Lifetime dropped
+from about 4,000 ms to 50 ms, and for Home Lifetime from 415 ms to 52 ms.
+
+### Measurements (A JSON, B accepted SQLite, C this round)
+
+Fresh worker on a warm state (index plus presentation), restarted after a
+close. Real history with 273K occurrences and identical pricing, using Bun
+1.3.14 on Windows. Three alternating rounds; median [min–max]. A is
+`186452b7`, B `44161fdd` (code identical to `3f91235d`), C `c535400c`. The
+review fixes in `9862ccbb` change the scoped bound by under one hour.
+
+| First activity read | A | B | C |
+| --- | ---: | ---: | ---: |
+| 1 day, hourly | 3,157 [3,113–3,223] | 2,431 [2,351–2,617] | 1,117 [1,067–1,164] |
+| 7 days, 5 h | 3,106 [3,101–3,249] | 2,519 [2,492–2,541] | 1,154 [1,106–3,446] |
+| 30 days, 5 h | 3,194 [3,135–7,429] | 2,552 [2,368–4,331] | 1,437 [1,351–1,913] |
+| 3 days spread over 30 | 3,198 [3,149–5,131] | 2,681 [2,415–2,885] | 1,473 [1,385–1,792] |
+| 365 days, daily | 3,275 [3,140–3,379] | 2,540 [2,436–2,564] | 2,613 [2,399–3,215] |
+
+All times are in ms. Step counts are identical between builds within a round;
+the window moves while a round runs. Repeat reads are equal in all builds
+(3–40 ms). The C outlier (3,446 ms) is one run whose index load took 2.4 s on
+a busy machine.
+
+| Same reads: model work / peak RSS / RSS after GC | A | B | C |
+| --- | --- | --- | --- |
+| 1 day | 2.3 s / 1,895 / 1,562 MB | 1.39 s / 1,343 / 1,073 MB | 18 ms / 488 / 480 MB |
+| 7 days | 2.3 s / 1,900 / 1,585 MB | 1.46 s / 1,344 / 1,068 MB | 118 ms / 575 / 523 MB |
+| 30 days | 2.3 s / 1,900 / 1,556 MB | 1.39 s / 1,345 / 1,071 MB | 360 ms / 722 / 597 MB |
+| 365 days | 2.3 s / 1,909 / 1,583 MB | 1.42 s / 1,378 / 1,075 MB | 1.51 s / 1,393 / 957 MB |
+
+Model work is full hydration in A and B, and the scoped build in C. Index
+load is about 0.65 s in A and 0.8 s in B and C, and is now the larger part
+of a short read in C. A year-long read holds most of the history, so it
+costs about what B does.
+
+| Home and Project (ms) | A | B | C |
+| --- | ---: | ---: | ---: |
+| Warm Home 7d | 23 | 41 | 38 |
+| Warm Home 30d | 22 | 39 | 39 |
+| Warm Home Lifetime | 24 | 42 | 50 [39–51] |
+| Largest Project Lifetime, first | 18,907 | 18,271 | 15,663 |
+| Largest Project Lifetime, repeat | 15,854 | 15,174 | 12,261 |
+| Largest Project 7d, first | 15,198 | 13,309 | 13,128 |
+
+The warm Home reopen is the accepted presentation-load difference against
+JSON. The Lifetime Home medians of B and C overlap in their ranges, and C
+does not change that path. The largest project has 506 root sessions.
+Opened right after a restart, before any global refresh, it costs an exact
+scoped reconciliation: about 10 s of source payload reading per call, plus
+1.5–1.8 s of persistence. That cost is the same in all three builds, and the
+one-pass sums remove about 3 s of it. In normal use a global refresh covers
+the window first, and a scoped project read then reads no payload.
+
+A second series ran on the same states with C at `9862ccbb`: three
+alternating rounds, nothing else benchmarking at the same time.
+
+| After restart (ms) | A | B | C |
+| --- | ---: | ---: | ---: |
+| 7-day activity until coverage is certified | 7,344 [5,919–10,749] | 4,712 [4,383–7,056] | 2,970 [2,471–3,187] |
+| 7-day activity read during a large Project Lifetime read | 5,305 [3,262–5,364] | 3,125 [2,867–3,949] | 1,270 [1,264–2,738] |
+| That Project Lifetime read | 13,171 | 9,939 | 4,271 |
+| Peak RSS of the concurrent pair (MB) | 2,408 | 1,933 | 1,522 |
+
+The time to certified coverage includes the forced global refresh. Peak RSS
+while polling for certification is 2,156 MB in A, 1,457 MB in B and 582 MB in
+C. In the concurrent pair, the activity read answers from the scoped model
+while the project read hydrates the full model. The project read itself needs
+no payload read here, because the refresh started by the activity read covers
+its window first. Its gain comes from the one-pass sums.
+
+The footprint is unchanged (no schema change; 42.8 MB on this history).
+
 ## Deferred
 
-- Executing Analytics queries in SQL instead of over the in-memory model (the
-  index is still loaded whole; this is the remaining cost of a cold start on a
-  large history).
+- Executing Home, Project and group queries in SQL, or over a scoped model,
+  instead of the full in-memory model. Activity no longer needs the full model
+  (see above). Finite Home and Project windows could use a bounded model in the
+  same way, but cached presentation entries, rederivation and the
+  `unpricedRoutes` view all assume one full model, so it is not done here.
+- An index on `completed_at` and a SQL range read for activity before the index
+  loads (see "Activity reads without full hydration").
+- A scoped project read right after a restart reconciles the project's window
+  from source payloads (about 10 s for a 506-root-session project). Using the
+  global delta frontier for it would change the exact-reconcile contract.
 - Selective presentation loading (see "Loads").
 - A reconcile scan that avoids reading every stored row's `ord` and `id` when
   only a few rows differ; today it costs about 65 ms of the reconcile on 253K
