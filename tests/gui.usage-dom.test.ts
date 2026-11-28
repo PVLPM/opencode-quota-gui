@@ -529,6 +529,65 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
+  it("never says an interval recorded nothing when the two reads disagree", async () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const account = payload.accounts[0];
+    const window = account.windows[0];
+    // The enrichment was generated a moment after the chart: its first
+    // interval ends one millisecond later, so the bounds cannot be matched.
+    const shifted = {
+      ...payload,
+      accounts: [
+        {
+          ...account,
+          windows: [
+            {
+              ...window,
+              intervals: window.intervals.map((interval, index) =>
+                index === 0 ? { ...interval, endMs: interval.endMs + 1 } : interval,
+              ),
+            },
+            ...account.windows.slice(1),
+          ],
+        },
+        ...payload.accounts.slice(1),
+      ],
+    };
+    const { target, dispose } = mount("remaining", { activity: shifted });
+
+    const chart = target.querySelector<HTMLElement>(".qg-usage-window");
+    chart?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const text = chart?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    // A failed match proves nothing about the interval: no zero, no "none".
+    expect(text).not.toContain("No recorded activity");
+    expect(text).not.toContain("0 tokens");
+    dispose();
+  });
+
+  it("says nothing about recorded activity for a row with no billing link", async () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const account = payload.accounts[0];
+    // The enrichment lists no interval totals for this window: its row has no
+    // verified billing link, which is not the same as an interval recording
+    // nothing.
+    const withoutRows = {
+      ...payload,
+      accounts: [{ ...account, windows: [] }, ...payload.accounts.slice(1)],
+    };
+    const { target, dispose } = mount("remaining", { activity: withoutRows });
+
+    const chart = target.querySelector<HTMLElement>(".qg-usage-window");
+    chart?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const text = chart?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    expect(text).not.toContain("No recorded activity");
+    expect(text).not.toContain("Recorded tokens");
+    dispose();
+  });
+
   it("keeps the imported harness sections out of every account card", () => {
     const { target, dispose } = mount("remaining");
     expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);

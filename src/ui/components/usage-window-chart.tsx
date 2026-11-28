@@ -276,7 +276,17 @@ export function UsageWindowChart(props: {
   };
   const activeIntervalHasActivity = (totals: UsageActivityIntervalTotals): boolean =>
     totals.stepCount > 0 || activityTokenTotal(totals.tokens, totals.unidentifiedTokens) > 0;
-  const activityNote = (): string => usageActivityStateText(props.activityState);
+  /**
+   * What the tooltip says when it has no matching interval totals. A state of
+   * the read is named; a payload that lists no totals for this window (its row
+   * has no verified billing link) says nothing; a payload whose interval does
+   * not match this chart's own is never "no activity", because the mismatch
+   * proves nothing about the interval.
+   */
+  const activityNote = (): string | undefined => {
+    if (props.activityState !== "recorded") return usageActivityStateText(props.activityState);
+    return props.activityWindow === undefined ? undefined : usageActivityStateText("unavailable");
+  };
 
   const latestRemaining = () => latestPoint()?.remainingPercent;
   const latestPercent = () =>
@@ -565,7 +575,11 @@ export function UsageWindowChart(props: {
               </Show>
               <Show
                 when={activeIntervalActivity()}
-                fallback={<p class="qg-usage-tooltip__note">{activityNote()}</p>}
+                fallback={
+                  <Show when={activityNote()}>
+                    {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}
+                  </Show>
+                }
               >
                 {(totals) => (
                   <Show
