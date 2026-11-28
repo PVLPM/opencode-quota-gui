@@ -531,29 +531,32 @@ export const QUOTA_PROVIDER_REGISTRATION_SOURCE = [
       quota: "local_cli_report",
       notes:
         "Runs the installed Antigravity CLI's own /usage command (agy >= 1.1.11); no install, login or browser step",
-      // Each window is optional: the CLI only reports the buckets this account
-      // has, and the declared row keys are its own bucket ids.
+      // Each window is optional because the CLI reports only the buckets it
+      // knows; the declared row keys are its own bucket ids. The labels name the
+      // model group and window, because the CLI reports the same window for two
+      // groups. Neither the CLI output nor its documented `/usage` payload
+      // reports a plan, so no row declares one.
       optionalVisibilityRows: [
         {
           rowKey: "named:gemini-weekly",
           resultType: "quota",
           kind: "percent",
-          label: "Weekly",
-          info: "Antigravity CLI Gemini Models weekly window, when the CLI reports it.",
+          label: "Gemini Weekly",
+          info: "Antigravity CLI Gemini models weekly window, when the CLI reports it.",
         },
         {
           rowKey: "named:3p-weekly",
           resultType: "quota",
           kind: "percent",
-          label: "Weekly",
-          info: "Antigravity CLI Claude and GPT models weekly window, when the CLI reports it.",
+          label: "Claude/GPT Weekly",
+          info: "Antigravity CLI Claude and GPT models (third-party group) weekly window, when the CLI reports it.",
         },
         {
           rowKey: "named:3p-5h",
           resultType: "quota",
           kind: "percent",
-          label: "5h",
-          info: "Antigravity CLI Claude and GPT models five-hour window, when the CLI reports it.",
+          label: "Claude/GPT 5h",
+          info: "Antigravity CLI Claude and GPT models (third-party group) five-hour window, when the CLI reports it.",
         },
       ],
     },

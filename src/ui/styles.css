@@ -850,6 +850,40 @@
   text-wrap: pretty;
 }
 
+/* A row's amount lines (used/limit/remaining) live in the value badge tooltip,
+   never on the card face. Two columns keep the labels aligned and the amounts
+   tabular, and the group separates them from the runway sentence above. */
+.qg-row__tooltip-body {
+  display: grid;
+  gap: 4px;
+}
+
+.qg-row__tooltip-line {
+  display: block;
+}
+
+.qg-badge-details {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 12px;
+  justify-content: start;
+}
+
+.qg-badge-detail {
+  display: contents;
+}
+
+.qg-badge-detail__label {
+  color: var(--qg-text-muted);
+}
+
+.qg-badge-detail__value {
+  color: var(--qg-text);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 /* Quota values and the resets count share one badge design. Availability is
    informational, so its count stays green at any value, including zero, and
    never inherits warning/critical quota severity. */
@@ -3723,16 +3757,23 @@
 .qg-usage-account__windows {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 10px;
   min-width: 0;
-  padding: 10px 16px 6px;
+  padding: 10px 16px 12px;
 }
 
+/* Each quota window is one recessed section, not a nested card: the card keeps
+   its own surface, the section steps one surface darker and the plot stage one
+   more, so account, window and plotting area read apart at a glance. */
 .qg-usage-window {
   display: flex;
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  padding: 8px 10px 6px;
+  border: 1px solid var(--qg-border);
+  border-radius: 6px;
+  background: var(--qg-frame);
 }
 
 .qg-usage-window__head {
@@ -3741,6 +3782,7 @@
   justify-content: space-between;
   gap: 2px 12px;
   flex-wrap: wrap;
+  padding-bottom: 4px;
 }
 
 .qg-usage-window__title {
@@ -3778,8 +3820,7 @@
   font-weight: 400;
 }
 
-.qg-usage-window__change,
-.qg-usage-window__estimate {
+.qg-usage-window__change {
   color: var(--qg-text-muted);
   font-size: 11px;
 }
@@ -3793,10 +3834,27 @@
   display: block;
 }
 
+/* The plotting area is its own quieter surface inside the window section. */
+.qg-usage-chart__stage {
+  fill: color-mix(in srgb, var(--qg-bg) 62%, transparent);
+}
+
+.qg-usage-window .qg-chart__grid-line {
+  stroke: var(--qg-border);
+}
+
+.qg-usage-window .qg-chart__cursor {
+  stroke: var(--qg-text);
+  stroke-width: 1;
+  opacity: 0.45;
+}
+
+/* One rounded continuous line through the measured plateaus: the stored
+   values stay exact, only the joins between them are eased. */
 .qg-usage-chart__line {
   fill: none;
   stroke: var(--qg-chart-context);
-  stroke-width: 1.5;
+  stroke-width: 2.4;
   stroke-linecap: round;
   stroke-linejoin: round;
   vector-effect: non-scaling-stroke;
@@ -3807,29 +3865,49 @@
   fill: none;
   stroke: var(--qg-text-muted);
   stroke-width: 1.5;
-  stroke-dasharray: 4 4;
+  stroke-dasharray: 3 4;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
 }
 
+/* The unobserved span itself, one step stronger than the empty axis ends. */
+.qg-usage-chart__gap-band {
+  fill: var(--qg-text-muted);
+  opacity: 0.14;
+}
+
 .qg-usage-chart__sample {
   fill: var(--qg-chart-context);
+  stroke: var(--qg-frame);
+  stroke-width: 1;
 }
 
+/* Time outside the stored history: present, but never a monitoring gap. */
 .qg-usage-chart__unavailable {
   fill: var(--qg-text-muted);
-  opacity: 0.08;
+  opacity: 0.05;
 }
 
-.qg-usage-chart__reset {
-  stroke: var(--qg-danger);
+/* A boundary is a break, never usage: neutral unless it is a reset, which
+   restores capacity and therefore reads in the success colour. */
+.qg-usage-chart__boundary-line {
+  stroke: var(--qg-text-secondary);
   stroke-width: 1;
   stroke-dasharray: 3 3;
-  opacity: 0.8;
+  opacity: 0.7;
 }
 
-.qg-usage-chart__reset-mark {
-  fill: var(--qg-danger);
+.qg-usage-chart__boundary-mark {
+  fill: var(--qg-text-secondary);
+}
+
+.qg-usage-chart__boundary[data-boundary="reset"] .qg-usage-chart__boundary-line {
+  stroke: var(--qg-success);
+  opacity: 0.9;
+}
+
+.qg-usage-chart__boundary[data-boundary="reset"] .qg-usage-chart__boundary-mark {
+  fill: var(--qg-success);
 }
 
 /* Amber and short-dashed: a projection from the last measured point, never a
@@ -3850,11 +3928,13 @@
 .qg-usage-chart__latest {
   fill: var(--qg-chart-context);
   stroke: var(--qg-frame);
-  stroke-width: 1;
+  stroke-width: 1.5;
 }
 
 .qg-usage-chart__active-point {
   fill: var(--qg-text);
+  stroke: var(--qg-frame);
+  stroke-width: 1.5;
 }
 
 .qg-usage-chart__empty {
@@ -3925,48 +4005,7 @@
   overflow-wrap: anywhere;
 }
 
-.qg-usage-breakdown {
-  margin: 0 16px;
-  padding-top: 10px;
-  padding-bottom: 12px;
-  border-top: 1px solid var(--qg-border);
-}
-
-.qg-usage-breakdown > summary {
-  cursor: pointer;
-  color: var(--qg-text-secondary);
-  font-size: var(--font-size-small);
-  font-weight: 550;
-  list-style-position: inside;
-}
-
-.qg-usage-breakdown > summary:focus-visible {
-  outline: 1px solid var(--qg-accent-border);
-  outline-offset: 2px;
-}
-
-.qg-usage-breakdown__content {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-top: 8px;
-}
-
-.qg-usage-breakdown__controls {
-  display: flex;
-  align-items: center;
-  gap: 6px 10px;
-  flex-wrap: wrap;
-  color: var(--qg-text-muted);
-  font-size: var(--font-size-small);
-}
-
-.qg-usage-breakdown__select {
-  width: auto;
-  min-width: 130px;
-}
-
-.qg-usage-breakdown__coverage,
+/* Model rows are only the imported harnesses' own activity now. */
 .qg-usage-breakdown__meta,
 .qg-usage-breakdown__note {
   margin: 0;
@@ -4030,13 +4069,8 @@
 }
 
 .qg-usage-breakdown__tokens,
-.qg-usage-breakdown__cost,
-.qg-usage-breakdown__estimate {
+.qg-usage-breakdown__cost {
   font-variant-numeric: tabular-nums;
-}
-
-.qg-usage-breakdown__estimate {
-  color: var(--qg-text-muted);
 }
 
 .qg-usage-breakdown__body {
@@ -4070,34 +4104,9 @@
   padding-left: 14px;
 }
 
-/* Inline so the step count and its token categories share one sentence
-   instead of the block-level list breaking after the separator. */
-.qg-usage-breakdown__categories {
-  display: inline-flex;
-  gap: 4px 10px;
-  flex-wrap: wrap;
-}
-
-.qg-usage-breakdown__unattributed {
-  display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 2fr);
-  gap: 4px 14px;
-  align-items: baseline;
-  padding: 8px 12px;
-  border: 1px dashed var(--qg-border-strong);
-  border-radius: var(--qg-radius);
-  font-size: var(--font-size-small);
-}
-
-.qg-usage-breakdown__reason {
-  color: var(--qg-text-muted);
-  overflow-wrap: anywhere;
-}
-
 @media (max-width: 700px) {
   .qg-usage-breakdown__model > summary,
-  .qg-usage-breakdown__effort,
-  .qg-usage-breakdown__unattributed {
+  .qg-usage-breakdown__effort {
     grid-template-columns: minmax(0, 1fr);
   }
 }

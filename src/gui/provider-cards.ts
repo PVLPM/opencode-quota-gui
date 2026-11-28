@@ -227,6 +227,17 @@ function detailRowsFor(basis: AccountingPercentageBasis): { label: string; value
 }
 
 /**
+ * Whether the row's basis belongs in the value-badge tooltip rather than under
+ * the row. The entry opts in (`basisInBadge`); no accounting-detail preference
+ * gates it, because a tooltip costs the card no space and the preference only
+ * decides which amounts the card face shows.
+ */
+function badgeDetailsFor(entry: QuotaPercentEntry): { label: string; value: string }[] {
+  if (entry.basisInBadge !== true || !entry.basis) return [];
+  return detailRowsFor(entry.basis);
+}
+
+/**
  * The canonical label for an entry. `interpretAccountingRow` formats a
  * quantity eagerly, and a provider-supplied non-canonical decimal would throw;
  * fall back to the raw display name so one malformed row cannot fail a read.
@@ -278,7 +289,12 @@ function mapEntryRow(params: {
     }
     applyResetFields(row, entry, preferences);
     applyRunway(row, entry, nowMs);
-    if (preferences.accountingDetail === "detailed" && entry.basis) {
+    // An opted-in row keeps its amounts in the badge tooltip only; every other
+    // provider keeps the standalone detail rows.
+    const badgeDetails = badgeDetailsFor(entry);
+    if (badgeDetails.length > 0) {
+      row.badgeDetails = badgeDetails;
+    } else if (preferences.accountingDetail === "detailed" && entry.basis) {
       const detailRows = detailRowsFor(entry.basis);
       if (detailRows.length > 0) row.detailRows = detailRows;
     }

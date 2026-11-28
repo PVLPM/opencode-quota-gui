@@ -525,6 +525,7 @@ export function App(props: { client: DashboardClient }): JSX.Element {
                     reloadToken={usageReloadToken()}
                     reconnectEpoch={reconnectEpoch()}
                     preferences={preferences()}
+                    quotaQuery={quotaQuery}
                     cards={homeSnapshot()?.providers.cards}
                     cardsStale={homeSnapshot()?.stale}
                     onStale={setRouteStale}

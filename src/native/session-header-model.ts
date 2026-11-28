@@ -5,6 +5,7 @@ import type {
   QuotaCardRow,
   QuotaSnapshot,
 } from "../contracts/dashboard.js";
+import { isPrimaryQuotaWindowResultType } from "../contracts/dashboard.js";
 import { orderRowsByPreference } from "../contracts/row-order.js";
 import type {
   TemporalModelPhase,
@@ -36,9 +37,10 @@ import { visibleCards, visibleRows } from "../ui/view-model.js";
  * here.
  *
  * Ring membership comes only from the server's additive
- * `ProviderCard.primaryQuotaWindows`: unique references to existing percent
- * rows, already capped at three and already stripped of budget/spend/auxiliary
- * percentages. Each reference carries the provider-defined stable `slot`
+ * `ProviderCard.primaryQuotaWindows`: unique references to existing allowance
+ * percent rows, already capped at three and already stripped of
+ * spend/balance/auxiliary percentages. Each reference carries the
+ * provider-defined stable `slot`
  * (0 outer, 1 middle, 2 inner), so a missing earlier window leaves later rings
  * on their original track. The Slot resolves the reference by `rowId` and never
  * infers a ring (or a slot) from a label, an ordinal, a result type or current
@@ -148,11 +150,17 @@ export function clampPercent(value: number): number {
 }
 
 /**
- * Result types a primary reference may legitimately point at. The DTO guard
- * enforces this too; the pure model repeats it so a malformed reference can
- * never turn a budget or auxiliary percentage into a ring.
+ * A ring needs an allowance percentage: the same result-type set the DTO guard
+ * enforces, repeated here so a malformed reference can never turn a spend,
+ * balance or auxiliary percentage into a ring.
  */
-const RING_RESULT_TYPES: ReadonlySet<QuotaCardRow["resultType"]> = new Set(["quota", "rate_limit"]);
+function isRingPercentRow(row: QuotaCardRow, preferences: DisplayPreferences): boolean {
+  return (
+    row.kind === "percent" &&
+    isPrimaryQuotaWindowResultType(row.resultType) &&
+    isPercentValue(rowPercent(row, preferences))
+  );
+}
 
 function isPrimaryQuotaWindowSlot(value: number): value is PrimaryQuotaWindowSlot {
   return value === 0 || value === 1 || value === 2;
@@ -185,12 +193,7 @@ export function primaryRingRows(
   if (references === undefined || references.length === 0) return [];
   const rowsById = new Map(
     visibleRows(card.rows, [...hiddenRows], card.visibilityRows ?? [])
-      .filter(
-        (row) =>
-          row.kind === "percent" &&
-          RING_RESULT_TYPES.has(row.resultType) &&
-          isPercentValue(rowPercent(row, preferences)),
-      )
+      .filter((row) => isRingPercentRow(row, preferences))
       .map((row) => [row.rowId, row] as const),
   );
   const rings: PrimaryRingRow[] = [];

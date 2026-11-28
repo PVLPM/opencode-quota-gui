@@ -7,7 +7,6 @@ import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
 import { UsageImportedSection } from "../components/usage-imported";
 import { Icon, Tooltip } from "../opencode-ui";
-import { ATTRIBUTION_DISCLOSURE } from "../usage-model";
 import { usageRunwayIndex } from "../usage-runway";
 
 /** The view's one caveat trigger; it seats in the first account header. */
@@ -19,7 +18,12 @@ function UsageInfo(): JSX.Element {
         <span class="qg-usage-caveats__body">
           <span>Dashed grey is a monitoring gap.</span>
           <span>Amber dashes are the quota card's projected runway.</span>
-          <span>{ATTRIBUTION_DISCLOSURE}</span>
+          <span>Green is a reset: the window's capacity was restored.</span>
+          <span>
+            The balance is the latest reading. The change adds up every observed decrease in the
+            range, so it keeps counting across resets: both are shares of the window's allowance,
+            not a relative change.
+          </span>
         </span>
       }
       triggerTabIndex={0}
@@ -60,12 +64,6 @@ export function UsageView(props: {
         </output>
       </Show>
 
-      <Show when={props.snapshot.activityUnavailable}>
-        <output class="qg-usage-view__notice">
-          Recorded activity is not ready for this range, so model attribution is unavailable.
-        </output>
-      </Show>
-
       <Show
         when={props.snapshot.accounts.length > 0}
         fallback={
@@ -77,7 +75,6 @@ export function UsageView(props: {
             {(account, index) => (
               <UsageAccountCard
                 account={account}
-                models={props.snapshot.models}
                 mode={props.preferences.percentMode}
                 timeZone={props.snapshot.timeZone}
                 range={props.snapshot.range}

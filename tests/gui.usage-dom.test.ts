@@ -1,15 +1,19 @@
-import { createComponent } from "solid-js";
+import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
-import type { UsageSnapshot } from "../src/contracts/usage";
+import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
+import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
+import { formatPercentExact } from "../src/ui/format";
+import { createQuotaQuery } from "../src/ui/quota-query";
+import { UsageRoute } from "../src/ui/routes";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 
 /**
  * Usage is a Quota-area view: one card per account, every quota window stacked
- * full-width, one focusable inspection surface per chart, and a collapsible
- * model-first breakdown with an explicit Unattributed row.
+ * full-width, one focusable inspection surface per chart, no attribution
+ * surface at all, and the same runway projection the Quota cards show.
  */
 
 const NOW = Date.UTC(2026, 10, 27, 12, 0, 0);
@@ -58,7 +62,6 @@ describe("Usage view DOM", () => {
     expect(target.textContent).toContain("Weekly");
     expect(target.textContent).toContain("Fable weekly");
     expect(target.textContent).toContain("Unknown effort");
-    expect(target.textContent).toContain("Default effort (recorded)");
 
     dispose();
   });
@@ -209,6 +212,118 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
+  it("follows the pointer across several observations, updating the crosshair and the tooltip", async () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
+    // The top grid line spans the plot, so the axis labels stay the only gutter.
+    const grid = window?.querySelector(".qg-chart__grid-line");
+    const plotLeft = Number(grid?.getAttribute("x1"));
+    const plotRight = Number(grid?.getAttribute("x2"));
+    const plotWidth = plotRight - plotLeft;
+    expect(plotWidth).toBeGreaterThan(0);
+
+    if (surface) {
+      // happy-dom has no layout: give the surface the plot's own box.
+      surface.getBoundingClientRect = () => ({
+        left: 0,
+        top: 0,
+        right: plotWidth,
+        bottom: 100,
+        width: plotWidth,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    }
+
+    const cursorX = () => Number(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1"));
+    const tooltipText = () =>
+      window?.querySelector(".qg-usage-chart__tooltip")?.textContent?.replace(/\s+/gu, " ") ??
+      undefined;
+
+    const readouts: { x: number; cx: number; tooltip: string | undefined }[] = [];
+    // Four distinct stored units, read left to right across the plot: three
+    // observations and one monitoring gap.
+    for (const fraction of [0.2, 0.33, 0.45, 0.7]) {
+      surface?.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: plotWidth * fraction, bubbles: true }),
+      );
+      await Promise.resolve();
+      const point = window?.querySelector(".qg-usage-chart__active-point");
+      readouts.push({
+        x: cursorX(),
+        cx: Number(point?.getAttribute("cx")),
+        tooltip: tooltipText(),
+      });
+    }
+
+    // Every move re-selects an observation: the line, its mark and the readout move.
+    for (const readout of readouts) {
+      expect(Number.isFinite(readout.x)).toBe(true);
+      expect(readout.cx).toBe(readout.x);
+      expect(readout.tooltip).toContain("Remaining");
+      expect(readout.tooltip).toContain("%");
+    }
+    expect(new Set(readouts.map((readout) => readout.tooltip)).size).toBe(readouts.length);
+    expect(new Set(readouts.map((readout) => readout.x)).size).toBe(readouts.length);
+    // Left to right, the selected instant moves right: the mapping is not stuck.
+    expect(readouts[1]?.x).toBeGreaterThan(readouts[0]?.x as number);
+    expect(readouts[2]?.x).toBeGreaterThan(readouts[1]?.x as number);
+    expect(readouts[3]?.x).toBeGreaterThan(readouts[2]?.x as number);
+    // A monitoring gap is inspectable in its own right, never interpolated.
+    expect(readouts[1]?.tooltip).toContain("Monitoring gap");
+    // The mark rides a stored observation, never an interpolated value.
+    const stored = (SNAPSHOT.accounts[0]?.windows[0]?.points ?? []).map((entry) =>
+      formatPercentExact(entry.remainingPercent),
+    );
+    for (const readout of readouts) {
+      expect(stored.some((value) => readout.tooltip?.includes(value))).toBe(true);
+    }
+
+    // Touch input selects the same way; the plot keeps vertical panning.
+    surface?.dispatchEvent(
+      new PointerEvent("pointermove", {
+        clientX: plotWidth * 0.45,
+        pointerType: "touch",
+        bubbles: true,
+      }),
+    );
+    await Promise.resolve();
+    expect(cursorX()).toBe(readouts[2]?.x);
+    expect(tooltipText()).toBe(readouts[2]?.tooltip);
+
+    // A resize only moves the same pointer to the same plot fraction: the
+    // mapping is read from the live box, never cached at mount.
+    if (surface) {
+      surface.getBoundingClientRect = () => ({
+        left: 0,
+        top: 0,
+        right: plotWidth / 2,
+        bottom: 100,
+        width: plotWidth / 2,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      surface.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: (plotWidth / 2) * 0.7, bubbles: true }),
+      );
+    }
+    await Promise.resolve();
+    expect(cursorX()).toBe(readouts[3]?.x);
+
+    // Leaving the plot clears the selection instead of parking the readout.
+    surface?.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
+    await Promise.resolve();
+    expect(window?.querySelector(".qg-chart__cursor")).toBeNull();
+    expect(window?.querySelector(".qg-usage-chart__tooltip")).toBeNull();
+
+    dispose();
+  });
+
   it("shows a short reset reason, including when the provider time is unknown", async () => {
     const { target, dispose } = mount("remaining");
     const surfaces = target.querySelectorAll<HTMLElement>(".qg-chart__surface");
@@ -261,42 +376,252 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("expands the model breakdown, switches quota windows and keeps Unattributed explicit", async () => {
+  it("keeps no model breakdown or attribution wording while accepting older payloads", () => {
+    // The fixture is the older payload shape: it still carries models,
+    // per-interval activity, breakdown rows and attributed points.
+    const window = SNAPSHOT.accounts[0]?.windows[0];
+    expect(SNAPSHOT.models.length).toBeGreaterThan(0);
+    expect(window?.breakdown.length).toBeGreaterThan(0);
+    expect(window?.intervals.some((entry) => entry.activity.length > 0)).toBe(true);
+
     const { target, dispose } = mount("remaining");
-    const breakdown = target.querySelector<HTMLDetailsElement>(
-      ".qg-usage-account .qg-usage-breakdown",
-    );
-    expect(breakdown).not.toBeNull();
-    if (breakdown) breakdown.open = true;
-    await Promise.resolve();
 
-    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__model")).toHaveLength(2);
-    expect(breakdown?.textContent).toContain("Unknown effort");
-    expect(breakdown?.textContent).toContain("Default effort (recorded)");
-    expect(breakdown?.textContent).toContain("estimated");
-    expect(breakdown?.textContent).toContain("tokens");
+    // Nothing in a quota card claims, or fails to claim, an attribution.
+    const card = target.querySelector(".qg-usage-account");
+    expect(card).not.toBeNull();
+    expect(card?.querySelector(".qg-usage-breakdown")).toBeNull();
+    expect(card?.querySelector("details")).toBeNull();
+    const cardText = card?.textContent ?? "";
+    expect(cardText).not.toContain("Model breakdown");
+    expect(cardText).not.toContain("Unattributed");
+    expect(cardText).not.toContain("unattributed");
+    expect(cardText).not.toContain("est.");
+    expect(cardText).not.toContain("gpt-5.2-codex");
+    expect(cardText).not.toContain("steps");
 
-    const select = breakdown?.querySelector<HTMLSelectElement>("select");
-    expect(select?.value).toBe("five_hour");
-    expect(select?.querySelectorAll("option")).toHaveLength(2);
-    const coverage = breakdown?.querySelector(".qg-usage-breakdown__coverage")?.textContent;
-    expect(coverage).toContain("53% observed");
+    // The charts still work: every window plots its history and stays inspectable.
+    expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
+    expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
 
-    if (select) {
-      select.value = "weekly";
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    }
-    await Promise.resolve();
-    expect(select?.value).toBe("weekly");
-    expect(breakdown?.querySelector(".qg-usage-breakdown__coverage")?.textContent).toContain(
-      "38% observed",
-    );
-
-    const unattributed = breakdown?.querySelector(".qg-usage-breakdown__unattributed");
-    expect(unattributed?.textContent).toContain("Unattributed");
-    expect(unattributed?.textContent).toContain("7.00 pp");
-    expect(unattributed?.textContent).toContain("zero API-equivalent weight");
-
+    // The separate imported-activity sections are untouched.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
     dispose();
+  });
+
+  it("prints consumed allowance compactly, apart from the latest balance", () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const text = window?.textContent ?? "";
+
+    // 82 -> 71 -> 58 -> 44 is 38 points of the allowance consumed in the range.
+    expect(text).toContain("44% remaining");
+    expect(text).toContain("−38% of the allowance");
+    expect(text).not.toContain("pp");
+    const change = window?.querySelector(".qg-usage-window__change");
+    expect(change?.getAttribute("title")).toContain("Not a change in the latest balance");
+    expect(window?.querySelector(".qg-usage-window__value")?.getAttribute("title")).toBe(
+      "Latest observed balance",
+    );
+
+    // The tooltip names the unit in plain words and stays compact.
+    window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    expect(tooltip).not.toContain("pp");
+    dispose();
+  });
+
+  it("says nothing about attribution when recorded activity is unavailable", () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: { ...SNAPSHOT, activityUnavailable: true },
+    });
+
+    expect(target.querySelector(".qg-usage-view__notice")).toBeNull();
+    expect(target.textContent).not.toContain("attribution");
+    expect(target.textContent).not.toContain("attributed");
+    expect(target.querySelectorAll(".qg-usage-account")).toHaveLength(3);
+    dispose();
+  });
+});
+
+describe("Usage route", () => {
+  const CARD_ID = "synthetic-openai-work";
+  const ROW_ID = "five_hour";
+
+  function quotaSnapshot(cards: ProviderCard[], stale = false): QuotaSnapshot {
+    return {
+      generatedAtMs: NOW,
+      stale,
+      timeZone: "UTC",
+      providers: { cards, enabledCards: "auto", enabledProviders: "auto", polledAtMs: NOW },
+    } as unknown as QuotaSnapshot;
+  }
+
+  function runwayCard(): ProviderCard {
+    return providerCard({
+      cardId: CARD_ID as never,
+      rows: [
+        percentRow({
+          rowId: ROW_ID as never,
+          resetAtIso: new Date(NOW + 3 * HOUR_MS).toISOString(),
+          runway: {
+            kind: "before_reset",
+            projectedAtIso: new Date(NOW + 2 * HOUR_MS).toISOString(),
+          },
+        }),
+      ],
+    });
+  }
+
+  function mountUsageRoute(options: {
+    cards?: ProviderCard[];
+    stale?: boolean;
+    withQuotaQuery: boolean;
+  }): { target: HTMLElement; quotaCalls: () => { count: number; refreshed: boolean } } {
+    const snapshot = buildSyntheticUsageSnapshot({
+      range: "current",
+      nowMs: NOW,
+      runwayLink: { accountKey: CARD_ID, rowId: ROW_ID },
+    });
+    const calls = { count: 0, refreshed: false };
+    const client = {
+      usage: async (input: { range: UsageRangeKey }) => ({ ...snapshot, range: input.range }),
+      quota: async (input?: { refresh?: boolean }) => {
+        calls.count += 1;
+        calls.refreshed = calls.refreshed || input?.refresh === true;
+        return quotaSnapshot(options.cards ?? [], options.stale ?? false);
+      },
+    } as unknown as DashboardDataSource;
+    const quotaQuery = createQuotaQuery((refresh) =>
+      client.quota(refresh ? { refresh: true } : undefined),
+    );
+
+    const target = document.createElement("div");
+    document.body.append(target);
+    render(
+      () =>
+        createComponent(UsageRoute, {
+          client,
+          route: { name: "usage", usageRange: "current" } as never,
+          reloadToken: 0,
+          reconnectEpoch: 0,
+          preferences: { percentMode: "remaining", detailed: false },
+          onStale: () => {},
+          ...(options.withQuotaQuery ? { quotaQuery } : {}),
+        }),
+      target,
+    );
+    return { target, quotaCalls: () => calls };
+  }
+
+  it("shows the runway when /usage is opened directly, from the shared quota query", async () => {
+    const { target, quotaCalls } = mountUsageRoute({ cards: [runwayCard()], withQuotaQuery: true });
+
+    await vi.waitFor(() =>
+      expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
+    );
+    // An ordinary quota read: the same cached snapshot the Quota route serves,
+    // never a forced provider refresh.
+    expect(quotaCalls().count).toBeGreaterThan(0);
+    expect(quotaCalls().refreshed).toBe(false);
+    document.body.replaceChildren();
+  });
+
+  it("suppresses the runway on a stale quota payload, as the quota cards do", async () => {
+    const { target } = mountUsageRoute({
+      cards: [runwayCard()],
+      stale: true,
+      withQuotaQuery: true,
+    });
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+    document.body.replaceChildren();
+  });
+
+  it("never consumes a pending forced quota retry from the Usage read", async () => {
+    const forcedFlags: boolean[] = [];
+    let settleFirst: ((snapshot: QuotaSnapshot) => void) | undefined;
+    const quotaQuery = createQuotaQuery((refresh) => {
+      forcedFlags.push(refresh);
+      if (forcedFlags.length === 1) {
+        return new Promise<QuotaSnapshot>((resolve) => {
+          settleFirst = resolve;
+        });
+      }
+      return Promise.resolve(quotaSnapshot([runwayCard()], false));
+    });
+    // A manual refresh on Quota is cut off by a reconnect before it settles.
+    void quotaQuery.refresh();
+    quotaQuery.reconnected();
+    settleFirst?.(quotaSnapshot([runwayCard()], false));
+
+    // Usage is the first reader after the reconnect: an ordinary read only.
+    await quotaQuery.read({ changed: true, passive: true });
+    expect(forcedFlags).toEqual([true, false]);
+    // The forced retry is still owed to the Quota surface.
+    await quotaQuery.read({ changed: true });
+    expect(forcedFlags).toEqual([true, false, true]);
+  });
+
+  it("hides a pre-reconnect runway until a quota read in the new epoch applies", async () => {
+    const snapshot = buildSyntheticUsageSnapshot({
+      range: "current",
+      nowMs: NOW,
+      runwayLink: { accountKey: CARD_ID, rowId: ROW_ID },
+    });
+    let pending: ((value: QuotaSnapshot) => void) | undefined;
+    let quotaReads = 0;
+    const quotaQuery = createQuotaQuery(() => {
+      quotaReads += 1;
+      if (quotaReads === 1) return Promise.resolve(quotaSnapshot([runwayCard()], false));
+      return new Promise<QuotaSnapshot>((resolve) => {
+        pending = resolve;
+      });
+    });
+    const client = {
+      usage: async (input: { range: UsageRangeKey }) => ({ ...snapshot, range: input.range }),
+    } as unknown as DashboardDataSource;
+    const [reconnectEpoch, setReconnectEpoch] = createSignal(0);
+    const target = document.createElement("div");
+    document.body.append(target);
+    render(
+      () =>
+        createComponent(UsageRoute, {
+          client,
+          route: { name: "usage", usageRange: "current" } as never,
+          reloadToken: 0,
+          get reconnectEpoch() {
+            return reconnectEpoch();
+          },
+          preferences: { percentMode: "remaining", detailed: false },
+          onStale: () => {},
+          quotaQuery,
+        }),
+      target,
+    );
+    await vi.waitFor(() =>
+      expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
+    );
+
+    // Reconnect: the shell keeps the old payload, but the new quota read is slow.
+    quotaQuery.reconnected();
+    setReconnectEpoch(1);
+    await vi.waitFor(() => expect(pending).toBeDefined());
+    expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+
+    pending?.(quotaSnapshot([runwayCard()], false));
+    await vi.waitFor(() =>
+      expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
+    );
+    document.body.replaceChildren();
+  });
+
+  it("keeps working without a shared query and without cards", async () => {
+    const { target } = mountUsageRoute({ withQuotaQuery: false });
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
+    expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
+    document.body.replaceChildren();
   });
 });

@@ -204,6 +204,13 @@ describe("agy usage envelope", () => {
       "3p-5h",
     ]);
     expect(read.buckets.map((bucket) => bucket.label)).toEqual(["Weekly", "Weekly", "5h"]);
+    // The model group comes from the bucket id, never from the group's position:
+    // `gemini-*` is the Gemini group and `3p-*` the Claude/GPT third-party group.
+    expect(read.buckets.map((bucket) => bucket.modelGroup)).toEqual([
+      "Gemini",
+      "Claude/GPT",
+      "Claude/GPT",
+    ]);
     expect(read.buckets.map((bucket) => bucket.groupName)).toEqual([
       "Gemini Models",
       "Claude and GPT models",
@@ -265,6 +272,39 @@ describe("agy usage envelope", () => {
       "3p-weekly",
       "3p-5h",
     ]);
+  });
+
+  it("names no model group for a bucket id whose prefix this reader does not document", async () => {
+    const envelope = structuredClone(SUCCESS_ENVELOPE);
+    envelope.command.data.groups[1]!.buckets.push({
+      id: "partner-weekly",
+      name: "Weekly Limit Remaining",
+      window: "weekly",
+      remaining_fraction: 0.5,
+      reset_time: "1970-01-01T00:00:00Z",
+    } as unknown as (typeof envelope.command.data.groups)[1]["buckets"][number]);
+
+    const read = await readAgyUsage({
+      runner: runnerStub({ usage: result({ stdout: JSON.stringify(envelope) }) }).runner,
+      binaryPath: BINARY,
+    });
+
+    expect(read.state).toBe("ok");
+    if (read.state !== "ok") return;
+    // An undocumented group gets no guessed token: its row shows the window alone.
+    expect(read.buckets.map((bucket) => bucket.bucketId)).toEqual([
+      "gemini-weekly",
+      "3p-weekly",
+      "3p-5h",
+      "partner-weekly",
+    ]);
+    expect(read.buckets.map((bucket) => bucket.modelGroup)).toEqual([
+      "Gemini",
+      "Claude/GPT",
+      "Claude/GPT",
+      undefined,
+    ]);
+    expect(read.buckets[3]?.label).toBe("Weekly");
   });
 
   it("reports no quota when the CLI succeeded but lists no reportable bucket", async () => {

@@ -25,6 +25,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   buildSyntheticProviderProbes,
+  SYNTHETIC_MISTRAL_PROVIDER_ID,
+  SYNTHETIC_MISTRAL_PROVIDER_LABEL,
   SYNTHETIC_OPENAI_PROVIDER_ID,
   SYNTHETIC_OPENAI_PROVIDER_LABEL,
   SYNTHETIC_PROVIDER_ID,
@@ -141,6 +143,7 @@ export async function startSyntheticDashboard(options = {}) {
       providerLabel: (providerId) => {
         if (providerId === SYNTHETIC_PROVIDER_ID) return SYNTHETIC_PROVIDER_LABEL;
         if (providerId === SYNTHETIC_OPENAI_PROVIDER_ID) return SYNTHETIC_OPENAI_PROVIDER_LABEL;
+        if (providerId === SYNTHETIC_MISTRAL_PROVIDER_ID) return SYNTHETIC_MISTRAL_PROVIDER_LABEL;
         return providerId;
       },
     });

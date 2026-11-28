@@ -3,9 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import type { CostedTokens, HomeSnapshot } from "../src/contracts/dashboard.js";
+import type { HomeSnapshot } from "../src/contracts/dashboard.js";
 import type { RangeKey } from "../src/contracts/ranges.js";
-import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
 import type { AnalyticsTransport } from "../src/gui/analytics-protocol.js";
 import { createAnalyticsReadService } from "../src/gui/analytics-service.js";
 import { createGuiLogger } from "../src/gui/log.js";
@@ -36,41 +35,6 @@ afterEach(async () => {
   }
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-
-function costed(input: number, apiEquivalentCostUsd: number): CostedTokens {
-  return {
-    input,
-    output: 0,
-    reasoning: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    total: input,
-    apiEquivalentCostUsd,
-    unpricedTokens: 0,
-    unknownTokens: 0,
-  };
-}
-
-function entry(): UsageActivityEntry {
-  return {
-    providerId: "anthropic",
-    modelId: "claude-sonnet",
-    tokens: costed(100, 1),
-    stepCount: 2,
-  };
-}
-
-/** Aligned with the query; certification comes from the caller's coverage. */
-function activityIntervals(query: UsageActivityQuery) {
-  return query.intervals.map((interval) => ({
-    startMs: interval.startMs,
-    endMs: interval.endMs,
-    entries: [entry()],
-    incomplete: false,
-    unpricedTokens: 0,
-    unknownTokens: 0,
-  }));
-}
 
 function usageSeries(): UsageSeriesMetadata {
   return {
@@ -363,20 +327,13 @@ describe("analytics generation notifications", () => {
     await source.close?.();
   });
 
-  it("re-derives the active Usage snapshot when only the coverage advances", async () => {
+  it("leaves the Usage snapshot alone on a generation notification", async () => {
     const store = await storeWithBurn();
-    // The index behind attribution reaches past the recorded quota history
-    // until the queued refresh advances it.
-    let coveredUntilMs = NOW;
     let usageReads = 0;
     const usage = createUsageSnapshotBuilder({
       store,
       now: () => NOW + MINUTE,
       timeZone: "UTC",
-      activity: async (query) => ({
-        intervals: activityIntervals(query),
-        coverage: { complete: coveredUntilMs >= NOW + MINUTE, stale: false },
-      }),
     });
     let notify: (() => void) | undefined;
     const source: SnapshotSource = {
@@ -414,24 +371,22 @@ describe("analytics generation notifications", () => {
     service.setViewScope("quota");
 
     const first = await service.usage({ range: "lifetime" });
-    expect(first.activityUnavailable).toBe(true);
+    // Attribution is deferred (D7.2): the deferred shape is not a failed read.
+    expect(first.activityUnavailable).toBeUndefined();
+    expect(first.models).toEqual([]);
     expect(first.accounts[0]?.windows[0]?.intervals[0]?.attributedBurnPercentPoints).toBe(0);
     expect(topics).toEqual([]);
 
-    // The background refresh advanced the extent without changing any indexed
-    // row, so the generation notification is the only coverage signal.
-    coveredUntilMs = NOW + MINUTE;
+    // Usage reads stored provider observations only (D7.2), so a worker
+    // generation neither invalidates nor re-derives it, and emits nothing.
     notify?.();
-    await vi.waitFor(() => expect(topics).toContain("quota.changed"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(topics).toEqual([]);
 
     const published = await service.usage({ range: "lifetime" });
-    expect(published.activityUnavailable).toBeUndefined();
-    expect(published.accounts[0]?.windows[0]?.intervals[0]?.attributedBurnPercentPoints).toBe(10);
-    expect(published.accounts[0]?.windows[0]?.breakdown).toHaveLength(1);
-    // The notification re-derived the page; the read above joined that result
-    // instead of starting a third compute.
-    expect(usageReads).toBe(2);
-    expect(topics.filter((topic) => topic === "quota.changed")).toHaveLength(1);
+    expect(published).toEqual(first);
+    // Served from cache: no second compute was started by the notification.
+    expect(usageReads).toBe(1);
 
     release();
     service.close();

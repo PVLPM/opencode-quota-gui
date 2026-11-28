@@ -172,6 +172,12 @@ export interface AnthropicDiagnostics {
   credentialFingerprint?: string;
   /** Display-only plan (e.g. `Claude (Max)`) of the verified Claude CLI login that answered the quota probe. */
   planLabel?: string;
+  /**
+   * The credential's last valid measurement, present only when this attempt was refused. It keeps
+   * its own time and is never a fresh observation: a consumer may display it as retained, never
+   * record it as a new sample.
+   */
+  retainedQuota?: AnthropicOAuthRecentQuota;
 }
 
 export interface AnthropicProbeOptions {
@@ -307,6 +313,11 @@ type AnthropicFallbackQuota =
       retryAfterMs?: number;
       /** `cooldown` made no request; the rest are real attempt outcomes. */
       attempt: "cooldown" | "transient" | "credentials";
+      /**
+       * The credential's last valid measurement, kept only so a refused attempt can still show the
+       * quota this account already reported. A credential rejection never carries it.
+       */
+      retained?: AnthropicOAuthRecentQuota;
     };
 
 type ParsedAuthProbe = {
@@ -323,6 +334,13 @@ type AnthropicOAuthSharedState = {
   inFlight: Map<string, Promise<AnthropicFallbackQuota>>;
   forcedInFlight?: Map<string, Promise<AnthropicFallbackQuota>>;
   recent: Map<string, AnthropicOAuthRecentQuota>;
+  /**
+   * Each credential's last valid measurement. Unlike `recent`, which bounds a no-request reuse
+   * window, this survives a refusal: an account that reported a quota keeps that measurement
+   * displayable (with its own time) while a later attempt is rate limited, unavailable or waiting
+   * on a shared cooldown. It is replaced only by the next measurement for the same credential.
+   */
+  lastGood?: Map<string, AnthropicOAuthRecentQuota>;
   /**
    * Credentials whose enhanced usage form was rejected. The plain form is used
    * on the next eligible claim, never as a second request inside the same claim.
@@ -352,8 +370,10 @@ if (anthropicOAuthSharedState === undefined) {
 const anthropicOAuthInFlight = anthropicOAuthSharedState.inFlight;
 anthropicOAuthSharedState.forcedInFlight ??= new Map();
 anthropicOAuthSharedState.plainForm ??= new Set();
+anthropicOAuthSharedState.lastGood ??= new Map();
 const anthropicOAuthForcedInFlight = anthropicOAuthSharedState.forcedInFlight;
 const anthropicOAuthRecent = anthropicOAuthSharedState.recent;
+const anthropicOAuthLastGood = anthropicOAuthSharedState.lastGood;
 const anthropicOAuthPlainForm = anthropicOAuthSharedState.plainForm;
 const anthropicForcedResultsKey = Symbol("anthropic forced results");
 /**
@@ -1287,6 +1307,22 @@ function rememberAnthropicOAuthQuota(
     }
   }
   anthropicOAuthRecent.set(tokenFingerprint, { quota, measuredAtMs });
+  // The reuse window above expires; this measurement does not. It is the account's last report and
+  // stays available so a later refusal can still show it, marked with when it was measured.
+  anthropicOAuthLastGood.set(tokenFingerprint, { quota, measuredAtMs });
+}
+
+/**
+ * The last valid measurement for a credential, or undefined when this login never reported one.
+ * Saved resets are dropped: a refused attempt proves neither their eligibility nor their expiry.
+ */
+function retainedAnthropicOAuthQuota(
+  tokenFingerprint: string,
+): AnthropicOAuthRecentQuota | undefined {
+  const lastGood = anthropicOAuthLastGood.get(tokenFingerprint);
+  if (!lastGood) return undefined;
+  const { saved_resets: _savedResets, ...quota } = lastGood.quota;
+  return { quota, measuredAtMs: lastGood.measuredAtMs };
 }
 
 function redactAccessTokenFromSanitizedDetail(detail: string, accessToken: string): string {
@@ -1514,6 +1550,10 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
   const inFlight = (async (): Promise<AnthropicFallbackQuota> => {
     if (prior) await prior;
 
+    // Captured before the attempt: a refusal below must still be able to show what this account
+    // already reported, and the refusal itself discards the reuse window.
+    const retained = retainedAnthropicOAuthQuota(tokenFingerprint);
+
     // The claim is cross-process: a busy lock, an active cooldown or a request
     // still inside the configured spacing window all skip without fetching.
     const claim = await claimAnthropicOAuthUsageRequest({
@@ -1538,6 +1578,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
           detail: "Claude Agent waiting for its next configured usage request.",
           failureCategory: "provider_api",
           ...(claim.retryAtMs !== undefined ? { retryAtMs: claim.retryAtMs } : {}),
+          ...(retained !== undefined ? { retained } : {}),
           attempt: "cooldown",
         };
       }
@@ -1551,6 +1592,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
             : "Claude Agent usage request is already being coordinated.",
         failureCategory: "provider_api",
         ...(retryAtMs !== undefined ? { retryAtMs } : {}),
+        ...(retained !== undefined ? { retained } : {}),
         attempt: "cooldown",
       };
     }
@@ -1639,11 +1681,27 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
       await claim.complete({ kind: "network-error" });
     }
 
-    if (result.state !== "success") {
+    if (result.state !== "success" && result.failureCategory === "credentials") {
+      // A rejected credential ends this login's measurements for good: neither the spacing-window
+      // reuse nor a later refusal may bring the old rows back.
+      anthropicOAuthRecent.delete(tokenFingerprint);
+      anthropicOAuthLastGood.delete(tokenFingerprint);
+    } else if (result.state !== "success") {
       const cached = anthropicOAuthRecent.get(tokenFingerprint);
       if (cached?.quota.saved_resets) {
         const { saved_resets: _savedResets, ...quota } = cached.quota;
         anthropicOAuthRecent.set(tokenFingerprint, { ...cached, quota });
+      }
+      // A rate limit, a server error, a timeout or a bad response leaves the account unchanged:
+      // this login's earlier measurement stays displayable (with its own time) instead of the card
+      // degrading to a bare provider error. A rejected credential is not carried: the account may
+      // have changed, so its old rows must go.
+      if (
+        retained !== undefined &&
+        result.retained === undefined &&
+        result.failureCategory !== "credentials"
+      ) {
+        result = { ...result, retained };
       }
     }
     return result;
@@ -2164,6 +2222,7 @@ export function clearAnthropicDiagnosticsCacheForTests(): void {
   anthropicOAuthInFlight.clear();
   anthropicOAuthForcedInFlight.clear();
   anthropicOAuthRecent.clear();
+  anthropicOAuthLastGood.clear();
   anthropicOAuthPlainForm.clear();
   clearAnthropicOAuthThrottleStateForTests();
   claudeCredentialsLastGoodReads.clear();
@@ -2278,6 +2337,9 @@ export async function getAnthropicDiagnostics(
         ? { failureCategory: fallbackQuota.failureCategory }
         : {}),
       ...(fallbackQuota.retryAtMs !== undefined ? { retryAtMs: fallbackQuota.retryAtMs } : {}),
+      // A refused attempt keeps what this login already reported, so the card can retain it as
+      // stale instead of losing every row.
+      ...(fallbackQuota.retained !== undefined ? { retainedQuota: fallbackQuota.retained } : {}),
       // Evidence only: the CLI's own expiry says the token is stale; the request is still made.
       ...(fallbackQuota.httpStatus === 401 &&
       credentials.expiresAtMs !== undefined &&

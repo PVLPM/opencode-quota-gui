@@ -33,6 +33,7 @@ const fsPromisesMocks = vi.hoisted(() => ({
 
 import type { Stats } from "node:fs";
 import { readFileSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { execFile } from "child_process";
@@ -3225,5 +3226,140 @@ describe("Claude CLI diagnostics", () => {
         }),
       }),
     );
+  });
+});
+
+/**
+ * A refused request says nothing about the account's quota, so the login's last valid measurement
+ * stays displayable with its own time instead of the card degrading to a bare provider error. The
+ * failure is still the current outcome, and a rejected credential carries nothing.
+ */
+describe("Claude Agent retained measurement", () => {
+  const START_ISO = "2026-07-10T12:00:00.000Z";
+  const START_MS = Date.parse(START_ISO);
+  const SPACING_MS = 180_000;
+
+  async function primeSuccessfulRead(): Promise<void> {
+    setProcessPlatform("linux");
+    mockExecSequence(authenticatedWithoutQuotaSteps(4));
+    readFileMock.mockResolvedValue(
+      JSON.stringify({ claudeAiOauth: { accessToken: "retained-login-token" } }),
+    );
+    fetchResponseMock.mockResolvedValueOnce(
+      mockJsonResponse({ five_hour: { utilization: 10 }, seven_day: { utilization: 20 } }),
+    );
+    const measured = await getAnthropicDiagnostics();
+    expect(measured.quotaMeasuredAtMs).toBe(START_MS);
+    expect(measured.quota?.five_hour.percentRemaining).toBe(90);
+  }
+
+  it("keeps the last measurement through a 429 and names the server's own retry deadline", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(START_ISO));
+    await primeSuccessfulRead();
+
+    await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+    const refusedAtMs = START_MS + SPACING_MS + 1;
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(429, "rate limited", "240"));
+
+    const refused = await getAnthropicDiagnostics();
+    expect(refused).toMatchObject({
+      quotaSupported: false,
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      // 240s from the server, never earlier than the shared request spacing.
+      retryAtMs: refusedAtMs + 240_000,
+    });
+    // The retained rows are the earlier measurement, kept at the time it was measured.
+    expect(refused.retainedQuota).toMatchObject({
+      measuredAtMs: START_MS,
+      quota: {
+        five_hour: { percentRemaining: 90 },
+        seven_day: { percentRemaining: 80 },
+      },
+    });
+    expect(fetchResponseMock).toHaveBeenCalledTimes(2);
+
+    // The cooldown publishes the same deadline, so a poll inside it makes no request and keeps
+    // showing the same measurement instead of losing it.
+    const duringCooldown = await getAnthropicDiagnostics();
+    expect(duringCooldown.attemptOutcome).toBe("cooldown");
+    expect(duringCooldown.retryAtMs).toBe(refusedAtMs + 240_000);
+    expect(duringCooldown.retainedQuota?.measuredAtMs).toBe(START_MS);
+    expect(fetchResponseMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the last measurement through repeated server errors", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(START_ISO));
+    await primeSuccessfulRead();
+
+    for (const status of [500, 503]) {
+      await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+      fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(status, "server error"));
+      const failed = await getAnthropicDiagnostics();
+      expect(failed.attemptOutcome).toBe("transient");
+      expect(failed.failureCategory).toBe("provider_api");
+      expect(failed.retryAtMs).toBeUndefined();
+      expect(failed.retainedQuota?.measuredAtMs).toBe(START_MS);
+      expect(failed.retainedQuota?.quota.five_hour?.percentRemaining).toBe(90);
+    }
+    expect(fetchResponseMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("never carries the last measurement through a credential rejection", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(START_ISO));
+    await primeSuccessfulRead();
+
+    await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(401, "invalid token"));
+
+    const rejected = await getAnthropicDiagnostics();
+    expect(rejected.failureCategory).toBe("credentials");
+    expect(rejected.attemptOutcome).toBe("credentials");
+    expect(rejected.retainedQuota).toBeUndefined();
+    expect(rejected.quota).toBeUndefined();
+
+    // A read inside the request spacing makes no request and must not bring the old rows back.
+    const duringSpacing = await getAnthropicDiagnostics();
+    expect(fetchResponseMock).toHaveBeenCalledTimes(2);
+    expect(duringSpacing.quota).toBeUndefined();
+    expect(duringSpacing.retainedQuota).toBeUndefined();
+
+    // Nor may a later transient refusal for the same login.
+    await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+    fetchResponseMock.mockResolvedValueOnce(mockOAuthResponse(503, "server error"));
+    const transient = await getAnthropicDiagnostics();
+    expect(fetchResponseMock).toHaveBeenCalledTimes(3);
+    expect(transient.attemptOutcome).toBe("transient");
+    expect(transient.quota).toBeUndefined();
+    expect(transient.retainedQuota).toBeUndefined();
+  });
+
+  it("honors another instance's published cooldown without making a request", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(START_ISO));
+    await primeSuccessfulRead();
+
+    // A peer instance already hit the same endpoint for this account and published the deadline.
+    const peerBlockedUntilMs = START_MS + SPACING_MS + 1 + 240_000;
+    await writeFile(
+      join(stateMocks.dir, "anthropic-oauth-throttle.json"),
+      JSON.stringify({
+        version: 1,
+        issuedAtMs: START_MS + SPACING_MS + 1,
+        lastAttemptAtMs: START_MS + SPACING_MS + 1,
+        blockedUntilMs: peerBlockedUntilMs,
+        failureCount: 1,
+      }),
+    );
+
+    await vi.advanceTimersByTimeAsync(SPACING_MS + 1);
+    const skipped = await getAnthropicDiagnostics();
+    expect(fetchResponseMock).toHaveBeenCalledTimes(1);
+    expect(skipped.attemptOutcome).toBe("cooldown");
+    expect(skipped.retryAtMs).toBe(peerBlockedUntilMs);
+    expect(skipped.retainedQuota?.measuredAtMs).toBe(START_MS);
   });
 });

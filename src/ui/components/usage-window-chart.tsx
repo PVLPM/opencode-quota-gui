@@ -3,7 +3,6 @@ import { createMemo, For, Show } from "solid-js";
 import type {
   UsageInterval,
   UsageLink,
-  UsageModelKey,
   UsageRangeKey,
   UsageWindowSeries,
 } from "../../contracts/usage";
@@ -16,7 +15,6 @@ import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
 import { buildUsageStepGeometry } from "../usage-chart-geometry";
 import {
   displayPercent,
-  formatPp,
   observedChangeText,
   percentModeLabel,
   type QuotaPercentMode,
@@ -75,13 +73,12 @@ function stateLabel(link: UsageLink | undefined): string | undefined {
   }
 }
 
-/** Interval activity when the server supplied it; a measured point otherwise. */
+/** The stored interval a pointer or key is inspecting; a measured point otherwise. */
 interface ActiveView {
   startMs: number;
   endMs: number;
   remaining: number;
   burnPercentPoints: number | null;
-  attributed: number;
   linkKind: UsageLink["kind"];
   /** Boundary link for this interval, when one exists. */
   link: UsageLink | undefined;
@@ -93,7 +90,6 @@ function viewFromInterval(interval: UsageInterval, link: UsageLink | undefined):
     endMs: interval.endMs,
     remaining: interval.currentRemainingPercent,
     burnPercentPoints: interval.burnPercentPoints,
-    attributed: interval.attributedBurnPercentPoints,
     linkKind: interval.link,
     link,
   };
@@ -101,7 +97,6 @@ function viewFromInterval(interval: UsageInterval, link: UsageLink | undefined):
 
 export function UsageWindowChart(props: {
   window: UsageWindowSeries;
-  models?: UsageModelKey[];
   accountLabel: string;
   mode: QuotaPercentMode;
   timeZone: string;
@@ -164,9 +159,33 @@ export function UsageWindowChart(props: {
           }),
     }),
   );
+  /**
+   * Both kinds of skipped time are the same opaque span, and differ only in how
+   * strongly they read: an unobserved span inside the data vs the axis ends
+   * outside the stored history.
+   */
+  const skippedBands = createMemo(() =>
+    [
+      ...geometry().unavailable.map((band) => ({ band, className: "qg-usage-chart__unavailable" })),
+      ...geometry().gapBands.map((band) => ({ band, className: "qg-usage-chart__gap-band" })),
+    ].map(({ band, className }) => {
+      const x = geometry().xForMs(band.startMs);
+      return { className, x, width: Math.max(0, geometry().xForMs(band.endMs) - x) };
+    }),
+  );
   const activeUnit = () => {
     const index = active();
     return index === undefined ? undefined : geometry().units[index];
+  };
+  /**
+   * The crosshair sits on the selected unit's measured instant. It is read
+   * inside the render bindings, not once when the selection first appears:
+   * Solid runs a `Show` child untracked, so a local `const x` would freeze at
+   * the first inspected observation while the pointer kept selecting others.
+   */
+  const activeX = (): number => {
+    const unit = activeUnit();
+    return unit === undefined ? 0 : geometry().xForMs(unit.anchorMs);
   };
 
   const activeView = (): ActiveView | undefined => {
@@ -183,7 +202,6 @@ export function UsageWindowChart(props: {
         endMs: point.endMs,
         remaining: point.remainingPercent,
         burnPercentPoints: 0,
-        attributed: 0,
         linkKind: "observed",
         link: undefined,
       };
@@ -199,7 +217,6 @@ export function UsageWindowChart(props: {
       remaining: to.remainingPercent,
       burnPercentPoints:
         link.kind === "boundary" ? null : Math.max(0, from.remainingPercent - to.remainingPercent),
-      attributed: 0,
       linkKind: link.kind,
       link,
     };
@@ -257,10 +274,9 @@ export function UsageWindowChart(props: {
       `${percentModeLabel(props.mode)} ${formatPercentExact(displayPercent(view.remaining, props.mode))}`,
     ];
     if (view.burnPercentPoints !== null && view.burnPercentPoints > 0) {
-      parts.push(`observed change ${observedChangeText(view.burnPercentPoints, props.mode)}`);
-    }
-    if (view.attributed > 0) {
-      parts.push(`estimated ${formatPp(view.attributed)}`);
+      parts.push(
+        `observed change ${observedChangeText(view.burnPercentPoints, props.mode)} of the allowance`,
+      );
     }
     const note = stateNote();
     parts.push(note ?? "Observed");
@@ -302,7 +318,7 @@ export function UsageWindowChart(props: {
           </Show>
         </h3>
         <div class="qg-usage-window__stats">
-          <span class="qg-usage-window__value" title="Latest observed reading">
+          <span class="qg-usage-window__value" title="Latest observed balance">
             {latestText()}
             <Show when={latestPercent() !== undefined}>
               <span class="qg-usage-window__mode">
@@ -311,20 +327,17 @@ export function UsageWindowChart(props: {
               </span>
             </Show>
           </span>
+          {/*
+            Consumed, not the balance: this adds up every observed decrease in
+            the range, so it keeps growing after a reset while the balance above
+            starts over. Both are shares of the window's allowance.
+          */}
           <span
             class="qg-usage-window__change"
-            title="Observed change across this range, from measured endpoints"
+            title="Consumed across this range, counted across every reset and gap in it. Not a change in the latest balance above."
           >
-            {observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)}
+            {`${observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)} of the allowance`}
           </span>
-          <Show when={props.window.totals.attributedBurnPercentPoints > 0}>
-            <span
-              class="qg-usage-window__estimate"
-              title="Estimated share of the observed change from recorded OpenCode activity"
-            >
-              est. {formatPp(props.window.totals.attributedBurnPercentPoints)}
-            </span>
-          </Show>
         </div>
       </header>
 
@@ -341,13 +354,21 @@ export function UsageWindowChart(props: {
           role="img"
           aria-label={chartAriaLabel()}
         >
-          <For each={geometry().unavailable}>
+          <rect
+            class="qg-usage-chart__stage"
+            x={geometry().plot.left}
+            y={geometry().plot.top}
+            width={geometry().plot.width}
+            height={geometry().plot.height}
+          />
+
+          <For each={skippedBands()}>
             {(band) => (
               <rect
-                class="qg-usage-chart__unavailable"
-                x={geometry().xForMs(band.startMs)}
+                class={band.className}
+                x={band.x}
                 y={geometry().plot.top}
-                width={Math.max(0, geometry().xForMs(band.endMs) - geometry().xForMs(band.startMs))}
+                width={band.width}
                 height={geometry().plot.height}
               />
             )}
@@ -398,7 +419,7 @@ export function UsageWindowChart(props: {
             {(path) => <path class="qg-usage-chart__gap" d={path} />}
           </For>
           <For each={geometry().isolated}>
-            {(point) => <circle class="qg-usage-chart__sample" cx={point.x} cy={point.y} r="1.6" />}
+            {(point) => <circle class="qg-usage-chart__sample" cx={point.x} cy={point.y} r="2.2" />}
           </For>
 
           <Show when={geometry().projectionPath}>
@@ -407,7 +428,7 @@ export function UsageWindowChart(props: {
 
           <Show when={geometry().latest}>
             {(point) => (
-              <circle class="qg-usage-chart__latest" cx={point().x} cy={point().y} r="2.6" />
+              <circle class="qg-usage-chart__latest" cx={point().x} cy={point().y} r="3.2" />
             )}
           </Show>
 
@@ -428,14 +449,14 @@ export function UsageWindowChart(props: {
             {(marker) => (
               <g class="qg-usage-chart__boundary" data-boundary={marker.boundary}>
                 <line
-                  class="qg-usage-chart__reset"
+                  class="qg-usage-chart__boundary-line"
                   x1={marker.x}
                   x2={marker.x}
                   y1={geometry().plot.top}
                   y2={geometry().plot.bottom}
                 />
                 <rect
-                  class="qg-usage-chart__reset-mark"
+                  class="qg-usage-chart__boundary-mark"
                   x={marker.x - 3}
                   y={geometry().plot.top + 2}
                   width="6"
@@ -447,27 +468,23 @@ export function UsageWindowChart(props: {
           </For>
 
           <Show when={activeView()}>
-            {(view) => {
-              const unit = activeUnit();
-              const x = unit === undefined ? 0 : geometry().xForMs(unit.anchorMs);
-              return (
-                <>
-                  <line
-                    class="qg-chart__cursor"
-                    x1={x}
-                    x2={x}
-                    y1={geometry().plot.top}
-                    y2={geometry().plot.bottom}
-                  />
-                  <circle
-                    class="qg-usage-chart__active-point"
-                    cx={x}
-                    cy={geometry().yForPercent(view().remaining)}
-                    r="2.2"
-                  />
-                </>
-              );
-            }}
+            {(view) => (
+              <>
+                <line
+                  class="qg-chart__cursor"
+                  x1={activeX()}
+                  x2={activeX()}
+                  y1={geometry().plot.top}
+                  y2={geometry().plot.bottom}
+                />
+                <circle
+                  class="qg-usage-chart__active-point"
+                  cx={activeX()}
+                  cy={geometry().yForPercent(view().remaining)}
+                  r="3.4"
+                />
+              </>
+            )}
           </Show>
         </svg>
 
@@ -507,14 +524,8 @@ export function UsageWindowChart(props: {
               </div>
               <Show when={view().burnPercentPoints !== null && (view().burnPercentPoints ?? 0) > 0}>
                 <div class="qg-usage-tooltip__row">
-                  <span>Change</span>
+                  <span>Change of allowance</span>
                   <span>{observedChangeText(view().burnPercentPoints as number, props.mode)}</span>
-                </div>
-              </Show>
-              <Show when={view().attributed > 0}>
-                <div class="qg-usage-tooltip__row">
-                  <span>Est.</span>
-                  <span>{formatPp(view().attributed)}</span>
                 </div>
               </Show>
               <Show when={stateNote()}>

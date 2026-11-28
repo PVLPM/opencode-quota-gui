@@ -13,7 +13,7 @@ import {
 import { Portal } from "solid-js/web";
 import { QuotaBar } from "../ui/components/quota-card.js";
 import type { DisplayPreferences } from "../ui/quota-semantics.js";
-import { inlineAccountLabel } from "../ui/quota-semantics.js";
+import { accountLabelDisambiguates, inlineAccountLabel } from "../ui/quota-semantics.js";
 import { createNativeDashboardClient } from "./dashboard-client.js";
 import { placePopover } from "./popover-position.js";
 import { ProviderLogo } from "./provider-logo.js";
@@ -75,7 +75,13 @@ export function SessionHeaderPreviewBody(props: SessionHeaderPreviewBodyProps): 
                 <Show when={card.planLabel}>
                   {(plan) => <span class="qg-slot-preview__meta">{plan()}</span>}
                 </Show>
-                <Show when={card.accountLabel}>
+                <Show
+                  when={
+                    accountLabelDisambiguates(card.providerLabel, card.accountLabel)
+                      ? card.accountLabel
+                      : undefined
+                  }
+                >
                   {(account) => (
                     <span class="qg-slot-preview__meta">
                       {inlineAccountLabel(card.providerLabel, account())}

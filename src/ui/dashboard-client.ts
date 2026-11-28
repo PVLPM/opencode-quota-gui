@@ -38,7 +38,7 @@ import type {
   TokenStack,
   Usage,
 } from "../contracts/dashboard";
-import { PRIMARY_QUOTA_WINDOW_LIMIT } from "../contracts/dashboard";
+import { isPrimaryQuotaWindowResultType, PRIMARY_QUOTA_WINDOW_LIMIT } from "../contracts/dashboard";
 import { isCostedTokens, isDashboardEvent, isTokenStack } from "../contracts/guards";
 import type { CardId, RowId } from "../contracts/identity";
 import type { BankedResetAvailability, BankedResetCredit } from "../contracts/openai-quota";
@@ -538,6 +538,9 @@ function readRow(value: JsonValue, endpoint: string): QuotaCardRow {
   if (row.detailRows !== undefined) {
     parsed.detailRows = readDetailRows(row.detailRows, endpoint, `${detail}.detailRows`);
   }
+  if (row.badgeDetails !== undefined) {
+    parsed.badgeDetails = readDetailRows(row.badgeDetails, endpoint, `${detail}.badgeDetails`);
+  }
   if (row.bankedResets !== undefined) {
     parsed.bankedResets = readBankedResets(row.bankedResets, endpoint, `${detail}.bankedResets`);
   }
@@ -679,7 +682,7 @@ function readCard(value: JsonValue, endpoint: string): ProviderCard {
         return (
           row !== undefined &&
           row.kind === "percent" &&
-          (row.resultType === "quota" || row.resultType === "rate_limit") &&
+          isPrimaryQuotaWindowResultType(row.resultType) &&
           Number.isFinite(row.percentRemaining)
         );
       })

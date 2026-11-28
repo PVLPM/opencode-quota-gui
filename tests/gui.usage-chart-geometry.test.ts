@@ -106,9 +106,13 @@ describe("usage chart geometry", () => {
     expect(geometry.solidPaths).toHaveLength(3);
     expect(geometry.unobservedPaths).toHaveLength(1);
     expect(geometry.unobservedPaths[0]).toBe("M 20.00 20.00 L 30.00 30.00");
+    // The unknown span is shaded between the same two stored endpoints.
+    expect(geometry.gapBands).toEqual([{ startMs: 200, endMs: 300 }]);
     expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "reset", between: false }]);
     // A boundary ends the run instead of drawing across the incomparable jump.
     expect(geometry.solidPaths[1]).not.toContain("L 60.00");
+    // A monitoring gap is a straight dash, never part of a smoothed run.
+    for (const path of geometry.solidPaths) expect(path).toContain("C ");
   });
 
   it("places an unknown reset marker between the observations", () => {
@@ -124,7 +128,7 @@ describe("usage chart geometry", () => {
     expect(geometry.markers).toEqual([{ x: 25, boundary: "replenished", between: true }]);
   });
 
-  it("renders every stored change without simplification", () => {
+  it("smooths one continuous run through every stored corner without dropping one", () => {
     const points = [point(10, 20, 90), point(30, 40, 80), point(50, 60, 70), point(70, 80, 60)];
     const geometry = buildUsageStepGeometry({
       axis: AXIS,
@@ -136,7 +140,64 @@ describe("usage chart geometry", () => {
     });
 
     expect(geometry.solidPaths).toHaveLength(1);
-    expect(geometry.solidPaths[0]?.match(/L /g)).toHaveLength(points.length * 3 - 2);
+    const path = geometry.solidPaths[0] as string;
+    // Two plateau corners per stored run, joined by one cubic each: no drop.
+    expect(path.match(/M /g)).toHaveLength(1);
+    expect(path.match(/ C /g)).toHaveLength(points.length * 2 - 1);
+    expect(path.startsWith("M 1.00 10.00")).toBe(true);
+    expect(path.endsWith("8.00 40.00")).toBe(true);
+    // Each stored plateau keeps its exact width: (1,2) (3,4) (5,6) (7,8) in x.
+    for (const x of [1, 2, 3, 4, 5, 6, 7, 8]) {
+      expect(path).toContain(` ${x}.00 `);
+    }
+  });
+
+  it("never overshoots a stored value while smoothing", () => {
+    const points = [point(0, 200, 82), point(400, 600, 44), point(700, 900, 61)];
+    const geometry = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      points,
+      links: [{ kind: "observed" }, { kind: "observed" }],
+      intervals: [],
+    });
+    const path = geometry.solidPaths[0] as string;
+    const stored = points.map((entry) => geometry.yForPercent(entry.remainingPercent));
+    const lowest = Math.min(...stored);
+    const highest = Math.max(...stored);
+
+    // Sample each cubic: a monotone curve stays inside the two values it joins.
+    const commands = path.match(/[MC][^MC]*/g) ?? [];
+    let previous: { x: number; y: number } | undefined;
+    for (const command of commands) {
+      const values = command.slice(1).trim().split(/\s+/).map(Number);
+      if (command.startsWith("M")) {
+        previous = { x: values[0] as number, y: values[1] as number };
+        continue;
+      }
+      const [x1, y1, x2, y2, x, y] = values as number[];
+      const from = previous as { x: number; y: number };
+      for (let step = 0; step <= 20; step += 1) {
+        const t = step / 20;
+        const inverse = 1 - t;
+        const cubicX =
+          inverse ** 3 * from.x +
+          3 * inverse ** 2 * t * (x1 as number) +
+          3 * inverse * t ** 2 * (x2 as number) +
+          t ** 3 * (x as number);
+        const cubicY =
+          inverse ** 3 * from.y +
+          3 * inverse ** 2 * t * (y1 as number) +
+          3 * inverse * t ** 2 * (y2 as number) +
+          t ** 3 * (y as number);
+        expect(cubicY).toBeGreaterThanOrEqual(lowest - 0.01);
+        expect(cubicY).toBeLessThanOrEqual(highest + 0.01);
+        expect(cubicX).toBeGreaterThanOrEqual(from.x - 0.01);
+        expect(cubicX).toBeLessThanOrEqual((x as number) + 0.01);
+      }
+      previous = { x: x as number, y: y as number };
+    }
   });
 
   it("breaks a conflicted flat run without drawing a solid span", () => {

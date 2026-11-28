@@ -14,12 +14,12 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 |---|---|---|
 | A | Investigation, contracts, plan | done (this file) |
 | B | Observation store + polling capture | done: SQLite store, recorder, budget rows with a scheduled reset (D11) |
-| C | Effort on owned steps + interval activity query + attribution | done: certified activity coverage, presence-span account eligibility (D8.1), uncertain reset boundaries (D4) |
+| C | Effort on owned steps + interval activity query + attribution | done, attribution deferred: certified activity coverage and presence-span eligibility (D7/D8) landed but are not read by the Usage view in v1.4.0 (D7.2); uncertain reset boundaries (D4) |
 | D | Claude Code / Codex opt-in import + dedupe | done: parsers/readers, settings, schema v3, scheduling, exclusions, activity query, per-session unknown Codex accounts, per-harness delete (D10.3) |
-| E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta) |
+| E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta); model breakdown UI removed with the D7.2 deferral |
 | F | Integration, benchmarks, review, screenshots, draft PR | done: Oracle + security reviews fixed, integrated verify, responsive screenshots; draft PR #41 awaiting external acceptance |
 | G | New providers: Mistral Vibe, Antigravity CLI | done (see capability matrix) |
-| H | Analytics index and warm presentation in `analytics.sqlite` (D12) | v1.4.0 integration candidate: draft PR #42 into `feat/v1.4.0`, awaiting external acceptance |
+| H | Analytics index and warm presentation in `analytics.sqlite` (D13) | v1.4.0 integration candidate: draft PR #42 into `feat/v1.4.0`, awaiting external acceptance |
 
 ## Investigation findings (summary)
 
@@ -45,7 +45,7 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
   in `toOwnedStep` (`src/gui/analytics-model.ts`).
 - At the start of v1.4.0 the plugin wrote JSON only; a read-only SQLite
   wrapper existed for `bun:sqlite` (OpenCode host) and `node:sqlite` (Node
-  CLI). Usage history (D1) and the Analytics store (D12) now write SQLite.
+  CLI). Usage history (D1) and the Analytics store (D13) now write SQLite.
 
 Full capability matrix: see [Provider capability matrix](#provider-capability-matrix).
 
@@ -188,7 +188,42 @@ trusted (loaded index, trusted coverage, no newer sidecar, readable source); an
 uncovered or stale read schedules the same bounded background refresh a group
 snapshot schedules, never a foreground scan. Until a read certifies coverage the
 snapshot reports `activityUnavailable`: burn, links and stored points stay
-displayed and no interval is reported as completely attributed.
+displayed and no interval is reported as completely attributed. Superseded in
+v1.4.0 by D7.2: the Usage view no longer reads activity at all, so it neither
+certifies coverage nor reports `activityUnavailable`.
+
+### D7.2 Attribution deferred to v1.5.0 (release blocker)
+Opening the Usage view took ~130 s on the owner's machine. Measured cause:
+`usage()` joined recorded activity through the analytics worker, and that worker
+is single-threaded, so its scan of the 7.6 GB OpenCode database (cold index:
+revision discovery ~1-4 s plus historical payload read ~9-10 s on an idle
+machine, far longer with live sessions) outlived the 60 s host RPC timeout.
+Every `dashboard/usage` request ended at ~60 s with status 499 and the client
+re-joined. With a warm index the quota-history query is 3-7 ms and a whole
+snapshot 8-15 ms for every range; only the activity read was expensive, and the
+first reply after an 11 s cold wait still came back `activityUnavailable`, i.e.
+unattributed.
+
+Owner decision: defer model attribution to v1.5.0. Most activity happens outside
+OpenCode (T3 Code through Claude Code or Codex), and those transcripts carry no
+quota account identity, so that activity cannot be reliably attributed to a
+quota account in the first place.
+
+Implemented in `src/gui/usage-service.ts` and `src/gui/sources.ts`: the builder
+has no activity seam, `usage()` never starts or awaits the analytics worker, and
+the snapshot reports the deferred shape — `models: []`, no per-interval
+`activity`, no `breakdown` rows, `attributedBurnPercentPoints` 0. It does **not**
+set `activityUnavailable`: that flag means a failed read, and nothing failed.
+`unattributedReason` stays absent for observed intervals, because no activity
+read happened and no reason may be claimed; `unobserved-interval` is still
+derived from the observations themselves and is unaffected.
+
+Unchanged: burn, points, links, resets, conflicts, monitoring gaps, the
+`importedActivity` sections read from the plugin's own SQLite store, and the
+quota-history store schema. `usage-attribution.ts` and the worker `activity`
+command stay in place as reusable implementation for v1.5.0. The D8.1
+presence-span rival eligibility left the snapshot builder with the deferral
+(it only ever fed attribution); the store still computes the spans.
 
 ### D8 Account eligibility
 OpenCode serves a provider through one credential at a time and records no
@@ -345,7 +380,40 @@ path next to the notification observer. No provider request is added, and
 Usage reads never trigger provider polling. Budget rows with a scheduled
 reset are recorded.
 
-### D12 Analytics storage: `analytics.sqlite` (recoverable)
+### D12 Claude Agent: a refused attempt keeps the last measurement
+`src/lib/anthropic.ts` reads the Claude CLI login and calls the account-scoped
+usage endpoint once per claim (`ANTHROPIC_USAGE_URL`, enhanced form first).
+Requests are spaced and de-duplicated per credential (`recent`), and
+cross-process by `src/lib/anthropic-oauth-throttle.ts`, which stores timing
+only: `issuedAtMs`, `lastAttemptAtMs`, `blockedUntilMs`, `failureCount`.
+`Retry-After` is honored in full (up to a 24 h sanity bound); our own backoff
+is `60 s · 2^failures` capped at 5 min, and the spacing (default 3 min, floor
+1 min) applies to every attempt. Nothing here polls faster than that.
+
+A refusal proves nothing about the account's quota, so the login's last valid
+measurement is kept (`lastGood`, one entry per credential, replaced only by the
+next measurement) and reported beside the failure as `retainedQuota`. The card
+then shows those rows with their own `observedAtIso`, marked retained/stale,
+with the failure muted behind "Updated … ago · retrying in …". A card never
+re-reads a retained value as a new measurement: the failure keeps its
+`failureCategory`/`attemptOutcome` (`transient`, `cooldown`) and `retryAtMs`,
+`quota-state` refuses to serve an error-bearing snapshot from cache (so no
+replay), and the usage recorder stores a `retained` interruption instead of a
+sample. A credential rejection (401/403) carries nothing: the account may have
+changed, so the rows go and the error stays red.
+
+Limitation (external, not fixable here): the endpoint is rate limited per
+account, and this plugin can only coordinate its own instances on one machine
+through the shared throttle file. Another Claude client on the same
+subscription — including a desktop app hosting Claude Code — may call the same
+endpoint with the same login, and its requests are invisible and uncontrollable
+here. A 429 can therefore still occur; the plugin degrades to the retained
+measurement plus a cooldown deadline instead of an empty error card. The status
+that produced a historical failure is not recorded anywhere durable, so the
+exact HTTP status on a machine is only observable live (a 429 shows the
+"paused after HTTP 429" cooldown text in the diagnostics message).
+
+### D13 Analytics storage: `analytics.sqlite` (recoverable)
 The Analytics worker's compact index and warm presentation cache move from
 `analytics-v3.json` and its `.presentation.json` sidecar into
 `<private state dir>/analytics.sqlite`. The owner decided to integrate this in
@@ -366,7 +434,9 @@ Usage history, and a schema change drops and rebuilds only its own tables.
   index from the query's first hour on. Ownership, effort, pricing,
   unidentified and unmatched counts, and coverage are as in a full hydration.
   A 30-day read after restart takes about 1.4 s and 0.72 GB peak RSS, against
-  2.6 s and 1.35 GB before. Usage quota charts stay independent of it.
+  2.6 s and 1.35 GB before. In v1.4.0 the Usage snapshot does not read
+  activity (attribution is deferred to v1.5.0, D7.2), so this is the read path
+  that attribution will use; Usage quota charts never depend on it.
 
 Layout, migration, recovery, limits and measurements:
 [`docs/performance/storage.md`](docs/performance/storage.md).
@@ -382,8 +452,8 @@ loop or scheduler of their own.
 
 | Provider | Polled | Quota windows | Reset precision | Identity source | Attribution eligibility |
 |---|---|---|---|---|---|
-| Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per fetch, 3 s short timeout | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus an optional `named:API budget` budget row that is emitted only while pay-as-you-go is enabled | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key, and the same key found in `MISTRAL_API_KEY`, `<VIBE_HOME>/.env` or an OpenCode `mistral` login stays one card | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
-| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`); no typed window semantic, so two weekly buckets never collide | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy` | None — the CLI has no OpenCode runtime id, so no recorded activity is attributed |
+| Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per fetch, 3 s short timeout | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus an optional `named:API budget` budget row that is emitted only while pay-as-you-go is enabled | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key. Each source is read the way its owning tool resolves it — `MISTRAL_API_KEY` shadows `<VIBE_HOME>/.env`, and OpenCode contributes only its **active** `mistral` connection — so a saved-but-inactive OpenCode key is not a second card. The billing API reports no account id, so identity is narrowed, never proven; accounts are never merged on matching values. Rows display as `Vibe` / `Studio` with unchanged row keys | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
+| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI has no OpenCode runtime id, so no recorded activity is attributed |
 
 Notification eligibility follows from those row shapes:
 
@@ -434,26 +504,33 @@ imported in v1.4.0 (deferred, below).
 - Multi-account history uses presence spans (D8.1) rather than a provider-wide
   ambiguity switch.
 - Stale-but-covered intervals stay attributed; only uncertified activity
-  coverage makes an interval `activityUnavailable`.
+  coverage makes an interval `activityUnavailable`. (Superseded in v1.4.0 by
+  the D7.2 deferral: the Usage view no longer reads activity at all.)
+- Model attribution is deferred to v1.5.0 (D7.2): the Usage view reports stored
+  history without attribution rather than waiting for the analytics worker.
 - Budget rows are recorded in Usage history only when they carry a scheduled
   reset (D11); prepaid balances without a reset are not.
 - Orphaned analytics snapshot `*.tmp` files are reclaimed on load in v1.4.0.
 - Performance fix `a3762d56` (analytics warm reopen) is **not** merged: the fair
   3-way benchmark measured warm reopen medians of 166.55 ms (v1.3.3), 176.29 ms
   (v1.4.0) and 197.30 ms (v1.4.0 + fix), so the fix did not justify itself.
-- SQLite Analytics storage (D12) is integrated in v1.4.0. Its warm Project
+- SQLite Analytics storage (D13) is integrated in v1.4.0. Its warm Project
   reopen is about 30 ms slower than the JSON baseline; that is accepted, and
   already-fast UI paths are not optimized for benchmark percentages. Provider
   quota caches stay JSON.
 
 ## Deferred (not in v1.4.0)
 
+- Model attribution in the Usage view (D7.2): the analytics activity read made
+  opening Usage time out behind the worker's cold index scan, and activity from
+  other harnesses carries no quota account identity. `usage-attribution.ts`, the
+  worker `activity` command and the isolated `importedActivity` sections remain.
 - Mistral Vibe and Antigravity CLI local session import.
 - Analytics queries executed in SQL (filtering history by range or scope in
   the database instead of loading the whole index into memory) and selective
   loading of single warm presentations. Both need engine changes; see
   "Deferred" in `docs/performance/storage.md`. (Moving Analytics persistence
-  itself to SQLite is no longer deferred: D12.)
+  itself to SQLite is no longer deferred: D13.)
 - Deriving a window start from a known window duration when no reset was
   observed (the current axis starts at the first observation or at an exact
   proven reset).
@@ -473,6 +550,19 @@ imported in v1.4.0 (deferred, below).
 - While an Antigravity CLI window is unused the CLI reports its reset as
   "now + window length", so each poll stores a new run (no burn, no false
   reset); it stops once the window starts.
+- An Antigravity CLI bucket is the CLI's report, not an entitlement: a real
+  free-account read listed the third-party `3p-weekly` and `3p-5h` buckets at
+  100% with no scheduled reset, while the docs grant third-party models to paid
+  plans only. The payload cannot distinguish "unusable on this plan" from
+  "available but unused", so those rows stay and no availability is claimed.
+- No Antigravity plan label is shown, because no plan field exists to show: the
+  reader takes the bucket groups only, real output named no account or plan, and
+  the documented `/usage` payload defines none. Remaining quota never becomes a
+  plan claim in either direction, so an unknown plan stays unknown.
+- The Claude Agent usage endpoint is account-scoped and shared with every other
+  Claude client on the same login. Requests from outside this plugin cannot be
+  seen or spaced, so a 429 remains possible; the card keeps its last
+  measurement and a cooldown deadline (D12) instead of losing the rows.
 
 ## Open product questions (owner)
 
@@ -524,14 +614,51 @@ imported in v1.4.0 (deferred, below).
   had no readable credential on this machine (no `MISTRAL_API_KEY`, no
   `~/.vibe/.env`, no stored OpenCode key), so personal Pro budget acquisition is
   unverified live.
-- D12 SQLite Analytics final round (PR #42): fenced writes reconcile instead
+- Antigravity CLI row labels (acceptance follow-up): the CLI reports `weekly`
+  for two model groups, so the card rendered two indistinguishable "Weekly"
+  rows. Every row now names the model group its bucket id starts with plus the
+  window (`Gemini Weekly`, `Claude/GPT Weekly`, `Claude/GPT 5h`); row keys and
+  row ids are unchanged (`named:gemini-weekly`, `named:3p-weekly`,
+  `named:3p-5h`), pinned by a golden row-identity test, and the declared
+  Settings controls use the same labels. Documentation basis: the `/usage`
+  command page lists "Gemini models" and "Claude and GPT models" groups that
+  each share a weekly and a five-hour limit, and the plans page lists free and
+  Google AI Plus accounts with a weekly Gemini quota only, so the third-party
+  buckets are reported but not proven usable on this account. No plan label was
+  added, and no live provider read was run for this follow-up (mocked CLI output
+  only).
+- Release blocker: the Usage view timed out behind the analytics worker's cold
+  index scan (~130 s observed: 499 at the 60 s RPC timeout, client re-join).
+  Attribution deferred to v1.5.0 (D7.2); the snapshot builder no longer takes an
+  activity seam and `usage()` reads only stored history plus imported activity.
+  Regression tests pin that no analytics service is created for any range and
+  that burn, points and links are unchanged.
+- Claude Agent refusal round: a refused usage attempt (429/5xx/network/timeout,
+  or a cooldown/busy skip) now keeps the login's last valid measurement
+  (`retainedQuota`) and the provider reports it beside the failure, so the card
+  is retained/stale with `retrying in …` instead of a bare provider-level error.
+  The measurement keeps its own observation time, a credential rejection still
+  drops the rows, `quota-state` never serves the error-bearing snapshot from
+  cache, and the usage recorder stores a `retained` interruption. Documented
+  external limitation (D12): other Claude clients on the same account are not
+  observable.
+- Acceptance round 2 integration: Usage keys are no longer waited on,
+  invalidated or re-derived by analytics generation notifications or the
+  analytics tick (`isAnalyticsKey`); `quota.changed` is their only refresh
+  signal. Usage on the combined build reads in 6–15 ms for every range against
+  a copy of the owner's history (Bun and Node, cold and warm, no worker).
+  Mistral reads one credential per owning-tool slot (one subscription, one
+  card); Native session-slot rings added for Mistral (Vibe) and Antigravity CLI
+  (three independent windows); Usage chart hover, smoothing, green resets,
+  compact `%` changes and runway on direct `/usage` navigation.
+- D13 SQLite Analytics final round (PR #42): fenced writes reconcile instead
   of rewriting the whole index; a large WAL is checkpointed without waiting on
   another process's reader; corruption recovery never removes a database
   another process rebuilt; loaded fingerprints are keyed from the compact
   tuple (faster load, and the legacy decoder's cache-missing key collision is
   fixed); the JSON index and sidecar writers are removed (decoders and
   migration kept); multi-process write benchmark added.
-- D12 database-backed processing round (PR #42): activity reads use a scoped,
+- D13 database-backed processing round (PR #42): activity reads use a scoped,
   incrementally maintained model instead of full hydration (hour-aligned bound
   for exact sums). Home and Project sum every project and root tree in one
   pass. After a restart the first activity read refreshes at once; a failed

@@ -487,8 +487,10 @@ agy --output-format json -p "/usage"
 ```
 
 - Requires `agy` 1.1.11 or newer (`agy --version`). An older build shows an update hint instead of quota. Nothing is installed, signed in to, or opened in a browser.
-- It shows one percentage for each bucket the CLI reports, for example **Gemini Models** weekly and **Claude and GPT models** weekly and five-hour. Each row is keyed by the CLI's own bucket id, so a renamed label never creates a new row.
-- A reset is shown only when the CLI reports a real one; `1970-01-01T00:00:00Z` means no reset is scheduled.
+- It shows one percentage for each bucket the CLI reports, and every row names its model group and window: **Gemini Weekly**, **Claude/GPT Weekly**, and **Claude/GPT 5h**. The model group comes from the CLI's own bucket id (`gemini-*` is the Gemini group, `3p-*` the third-party Claude and GPT group), never from the row's order; each row is keyed by that bucket id, so a renamed label never creates a new row.
+- No plan is shown. The usage output reports quota buckets only, and neither it nor its documented `/usage` payload names a plan, so the card states none: remaining quota never implies a paid plan, and [free and Google AI Plus accounts](https://antigravity.google/docs/plans) also receive a weekly Gemini quota.
+- A row can describe a model group this account cannot use. The CLI reports a bucket for each model group and window it knows, so the third-party `Claude/GPT` buckets can appear at 100% with no scheduled reset on an account without those models. A row is the CLI's report, never an availability or entitlement claim.
+- A reset is shown only when the CLI reports a real one; `1970-01-01T00:00:00Z` means no reset is scheduled. While a window is unused the CLI reports its reset as a rolling "now plus one window", so an unused window's reset follows the poll rather than a real boundary.
 - Exit code 2 means the CLI has no account quota (for example API-key mode). The card says so rather than reporting a failure.
 - It is a separate card from [Google AGY](#google-agy-quick-setup): the CLI output carries no account identity, so nothing links it to that login. Both cards may appear.
 - It never adds `--disable-slash-commands`; that flag would turn `/usage` into a real prompt that spends quota.
@@ -525,10 +527,11 @@ Shows your on-demand account balance from `GET https://api.deepseek.com/user/bal
 
 Shows your Mistral Vibe subscription allowance from `GET https://api.mistral.ai/v1/billing/budget` and your plan label from `GET https://api.mistral.ai/v1/billing/subscription`. Nothing is installed or signed in to.
 
-- Key sources: `MISTRAL_API_KEY` in your environment, `MISTRAL_API_KEY` in `<VIBE_HOME>/.env` (the Vibe CLI dotenv; `VIBE_HOME` defaults to `~/.vibe`), or a `mistral` API-key login saved in OpenCode 2. The same key found twice stays one card; different keys are separate accounts.
-- **Vibe budget** is the subscription allowance: the reported percentage with used, limit, and remaining in the reported currency (when the platform reports one), plus the exact `reset_at` reset. The platform reports no absolute used value, so used and remaining are derived from the reported percentage and budget.
+- Key sources, each read the way its owning tool resolves it: `MISTRAL_API_KEY` in your environment (which takes precedence over `<VIBE_HOME>/.env`, the Vibe CLI dotenv, `VIBE_HOME` defaults to `~/.vibe`), else the dotenv key; plus the **active** `mistral` API-key login saved in OpenCode 2. One key is one card, and the same key found in both places stays one card.
+- Mistral's billing API reports no account, organization or billing id, so a key is the only identity available. Two different keys stay two accounts; they are never merged because their balances, plan names or reset times match. A saved OpenCode connection that is not active is not read: select it in OpenCode to see it.
+- **Vibe** is the subscription allowance and **Studio** is the pay-as-you-go API budget. Each row shows the reported percentage and the exact `reset_at` reset; the used, limit and remaining amounts (in the reported currency, when the platform reports one) live in the row's percentage tooltip. The platform reports no absolute used value, so used and remaining are derived from the reported percentage and budget.
 - The plan label is display-only: `FREE`, `INDIVIDUAL` (shown as **Pro**), `EDU`, and `TEAM`.
-- **API budget** is a supplementary row shown only when pay-as-you-go billing is enabled; without PAYG it is not a limit you are measured against.
+- **Studio** appears only when pay-as-you-go billing is enabled; without PAYG it is not a limit you are measured against, and no Studio quota is ever derived from the Vibe allowance.
 - A `403` means the credential cannot read this account's usage because the `see_org_inference_usage` permission is missing; the card reports that exact error. `401` means the key was rejected, and `404` means the platform has no billing API.
 - With a manual provider list, include `mistral` in `enabledProviders`.
 

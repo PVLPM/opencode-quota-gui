@@ -2,12 +2,14 @@
  * Server-side primary quota-window classification for the native
  * `session.header` tokens (migration architecture §8, Stage 6).
  *
- * The projection only promotes an **existing** finite percentage row whose
- * provider-owned identity says it is one of the subscription's main usage
+ * The projection only promotes an **existing** finite allowance percentage row
+ * whose provider-owned identity says it is one of the subscription's main usage
  * windows. Display labels, emission position, current utilization and the
- * "most constraining" row never decide membership or slot. Budget, spend,
- * balance, credits, model/tool-specific secondary allowances and
- * response-defined dynamic rows stay in the combined preview and full card.
+ * "most constraining" row never decide membership or slot. Spend, balance,
+ * credits, model/tool-specific secondary allowances and response-defined
+ * dynamic rows stay in the combined preview and full card; a `budget`
+ * percentage is promoted only where the rule for that provider names its plan
+ * allowance explicitly (Mistral Vibe reports the allowance that way).
  *
  * Slots are stable per-card family positions in full-card order (0 outer,
  * 1 middle, 2 inner), not global time-unit ranks; they are assigned from
@@ -18,7 +20,16 @@
  * provider id so a shared row key cannot leak across providers.
  */
 import type { PrimaryQuotaWindowSlot } from "../contracts/dashboard.js";
-import type { AccountingComponent, AccountingWindow, QuotaToastEntry } from "../lib/entries.js";
+import {
+  MISTRAL_VIBE_BUDGET_METRIC_NAME,
+  MISTRAL_VIBE_BUDGET_ROW_KEY,
+} from "../contracts/mistral-vibe-quota.js";
+import type {
+  AccountingComponent,
+  AccountingResultType,
+  AccountingWindow,
+  QuotaToastEntry,
+} from "../lib/entries.js";
 import { isPercentEntry } from "../lib/entries.js";
 
 interface SlotValue<T> {
@@ -37,6 +48,12 @@ interface PrimaryQuotaWindowRule {
   readonly components?: readonly SlotValue<AccountingComponent>[];
   /** Providers whose single static percent row has no semantic or rowKey. */
   readonly untypedSlot?: PrimaryQuotaWindowSlot;
+  /**
+   * Result types this provider's rule may promote. Defaults to
+   * `DEFAULT_RULE_RESULT_TYPES`; a rule adds `budget` only when the provider
+   * reports its plan allowance as spend against a budget.
+   */
+  readonly resultTypes?: readonly AccountingResultType[];
 }
 
 const ANTHROPIC_SUBSCRIPTION_WINDOWS: PrimaryQuotaWindowRule = {
@@ -162,6 +179,30 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
   opencode: {
     ...windowRule([["month", 0]]),
   },
+  // Mistral Vibe's subscription allowance is the card's only plan window and the
+  // pay-as-you-go API budget stays supplementary, so the allowance occupies the
+  // outer slot (`src/providers/mistral-vibe.ts`). The platform reports that
+  // allowance as spend against a budget, so this rule is the one that admits a
+  // `budget` percentage; `rowKeys` keeps entries cached before the typed metric.
+  mistral: {
+    resultTypes: ["budget"],
+    rowKeys: [{ value: MISTRAL_VIBE_BUDGET_ROW_KEY, slot: 0 }],
+    namedMetrics: [{ value: MISTRAL_VIBE_BUDGET_METRIC_NAME, slot: 0 }],
+  },
+  // Antigravity CLI reports only the buckets this account has, each with its own
+  // stable bucket id as row key (`antigravityCliRowKey`). Its three declared
+  // windows are independent — the two model families' weekly windows and the
+  // third-party five-hour window — so each keeps its own ring, in the order the
+  // provider registration declares them (`src/lib/provider-registration.ts`
+  // 536-556); a missing bucket leaves its track empty instead of shifting the
+  // others.
+  "antigravity-cli": {
+    rowKeys: [
+      { value: "named:gemini-weekly", slot: 0 },
+      { value: "named:3p-weekly", slot: 1 },
+      { value: "named:3p-5h", slot: 2 },
+    ],
+  },
   // These provider cards compact their quota entries into one aggregate row.
   // Synthetic returns 5h before weekly; Bailian CLI Coding Plan may return any
   // of 5h/weekly/monthly in that order; Chutes returns one daily-reset window
@@ -190,6 +231,14 @@ function slotFor<T>(
 }
 
 /**
+ * Result types a rule promotes unless it declares its own: the two the plan
+ * windows of quota- and rate-limit-reporting providers use. A rule adds
+ * `budget` only for a provider that reports its plan allowance that way, so a
+ * spend-against-budget percentage never rings by default.
+ */
+const DEFAULT_RULE_RESULT_TYPES: readonly AccountingResultType[] = ["quota", "rate_limit"];
+
+/**
  * Stable slot for an eligible primary window, or `undefined` when the entry is
  * not classified. Callers must still apply row-id deduplication and the
  * three-reference limit.
@@ -201,9 +250,8 @@ export function primaryQuotaWindowSlot(
   const rule = PRIMARY_QUOTA_WINDOW_RULES[providerId];
   if (!rule) return undefined;
   if (!isPercentEntry(entry) || !Number.isFinite(entry.percentRemaining)) return undefined;
-  if (entry.accounting.resultType !== "quota" && entry.accounting.resultType !== "rate_limit") {
-    return undefined;
-  }
+  const resultTypes = rule.resultTypes ?? DEFAULT_RULE_RESULT_TYPES;
+  if (!resultTypes.includes(entry.accounting.resultType)) return undefined;
 
   if (entry.semantic) {
     if (entry.semantic.prominence !== "primary") return undefined;

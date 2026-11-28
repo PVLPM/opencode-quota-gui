@@ -332,12 +332,14 @@ function isQuotaToastEntry(value: unknown, safeText: boolean): value is QuotaToa
       ...COMMON_ENTRY_KEYS,
       "percentRemaining",
       "basis",
+      "basisInBadge",
       "fixedWindow",
       "resetPrecision",
     ]) &&
     typeof value.percentRemaining === "number" &&
     Number.isFinite(value.percentRemaining) &&
     (value.basis === undefined || isAccountingPercentageBasis(value.basis, safeText)) &&
+    (value.basisInBadge === undefined || value.basisInBadge === true) &&
     (value.resetPrecision === undefined ||
       value.resetPrecision === "exact" ||
       value.resetPrecision === "estimated") &&

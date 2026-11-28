@@ -438,6 +438,18 @@ describe("GUI snapshot service", () => {
         retryAtMs: NOW + 500_000,
       },
     },
+    {
+      // The retained shape: the rows stay while the deadline withholds any earlier request.
+      name: "retained Claude Agent 429 backoff",
+      error: {
+        label: "Claude Agent",
+        message: "Claude quota request failed.",
+        failureCategory: "provider_api" as const,
+        attemptOutcome: "transient" as const,
+        retryable: true,
+        retryAtMs: NOW + 500_000,
+      },
+    },
   ])("does not schedule an early retry for $name", async ({ error }) => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
