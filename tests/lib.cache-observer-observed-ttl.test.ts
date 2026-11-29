@@ -113,6 +113,35 @@ describe("claude-agent observed 1h refinement", () => {
     expect(ingestor.query(SESSION)?.ttlEstimate?.kind).toBe("fallback");
   });
 
+  it("falls back for a read-only step that follows an observed one-hour step", () => {
+    const ingestor = createCacheObserverIngestor({ now: () => 2_000 });
+    ingestStep(ingestor, "claude-agent", "msg_one_hour", SESSION, 1_000);
+    ingestor.ingest(ttlEvent("msg_one_hour"));
+    expect(ingestor.query(SESSION)?.ttlEstimate?.kind).toBe("observed");
+
+    // A continuation that only reads its cached prefix writes no cache entry,
+    // so it proves no retention window of its own. It never inherits the
+    // previous invocation's 1h evidence, which cannot identify the prefix this
+    // request actually hit.
+    ingestor.ingest(
+      projectOpenCodeCacheObserverEvent(started("claude-agent", "msg_read_only", SESSION, 1_400)),
+    );
+    ingestor.ingest(
+      projectOpenCodeCacheObserverEvent({
+        type: "session.step.ended",
+        created: 1_500,
+        data: {
+          sessionID: SESSION,
+          assistantMessageID: "msg_read_only",
+          finish: "stop",
+          cost: 0,
+          tokens: { input: 3, cache: { read: 120, write: 0 } },
+        },
+      }),
+    );
+    expect(ingestor.query(SESSION)?.ttlEstimate?.kind).toBe("fallback");
+  });
+
   it("history ingestion never produces an observed estimate", () => {
     const ingestor = createCacheObserverIngestor({ now: () => 2_000 });
     ingestor.ingestHistory([
