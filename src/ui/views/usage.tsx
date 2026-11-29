@@ -6,39 +6,19 @@ import type { DisplayPreferences } from "../components/quota-card";
 import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
 import { UsageImportedSection } from "../components/usage-imported";
-import { Icon, Tooltip } from "../opencode-ui";
 import { usageRunwayIndex } from "../usage-runway";
 
-/** The view's one caveat trigger; it seats in the first account header. */
-function UsageInfo(): JSX.Element {
+/** The view's one caveat legend; it sits below every provider card. */
+function UsageLegend(): JSX.Element {
   return (
-    <Tooltip
-      class="qg-usage-info"
-      value={
-        <span class="qg-usage-caveats__body">
-          <span>Dashed grey is a monitoring gap.</span>
-          <span>Amber dashes are the quota card's projected runway.</span>
-          <span>Green is a reset: the window's capacity was restored.</span>
-          <span>
-            The balance is the latest reading. The change adds up every observed decrease in the
-            range, so it keeps counting across resets: both are shares of the window's allowance,
-            not a relative change.
-          </span>
-          <span>
-            Recorded tokens and API-equivalent cost come from a separate activity read. They are
-            observed beside the change, never allocated to it.
-          </span>
-        </span>
-      }
-      triggerTabIndex={0}
-      appearance="large"
-      contentClass="qg-usage-caveats"
-    >
-      <span class="sr-only">About usage history</span>
-      <span class="qg-usage-info__icon" aria-hidden="true">
-        <Icon name="info" size="small" />
-      </span>
-    </Tooltip>
+    <footer class="qg-usage-legend">
+      <p>
+        <span class="qg-usage-legend__mark">*</span> Monitored usage is the consumption observed
+        within the displayed period.
+      </p>
+      <p>Tokens and cost are recorded provider activity; API-equivalent cost is not the charge.</p>
+      <p>Dashed grey is a monitoring gap, amber dashes project runway, green marks a reset.</p>
+    </footer>
   );
 }
 
@@ -46,8 +26,8 @@ function UsageInfo(): JSX.Element {
  * Usage is a Quota-area view, not Analytics: it reads the stored observation
  * history the existing poll collected, so opening it performs no provider
  * request. One compact card per account; the tab already names the view, so the
- * page keeps no heading, counts, legend or footer prose. Everything a reader
- * needs to interpret the plots lives in the one info popover.
+ * page keeps no heading and no counts. What the plots and their numbers mean is
+ * explained once, in the shared legend below every card, never once per card.
  */
 export function UsageView(props: {
   snapshot: UsageSnapshot;
@@ -99,7 +79,6 @@ export function UsageView(props: {
                 nowMs={props.snapshot.generatedAtMs}
                 runwayIndex={runway()}
                 index={index()}
-                info={index() === 0 ? <UsageInfo /> : undefined}
                 activity={activityFor(account.accountKey)}
                 activityFailed={props.activityFailed === true}
               />
@@ -115,6 +94,10 @@ export function UsageView(props: {
           )}
         </For>
       </div>
+
+      <Show when={props.snapshot.accounts.length > 0}>
+        <UsageLegend />
+      </Show>
     </section>
   );
 }

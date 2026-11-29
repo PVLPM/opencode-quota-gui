@@ -427,10 +427,27 @@ exact HTTP status on a machine is only observable live (a 429 shows the
 ### D13 Recorded activity beside the quota: a separate, analytics-fed read
 Model attribution stays deferred to v1.5.0 (D7.2), but the owner requires the
 recorded token totals and their API-equivalent cost to be visible beside quota
-consumption, as independent observed quantities: per selected range on each
-account card, and per inspected interval in the chart tooltip. They are never
-allocated to a model, never summed into the quota percentage and never worded as
-the cause of a change.
+consumption, as independent observed quantities: in each quota window's own
+header, and per inspected interval in the chart tooltip. They are never allocated
+to a model, never summed into the quota percentage and never worded as the cause
+of a change.
+
+Each window header reads `5h [38% remaining]` on the left, using the Quota card's
+own percentage chip (same classes, same severity colours, same
+Remaining/Used preference), and `Monitored 62%* usage · 12.9M tokens · $3.92` on
+the right. The monitored value is the window's own `observedBurnPercentPoints`,
+so it is consumption inside the displayed period rather than `100 - remaining`,
+and it is never capped at 100% when a range spans several quota windows. The
+token and cost numbers are summed over that window's own elementary intervals,
+never over the account: a current five-hour chart and a current weekly chart
+therefore report different totals. A window whose read has not certified, or
+whose row has no verified billing link, prints no numbers at all.
+
+There is no account-level recorded-activity line any more, and no per-card `[i]`
+trigger. One shared legend below all provider cards explains the asterisk (the
+monitored value), that tokens and cost are recorded provider activity whose
+API-equivalent cost is not the subscription charge, and what the dashed gap,
+amber runway dashes and green reset mark mean.
 
 Two reads, two speeds. `usage()` stays the chart read: stored quota history
 only, no analytics seam, no importer, immediately paint-able (6–17 ms on a copy
@@ -485,12 +502,12 @@ chart snapshot because it is cheap.
 
 Scope rules. Activity is queried once per provider group, over the union of
 that provider's card window axes plus their interval boundaries, so a step is
-counted once no matter how many overlapping quota windows cover it. Each card's
-range total is the sum over that whole segment set, never the sum of its own
-windows. Every recorded total is **provider-scoped** — "Recorded via OpenAI, all
-accounts" — because OpenCode records activity per provider and a recorded step
-carries no credential or account: nothing in the analytics data can be verified
-as this card's own account. `UsageActivityScope` keeps its `account` member in
+counted once no matter how many overlapping quota windows cover it, and each
+window's header total is the sum over that window's own intervals only. Every
+recorded total is **provider-scoped**, because OpenCode records activity per
+provider and a recorded step carries no credential or account: nothing in the
+analytics data can be verified as this card's own account, so no number is
+labelled as this account's. `UsageActivityScope` keeps its `account` member in
 the contract, but the host never emits it; presence spans (D8) say only that no
 rival was observed, which is not account identity, so they no longer decide a
 label. Imported harness activity has no verified account identity either: it
@@ -511,13 +528,14 @@ never added twice into a card total.
 
 Missing is not zero. The enrichment reports `not-recorded` (no provider mapping
 for the card, or an imported-only series), `unavailable` (no worker, uncertified
-`coverage.complete`, misaligned or rejected worker answer) or `recorded`; the UI
-prints "Activity not recorded for this span", "Recorded activity unavailable" or
-"Loading recorded activity" instead of `0 tokens` / `$0.00`. A recorded total
-with `incomplete` pricing prints as a lower bound (`≥ $8.42, partly unpriced API
-equivalent`); tokens whose model identity was never recorded are counted beside
-the named stack as `unidentifiedTokens` and are never summed into a
-`CostedTokens.total`, so the named stack always adds up.
+`coverage.complete`, misaligned or rejected worker answer) or `recorded`. Any
+state but `recorded` omits the numbers entirely — the header shows its title and
+chip and nothing else, never `0 tokens` or `$0.00`, and never a loading or
+failure sentence. The per-interval tooltip still names that state, because there
+a missing number needs a reason. A recorded total with `incomplete` pricing
+prints as a lower bound (`≥ $8.42`); tokens whose model identity was never
+recorded are counted beside the named stack as `unidentifiedTokens` and are
+never summed into a `CostedTokens.total`, so the named stack always adds up.
 
 The tooltip matches its interval by ordinal and then re-verifies the bounds,
 because the chart and the enrichment are two reads generated moments apart. A
@@ -531,13 +549,14 @@ Totals only: no model breakdown rows, no per-model burn estimate. Tests pin
 `tests/gui.usage-activity-service.test.ts` (isolation, provider-only scope,
 per-row eligibility, dedupe, partial pricing, unavailable states, the read-time
 clamp on a future-ended window), the D13 DOM cases in `tests/gui.usage-dom.test.ts`
-(header line, tooltip rows, charts paint while enrichment loads, enrichment
-failure leaves charts intact, re-join, a failed interval match, a row with no
-billing link, dropping a superseded enrichment, an analytics generation rerunning
-only the enrichment), `tests/gui.snapshot.test.ts` (the enrichment's own key, its
-invalidation guard and the generation re-derivation), and
-`tests/gui.usage-read-isolation.test.ts` (enrichment is the only read that
-creates analytics).
+(per-window header totals summed from that window's intervals, an uncertified
+card printing none, the shared legend and the absent per-card trigger, tooltip
+rows, charts paint while enrichment loads, enrichment failure leaves charts
+intact, re-join, a failed interval match, a row with no billing link, dropping a
+superseded enrichment, an analytics generation rerunning only the enrichment),
+`tests/gui.snapshot.test.ts` (the enrichment's own key, its invalidation guard and
+the generation re-derivation), and `tests/gui.usage-read-isolation.test.ts`
+(enrichment is the only read that creates analytics).
 
 ### D14 Analytics storage: `analytics.sqlite` (recoverable)
 The Analytics worker's compact index and warm presentation cache move from

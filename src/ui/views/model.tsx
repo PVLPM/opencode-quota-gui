@@ -9,7 +9,7 @@ import type { RangeKey } from "../../contracts/ranges";
 import { cacheHitRate } from "../chart-geometry";
 import { AnalyticsBreakdown } from "../components/analytics-breakdown";
 import { ChartSummary, type ChartSummaryItem } from "../components/chart-shell";
-import { CostInfo, EstimateNote } from "../components/cost-estimate";
+import { CostInfo } from "../components/cost-estimate";
 import { ModelUsageChart } from "../components/model-usage-chart";
 import { formatExactCount, formatPercentExact } from "../format";
 import {
@@ -74,7 +74,6 @@ export function ModelDetailView(props: {
         label: "API-equivalent estimate",
         value: formatCostText(props.snapshot.totals),
         info: <CostInfo />,
-        note: <EstimateNote totals={props.snapshot.totals} />,
         title: costValueTitle(props.snapshot.totals),
       },
       {

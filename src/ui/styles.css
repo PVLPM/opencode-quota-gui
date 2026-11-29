@@ -450,12 +450,18 @@
   align-items: center;
   gap: 4px;
 }
+/* The ring always occupies its slot, so a background read never resizes the
+   toggle or moves the controls beside it. Only its visibility follows state. */
 .qg-range__spinner {
   width: 10px;
   height: 10px;
   border: 1.5px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
+  opacity: 0;
+}
+.qg-range__spinner[data-pending="true"] {
+  opacity: 1;
   animation: qg-range-spin 0.9s linear infinite;
 }
 @keyframes qg-range-spin {
@@ -464,7 +470,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .qg-range__spinner {
+  .qg-range__spinner[data-pending="true"] {
     /* No motion: a static ring still marks the pending read. */
     animation: none;
     border-top-color: currentColor;
@@ -1085,6 +1091,9 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  /* The value sizes against its own cell, so a long metric shrinks to fit
+     instead of wrapping onto a second line. */
+  container-type: inline-size;
 }
 
 .qg-chart-shell__label {
@@ -1102,15 +1111,17 @@
 
 .qg-chart-shell__value {
   color: var(--qg-text-secondary);
-  font-size: 16px;
+  font-size: clamp(12px, 8cqw, 16px);
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
-  overflow-wrap: anywhere;
+  /* A number is one metric: it never breaks across two lines. */
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 .qg-chart-shell__value[data-emphasis="primary"] {
   color: var(--qg-text);
-  font-size: 28px;
+  font-size: clamp(15px, 10cqw, 28px);
   font-weight: 550;
   letter-spacing: -0.6px;
   line-height: 1.15;
@@ -1827,6 +1838,26 @@
   line-height: 1.4;
 }
 
+/* A reserved summary slot holds the footprint its filled state needs, so a
+   transient highlight never changes the panel height. */
+.qg-chart-shell__note[data-reserved="true"] {
+  min-height: 14px;
+}
+
+.qg-chart-shell__stat[data-reserve="true"] {
+  visibility: hidden;
+}
+
+/* The idle slot keeps its filled height, so its own row never grows when a
+   project is highlighted. */
+.qg-chart-shell__stat[data-reserve="true"] .qg-chart-shell__label {
+  min-height: 1.4em;
+}
+
+.qg-chart-shell__stat[data-reserve="true"] .qg-chart-shell__value {
+  min-height: 1.35em;
+}
+
 .qg-model-chart {
   gap: 12px;
 }
@@ -1897,14 +1928,6 @@
 
 .qg-model-tooltip__cost[data-cost-status="unpriced"] {
   font-size: 11px;
-}
-
-.qg-model-tooltip__qualifier {
-  color: var(--qg-text-muted);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-  line-height: 1.2;
-  text-transform: uppercase;
 }
 
 .qg-model-tooltip__footer {
@@ -2120,18 +2143,6 @@
   text-align: right;
   color: var(--qg-text);
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.qg-partial {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  border: 1px solid var(--qg-border);
-  border-radius: 999px;
-  color: var(--qg-text-muted);
-  font-size: 10px;
-  line-height: 1.6;
   white-space: nowrap;
 }
 
@@ -3264,10 +3275,6 @@
     font-size: 11px;
     white-space: nowrap;
   }
-  .qg-model-tooltip__footer .qg-partial {
-    flex: none;
-    padding-inline: 4px;
-  }
 }
 
 @media (max-width: 600px) {
@@ -3315,7 +3322,7 @@
     padding: 14px 16px;
   }
   .qg-chart-shell__value[data-emphasis="primary"] {
-    font-size: 24px;
+    font-size: clamp(15px, 10cqw, 24px);
   }
   .qg-usage {
     padding: 14px 16px;
@@ -3671,47 +3678,23 @@
   gap: 12px;
 }
 
-/* One view-level caveat trigger, always visible because it is the only legend.
-   It reuses the Quota card's own action size and radius, so both card headers
-   carry the same control family. */
-.qg-usage-info {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin: -5px -5px -5px 0;
-  border-radius: 4px;
+/* One shared legend below every provider card: the symbols and the numbers are
+   explained once for the whole view, never repeated inside a plot. */
+.qg-usage-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   color: var(--qg-text-muted);
-  cursor: help;
-}
-
-.qg-usage-info:hover,
-.qg-usage-info:focus-visible {
-  background: var(--surface-raised-base-hover);
-  color: var(--qg-text);
-  outline: none;
-}
-
-.qg-usage-info:focus-visible {
-  outline: 1px solid var(--qg-accent-border);
-  outline-offset: 2px;
-}
-
-.qg-usage-info__icon {
-  display: inline-flex;
-}
-
-.qg-usage-caveats {
-  max-width: 340px;
-  font-size: var(--font-size-small);
+  font-size: 11px;
   line-height: 1.45;
 }
 
-.qg-usage-caveats__body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.qg-usage-legend p {
+  margin: 0;
+}
+
+.qg-usage-legend__mark {
+  color: var(--qg-text-secondary);
 }
 
 .qg-usage-view__notice {
@@ -3743,25 +3726,6 @@
   margin: 0;
   font: inherit;
   font-weight: var(--font-weight-medium);
-}
-
-/* Recorded tokens and their API-equivalent cost sit under the header as an
-   independent observation: what was recorded for this card's scope, never a
-   share of the quota above it. Tabular figures keep the numbers steady while
-   the enrichment read lands. */
-.qg-usage-account__activity {
-  margin: 0;
-  padding: 8px 16px 0;
-  color: var(--qg-text);
-  font-size: var(--font-size-small);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-/* Loading and unavailable are placeholders, so they read as muted. */
-.qg-usage-account__activity--muted {
-  color: var(--qg-text-muted);
 }
 
 .qg-usage-account__empty {
@@ -3820,23 +3784,31 @@
   font-weight: 400;
 }
 
+.qg-usage-window__ident {
+  display: flex;
+  align-items: baseline;
+  gap: 2px 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+/* The Quota card chip keeps its own colours and metrics: this container only
+   drops the row's grid so the pill sits inline with the window title. */
+.qg-usage-window__badge {
+  display: inline-flex;
+  gap: 3px;
+  padding: 0;
+}
+
 .qg-usage-window__stats {
   display: flex;
   align-items: baseline;
   gap: 4px 10px;
   flex-wrap: wrap;
-  font-variant-numeric: tabular-nums;
-}
-
-.qg-usage-window__value {
-  color: var(--qg-text);
-  font-size: var(--font-size-small);
-  font-weight: 550;
-}
-
-.qg-usage-window__mode {
   color: var(--qg-text-muted);
-  font-weight: 400;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .qg-usage-chart {

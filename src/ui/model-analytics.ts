@@ -254,19 +254,6 @@ export function isPartialEstimate(
   );
 }
 
-/**
- * `Partial estimate` is reserved for a mixed numeric total. A total with no
- * priced tokens is `Unpriced`, not a zero-cost estimate; an empty range
- * carries no note at all.
- */
-export function estimateNote(
-  tokens: Pick<CostedTokens, "total" | "apiEquivalentCostUsd" | "unpricedTokens" | "unknownTokens">,
-): "Partial estimate" | "Unpriced" | undefined {
-  if (tokens.total <= 0) return undefined;
-  if (tokens.apiEquivalentCostUsd === null) return "Unpriced";
-  return isPartialEstimate(tokens) ? "Partial estimate" : undefined;
-}
-
 const RECORDED_COST_NOTE =
   "Includes cost recorded by OpenCode for models without models.dev pricing.";
 
@@ -324,6 +311,10 @@ export function formatCostText(tokens: CostBearingTokens): string {
     return "Unpriced";
   }
   if (isAuthoritativelyFree(tokens)) return "Free";
+  // A mixed total is a lower bound: the excluded tokens carry no price, so the
+  // value is printed with `>=` instead of a separate badge. The hover title
+  // still names what was excluded.
+  if (isPartialEstimate(tokens)) return `≥ $${tokens.apiEquivalentCostUsd.toFixed(2)}`;
   return formatApiEquivalentCostText(tokens.apiEquivalentCostUsd, tokens.total);
 }
 

@@ -248,8 +248,14 @@ describe("home project composition", () => {
         ),
       ).toBe(true);
 
+      // The composition slot is reserved even while idle, so highlighting a
+      // row never changes the panel height and never shifts the rows below it.
       const summary = summaryOf(root);
-      expect(byClass(summary, "div", "qg-chart-shell__stat")).toHaveLength(2);
+      const cells = byClass(summary, "div", "qg-chart-shell__stat");
+      expect(cells).toHaveLength(3);
+      const reserved = cells.filter((cell) => cell.props["data-reserve"] === "true");
+      expect(reserved).toHaveLength(1);
+      expect(reserved[0]?.props["aria-hidden"]).toBe("true");
       expect(graph.textOf(summary)).toContain("Total tokens");
       expect(graph.textOf(summary)).toContain("250");
       expect(graph.textOf(summary)).not.toContain("alpha");
@@ -258,6 +264,34 @@ describe("home project composition", () => {
       expect(String(hit.props["aria-label"])).not.toContain("alpha");
       const table = graph.elementsNamed(root, "table")[0] as TestNode;
       expect(graph.textOf(table)).not.toContain("alpha tokens");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps the summary's shape and note line while a project is highlighted", () => {
+    const { root, dispose } = mountHome(homeWithComposition());
+    try {
+      const cells = () => byClass(summaryOf(root), "div", "qg-chart-shell__stat");
+      const notes = () => byClass(summaryOf(root), "span", "qg-chart-shell__note");
+      const idleCells = cells().length;
+      const idleNotes = notes().length;
+      expect(idleCells).toBe(3);
+      // Every cell locks a note line, so the note strip is present while idle.
+      expect(idleNotes).toBe(3);
+      expect(graph.textOf(summaryOf(root))).not.toContain("alpha");
+
+      const alpha = rowFor(root, "alpha");
+      graph.listenerOf(alpha, "onPointerEnter")?.({});
+      // The highlight fills the reserved slot instead of adding a cell or a
+      // line, so nothing laid out below the chart moves under the pointer.
+      expect(cells()).toHaveLength(idleCells);
+      expect(notes()).toHaveLength(idleNotes);
+      expect(graph.textOf(summaryOf(root))).toContain("alpha");
+
+      graph.listenerOf(alpha, "onPointerLeave")?.({});
+      expect(cells()).toHaveLength(idleCells);
+      expect(notes()).toHaveLength(idleNotes);
     } finally {
       dispose();
     }
@@ -462,15 +496,18 @@ describe("home project composition", () => {
     });
     const { root, dispose } = mountUsage(chart, compositionFor(chart, partial));
     try {
+      // A mixed total prints its lower bound; no badge repeats the caveat.
       const summary = graph.textOf(summaryOf(root));
-      expect(summary).toContain("Partial estimate");
+      expect(summary).toContain("≥ $0.18");
       expect(summary).toContain("115 tokens · 46.00%");
+      expect(summary).not.toContain("Partial estimate");
       expect(summary).not.toContain("of estimate");
 
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
       graph.listenerOf(hit, "onFocus")?.({});
       const tooltip = graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode);
-      expect(tooltip).toContain("Partial estimate");
+      expect(tooltip).toContain("65 · ≥ $0.13");
+      expect(tooltip).not.toContain("Partial estimate");
     } finally {
       dispose();
     }
@@ -515,10 +552,12 @@ describe("home project composition", () => {
     ]);
     const { root, dispose } = mountUsage(chart, compositionFor(chart, alphaProject()));
     try {
+      // An incomplete denominator prints no share and no sentence about it.
       const summary = graph.textOf(summaryOf(root));
-      expect(summary).toContain("115 tokens · 46.00%");
-      expect(summary).toContain("Cost share unavailable: estimate incomplete.");
+      expect(summary).toContain("115 tokens");
       expect(summary).not.toContain("of estimate");
+      expect(summary).not.toContain("Cost share");
+      expect(summary).not.toContain("Partial estimate");
     } finally {
       dispose();
     }
@@ -565,7 +604,7 @@ describe("home project composition", () => {
       expect(overlayRects(root)).toHaveLength(0);
       expect(alpha.props["data-highlighted"]).toBeUndefined();
       expect(rowFor(root, "beta").props["data-dimmed"]).toBeUndefined();
-      expect(byClass(summaryOf(root), "div", "qg-chart-shell__stat")).toHaveLength(2);
+      expect(byClass(summaryOf(root), "div", "qg-chart-shell__stat")).toHaveLength(3);
       expect(graph.textOf(summaryOf(root))).not.toContain("alpha");
     } finally {
       dispose();

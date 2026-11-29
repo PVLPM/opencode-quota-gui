@@ -122,37 +122,6 @@ export function activityCostText(tokens: CostedTokens, incomplete: boolean): str
   return incomplete ? `≥ ${amount}, partly unpriced` : `≈ ${amount}`;
 }
 
-/**
- * The card's one recorded-activity sentence. The totals always cover every
- * account of the provider: nothing in the analytics rows links a recorded step
- * to one credential, so the sentence never claims this account alone.
- */
-export function usageActivityLine(input: {
-  record: UsageAccountActivity | undefined;
-  failed: boolean;
-  providerLabel: string;
-}): { text: string; muted: boolean } {
-  const record = input.record;
-  if (record === undefined) {
-    return {
-      text: usageActivityStateText(usageActivityCardState(undefined, input.failed)),
-      muted: true,
-    };
-  }
-  if (record.state !== "recorded") {
-    return { text: usageActivityStateText(record.state), muted: true };
-  }
-  const total = activityTokenTotal(record.tokens, record.unidentifiedTokens);
-  if (total <= 0 && record.stepCount <= 0) {
-    return { text: usageActivityStateText("recorded"), muted: true };
-  }
-  const cost = `${activityCostText(record.tokens, record.incomplete)} API equivalent`;
-  return {
-    text: `Recorded via ${input.providerLabel}, all accounts · ${tokenText(total)} · ${cost}`,
-    muted: false,
-  };
-}
-
 /** The interval's visible token total, unnamed-model tokens included. */
 export function activityIntervalTokens(totals: UsageActivityIntervalTotals): string {
   return tokenText(activityTokenTotal(totals.tokens, totals.unidentifiedTokens));

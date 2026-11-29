@@ -22,9 +22,9 @@ import {
   costValueTitle,
   disambiguatedIdentityLabel,
   entityKey,
-  estimateNote,
   estimateNoteTitle,
   formatCostText,
+  isPartialEstimate,
   oppositeDimension,
   rankSeries,
   seriesColorVar,
@@ -40,7 +40,6 @@ import { buildModelCostOverlayGeometry } from "../model-cost-overlay";
 import type { SeriesChildSelection, SeriesParentSelection } from "../series-inspection";
 import { createChartTooltipLayout } from "../tooltip-layout";
 import { ChartShell } from "./chart-shell";
-import { EstimateNote } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
 import { EmptyNotice, ErrorCard, Skeleton } from "./states";
 
@@ -177,7 +176,7 @@ export function ModelUsageChart(props: {
     ranked()
       .map((entry, seriesIndex) => {
         const tokens = entry.buckets[index];
-        const partial = tokens !== undefined && estimateNote(tokens) === "Partial estimate";
+        const partial = tokens !== undefined && isPartialEstimate(tokens);
         return {
           entry,
           seriesIndex,
@@ -230,7 +229,6 @@ export function ModelUsageChart(props: {
       `total ${formatExactCount(estimate.total)} tokens`,
       ...parts,
       `API-equivalent total ${formatCostText(estimate)}`,
-      estimateNote(estimate) === "Partial estimate" ? "Partial estimate" : "",
     ]
       .filter((part) => part.length > 0)
       .join(", ");
@@ -667,9 +665,6 @@ export function ModelUsageChart(props: {
                             title={row.costTitle}
                           >
                             {formatCostText(row.tokens)}
-                            <Show when={row.partial}>
-                              <span class="qg-model-tooltip__qualifier">partial</span>
-                            </Show>
                           </span>
                         </div>
                       )}
@@ -684,7 +679,6 @@ export function ModelUsageChart(props: {
                       <span class="qg-totals__value" title={costValueTitle(estimate())}>
                         {formatCostText(estimate())}
                       </span>
-                      <EstimateNote totals={estimate()} />
                     </div>
                   </output>
                 );
@@ -723,12 +717,7 @@ export function ModelUsageChart(props: {
                             <td>{formatExactCount(entry.buckets[index()]?.total ?? 0)}</td>
                           )}
                         </For>
-                        <td>
-                          {formatCostText(estimate())}
-                          <Show when={estimateNote(estimate()) === "Partial estimate"}>
-                            {" Partial estimate"}
-                          </Show>
-                        </td>
+                        <td>{formatCostText(estimate())}</td>
                         <td>{formatExactCount(estimate().total)}</td>
                       </tr>
                     );

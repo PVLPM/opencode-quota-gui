@@ -504,8 +504,8 @@ describe("Models view", () => {
       expect(shell).toBeDefined();
       expect(graph.textOf(shell?.title as TestNode)).toBe("Usage by model");
       expect(summaryText(root, "Processed tokens")).toContain("2,190");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("≈ $12.00");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("Partial estimate");
+      expect(summaryText(root, "API-equivalent estimate")).toContain("≥ $12.00");
+      expect(summaryText(root, "API-equivalent estimate")).not.toContain("Partial estimate");
       expect(shell?.body.children.length).toBeGreaterThan(0);
 
       const ranked = rankSeries(modelSnapshot().series);
@@ -605,7 +605,8 @@ describe("Models view", () => {
     const partialCase = mountSnapshot(partial);
     try {
       expect(summaryText(partialCase.root, "API-equivalent estimate")).not.toContain("Free");
-      expect(summaryText(partialCase.root, "API-equivalent estimate")).toContain(
+      expect(summaryText(partialCase.root, "API-equivalent estimate")).toContain("≥ $0.00");
+      expect(summaryText(partialCase.root, "API-equivalent estimate")).not.toContain(
         "Partial estimate",
       );
     } finally {
@@ -724,13 +725,13 @@ describe("Models view", () => {
       const row = byClass(tooltip, "div", "qg-model-tooltip__row")[0] as TestNode;
       expect(graph.textOf(row)).toContain("model-alpha");
       expect(graph.textOf(row)).toContain("100");
-      expect(graph.textOf(row)).toContain("≈ $0.02");
-      expect(graph.textOf(row)).toContain("partial");
+      expect(graph.textOf(row)).toContain("≥ $0.02");
+      expect(graph.textOf(row)).not.toContain("partial");
       const footer = byClass(tooltip, "div", "qg-model-tooltip__footer")[0] as TestNode;
       expect(footer).toBeDefined();
       expect(graph.textOf(footer)).toContain("API-equivalent total");
-      expect(graph.textOf(footer)).toContain("≈ $0.02");
-      expect(graph.textOf(footer)).toContain("Partial estimate");
+      expect(graph.textOf(footer)).toContain("≥ $0.02");
+      expect(graph.textOf(footer)).not.toContain("Partial estimate");
       const fullLabel = graph
         .elementsNamed(footer, "span")
         .find((node) => hasClass(node, "qg-model-tooltip__total-long")) as TestNode;
@@ -822,7 +823,8 @@ describe("Models view", () => {
       expect(gammaChildren.map(labelOf)).toEqual(["OpenAI"]);
 
       const delta = rowByLabel(root, "model-delta") as TestNode;
-      expect(graph.textOf(delta)).toContain("Partial estimate");
+      expect(graph.textOf(delta)).toContain("≥ $3.00");
+      expect(graph.textOf(delta)).not.toContain("Partial estimate");
       const beta = rowByLabel(root, "model-beta") as TestNode;
       expect(graph.textOf(beta)).toContain("Unpriced");
       expect(graph.textOf(beta)).not.toContain("≈ $—");
@@ -1910,7 +1912,8 @@ describe("Models view", () => {
       const apiCell = (row: TestNode) => graph.elementsNamed(row, "td")[1] as TestNode;
       expect(graph.textOf(apiCell(rows[0] as TestNode))).toContain("Unpriced");
       expect(graph.textOf(apiCell(rows[0] as TestNode))).not.toContain("≈ $—");
-      expect(graph.textOf(apiCell(rows[1] as TestNode))).toContain("Partial estimate");
+      expect(graph.textOf(apiCell(rows[1] as TestNode))).toContain("≥ $2.00");
+      expect(graph.textOf(apiCell(rows[1] as TestNode))).not.toContain("Partial estimate");
     } finally {
       dispose();
     }
@@ -2108,7 +2111,8 @@ describe("Models view", () => {
       await settle();
       const partialTooltip = graph.elementsNamed(root, "output")[0] as TestNode;
       expect(graph.textOf(partialTooltip)).toContain("API-equivalent total");
-      expect(graph.textOf(partialTooltip)).toContain("partial");
+      expect(graph.textOf(partialTooltip)).toContain("≥ $1.00");
+      expect(graph.textOf(partialTooltip)).not.toContain("partial");
       blur(bucketHits(root)[1] as TestNode);
 
       focus(bucketHits(root)[2] as TestNode);
@@ -2392,8 +2396,8 @@ describe("model and provider detail", () => {
       expect(shell).toBeDefined();
       expect(graph.textOf(shell?.title as TestNode)).toBe("Usage by model");
       expect(summaryText(root, "Total tokens")).toContain("1,500");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("≈ $6.00");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("Partial estimate");
+      expect(summaryText(root, "API-equivalent estimate")).toContain("≥ $6.00");
+      expect(summaryText(root, "API-equivalent estimate")).not.toContain("Partial estimate");
       expect(summaryText(root, "Sessions")).toContain("5");
       expect(summaryText(root, "Models")).toContain("5");
       expect(graph.textOf(root)).not.toContain("Cache hit rate");
@@ -3270,7 +3274,6 @@ describe("Models styles", () => {
     expect(styles).toContain("--qg-rank-other: var(--qg-text-muted);");
     expect(styles).toContain(".qg-analytics-tabs");
     expect(styles).toContain(".qg-breakdown");
-    expect(styles).toContain(".qg-partial");
     expect(styles).toContain(".qg-model-chart");
     expect(styles).toContain(".qg-chart__cost-line");
     expect(styles).toContain(".qg-chart__cost-isolated");

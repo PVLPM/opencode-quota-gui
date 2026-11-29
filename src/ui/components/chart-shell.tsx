@@ -20,8 +20,19 @@ export interface ChartSummaryItem {
   emphasis?: "primary" | "secondary";
   /** Exact unformatted value for a hover title, when one is useful. */
   title?: string;
-  /** Visible qualification below the value, e.g. Partial estimate. */
+  /** Visible qualification below the value, when one is genuinely needed. */
   note?: JSX.Element;
+  /**
+   * A slot whose content comes and goes with a transient interaction. The cell
+   * keeps the size its filled state needs, so showing it never moves anything
+   * laid out below the chart.
+   */
+  reserve?: boolean;
+  /**
+   * Lock a note line into the cell even while it has no note, so a note that
+   * appears with a transient interaction cannot make the row taller.
+   */
+  noteSlot?: boolean;
 }
 
 export function ChartSummary(props: { items: ChartSummaryItem[] }): JSX.Element {
@@ -29,7 +40,11 @@ export function ChartSummary(props: { items: ChartSummaryItem[] }): JSX.Element 
     <div class="qg-summary">
       <For each={props.items}>
         {(item) => (
-          <div class="qg-chart-shell__stat">
+          <div
+            class="qg-chart-shell__stat"
+            data-reserve={item.reserve === true ? "true" : undefined}
+            aria-hidden={item.reserve === true ? "true" : undefined}
+          >
             <span class="qg-chart-shell__label">
               {item.label}
               <Show when={item.info}>{item.info}</Show>
@@ -41,8 +56,13 @@ export function ChartSummary(props: { items: ChartSummaryItem[] }): JSX.Element 
             >
               {item.value}
             </span>
-            <Show when={item.note}>
-              <span class="qg-chart-shell__note">{item.note}</span>
+            <Show when={item.note !== undefined || item.noteSlot === true}>
+              <span
+                class="qg-chart-shell__note"
+                data-reserved={item.note === undefined ? "true" : undefined}
+              >
+                {item.note}
+              </span>
             </Show>
           </div>
         )}

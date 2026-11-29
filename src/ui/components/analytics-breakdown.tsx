@@ -23,7 +23,7 @@ import {
 import { SegmentedControl, SegmentedControlItem } from "../opencode-ui";
 import { formatPath } from "../routing";
 import type { SeriesChildSelection, SeriesParentSelection } from "../series-inspection";
-import { CostInfo, CostValue, EstimateNote } from "./cost-estimate";
+import { CostInfo, CostValue } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
 import { EmptyNotice } from "./states";
 
@@ -59,7 +59,6 @@ function PhaseRow(props: {
       </span>
       <span class="qg-breakdown__cost">
         <CostValue class="qg-breakdown__costvalue" tokens={props.tokens} />
-        <EstimateNote totals={props.tokens} />
       </span>
       <span class="qg-breakdown__tokens" title={`${formatExactCount(props.tokens.total)} tokens`}>
         {formatTokenCount(props.tokens.total)}
@@ -346,7 +345,6 @@ export function AnalyticsBreakdown(props: {
                     </span>
                     <span class="qg-breakdown__cost">
                       <CostValue class="qg-breakdown__costvalue" tokens={row.tokens} />
-                      <EstimateNote totals={row.tokens} />
                     </span>
                     <span
                       class="qg-breakdown__tokens"
@@ -426,7 +424,6 @@ export function AnalyticsBreakdown(props: {
                             </span>
                             <span class="qg-breakdown__cost">
                               <CostValue class="qg-breakdown__costvalue" tokens={child.tokens} />
-                              <EstimateNote totals={child.tokens} />
                             </span>
                             <span
                               class="qg-breakdown__tokens"

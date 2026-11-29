@@ -17,8 +17,10 @@ import {
   formatExactCount,
   formatPercent,
   formatPercentExact,
+  formatTokenCount,
 } from "../format";
 import { plotRect } from "../plot-rect";
+import { quotaSeverity } from "../quota-semantics";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
 import { buildUsageStepGeometry } from "../usage-chart-geometry";
 import {
@@ -175,6 +177,43 @@ export function UsageWindowChart(props: {
           }),
     }),
   );
+  /** The window chip uses the Quota severity rule on the used share. */
+  const severity = () => {
+    const percent = latestPercent();
+    if (percent === undefined) return "healthy";
+    return quotaSeverity(props.mode === "remaining" ? 100 - percent : percent);
+  };
+  /**
+   * This window only: recorded tokens and their API-equivalent cost summed over
+   * the window's own elementary intervals, which never overlap. A card-wide
+   * total would be wrong here, and an absent read adds no number at all.
+   */
+  const windowStats = createMemo(() => {
+    const window = props.activityWindow;
+    if (window === undefined) return undefined;
+    let tokens = 0;
+    let unidentified = 0;
+    let cost = 0;
+    let priced = false;
+    let incomplete = false;
+    for (const interval of window.intervals) {
+      tokens += interval.tokens.total;
+      unidentified += interval.unidentifiedTokens ?? 0;
+      incomplete ||= interval.incomplete;
+      const usd = interval.tokens.apiEquivalentCostUsd;
+      if (typeof usd === "number" && Number.isFinite(usd)) {
+        cost += usd;
+        priced = true;
+      }
+    }
+    const parts: string[] = [];
+    const points = props.window.totals.observedBurnPercentPoints;
+    if (points !== null && points > 0) parts.push(`Monitored ${Math.round(points)}%* usage`);
+    const total = tokens + unidentified;
+    if (total > 0) parts.push(`${formatTokenCount(total)} tokens`);
+    if (priced) parts.push(`${incomplete ? "≥" : "≈"} $${cost.toFixed(2)}`);
+    return parts.length === 0 ? undefined : parts.join(" · ");
+  });
   const activeUnit = () => {
     const index = active();
     return index === undefined ? undefined : geometry().units[index];
@@ -337,28 +376,34 @@ export function UsageWindowChart(props: {
   return (
     <section class="qg-usage-window" aria-labelledby={props.headingId}>
       <header class="qg-usage-window__head">
-        <h3 class="qg-usage-window__title" id={props.headingId}>
-          {props.window.label}
-          <Show when={props.window.measurement === "locally-estimated"}>
-            <span
-              class="qg-usage-window__estimate-tag"
-              title="Locally estimated, not a provider measurement"
-            >
-              est.
-            </span>
-          </Show>
-        </h3>
-        <div class="qg-usage-window__stats">
-          <span class="qg-usage-window__value" title="Latest observed balance">
-            {latestText()}
-            <Show when={latestPercent() !== undefined}>
-              <span class="qg-usage-window__mode">
-                {" "}
-                {percentModeLabel(props.mode).toLowerCase()}
+        <div class="qg-usage-window__ident">
+          <h3 class="qg-usage-window__title" id={props.headingId}>
+            {props.window.label}
+            <Show when={props.window.measurement === "locally-estimated"}>
+              <span
+                class="qg-usage-window__estimate-tag"
+                title="Locally estimated, not a provider measurement"
+              >
+                est.
               </span>
             </Show>
-          </span>
+          </h3>
+          <Show when={latestPercent() !== undefined}>
+            {/* The Quota card chip as-is: same classes, same text, same severity colours. */}
+            <span
+              class="qg-row qg-usage-window__badge"
+              data-kind="percent"
+              data-severity={severity()}
+            >
+              <span class="qg-row__value qg-usage-window__value" title="Latest observed balance">
+                {latestText()} {percentModeLabel(props.mode).toLowerCase()}
+              </span>
+            </span>
+          </Show>
         </div>
+        <Show when={windowStats()}>
+          {(stats) => <span class="qg-usage-window__stats">{stats()}</span>}
+        </Show>
       </header>
 
       <div

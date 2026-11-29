@@ -900,9 +900,8 @@ describe("shared stacked usage bars", () => {
     expect(value).toContain("flex: none");
     expect(value).toContain("font-size: 11px");
     expect(value).toContain("white-space: nowrap");
-    const badge = cssRuleBody(narrow, ".qg-model-tooltip__footer .qg-partial");
-    expect(badge).toContain("flex: none");
-    expect(badge).toContain("padding-inline: 4px");
+    // The partial badge is gone: the value itself prints its lower bound, so
+    // the footer holds only the label and the amount at 380px and below.
   });
 
   it("keeps y-axis labels unique for one- to three-token totals", () => {

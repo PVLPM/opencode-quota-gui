@@ -5,7 +5,6 @@ import {
   type QuotaPercentMode,
   type UsageActivityCardState,
   usageActivityCardState,
-  usageActivityLine,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayKey } from "../usage-runway";
 import { CardAccountMeta } from "./card-account";
@@ -16,12 +15,11 @@ import { UsageWindowChart } from "./usage-window-chart";
  * One Usage card per account, using the Quota card's compact identity header.
  * Every quota window stacks full-width. Each window plots the stored quota
  * history only: the view claims no model attribution at all, so the card
- * carries no breakdown and no estimate row.
+ * carries neither a breakdown nor an estimate row.
  *
- * The one recorded-activity line under the header is read from the separate
- * enrichment payload (D13) and is scoped exactly as far as it can prove: this
- * account alone, or every account of the provider. It never claims to explain
- * the observed change.
+ * Recorded tokens and their API-equivalent cost are reported per window, in
+ * that window's own header, over that window's own intervals (D13). What the
+ * numbers mean is explained once, in the view's shared legend, not per card.
  */
 export function UsageAccountCard(props: {
   account: UsageAccount;
@@ -31,8 +29,6 @@ export function UsageAccountCard(props: {
   nowMs: number;
   runwayIndex?: ReadonlyMap<string, UsageRunwayHint>;
   index: number;
-  /** The view's single caveat trigger, seated in the first card's header. */
-  info?: JSX.Element;
   /** This card's recorded-activity entry; absent until the enrichment lands. */
   activity?: UsageAccountActivity;
   /** The enrichment read failed, so absence is a state, not a loading frame. */
@@ -42,12 +38,6 @@ export function UsageAccountCard(props: {
   const titleId = () => `qg-usage-account-${props.index}`;
   const activityState = (): UsageActivityCardState =>
     usageActivityCardState(props.activity, props.activityFailed);
-  const activityLine = () =>
-    usageActivityLine({
-      record: props.activity,
-      failed: props.activityFailed,
-      providerLabel: props.account.providerLabel,
-    });
   /** Window totals only exist for a certified read; both reads derive the rows. */
   const windowActivity = (rowId: string) => {
     const activity = props.activity;
@@ -71,19 +61,7 @@ export function UsageAccountCard(props: {
             accountLabel={props.account.accountLabel}
           />
         </div>
-        <Show when={props.info}>{props.info}</Show>
       </header>
-
-      <p
-        class={
-          activityLine().muted
-            ? "qg-usage-account__activity qg-usage-account__activity--muted"
-            : "qg-usage-account__activity"
-        }
-        data-activity-state={activityState()}
-      >
-        {activityLine().text}
-      </p>
 
       <Show
         when={windows().length > 0}

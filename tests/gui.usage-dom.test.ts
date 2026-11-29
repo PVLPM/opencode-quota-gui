@@ -7,7 +7,7 @@ import {
 } from "../scripts/fixtures/synthetic-usage.mjs";
 import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
 import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
-import { formatPercentExact } from "../src/ui/format";
+import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
 import { UsageView } from "../src/ui/views/usage";
@@ -76,14 +76,25 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("shows one caveat trigger, seated in the first account header", () => {
+  it("explains the plots once, in one shared legend below every card", () => {
     const { target, dispose } = mount("remaining");
 
-    const triggers = target.querySelectorAll(".qg-usage-info");
-    expect(triggers).toHaveLength(1);
-    const firstCard = target.querySelector("article.qg-usage-account");
-    expect(firstCard?.querySelector(".qg-card__head .qg-usage-info")).not.toBeNull();
-    expect(triggers[0]?.textContent).toContain("About usage history");
+    // The per-card info trigger is gone: nothing repeats the caveats per card.
+    expect(target.querySelectorAll(".qg-usage-info")).toHaveLength(0);
+    expect(target.textContent).not.toContain("About usage history");
+
+    const legends = target.querySelectorAll(".qg-usage-legend");
+    expect(legends).toHaveLength(1);
+    expect(legends[0]?.closest("article")).toBeNull();
+    const ordered = [...target.querySelectorAll("article.qg-usage-account, .qg-usage-legend")];
+    expect(ordered).toHaveLength(4);
+    expect(ordered.at(-1)?.classList.contains("qg-usage-legend")).toBe(true);
+
+    const legend = legends[0]?.textContent ?? "";
+    expect(legend).toContain("Monitored usage");
+    expect(legend).toContain("API-equivalent cost is not the charge");
+    expect(legend).toContain("monitoring gap");
+    expect(legend).toContain("runway");
 
     dispose();
   });
@@ -433,9 +444,16 @@ describe("Usage view DOM", () => {
     expect(text).not.toContain("of the allowance");
     expect(text).not.toContain("pp");
     expect(window?.querySelector(".qg-usage-window__change")).toBeNull();
-    expect(window?.querySelector(".qg-usage-window__value")?.getAttribute("title")).toBe(
+    // The balance is the Quota card's own chip: same row classes, same text,
+    // same severity data, never a look-alike badge.
+    const badge = window?.querySelector(".qg-usage-window__badge");
+    expect(badge?.classList.contains("qg-row")).toBe(true);
+    expect(badge?.getAttribute("data-kind")).toBe("percent");
+    expect(badge?.getAttribute("data-severity")).not.toBeNull();
+    expect(badge?.querySelector(".qg-row__value")?.getAttribute("title")).toBe(
       "Latest observed balance",
     );
+    expect(badge?.querySelector(".qg-row__value")?.textContent).toBe("44% remaining");
 
     // The tooltip names the unit in plain words and stays compact.
     window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
@@ -458,44 +476,80 @@ describe("Usage view DOM", () => {
 });
 
 describe("Usage recorded activity (D13)", () => {
-  function cardActivities(target: HTMLElement): string[] {
-    return [...target.querySelectorAll(".qg-usage-account__activity")].map(
-      (line) => line.textContent ?? "",
+  /**
+   * The header totals are summed over that window's own elementary intervals,
+   * so the expectation is summed from the payload's intervals here: a
+   * card-wide total, or a repeated one, would not match.
+   */
+  function sumWindowTotals(window: {
+    intervals: {
+      tokens: { total: number; apiEquivalentCostUsd: number | null };
+      unidentifiedTokens?: number;
+      incomplete: boolean;
+    }[];
+  }): { tokens: number; cost: number; incomplete: boolean } {
+    return window.intervals.reduce(
+      (total, interval) => ({
+        tokens: total.tokens + interval.tokens.total + (interval.unidentifiedTokens ?? 0),
+        cost: total.cost + (interval.tokens.apiEquivalentCostUsd ?? 0),
+        incomplete: total.incomplete || interval.incomplete,
+      }),
+      { tokens: 0, cost: 0, incomplete: false },
     );
   }
 
-  it("prints the card's recorded activity with the scope it can prove", () => {
+  it("reports each window's own recorded totals in its own header", () => {
     const { target, dispose } = mount("remaining");
+    const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
+    expect(cards).toHaveLength(3);
 
-    const lines = cardActivities(target);
-    expect(lines).toHaveLength(3);
-    // Two OpenAI accounts were observed, so neither card may claim the activity.
-    expect(lines[0]).toContain("Recorded via OpenAI, all accounts");
-    expect(lines[0]).toContain("31.2M tokens");
-    expect(lines[0]).toContain("≈ $18.60 API equivalent");
-    // Claude Agent is its provider's only account, and one model is unpriced —
-    // which is still never an account claim: no recorded step names a credential.
-    expect(lines[2]).toContain("Recorded via Claude Agent, all accounts");
-    expect(lines[2]).toContain("13.3M tokens");
-    expect(lines[2]).toContain("≥ $8.42, partly unpriced");
-    expect(lines[2]).not.toContain("this account only");
-    // An uncertified read is a state, never zero tokens or $0.00.
-    expect(lines[1]).toBe("Recorded activity unavailable");
+    let counted = 0;
+    ACTIVITY.accounts.forEach((account, cardIndex) => {
+      const charts = [
+        ...(cards[cardIndex]?.querySelectorAll<HTMLElement>(".qg-usage-window") ?? []),
+      ];
+      if (account.state !== "recorded") {
+        // An uncertified read prints no number at all, never zero tokens or $0.00.
+        expect(charts.length).toBeGreaterThan(0);
+        for (const chart of charts) {
+          expect(chart.querySelector(".qg-usage-window__stats")).toBeNull();
+        }
+        return;
+      }
+      expect(charts).toHaveLength(account.windows.length);
+      account.windows.forEach((window, windowIndex) => {
+        const stats = charts[windowIndex]?.querySelector(".qg-usage-window__stats")?.textContent;
+        const totals = sumWindowTotals(window);
+        expect(stats).toBeDefined();
+        expect(stats).toContain(`${formatTokenCount(totals.tokens)} tokens`);
+        expect(stats).toContain(`${totals.incomplete ? "≥" : "≈"} $${totals.cost.toFixed(2)}`);
+        if (stats?.includes("Monitored")) expect(stats).toMatch(/Monitored \d+%\* usage/);
+        counted += 1;
+      });
+    });
+    // Two certified windows on the first card and three on the last one.
+    expect(counted).toBe(5);
+    expect(target.querySelectorAll(".qg-usage-window__stats")).toHaveLength(5);
+
+    // No account-level sentence survives anywhere on the view.
+    expect(target.textContent).not.toContain("Recorded via");
+    expect(target.textContent).not.toContain("all accounts");
     expect(target.textContent).not.toContain("$0.00");
     dispose();
   });
 
-  it("says the activity is loading before the enrichment lands, and unavailable after a failure", () => {
+  it("omits the numbers while the enrichment is loading and after it failed", () => {
     const loading = mount("remaining", { activity: "none" });
-    expect(cardActivities(loading.target)[0]).toBe("Loading recorded activity");
-    expect(loading.target.querySelectorAll(".qg-usage-account__activity--muted")).toHaveLength(3);
-    // The charts are already there; only the recorded line is pending.
+    // The charts are already there; only the recorded numbers are pending.
     expect(loading.target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
+    expect(loading.target.querySelectorAll(".qg-usage-window__stats")).toHaveLength(0);
+    expect(loading.target.textContent).not.toContain("Loading recorded activity");
     loading.dispose();
 
     const failed = mount("remaining", { activity: "none", activityFailed: true });
-    expect(cardActivities(failed.target)[0]).toBe("Recorded activity unavailable");
     expect(failed.target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
+    expect(failed.target.querySelectorAll(".qg-usage-window__stats")).toHaveLength(0);
+    expect(failed.target.textContent).not.toContain("Recorded activity unavailable");
     failed.dispose();
   });
 
@@ -613,6 +667,13 @@ describe("Usage route", () => {
       timeZone: "UTC",
       providers: { cards, enabledCards: "auto", enabledProviders: "auto", polledAtMs: NOW },
     } as unknown as QuotaSnapshot;
+  }
+
+  /** Recorded headers are the view's only visible enrichment evidence. */
+  function recordedHeaders(target: HTMLElement): string[] {
+    return [...target.querySelectorAll(".qg-usage-window__stats")].map(
+      (header) => header.textContent ?? "",
+    );
   }
 
   function runwayCard(): ProviderCard {
@@ -828,17 +889,11 @@ describe("Usage route", () => {
 
     // Charts first: the enrichment is a separate read and never blocks them.
     await vi.waitFor(() => expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6));
-    expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
-      "Loading recorded activity",
-    );
+    expect(recordedHeaders(target)).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
 
     release();
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
-        "Recorded via OpenAI, all accounts",
-      ),
-    );
+    await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
     expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
     document.body.replaceChildren();
   });
@@ -859,28 +914,24 @@ describe("Usage route", () => {
       },
     });
 
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
-        "Recorded via OpenAI, all accounts",
-      ),
-    );
+    await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
     expect(calls).toBe(2);
     document.body.replaceChildren();
   });
 
   it("keeps the charts intact when the enrichment fails for good", async () => {
-    const { target } = mountUsageRoute({
+    const { target, activityCalls } = mountUsageRoute({
       withQuotaQuery: false,
       activity: async () => {
         throw new Error("analytics unavailable");
       },
     });
 
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
-        "Recorded activity unavailable",
-      ),
-    );
+    // The read settled and failed: no number is printed at all, and the failure
+    // is never shown as zero activity.
+    await vi.waitFor(() => expect(activityCalls()).toBe(1));
+    expect(recordedHeaders(target)).toHaveLength(0);
+    expect(target.textContent).not.toContain("$0.00");
     // The chart read is untouched: every window still plots its own history.
     expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
@@ -914,24 +965,18 @@ describe("Usage route", () => {
       },
     });
 
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
-        "Loading recorded activity",
-      ),
-    );
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    expect(recordedHeaders(target)).toHaveLength(0);
 
     // The host invalidates both reads after the delete (quota.changed).
     setReloadToken(1);
     await vi.waitFor(() => expect(activityCalls()).toBe(2));
 
-    // The superseded read settles last; its payload must never paint.
+    // The superseded read settles last; its payload must never paint, so the
+    // only numbers that can appear are the replacement's.
     releaseFirst();
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
-        "Recorded via OpenAI, all accounts",
-      ),
-    );
-    expect(target.textContent).not.toContain("Activity not recorded for this span");
+    await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
+    expect(target.querySelector(".qg-usage-account__activity")).toBeNull();
     document.body.replaceChildren();
   });
 
@@ -961,11 +1006,7 @@ describe("Usage route", () => {
       },
     });
 
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
-        "Recorded via OpenAI, all accounts",
-      ),
-    );
+    await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
     const chartReads = usageCalls();
 
     // The delete invalidates both Usage reads in one quota.changed event.
@@ -974,19 +1015,15 @@ describe("Usage route", () => {
 
     // The rows the delete removed are no longer shown while the replacement
     // loads, and the chart read runs only for its own invalidation.
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
-        "Loading recorded activity",
-      ),
-    );
+    await vi.waitFor(() => expect(recordedHeaders(target)).toHaveLength(0));
     expect(usageCalls()).toBe(chartReads + 1);
 
     releaseReplacement();
-    await vi.waitFor(() =>
-      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
-        "Activity not recorded for this span",
-      ),
-    );
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    // The replacement is uncertified: the deleted rows never come back as a
+    // count, and no card falls back to zero.
+    expect(recordedHeaders(target)).toHaveLength(0);
+    expect(target.textContent).not.toContain("$0.00");
     document.body.replaceChildren();
   });
 

@@ -3,7 +3,6 @@ import { createMemo, createSignal, For, Show } from "solid-js";
 import type { ProjectSnapshot } from "../../contracts/dashboard";
 import type { RangeKey } from "../../contracts/ranges";
 import { ChartSummary, type ChartSummaryItem } from "../components/chart-shell";
-import { EstimateNote } from "../components/cost-estimate";
 import { EstimateInfo } from "../components/estimate";
 import { SortControl } from "../components/sort-control";
 import { EmptyNotice } from "../components/states";
@@ -46,7 +45,6 @@ export function ProjectView(props: {
       label: "API-equivalent estimate",
       value: formatCostText(props.snapshot.totals),
       info: <EstimateInfo totals={props.snapshot.totals} />,
-      note: <EstimateNote totals={props.snapshot.totals} showExclusionTitle={false} />,
     },
     {
       label: "Sessions",

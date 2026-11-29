@@ -2089,7 +2089,8 @@ describe("usage chart", () => {
       ]),
     });
     expect(text(partial)).not.toContain("Free");
-    expect(text(partial)).toContain("Partial estimate");
+    expect(text(partial)).toContain("≥ $0.00");
+    expect(text(partial)).not.toContain("Partial estimate");
   });
 
   it("keeps bar stacks externally separated and preserves a tiny category truthfully", () => {
@@ -2249,7 +2250,8 @@ describe("project view composition", () => {
       html.indexOf('class="qg-usage"'),
     );
     expect(text(summary)).toContain("API-equivalent estimate");
-    expect(text(summary)).toContain("Partial estimate");
+    expect(text(summary)).toContain("≥ $0.60");
+    expect(text(summary)).not.toContain("Partial estimate");
     expect(text(summary)).not.toContain("Free");
   });
 
@@ -4817,6 +4819,28 @@ describe("range transitions name the range still on screen", () => {
         resolve(active);
         await settle();
         expect(pendingLabels()).not.toContain("24h");
+      } finally {
+        app.dispose();
+      }
+    });
+    it("keeps one reserved ring slot per range button in every loading state", async () => {
+      const { app, reads, resolve } = prefetchApp("/analytics?range=24h");
+      try {
+        await settle();
+        const spans = () => renderGraph.elementsNamed(app.root, "span");
+        const labels = () => spans().filter((node) => node.props.class === "qg-range__label");
+        const rings = () => spans().filter((node) => node.props.class === "qg-range__spinner");
+        // The ring always occupies its slot, so a read starting or finishing
+        // never resizes the toggle or moves the controls beside it.
+        expect(rings()).toHaveLength(labels().length);
+        expect(rings().some((node) => node.props["data-pending"] === "true")).toBe(true);
+        expect(rings().some((node) => node.props["data-pending"] !== "true")).toBe(true);
+
+        const active = reads.find((read) => read.range === "24h");
+        if (!active) throw new Error("24h read did not start");
+        resolve(active);
+        await settle();
+        expect(rings()).toHaveLength(labels().length);
       } finally {
         app.dispose();
       }

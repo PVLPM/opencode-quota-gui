@@ -8,7 +8,7 @@ import type {
 import type { RangeKey } from "../../contracts/ranges";
 import { AnalyticsBreakdown } from "../components/analytics-breakdown";
 import { ChartSummary, type ChartSummaryItem } from "../components/chart-shell";
-import { CostInfo, EstimateNote } from "../components/cost-estimate";
+import { CostInfo } from "../components/cost-estimate";
 import { ModelUsageChart } from "../components/model-usage-chart";
 import { ProviderLogo } from "../components/provider-logo";
 import { formatExactCount } from "../format";
@@ -75,7 +75,6 @@ export function ProviderDetailView(props: {
       label: "API-equivalent estimate",
       value: formatCostText(props.snapshot.totals),
       info: <CostInfo />,
-      note: <EstimateNote totals={props.snapshot.totals} />,
       title: costValueTitle(props.snapshot.totals),
     },
     {
