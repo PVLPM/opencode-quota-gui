@@ -78,6 +78,7 @@ describe("dashboard RPC definition", () => {
       "health",
       "quota",
       "usage",
+      "usageActivity",
       "home",
       "groups",
       "project",
@@ -345,6 +346,8 @@ describe("dashboard RPC definition", () => {
     const schema = DashboardRpc.events.invalidated.schema;
     await expectAccepted(schema, { topic: "quota.changed", at: 1 });
     await expectAccepted(schema, { topic: "settings.changed", at: 2, scope: "visibility" });
+    // A local history change (an imported-history delete) is not a settings write.
+    await expectAccepted(schema, { topic: "quota.changed", at: 3, scope: "usage-history" });
     await expectRejected(schema, null, "event must be an object");
     await expectRejected(schema, { topic: "nope", at: 1 }, "topic must be a dashboard event topic");
     await expectRejected(
@@ -355,7 +358,7 @@ describe("dashboard RPC definition", () => {
     await expectRejected(
       schema,
       { topic: "quota.changed", at: 1, scope: "all" },
-      "scope must be visibility",
+      "scope must be visibility or usage-history",
     );
     await expectRejected(
       schema,

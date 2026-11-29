@@ -7,11 +7,11 @@ import type { HeaderCard, HeaderRing } from "./session-header-model.js";
  * The `session.header` token strip (Stage 6), split from the Slot host wiring so
  * its markup and event behavior can be tested against a real DOM.
  *
- * A token's rings use the server's explicit `slot`, never the ring array index:
- * 0 is the outer track, 1 the middle, 2 the inner. Hidden or missing windows
- * leave their track empty, so the weekly ring stays in the middle whether the
- * 5h window is present, hidden or absent. A zero-ring token draws only the
- * provider mark; it still opens the preview and the Panel.
+ * A token's rings use the server's packed `slot`, never the ring array index:
+ * 0 is the outer track, 1 the middle, 2 the inner, and the server always starts
+ * a card's rings at the outermost track. A ring row the user hides leaves its
+ * track empty instead of moving the other rings. A zero-ring token draws only
+ * the provider mark; it still opens the preview and the Panel.
  */
 
 export interface SessionHeaderStripProps {

@@ -56,7 +56,7 @@ import type {
 import { isRecord } from "../contracts/dto-guards.js";
 import { isTransientProviderFailureCategory } from "../contracts/provider-failure.js";
 import type { RangeKey } from "../contracts/ranges.js";
-import type { UsageRangeKey } from "../contracts/usage.js";
+import type { UsageActivitySnapshot, UsageRangeKey } from "../contracts/usage.js";
 import { createGuiLogger, type GuiLogger } from "./log.js";
 
 /** Default quota/provider poll interval (spec §4.2; existing config overrides). */
@@ -92,6 +92,12 @@ export type SnapshotSource = Pick<DashboardDataSource, "home" | "project" | "ses
   quota?: DashboardDataSource["quota"];
   /** Local history only; absent means `/api/v1/usage` answers unavailable. */
   usage?: DashboardDataSource["usage"];
+  /**
+   * Analytics-fed recorded-activity enrichment for the same range. It is an
+   * analytics key on purpose (D13): it may start the worker and may be slow,
+   * which is exactly why the chart read never waits for it.
+   */
+  usageActivity?: DashboardDataSource["usageActivity"];
   groups?: DashboardDataSource["groups"];
   refreshAnalytics?: () => Promise<void>;
   /** Optional worker generation notifications; never starts analytics eagerly. */
@@ -130,7 +136,10 @@ export interface SnapshotViewer {
 }
 
 export interface SnapshotService
-  extends Pick<DashboardDataSource, "home" | "quota" | "usage" | "project" | "session" | "groups"> {
+  extends Pick<
+    DashboardDataSource,
+    "home" | "quota" | "usage" | "usageActivity" | "project" | "session" | "groups"
+  > {
   /** Invalidations broadcast over SSE (three topics, never raw snapshots). */
   subscribe(listener: (event: DashboardEvent) => void): () => void;
   /**
@@ -151,7 +160,11 @@ export interface SnapshotService
    * current selected-provider set.
    */
   notifySettingsChanged(options?: { scope?: "visibility" }): void;
-  /** Local usage history changed outside a quota cycle (import completion). */
+  /**
+   * Local usage history changed outside a quota cycle (an import, or the
+   * imported-history delete). Emitted as `quota.changed` with the scope
+   * `usage-history`, so a client drops the rows a delete may have removed.
+   */
   notifyUsageChanged(): void;
   /**
    * Viewer-scoped interest signal. An explicit `signal` (UI route change) wins
@@ -177,6 +190,12 @@ interface CacheEntry {
   invalidated?: boolean;
   /** Source identity that produced this entry; old entries are only last-good. */
   sourceGeneration: number;
+  /**
+   * Usage-history version this entry was computed under (usage-history keys
+   * only). A payload older than the current version predates a delete, so it is
+   * last-good at most and never a fallback for a failed read.
+   */
+  usageVersion?: number;
 }
 
 interface InflightTask {
@@ -204,6 +223,11 @@ function usageKey(range: UsageRangeKey): string {
   return `usage\u0000\u0000${range}`;
 }
 
+/** The enrichment read's own cache entry: never shared with the chart read. */
+function usageActivityKey(range: UsageRangeKey): string {
+  return `usageActivity\u0000\u0000${range}`;
+}
+
 function projectKey(projectId: string, range: RangeKey): string {
   return `project\u0000${projectId}\u0000${range}`;
 }
@@ -224,11 +248,25 @@ function kindOf(key: string): string {
 /**
  * Keys the analytics worker feeds. Quota and Usage are filled by the provider
  * poll (Usage reads the stored observations only), so neither waits on, is
- * invalidated by, nor is re-derived for an analytics generation.
+ * invalidated by, nor is re-derived for an analytics generation. The Usage
+ * enrichment (`usageActivity`) *is* analytics-fed, so it re-derives with an
+ * analytics generation while the chart read never does (D13).
  */
 function isAnalyticsKey(key: string): boolean {
   const kind = kindOf(key);
   return kind !== "quota" && kind !== "usage";
+}
+
+/**
+ * Reads derived from the local usage history. Both are versioned by
+ * `staleUsageEntries`: an observation landing, an import switch or an
+ * imported-history delete invalidates them, so a read that started before the
+ * invalidation is never joined, never caches its pre-invalidation result, and is
+ * never a fallback after a later failure.
+ */
+function isUsageHistoryKey(key: string): boolean {
+  const kind = kindOf(key);
+  return kind === "usage" || kind === "usageActivity";
 }
 
 function topicFor(key: string): DashboardEventTopic {
@@ -403,6 +441,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
   let quotaTicking = false;
   let analyticsTicking = false;
   let analyticsRetryPending = false;
+  /** A pending retry keeps the Usage derivation an arrived notification asked for. */
+  let analyticsRetryDerivesActivity = false;
   let closed = false;
   let unsubscribeAnalytics: (() => void) | undefined;
   let analyticsNotifyChain: Promise<void> | undefined;
@@ -421,8 +461,11 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       for (const [key, entry] of cache) {
         if (isAnalyticsKey(key)) entry.stale = true;
       }
-      // Derivation only: the worker already produced this generation.
-      await tickAnalytics(false, true);
+      // Derivation only: the worker already produced this generation. The
+      // Usage enrichment is re-derived whatever surface the viewers are on: it
+      // is analytics-fed, yet the Usage view signals the quota scope, and a
+      // generation that finally certifies its span must still reach it.
+      await tickAnalytics(false, true, true);
     };
     analyticsNotifyChain = (analyticsNotifyChain ?? Promise.resolve())
       .then(run, run)
@@ -634,9 +677,9 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       pending &&
       pending.epoch === epoch &&
       pending.sourceGeneration === generation &&
-      // A usage read must not join work that started before the latest local
-      // history invalidation: that result may already be known stale.
-      (kindOf(key) !== "usage" || pending.usageVersion === usageVersion)
+      // A usage-history read must not join work that started before the latest
+      // local history invalidation: that result may already be known stale.
+      (!isUsageHistoryKey(key) || pending.usageVersion === usageVersion)
     ) {
       if (foreground && pending.promote) {
         pending.promote();
@@ -690,8 +733,12 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         // A previous owner's last-good entry may be served only when the DTO
         // can carry the stale marker. Session snapshots cannot, so their
         // failure is surfaced rather than presented as fresh old-owner data.
+        // A usage-history payload computed before the latest invalidation is
+        // older than the current history (a delete removed its rows), so it is
+        // never served either.
         if (
           !fallback ||
+          (isUsageHistoryKey(key) && fallback.usageVersion !== usageVersionCounter) ||
           (fallback.sourceGeneration !== sourceGeneration && !hasStaleMarker(fallback.snapshot))
         ) {
           if (!closed) {
@@ -716,7 +763,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // Local history changed while this usage read was computed: the result
       // may predate the newest observation. Drop it and retry rather than paint
       // or cache it; a bounded retry prevents a pathological livelock.
-      if (kindOf(key) === "usage" && task.usageVersion !== usageVersionCounter) {
+      if (isUsageHistoryKey(key) && task.usageVersion !== usageVersionCounter) {
         if (usageRetry >= MAX_USAGE_INVALIDATION_RETRIES) {
           throw new Error("usage snapshot invalidated");
         }
@@ -742,6 +789,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
           // stale data as fresh until the next poll.
           stale: payloadIsStale(snapshot),
           sourceGeneration: task.sourceGeneration,
+          ...(isUsageHistoryKey(key) ? { usageVersion: task.usageVersion } : {}),
         });
         return snapshot;
       }
@@ -776,6 +824,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     onSnapshot?: (snapshot: unknown) => void,
   ): Promise<boolean> {
     const generation = sourceGeneration;
+    const usageVersion = usageVersionCounter;
     if (closed || viewerEpoch !== epoch || viewers === 0) return false;
     if (computes.get(key) !== compute) return true;
     if (inflight.has(key)) return true;
@@ -803,6 +852,14 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     if (closed || viewerEpoch !== epoch || viewers === 0) return false;
     if (sourceGeneration !== generation) return false;
     if (tracked.get(key) !== version || computes.get(key) !== compute) return true;
+    // A usage-history derivation that read the history before the latest
+    // invalidation must not publish or cache its result: the imported rows it
+    // counted are gone, so the entry stays stale and the next read recomputes.
+    if (isUsageHistoryKey(key) && usageVersion !== usageVersionCounter) {
+      const entry = cache.get(key);
+      if (entry) entry.stale = true;
+      return true;
+    }
     const substantive = substantiveOf(snapshot);
     const entry = cache.get(key);
     const stale = payloadIsStale(snapshot);
@@ -818,6 +875,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       substantive,
       stale,
       sourceGeneration: generation,
+      ...(isUsageHistoryKey(key) ? { usageVersion } : {}),
     });
     onSnapshot?.(snapshot);
     if (changedNow) changed.add(topicFor(key));
@@ -893,24 +951,43 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     }
   }
 
-  async function tickAnalytics(refresh = true, retryIfBusy = false): Promise<void> {
+  /**
+   * `deriveUsageActivity` re-derives the loaded Usage enrichment even while
+   * every viewer sits on the quota surface. It is the one analytics-fed key the
+   * Usage view owns, and its view never signals the analytics scope, so a
+   * generation notification is the only thing that can refresh it. Existing
+   * keys only: this starts no timer and polls nothing that was not loaded.
+   */
+  async function tickAnalytics(
+    refresh = true,
+    retryIfBusy = false,
+    deriveUsageActivity = false,
+  ): Promise<void> {
     if (analyticsTicking) {
       // A periodic tick or another notification tick is still running. Only a
       // generation notification retries after it; periodic ticks still skip
       // (the running tick already covers their interval).
-      if (retryIfBusy && !closed && viewers > 0) analyticsRetryPending = true;
+      if (retryIfBusy && !closed && viewers > 0) {
+        analyticsRetryPending = true;
+        // The pending request keeps the derivation scope it asked for, even
+        // when the tick that is running was a periodic one that never derives.
+        if (deriveUsageActivity) analyticsRetryDerivesActivity = true;
+      }
       return;
     }
     if (closed || viewers === 0) return;
     // Visited once is not an active interest: while every live viewer is on
     // the quota surface, no analytics refresh or range derivation runs even
     // though keys are loaded.
-    if (!analyticsViewActive()) return;
+    const analyticsActive = analyticsViewActive();
+    if (!analyticsActive && !deriveUsageActivity) return;
     const epoch = viewerEpoch;
-    // Analytics interests are exactly the loaded home/project/session keys.
-    // With only quota viewers this list is empty, so no analytics refresh and
-    // no worker start happens.
-    const analyticsComputes = Array.from(computes).filter(([key]) => isAnalyticsKey(key));
+    // Analytics interests are exactly the loaded home/project/session keys, plus
+    // the Usage enrichment when a generation notification asks for it. With
+    // only quota viewers this list is empty, so no refresh and no worker start.
+    const analyticsComputes = Array.from(computes).filter(([key]) =>
+      analyticsActive ? isAnalyticsKey(key) : kindOf(key) === "usageActivity",
+    );
     if (analyticsComputes.length === 0) return;
 
     analyticsTicking = true;
@@ -919,7 +996,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // A generation notification means fresh data already exists: derive the
       // loaded views without forcing another refresh (no feedback loop).
       // A periodic tick still performs one shared underlying refresh first.
-      if (refresh && options.source.refreshAnalytics) {
+      // A quota-only surface never asks for a new worker generation.
+      if (refresh && analyticsActive && options.source.refreshAnalytics) {
         try {
           await options.source.refreshAnalytics();
         } catch (error: unknown) {
@@ -933,11 +1011,15 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       }
     } finally {
       analyticsTicking = false;
+      // OR-merge the scopes: a notification that arrived while this tick ran
+      // must still derive the Usage enrichment, whatever this tick asked for.
+      const retryDerivesUsageActivity = deriveUsageActivity || analyticsRetryDerivesActivity;
+      analyticsRetryDerivesActivity = false;
       if (analyticsRetryPending) {
         analyticsRetryPending = false;
         if (!closed && viewers > 0 && viewerEpoch === epoch) {
           queueMicrotask(() => {
-            void tickAnalytics(false, true);
+            void tickAnalytics(false, true, retryDerivesUsageActivity);
           });
         }
       }
@@ -989,13 +1071,16 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     }
   }
 
-  /** Local history changed: recompute every cached Usage range on next read. */
+  /**
+   * Local history changed: recompute every cached Usage range on next read,
+   * including the enrichment read, which serves the imported sections.
+   */
   function staleUsageEntries(): void {
     // Version the invalidation so in-flight reads cannot join pre-invalidation
     // work or cache its result, and retry instead.
     usageVersionCounter += 1;
     for (const [key, entry] of cache) {
-      if (kindOf(key) === "usage") entry.stale = true;
+      if (isUsageHistoryKey(key)) entry.stale = true;
     }
   }
 
@@ -1124,6 +1209,13 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         }
         return options.source.usage(input);
       }),
+    usageActivity: (input) =>
+      load(usageActivityKey(input.range), () => {
+        if (!options.source.usageActivity) {
+          return Promise.reject(new Error("Usage activity source unavailable"));
+        }
+        return options.source.usageActivity(input);
+      }),
     project: (input) =>
       load(projectKey(input.projectId, input.range), () =>
         options.source.project({ projectId: input.projectId, range: input.range }),
@@ -1176,7 +1268,9 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     notifyUsageChanged(): void {
       if (closed) return;
       staleUsageEntries();
-      emit({ topic: "quota.changed", at: now() });
+      // The scope tells a client this is a local history change, not a poll: a
+      // delete may have removed rows it still shows, so it drops that payload.
+      emit({ topic: "quota.changed", at: now(), scope: "usage-history" });
     },
 
     notifySettingsChanged(settingsOptions?: { scope?: "visibility" }): void {

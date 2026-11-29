@@ -8,11 +8,13 @@
  * into anything here.
  *
  * Each source is a slot its owning tool resolves itself: the environment
- * outranks the Vibe dotenv, and OpenCode contributes the active connection of
- * its `mistral` integration. Mistral's billing API reports no account,
- * organization or billing id, so a key fingerprint is the only identity
- * available; two slots are therefore never assumed to be one account, and they
- * are never merged because their balances, plan names or reset times match.
+ * outranks the Vibe dotenv, and OpenCode contributes every saved `mistral`
+ * API-key login. Mistral's billing payloads report no account, organization or
+ * billing id, so a key fingerprint is the identity a card can be built on; the
+ * billing organization behind two keys is proven separately, by the documented
+ * `GET /v1/whoami` identity read, and only ever changes which of two cards is
+ * shown. Slots are never merged because their balances, plan names or reset times
+ * match.
  *
  * A key value is only ever held in memory to build one request header. No
  * value is returned in diagnostics, errors, status details or test fixtures;
@@ -27,7 +29,6 @@ import { join } from "node:path";
 
 import {
   type CredentialRow,
-  formatCredentialDisplayNames,
   getCredentialDatabasePaths,
   readCredentialRows,
 } from "./opencode-auth.js";
@@ -59,7 +60,15 @@ export interface MistralVibeCredential {
   identityKey: string;
   /** Stable account source id for row grouping and failure attribution. */
   sourceId: string;
+  /** Card name: the provider's own, because the platform proves no account name. */
   label: string;
+  /**
+   * Where this credential comes from, for Settings and only when a user must
+   * tell two of their own connections apart: the saved login's own alias when
+   * one exists, else the source (`OpenCode`, `MISTRAL_API_KEY`, `Vibe .env`).
+   * Never a key, e-mail, id or an "active" marker.
+   */
+  sourceLabel: string;
   active?: boolean;
 }
 
@@ -182,25 +191,23 @@ function pushCredential(
 
 /**
  * Resolve every distinct Mistral credential, in source priority order:
- * `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, then OpenCode's stored Mistral logins.
+ * `MISTRAL_API_KEY`, `<VIBE_HOME>/.env`, then every stored OpenCode Mistral
+ * login.
  *
  * Identical keys from several sources produce one credential, so one account is
  * one card.
  *
- * A credential is read from the slot its owning tool actually uses, because the
- * platform reports no account or billing identity to tell two keys of one
- * account apart:
+ * A credential is read from the slot its owning tool actually uses:
  *
  * - the process environment wins over `<VIBE_HOME>/.env`, which is how the Vibe
  *   CLI loads its dotenv (python-dotenv never overrides an existing variable),
  *   so a stale environment key cannot become a second card;
- * - OpenCode contributes the single active connection of its `mistral`
- *   integration, the login OpenCode itself calls with. A stored connection the
- *   user has not selected is a saved credential, not a second account.
- *
- * Nothing is merged on balances, plan names or reset times: two different
- * credentials in different slots stay two accounts, because the platform never
- * proves they are one.
+ * - OpenCode contributes every saved `mistral` API-key login, active or not: the
+ *   user saved them to be monitored. The platform bills the organization, not
+ *   the key, so several saved keys of one organization report one set of
+ *   budgets; the provider decides which of them is shown from the documented
+ *   identity read (`GET /v1/whoami`), never from matching balances, plan names or
+ *   reset times.
  */
 export async function resolveMistralVibeCredentials(params: {
   env?: NodeJS.ProcessEnv;
@@ -212,11 +219,7 @@ export async function resolveMistralVibeCredentials(params: {
   const readEnvFile = params.readEnvFile ?? readEnvFileContent;
   const storedRows = await (
     params.readStoredRows ??
-    (() =>
-      readCredentialRows(MISTRAL_OPENCODE_INTEGRATION_IDS, {
-        methods: ["key"],
-        firstOnly: true,
-      }))
+    (() => readCredentialRows(MISTRAL_OPENCODE_INTEGRATION_IDS, { methods: ["key"] }))
   )();
 
   const envPath = getVibeEnvFilePath(env, params.homeDir);
@@ -230,6 +233,7 @@ export async function resolveMistralVibeCredentials(params: {
       source: "env",
       sourceId: "vibe-env",
       label: MISTRAL_VIBE_DEFAULT_LABEL,
+      sourceLabel: MISTRAL_API_KEY_ENV_VAR,
     });
   }
 
@@ -244,6 +248,7 @@ export async function resolveMistralVibeCredentials(params: {
       source: "vibe_dotenv",
       sourceId: "vibe-dotenv",
       label: MISTRAL_VIBE_DEFAULT_LABEL,
+      sourceLabel: "Vibe .env",
     });
   }
 
@@ -252,18 +257,21 @@ export async function resolveMistralVibeCredentials(params: {
       row.integrationId as (typeof MISTRAL_OPENCODE_INTEGRATION_IDS)[number],
     ),
   );
-  const names = formatCredentialDisplayNames(
-    MISTRAL_VIBE_DEFAULT_LABEL,
-    stored.map((row) => ({ row, fallbackName: MISTRAL_VIBE_DEFAULT_LABEL })),
-  );
-  for (const [index, row] of stored.entries()) {
+  for (const row of stored) {
     const key = row.value.key;
     if (typeof key !== "string" || !key.trim()) continue;
     pushCredential(credentials, seenKeys, {
       key,
       source: "opencode.db",
       sourceId: row.id,
-      label: names[index] ?? MISTRAL_VIBE_DEFAULT_LABEL,
+      // Every credential is labelled with the provider name: an OpenCode login
+      // alias is the connection's own name, and nothing proves whether its key is
+      // a Vibe or a Studio key, so a card never repeats an unprovable key type or
+      // an "active" marker the header would read as an account fact.
+      label: MISTRAL_VIBE_DEFAULT_LABEL,
+      // The user's own name for the saved connection when they gave it one;
+      // the credential source otherwise. Never the row id.
+      sourceLabel: row.label.trim() || "OpenCode",
       active: row.active,
     });
   }

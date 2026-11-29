@@ -23,11 +23,13 @@ import {
   detectQuotaNotifications,
 } from "../src/gui/quota-notification-detector.js";
 import type { QuotaProviderContext, QuotaProviderResult } from "../src/lib/entries.js";
+import { formatQuotaCommand } from "../src/lib/quota-command-format.js";
 import { DEFAULT_NATIVE_QUOTA_NOTIFICATION_POLICY } from "../src/lib/types.js";
 import {
   ANTIGRAVITY_CLI_PROVIDER_ID,
   antigravityCliProvider,
   antigravityCliRowKey,
+  buildAntigravityCliEntries,
 } from "../src/providers/antigravity-cli.js";
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -182,15 +184,88 @@ describe("Antigravity CLI rows", () => {
     });
 
     // Two weekly windows stay distinguishable, and the ids are still bucket ids.
+    // The shorter window comes first inside its model group.
     expect(result.entries.map((entry) => entry.label)).toEqual([
       "Gemini Weekly:",
-      "Claude/GPT Weekly:",
       "Claude/GPT 5h:",
+      "Claude/GPT Weekly:",
     ]);
     expect(result.entries.map((entry) => entry.rowKey)).toEqual([
       "named:gemini-weekly",
-      "named:3p-weekly",
       "named:3p-5h",
+      "named:3p-weekly",
+    ]);
+  });
+
+  it("orders the rows by model group and window, never by the CLI's array order", async () => {
+    const buckets = [
+      bucket({
+        groupName: "Claude and GPT models",
+        bucketId: "3p-weekly",
+        label: "Weekly",
+        modelGroup: "Claude/GPT",
+        window: "weekly",
+      }),
+      bucket({ bucketId: "gemini-5h", label: "5h", window: "5h" }),
+      bucket({
+        groupName: "Claude and GPT models",
+        bucketId: "3p-5h",
+        label: "5h",
+        modelGroup: "Claude/GPT",
+        window: "5h",
+      }),
+      bucket(),
+    ];
+    const forward = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets,
+    });
+    const backward = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [...buckets].reverse(),
+    });
+
+    // Group by model group with the shorter window first: both Gemini windows,
+    // then both Claude/GPT ones. The array order the CLI printed never decides.
+    const expected = ["named:gemini-5h", "named:gemini-weekly", "named:3p-5h", "named:3p-weekly"];
+    expect(forward.entries.map((entry) => entry.rowKey)).toEqual(expected);
+    expect(backward.entries.map((entry) => entry.rowKey)).toEqual(expected);
+
+    // The Quota card lists the rows in that same order.
+    expect(cardsFor(forward)[0]?.rows.map((row) => row.label)).toEqual([
+      "Gemini 5h",
+      "Gemini Weekly",
+      "Claude/GPT 5h",
+      "Claude/GPT Weekly",
+    ]);
+  });
+
+  it("keeps an undocumented bucket behind the model groups it cannot name", async () => {
+    const result = await fetchWith({
+      state: "ok",
+      observedAtIso: OBSERVED_AT_ISO,
+      buckets: [
+        bucket({
+          groupName: "Unannounced models",
+          bucketId: "partner-weekly",
+          label: "Weekly",
+          modelGroup: undefined,
+        }),
+        bucket({
+          groupName: "Claude and GPT models",
+          bucketId: "3p-5h",
+          label: "5h",
+          modelGroup: "Claude/GPT",
+          window: "5h",
+        }),
+      ],
+    });
+
+    expect(result.entries.map((entry) => entry.rowKey)).toEqual([
+      "named:3p-5h",
+      "named:partner-weekly",
     ]);
   });
 
@@ -418,5 +493,53 @@ describe("Antigravity CLI notifications and companion compatibility", () => {
       cards.find((card) => card.providerId === providerId)?.rows.map((row) => row.label);
     expect(rowsOf(ANTIGRAVITY_CLI_PROVIDER_ID)).toEqual(["Gemini Weekly"]);
     expect(rowsOf("google-agy")).toEqual(["Weekly"]);
+  });
+});
+
+describe("Antigravity CLI /quota order", () => {
+  const GROUP = "Antigravity";
+
+  function bucketFor(
+    bucketId: string,
+    label: string,
+    modelGroup: string,
+    window: string,
+    percentRemaining: number,
+  ) {
+    return bucket({ groupName: GROUP, bucketId, label, modelGroup, window, percentRemaining });
+  }
+
+  /** The rendered rows' percentages, in printed order. */
+  function renderedPercents(buckets: ReturnType<typeof bucketFor>[]): string[] {
+    const output = formatQuotaCommand({
+      entries: buildAntigravityCliEntries({ buckets, observedAtIso: OBSERVED_AT_ISO }),
+      errors: [],
+    });
+    return output.match(/\d+%/gu) ?? [];
+  }
+
+  it("keeps the provider's emitted order for all four reported buckets", () => {
+    // The card lists Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly;
+    // the TUI keeps that order instead of regrouping both 5h rows first.
+    expect(
+      renderedPercents([
+        bucketFor("gemini-5h", "5h", "Gemini", "5h", 91),
+        bucketFor("gemini-weekly", "Weekly", "Gemini", "weekly", 92),
+        bucketFor("3p-5h", "5h", "Claude/GPT", "5h", 93),
+        bucketFor("3p-weekly", "Weekly", "Claude/GPT", "weekly", 94),
+      ]),
+    ).toEqual(["91%", "92%", "93%", "94%"]);
+  });
+
+  it("keeps the provider's emitted order for this account's three buckets", () => {
+    // No Gemini five-hour bucket: the weekly Gemini row stays first, so the
+    // remaining 5h window is not hoisted above it.
+    expect(
+      renderedPercents([
+        bucketFor("gemini-weekly", "Weekly", "Gemini", "weekly", 92),
+        bucketFor("3p-5h", "5h", "Claude/GPT", "5h", 93),
+        bucketFor("3p-weekly", "Weekly", "Claude/GPT", "weekly", 94),
+      ]),
+    ).toEqual(["92%", "93%", "94%"]);
   });
 });

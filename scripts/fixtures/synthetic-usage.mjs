@@ -484,4 +484,111 @@ export function buildSyntheticUsageSnapshot({ range, nowMs = Date.now(), runwayL
   };
 }
 
+/** Recorded tokens for a synthetic total; `priced: false` marks it unpriced. */
+function totals(input, costUsd, unpricedTokens = 0, unknownTokens = 0) {
+  return {
+    input,
+    output: 0,
+    reasoning: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total: input,
+    apiEquivalentCostUsd: costUsd,
+    unpricedTokens,
+    unknownTokens,
+  };
+}
+
+const ACTIVITY_TOTALS = {
+  /** OpenAI, all accounts: complete pricing. */
+  provider: totals(31_200_000, 18.6),
+  /** Claude Agent, sole account: one unpriced model, so the cost is partial. */
+  accountPartial: totals(13_300_000, 8.42, 900_000),
+};
+
+/**
+ * Interval totals for one synthetic window. Every third interval records
+ * nothing, so "no recorded activity in this interval" has a reviewed shape
+ * beside the intervals that do carry tokens. The reported boundaries are the
+ * chart's own, so the tooltip can match them exactly.
+ */
+function intervalTotals(window, totalsFor) {
+  return window.intervals.map((interval, index) => {
+    const empty = index % 3 === 2;
+    return {
+      index,
+      startMs: interval.startMs,
+      endMs: interval.endMs,
+      tokens: empty ? totals(0, null) : totalsFor,
+      stepCount: empty ? 0 : index + 1,
+      incomplete: !empty && totalsFor.unpricedTokens + totalsFor.unknownTokens > 0,
+    };
+  });
+}
+
+/**
+ * The recorded-activity enrichment for the same synthetic range (D13).
+ *
+ * Four states are deliberately present:
+ * - provider scope, two accounts: OpenAI has two accounts, so neither card may
+ *   claim the activity as its own; the totals cover every OpenAI account.
+ * - provider scope with partial pricing: one model is unpriced, so the cost
+ *   prints as a lower bound. No entry ever claims account scope: nothing links
+ *   a recorded step's credential to a card.
+ * - unavailable: the second OpenAI card's read is not certified, which is a
+ *   state of its own and never zero activity.
+ * - imported harness activity stays in its own two sections.
+ */
+export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayLink }) {
+  const finite = axisFor(range, nowMs, 5 * HOUR_MS);
+  // The same link the chart snapshot took: an enrichment entry addressed by an
+  // account key the chart never renders would leave that card loading forever.
+  const usage = buildSyntheticUsageSnapshot({ range, nowMs, runwayLink });
+  const openaiWork = usage.accounts[0];
+  const openaiPersonal = usage.accounts[1];
+  const claudeAgent = usage.accounts[2];
+
+  return {
+    generatedAtMs: nowMs,
+    range,
+    timeZone: "UTC",
+    ...(range === "current" ? {} : { span: { startMs: finite.startMs, endMs: finite.endMs } }),
+    accounts: [
+      {
+        accountKey: openaiWork.accountKey,
+        providerId: openaiWork.providerId,
+        state: "recorded",
+        scope: "provider",
+        tokens: ACTIVITY_TOTALS.provider,
+        stepCount: 42,
+        incomplete: false,
+        windows: openaiWork.windows.map((window) => ({
+          rowId: window.rowId,
+          intervals: intervalTotals(window, ACTIVITY_TOTALS.provider),
+        })),
+      },
+      {
+        accountKey: openaiPersonal.accountKey,
+        providerId: openaiPersonal.providerId,
+        state: "unavailable",
+      },
+      {
+        accountKey: claudeAgent.accountKey,
+        providerId: claudeAgent.providerId,
+        state: "recorded",
+        scope: "provider",
+        tokens: ACTIVITY_TOTALS.accountPartial,
+        stepCount: 11,
+        incomplete: true,
+        windows: claudeAgent.windows.map((window) => ({
+          rowId: window.rowId,
+          intervals: intervalTotals(window, ACTIVITY_TOTALS.accountPartial),
+        })),
+      },
+    ],
+    imports: usage.imports,
+    importedActivity: usage.importedActivity,
+  };
+}
+
 export { MODELS as SYNTHETIC_USAGE_MODELS };

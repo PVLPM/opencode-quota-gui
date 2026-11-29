@@ -1,22 +1,32 @@
 /**
- * Host-side Usage snapshot builder (v1.4.0 workstream E/F).
+ * Host-side Usage snapshot builder (v1.4.0 workstream E/F; D13 enrichment).
  *
- * Reads the recorder's quota-history database and derives one
- * `UsageWindowSeries` per stored series (`usage-intervals.ts`). It never polls a
- * provider, never starts the analytics worker and never awaits one: opening
- * Usage reads the plugin's own SQLite history plus the live cards' display
- * labels.
+ * Two independent reads, deliberately:
  *
- * Model attribution (D7/D8) is deferred to v1.5.0 and is not computed here.
- * Every interval therefore reports its observed burn as unattributed and
- * `models` stays empty, with no `activity` and no `breakdown` rows. That is the
- * deferred state, not a failed read, so `activityUnavailable` is never set for
- * it. `unattributedReason` stays absent rather than `no-activity`: no activity
- * read happened, so no reason may be claimed.
+ * - `usage()` derives one `UsageWindowSeries` per stored series
+ *   (`usage-intervals.ts`) from the recorder's quota-history database. It never
+ *   polls a provider, never starts or awaits the analytics worker and never
+ *   reads imported activity, so opening Usage paints immediately (6–15 ms on the
+ *   owner's history).
+ * - `activity()` adds the recorded tokens and their API-equivalent cost
+ *   afterwards, from the analytics worker interval query and the importer's own
+ *   priced activity. It may be slow on a cold worker and is a separate RPC,
+ *   cache key and refresh path, so it can never delay the chart read.
  *
- * Imported Claude Code / Codex activity (D10) is still reported, from the
- * plugin's own SQLite store, as separate `importedActivity` sections; it never
- * touches analytics, quota intervals or the model dictionary.
+ * Neither read allocates quota burn to a model or an account: model attribution
+ * is deferred to v1.5.0 (D7.2), and `usage()` still reports the deferred shape —
+ * `models: []`, no per-interval `activity`, no `breakdown` rows,
+ * `attributedBurnPercentPoints` 0. That is the deferred state, not a failed
+ * read, so `activityUnavailable` is never set for it.
+ *
+ * `activity()` counts each recorded step once. It queries the analytics worker
+ * per provider over the elementary segments that partition the union of that
+ * provider's quota-window axes, so overlapping windows are never summed; a card
+ * total is the sum of those segments once, and an interval total is the sum of
+ * the segments inside that interval. It labels the totals `account` only when
+ * the card was the provider's sole observed account for the whole span (D8
+ * presence spans), and `provider` otherwise. Imported Claude Code / Codex
+ * activity keeps its own harness section and is never added to a card total.
  *
  * Account/plan labels are identity-bearing and therefore come only from the
  * current live cards. A stored account without a live card gets a neutral label
@@ -24,6 +34,7 @@
  */
 import { existsSync } from "node:fs";
 
+import { isPresentationDuplicate } from "../contracts/card-visibility.js";
 import type {
   AccountingMetric,
   CostedTokens,
@@ -33,6 +44,10 @@ import type {
 import type { CardId, RowId } from "../contracts/identity.js";
 import type {
   UsageAccount,
+  UsageAccountActivity,
+  UsageActivityIntervalTotals,
+  UsageActivitySnapshot,
+  UsageActivityWindowTotals,
   UsageBreakdownRow,
   UsageImportedActivity,
   UsageQuery,
@@ -43,6 +58,7 @@ import type {
 } from "../contracts/usage.js";
 import type {
   UsageActivityEntry,
+  UsageActivityInterval,
   UsageActivityQuery,
   UsageActivityResult,
 } from "../contracts/usage-activity.js";
@@ -57,6 +73,7 @@ import {
   type UsageStoredRun,
 } from "../lib/usage-store.js";
 import { resolveHostTimeZone } from "./time-zone.js";
+import { attributionScopeForRow, type UsageAttributionScope } from "./usage-attribution.js";
 import type { UsageImportStatus } from "./usage-import-service.js";
 import {
   buildUsageWindowSeries,
@@ -110,6 +127,11 @@ export interface UsageSnapshotBuilderOptions {
   importStatus?: () => Promise<UsageImportStatus[]>;
   /** Imported Claude Code activity, shown as separate recorded activity only. */
   importedActivity?: (query: UsageActivityQuery) => Promise<UsageActivityResult>;
+  /**
+   * The analytics worker's interval activity. Used by `activity()` only:
+   * `usage()` must never start or await the worker (D7.2, D13).
+   */
+  activity?: (query: UsageActivityQuery) => Promise<UsageActivityResult>;
   now?: () => number;
   timeZone?: string;
   /** Current quota cards, for display labels only. Must never start a poll. */
@@ -118,6 +140,8 @@ export interface UsageSnapshotBuilderOptions {
 
 export interface UsageSnapshotBuilder {
   usage(query: UsageQuery): Promise<UsageSnapshot>;
+  /** Recorded-activity enrichment for the same range; never blocks `usage()`. */
+  activity(query: UsageQuery): Promise<UsageActivitySnapshot>;
 }
 
 interface WindowPlan {
@@ -143,6 +167,17 @@ interface WorkingAccount {
   accountLabel?: string;
   source: UsageSource;
   windows: UsageWindowSeries[];
+  /** Runtime provider ids whose recorded activity bills this card (D7 scope). */
+  activityProviderIds: string[];
+  /** Billing scope per window row, reused from the reviewed attribution map. */
+  rowScopes: Map<RowId, UsageAttributionScope>;
+}
+
+/** One provider's elementary activity segments and their aligned read. */
+interface ProviderActivity {
+  providerIds: string[];
+  segments: { startMs: number; endMs: number }[];
+  result?: UsageActivityResult;
 }
 
 function finiteDuration(range: UsageRangeKey): number | undefined {
@@ -297,6 +332,203 @@ function combinedTokens(left: CostedTokens, right: CostedTokens): CostedTokens {
   return total;
 }
 
+function entryKey(entry: { providerId: string; modelId: string; effort?: string }): string {
+  return `${entry.providerId}\u0000${entry.modelId}\u0000${entry.effort ?? ""}`;
+}
+
+/**
+ * Sorted, non-overlapping elementary segments over a set of boundaries. The
+ * worker query requires exactly that shape, and partitioning once per provider
+ * is what makes a range total count every recorded step once instead of once
+ * per overlapping quota window.
+ */
+function segmentsFromBoundaries(
+  boundaries: ReadonlySet<number>,
+): { startMs: number; endMs: number }[] {
+  const points = [...boundaries].sort((left, right) => left - right);
+  const segments: { startMs: number; endMs: number }[] = [];
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const startMs = points[index] as number;
+    const endMs = points[index + 1] as number;
+    if (endMs > startMs) segments.push({ startMs, endMs });
+  }
+  return segments;
+}
+
+/** A segment the worker reported nothing for: never activity, never a price. */
+function emptyActivity(interval: { startMs: number; endMs: number }): UsageActivityInterval {
+  return {
+    startMs: interval.startMs,
+    endMs: interval.endMs,
+    entries: [],
+    incomplete: false,
+    unpricedTokens: 0,
+    unknownTokens: 0,
+  };
+}
+
+/** Sum the elementary activity segments that cover one window interval. */
+function combineActivity(
+  interval: { startMs: number; endMs: number },
+  parts: readonly UsageActivityInterval[],
+): UsageActivityInterval {
+  const entries = new Map<string, UsageActivityEntry>();
+  let incomplete = false;
+  let unpricedTokens = 0;
+  let unknownTokens = 0;
+  let unidentifiedTokens = 0;
+  let unidentifiedSteps = 0;
+  let unmatchedTokens = 0;
+  let unmatchedSteps = 0;
+  for (const part of parts) {
+    incomplete ||= part.incomplete;
+    unpricedTokens += part.unpricedTokens;
+    unknownTokens += part.unknownTokens;
+    unidentifiedTokens += part.unidentifiedTokens ?? 0;
+    unidentifiedSteps += part.unidentifiedSteps ?? 0;
+    unmatchedTokens += part.unmatchedTokens ?? 0;
+    unmatchedSteps += part.unmatchedSteps ?? 0;
+    for (const entry of part.entries) {
+      const key = entryKey(entry);
+      const existing = entries.get(key);
+      if (existing === undefined) {
+        entries.set(key, { ...entry, tokens: { ...entry.tokens } });
+      } else {
+        existing.tokens = combinedTokens(existing.tokens, entry.tokens);
+        existing.stepCount += entry.stepCount;
+      }
+    }
+  }
+  return {
+    startMs: interval.startMs,
+    endMs: interval.endMs,
+    entries: [...entries.values()].sort(compareModelIdentity),
+    incomplete,
+    unpricedTokens,
+    unknownTokens,
+    ...(unidentifiedTokens > 0 ? { unidentifiedTokens } : {}),
+    ...(unidentifiedSteps > 0 ? { unidentifiedSteps } : {}),
+    ...(unmatchedTokens > 0 ? { unmatchedTokens } : {}),
+    ...(unmatchedSteps > 0 ? { unmatchedSteps } : {}),
+  };
+}
+
+function firstSegmentAtOrAfter(segments: readonly { startMs: number }[], timeMs: number): number {
+  let low = 0;
+  let high = segments.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((segments[middle]?.startMs ?? 0) < timeMs) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * One interval's recorded activity. Every interval boundary is a segment
+ * boundary, so an interval is always a whole number of segments; anything else
+ * means the read did not cover it and is reported as no evidence, not as zero.
+ */
+function activityForInterval(
+  activity: ProviderActivity | undefined,
+  interval: { startMs: number; endMs: number },
+): UsageActivityInterval {
+  if (interval.endMs <= interval.startMs || activity?.result === undefined) {
+    return emptyActivity(interval);
+  }
+  const segments = activity.segments;
+  const parts: UsageActivityInterval[] = [];
+  for (
+    let index = firstSegmentAtOrAfter(segments, interval.startMs);
+    index < segments.length;
+    index += 1
+  ) {
+    const segment = segments[index];
+    const part = activity.result.intervals[index];
+    if (segment === undefined || part === undefined || segment.startMs >= interval.endMs) break;
+    if (part.endMs > interval.endMs) break;
+    parts.push(part);
+  }
+  if (parts.length === 0) return emptyActivity(interval);
+  if (parts.length === 1) return parts[0] as UsageActivityInterval;
+  return combineActivity(interval, parts);
+}
+
+/**
+ * Recorded tokens of one activity interval. `unidentifiedTokens` are positive
+ * tokens of a billing provider whose model id is empty or unknown: they are
+ * recorded, so they count toward the token total, but they can never be priced.
+ * `unmatchedTokens` carry no provider id, so they belong to no card's scope.
+ */
+function tokensOfActivity(activity: UsageActivityInterval): {
+  tokens: CostedTokens;
+  stepCount: number;
+  incomplete: boolean;
+  unidentifiedTokens?: number;
+} {
+  let tokens: CostedTokens = { ...ZERO_TOKENS };
+  let stepCount = 0;
+  for (const entry of activity.entries) {
+    tokens = combinedTokens(tokens, entry.tokens);
+    stepCount += entry.stepCount;
+  }
+  const unidentifiedTokens = activity.unidentifiedTokens ?? 0;
+  // They stay beside the stack: `CostedTokens.total` is the sum of the named
+  // token kinds, and an unidentified step has no kind to name. They are counted
+  // in the visible total and can never be priced.
+  const incomplete =
+    activity.incomplete ||
+    unidentifiedTokens > 0 ||
+    tokens.unpricedTokens > 0 ||
+    tokens.unknownTokens > 0 ||
+    (tokens.total > 0 && tokens.apiEquivalentCostUsd === null);
+  return {
+    tokens,
+    stepCount,
+    incomplete,
+    ...(unidentifiedTokens > 0 ? { unidentifiedTokens } : {}),
+  };
+}
+
+/** Recorded tokens and steps of one or more aligned activity intervals. */
+function sumActivity(parts: readonly UsageActivityInterval[]): {
+  tokens: CostedTokens;
+  stepCount: number;
+  incomplete: boolean;
+  unidentifiedTokens?: number;
+} {
+  let tokens: CostedTokens = { ...ZERO_TOKENS };
+  let stepCount = 0;
+  let incomplete = false;
+  let unidentifiedTokens = 0;
+  for (const part of parts) {
+    const partTotals = tokensOfActivity(part);
+    tokens = combinedTokens(tokens, partTotals.tokens);
+    stepCount += partTotals.stepCount;
+    incomplete ||= partTotals.incomplete;
+    unidentifiedTokens += partTotals.unidentifiedTokens ?? 0;
+  }
+  return {
+    tokens,
+    stepCount,
+    incomplete,
+    ...(unidentifiedTokens > 0 ? { unidentifiedTokens } : {}),
+  };
+}
+
+/** Union of every window axis, the span one card's totals are counted over. */
+function axisEnvelope(
+  windows: readonly UsageWindowSeries[],
+): { startMs: number; endMs: number } | undefined {
+  let startMs: number | undefined;
+  let endMs: number | undefined;
+  for (const window of windows) {
+    startMs = startMs === undefined ? window.axis.startMs : Math.min(startMs, window.axis.startMs);
+    endMs = endMs === undefined ? window.axis.endMs : Math.max(endMs, window.axis.endMs);
+  }
+  return startMs === undefined || endMs === undefined ? undefined : { startMs, endMs };
+}
+
 export function createUsageSnapshotBuilder(
   options: UsageSnapshotBuilderOptions = {},
 ): UsageSnapshotBuilder {
@@ -371,7 +603,6 @@ export function createUsageSnapshotBuilder(
     const cardRank = new Map<string, number>(
       cards.map((card, index) => [card.cardId, index] as const),
     );
-
     groups.sort((left, right) => {
       const leftRank = cardRank.get(left.cardId) ?? Number.POSITIVE_INFINITY;
       const rightRank = cardRank.get(right.cardId) ?? Number.POSITIVE_INFINITY;
@@ -388,7 +619,14 @@ export function createUsageSnapshotBuilder(
     const accounts: WorkingAccount[] = [];
     for (const group of groups) {
       const card = cardById.get(group.cardId);
+      // A card that another card stands in for belongs to the same billing
+      // account, so this list names that account once. Its rows stay recorded
+      // under its own id and return the moment the provider stops marking it.
+      if (card !== undefined && isPresentationDuplicate(card)) continue;
       const providerLabel = card?.providerLabel ?? group.providerLabel;
+      // Imported quota history is not an OpenCode account: it has no OpenCode
+      // activity, even when a legacy row carries a live provider id.
+      const imported = group.source === "codex-import";
       const account: WorkingAccount = {
         cardId: group.cardId,
         providerId: group.providerId,
@@ -403,6 +641,8 @@ export function createUsageSnapshotBuilder(
         ...(card?.planLabel !== undefined ? { planLabel: card.planLabel } : {}),
         source: group.source,
         windows: [],
+        activityProviderIds: [],
+        rowScopes: new Map(),
       };
 
       for (const plan of orderPlans(group.plans, card)) {
@@ -432,7 +672,20 @@ export function createUsageSnapshotBuilder(
             axis,
           ),
         );
+        if (imported) continue;
+        // Billing scope per row, reused from the reviewed attribution map: a
+        // row no OpenCode runtime provider bills contributes no ids, so its card
+        // reports "not recorded" instead of a guessed activity scope, and that
+        // row shows no interval totals either.
+        const rowScope = attributionScopeForRow(group.providerId, plan.series.rowKey);
+        account.rowScopes.set(plan.series.rowId as RowId, rowScope);
+        for (const providerId of rowScope.providerIds) {
+          if (!account.activityProviderIds.includes(providerId)) {
+            account.activityProviderIds.push(providerId);
+          }
+        }
       }
+      account.activityProviderIds.sort(compareIds);
       accounts.push(account);
     }
 
@@ -597,6 +850,192 @@ export function createUsageSnapshotBuilder(
     }
   }
 
+  /**
+   * Per-provider elementary segments plus one aligned worker read. Everything
+   * that can prove coverage is required before any total is shown: a partial or
+   * uncertified read leaves that provider's cards `unavailable`, never zero.
+   *
+   * Bounds stop at the read time. A `current` chart projects an open window to
+   * its future reset, but nothing has been recorded after `now` and the worker
+   * can only certify history its index already reaches, so a future end would
+   * make every total of that provider unavailable. The chart's axis keeps its
+   * projection; only the activity query is clamped.
+   */
+  async function readProviderActivity(
+    accounts: readonly WorkingAccount[],
+    nowMs: number,
+  ): Promise<{
+    groups: Map<string, ProviderActivity>;
+    groupKeyByAccount: Map<string, string>;
+  }> {
+    const clamp = (timeMs: number): number => Math.min(timeMs, nowMs);
+    const groups = new Map<string, ProviderActivity>();
+    const groupKeyByAccount = new Map<string, string>();
+    const boundaries = new Map<string, Set<number>>();
+    for (const account of accounts) {
+      if (account.activityProviderIds.length === 0) continue;
+      const key = account.activityProviderIds.join("\u0000");
+      groupKeyByAccount.set(account.cardId, key);
+      if (!groups.has(key)) {
+        groups.set(key, { providerIds: [...account.activityProviderIds], segments: [] });
+        boundaries.set(key, new Set<number>());
+      }
+      const points = boundaries.get(key);
+      const envelope = axisEnvelope(account.windows);
+      if (points === undefined || envelope === undefined) continue;
+      // The axes are boundaries too, so the segments cover the whole span once
+      // even where a window was not continuously observed.
+      points.add(clamp(envelope.startMs));
+      points.add(clamp(envelope.endMs));
+      for (const window of account.windows) {
+        for (const interval of window.intervals) {
+          if (interval.endMs <= interval.startMs) continue;
+          points.add(clamp(interval.startMs));
+          points.add(clamp(interval.endMs));
+        }
+      }
+    }
+
+    for (const [key, group] of groups) {
+      const points = boundaries.get(key);
+      group.segments = points === undefined ? [] : segmentsFromBoundaries(points);
+    }
+
+    const read = options.activity;
+    const pending = [...groups.entries()].filter(([, group]) => group.segments.length > 0);
+    if (read === undefined || pending.length === 0) {
+      return { groups, groupKeyByAccount };
+    }
+    const settled = await Promise.allSettled(
+      pending.map(([, group]) =>
+        read({ intervals: group.segments, providerIds: group.providerIds }),
+      ),
+    );
+    settled.forEach((outcome, index) => {
+      const group = pending[index]?.[1];
+      if (group === undefined || outcome.status !== "fulfilled") return;
+      const result = outcome.value;
+      const aligned =
+        result.intervals.length === group.segments.length &&
+        result.intervals.every(
+          (interval, position) =>
+            interval.startMs === group.segments[position]?.startMs &&
+            interval.endMs === group.segments[position]?.endMs,
+        );
+      // An uncertified coverage cannot prove that no activity was missed, so the
+      // provider's totals stay unavailable rather than possibly incomplete.
+      if (!aligned || result.coverage?.complete !== true) return;
+      group.result = result;
+    });
+    return { groups, groupKeyByAccount };
+  }
+
+  /**
+   * One interval narrowed to what a single row can bill. The row's provider ids
+   * and its model scope are the reviewed attribution rules, reused rather than
+   * restated: anything they exclude is not this row's recorded activity.
+   */
+  function rowActivity(
+    part: UsageActivityInterval,
+    providerIds: ReadonlySet<string>,
+    isEligibleModel: ((modelId: string) => boolean) | undefined,
+  ): UsageActivityInterval {
+    const entries = part.entries.filter(
+      (entry) =>
+        providerIds.has(entry.providerId) &&
+        (isEligibleModel === undefined || isEligibleModel(entry.modelId)),
+    );
+    // A model-scoped row cannot claim tokens whose model was never recorded.
+    return isEligibleModel === undefined
+      ? { ...part, entries }
+      : { ...part, entries, unidentifiedTokens: 0, unidentifiedSteps: 0 };
+  }
+
+  /**
+   * The shared provider read's elementary segments that fall inside one card's
+   * own axis envelope. Accounts of one provider share the read and its account
+   * scope, but each card's time range is its own: a sibling's earlier or later
+   * window must not add activity outside the range this card displays.
+   */
+  function segmentsWithin(
+    group: ProviderActivity,
+    envelope: { startMs: number; endMs: number },
+  ): UsageActivityInterval[] {
+    const intervals = group.result?.intervals ?? [];
+    return intervals.filter(
+      (part) => part.startMs >= envelope.startMs && part.endMs <= envelope.endMs,
+    );
+  }
+
+  function accountActivity(
+    account: WorkingAccount,
+    group: ProviderActivity | undefined,
+    nowMs: number,
+  ): UsageAccountActivity {
+    const base = { accountKey: account.cardId as CardId, providerId: account.providerId };
+    if (group === undefined) return { ...base, state: "not-recorded" };
+    const envelope = axisEnvelope(account.windows);
+    if (group.result === undefined || envelope === undefined) {
+      return { ...base, state: "unavailable" };
+    }
+    // The same clamp the read used, so the envelope ends on a segment boundary.
+    const covered = segmentsWithin(group, {
+      startMs: Math.min(envelope.startMs, nowMs),
+      endMs: Math.min(envelope.endMs, nowMs),
+    });
+    // A card whose own span was never queried (an axis that starts at the read
+    // time) has no recorded answer: it is unavailable, never a recorded zero.
+    if (covered.length === 0) return { ...base, state: "unavailable" };
+    const totals = sumActivity(covered);
+    const windows: UsageActivityWindowTotals[] = [];
+    for (const window of account.windows) {
+      const scope = account.rowScopes.get(window.rowId);
+      // No verified billing link for this row: it carries no recorded-activity
+      // rows at all instead of the card's provider-wide totals.
+      if (scope === undefined || !scope.known) continue;
+      const providerIds = new Set(scope.providerIds);
+      windows.push({
+        rowId: window.rowId,
+        intervals: window.intervals.map((interval, index) => {
+          const narrowed = rowActivity(
+            activityForInterval(group, interval),
+            providerIds,
+            scope.isEligibleModel,
+          );
+          const part = sumActivity([narrowed]);
+          const output: UsageActivityIntervalTotals = {
+            index,
+            startMs: interval.startMs,
+            endMs: interval.endMs,
+            tokens: part.tokens,
+            stepCount: part.stepCount,
+            incomplete: part.incomplete,
+            ...(part.unidentifiedTokens !== undefined
+              ? { unidentifiedTokens: part.unidentifiedTokens }
+              : {}),
+          };
+          return output;
+        }),
+      });
+    }
+    return {
+      ...base,
+      state: "recorded",
+      // OpenCode records activity per provider and a recorded step carries no
+      // credential or account, so nothing here verifies this card's own
+      // account. Presence spans only say no rival was observed: the claim is
+      // never made.
+      scope: "provider",
+      tokens: totals.tokens,
+      ...(totals.unidentifiedTokens !== undefined
+        ? { unidentifiedTokens: totals.unidentifiedTokens }
+        : {}),
+      stepCount: totals.stepCount,
+      incomplete: totals.incomplete,
+      windows,
+    };
+  }
+
   return {
     async usage(query): Promise<UsageSnapshot> {
       const nowMs = now();
@@ -605,13 +1044,6 @@ export function createUsageSnapshotBuilder(
       const { slice, historyUnavailable } = await readSlice(query.range, nowMs);
       const imports = await importStatus();
       const accounts = buildAccounts(slice, query.range, nowMs, span);
-      // Imported activity reads the plugin's own store only. Nothing here waits
-      // for analytics: attribution is deferred (D7.2), so opening Usage never
-      // starts or blocks on the analytics worker.
-      const importedActivity = await loadImportedActivity(
-        imports,
-        importedSpan(query.range, span, nowMs, accounts),
-      );
 
       return {
         generatedAtMs: nowMs,
@@ -635,7 +1067,41 @@ export function createUsageSnapshotBuilder(
         models: [],
         imports,
         ...(historyUnavailable ? { historyUnavailable: true as const } : {}),
-        importedActivity,
+      };
+    },
+
+    /**
+     * The enrichment read. It may start the analytics worker, so it is never
+     * called from `usage()`; the import status stays in both payloads because it
+     * is a cheap store read.
+     */
+    async activity(query): Promise<UsageActivitySnapshot> {
+      const nowMs = now();
+      const duration = finiteDuration(query.range);
+      const span = duration === undefined ? undefined : { startMs: nowMs - duration, endMs: nowMs };
+      const { slice } = await readSlice(query.range, nowMs);
+      const imports = await importStatus();
+      const accounts = buildAccounts(slice, query.range, nowMs, span);
+      // Imported activity is local to the plugin's own store; start it before
+      // the worker reads so the two overlap.
+      const imported = loadImportedActivity(
+        imports,
+        importedSpan(query.range, span, nowMs, accounts),
+      );
+      const { groups, groupKeyByAccount } = await readProviderActivity(accounts, nowMs);
+      const items: UsageAccountActivity[] = accounts.map((account) => {
+        const key = groupKeyByAccount.get(account.cardId);
+        return accountActivity(account, key === undefined ? undefined : groups.get(key), nowMs);
+      });
+
+      return {
+        generatedAtMs: nowMs,
+        range: query.range,
+        timeZone,
+        ...(span !== undefined ? { span } : {}),
+        accounts: items,
+        imports,
+        importedActivity: await imported,
       };
     },
   };

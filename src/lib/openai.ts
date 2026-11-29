@@ -87,6 +87,9 @@ type OpenAIWindowValue = {
 const WINDOW_KIND_BY_DURATION: Readonly<Record<number, OpenAIWindowKind>> = {
   18000: "hourly",
   604800: "weekly",
+  // Both are 30-day monthly windows: 2592000 s is exactly 30 days and 2628000 s
+  // is the average month; the provider has reported each.
+  2592000: "monthly",
   2628000: "monthly",
 };
 

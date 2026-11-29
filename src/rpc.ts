@@ -26,6 +26,7 @@ import {
   isSessionSnapshot,
   isSettingsSnapshot,
   isSettingsWriteResult,
+  isUsageActivitySnapshot,
   isUsageSnapshot,
 } from "./contracts/dto-guards.js";
 import { isRangeKey, type RangeKey } from "./contracts/ranges.js";
@@ -313,7 +314,7 @@ export type DashboardRpcCacheObserverEvent =
 export type DashboardRpcEventData = {
   topic: DashboardEventTopic | "cache.observer";
   at: number;
-  scope?: "visibility";
+  scope?: "visibility" | "usage-history";
   cacheObserverEvent?: DashboardRpcCacheObserverEvent;
 };
 export type DashboardRpcQuotaNotificationKind = "low" | "exhausted" | "reset" | "provider-error";
@@ -415,6 +416,18 @@ function checkRange(value: Record<string, unknown>): string | null {
   return isRangeKey(value.range) ? null : "range must be one of 24h, 7d, 30d, lifetime";
 }
 
+/** Both Usage reads take exactly one range and nothing else. */
+function usageQuerySchema(): QuotaRpcSchema<UsageQuery> {
+  return schema<UsageQuery>((value) => {
+    if (!isObject(value) || !hasExactKeys(value, ["range"])) {
+      return "input must contain only range";
+    }
+    return isUsageRangeKey(value.range)
+      ? null
+      : "range must be one of current, 24h, 7d, 30d, lifetime";
+  });
+}
+
 /**
  * The explicit typed dashboard RPC. Methods map to a dashboard data-source or
  * user settings-store operation (plus `watch`); there is no generic dispatch.
@@ -442,8 +455,12 @@ export const DashboardRpc = {
         ) {
           return "topic must be a dashboard event topic";
         }
-        if (value.scope !== undefined && value.scope !== "visibility") {
-          return "scope must be visibility";
+        if (
+          value.scope !== undefined &&
+          value.scope !== "visibility" &&
+          value.scope !== "usage-history"
+        ) {
+          return "scope must be visibility or usage-history";
         }
         if (value.cacheObserverEvent !== undefined) {
           return "cache observer payload requires the cache.observer topic";
@@ -498,15 +515,13 @@ export const DashboardRpc = {
       errors: DASHBOARD_RPC_ERRORS,
     },
     usage: {
-      input: schema<UsageQuery>((value) => {
-        if (!isObject(value) || !hasExactKeys(value, ["range"])) {
-          return "input must contain only range";
-        }
-        return isUsageRangeKey(value.range)
-          ? null
-          : "range must be one of current, 24h, 7d, 30d, lifetime";
-      }),
+      input: usageQuerySchema(),
       output: output(isUsageSnapshot),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    usageActivity: {
+      input: usageQuerySchema(),
+      output: output(isUsageActivitySnapshot),
       errors: DASHBOARD_RPC_ERRORS,
     },
     home: {

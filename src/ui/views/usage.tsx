@@ -1,7 +1,7 @@
 import type { JSX } from "solid-js";
 import { createMemo, For, Show } from "solid-js";
 import type { ProviderCard } from "../../contracts/dashboard";
-import type { UsageSnapshot } from "../../contracts/usage";
+import type { UsageActivitySnapshot, UsageSnapshot } from "../../contracts/usage";
 import type { DisplayPreferences } from "../components/quota-card";
 import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
@@ -23,6 +23,10 @@ function UsageInfo(): JSX.Element {
             The balance is the latest reading. The change adds up every observed decrease in the
             range, so it keeps counting across resets: both are shares of the window's allowance,
             not a relative change.
+          </span>
+          <span>
+            Recorded tokens and API-equivalent cost come from a separate activity read. They are
+            observed beside the change, never allocated to it.
           </span>
         </span>
       }
@@ -52,8 +56,22 @@ export function UsageView(props: {
   cards?: readonly ProviderCard[];
   /** A stale quota payload suppresses that runway, exactly as the cards do. */
   cardsStale?: boolean;
+  /**
+   * Recorded activity for the same range, from its own read (D13). Absent while
+   * that read is loading or after it failed; nothing here waits for it.
+   */
+  activity?: UsageActivitySnapshot;
+  /** The enrichment read failed, so its absence is a state and not a frame. */
+  activityFailed?: boolean;
 }): JSX.Element {
   const runway = createMemo(() => usageRunwayIndex(props.cards, { stale: props.cardsStale }));
+  /** An enrichment payload from another range is not this range's activity. */
+  const activity = () =>
+    props.activity !== undefined && props.activity.range === props.snapshot.range
+      ? props.activity
+      : undefined;
+  const activityFor = (accountKey: string) =>
+    activity()?.accounts.find((entry) => entry.accountKey === accountKey);
 
   return (
     <section class="qg-section qg-usage-view" aria-label="Usage">
@@ -82,6 +100,8 @@ export function UsageView(props: {
                 runwayIndex={runway()}
                 index={index()}
                 info={index() === 0 ? <UsageInfo /> : undefined}
+                activity={activityFor(account.accountKey)}
+                activityFailed={props.activityFailed === true}
               />
             )}
           </For>
@@ -89,9 +109,9 @@ export function UsageView(props: {
       </Show>
 
       <div class="qg-usage-imported-activity">
-        <For each={props.snapshot.importedActivity}>
-          {(activity) => (
-            <UsageImportedSection activity={activity} timeZone={props.snapshot.timeZone} />
+        <For each={activity()?.importedActivity ?? []}>
+          {(section) => (
+            <UsageImportedSection activity={section} timeZone={props.snapshot.timeZone} />
           )}
         </For>
       </div>

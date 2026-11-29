@@ -314,6 +314,12 @@ export interface QuotaToastError {
   /** Deadline observed in an upstream Retry-After response. */
   retryAtMs?: number;
   /**
+   * HTTP status of the failed provider response, as a bare number, when a
+   * response was received. Absent when none did (timeout, network error,
+   * cooldown skip). Never carries response text.
+   */
+  httpStatus?: number;
+  /**
    * Outcome of the attempt that produced this error. A `cooldown` skip made no
    * request, so it is not a failure observation. Absence means unknown.
    */
@@ -427,8 +433,23 @@ export interface QuotaProviderAccount {
   label?: string;
   /** Optional display-only plan; kept separate from the account label and identity. */
   planLabel?: string;
+  /**
+   * Display-only origin of the credential (the saved connection's own alias,
+   * else its source name). Settings uses it to tell two of the user's own
+   * connections apart; it is never a card title and never an identity.
+   */
+  sourceLabel?: string;
   /** Whether OpenCode marks this login as the active one. */
   active?: boolean;
+  /**
+   * Additive presentation hint: the `sourceId` of the account whose card
+   * represents this one on every list, when the provider proves both credentials
+   * bill one account (Mistral: one organization, one set of budgets). The card,
+   * its rows, its id and its history stay this account's own; only display
+   * surfaces hide it while the hint stands, and a later cycle that reports a
+   * different identity drops it.
+   */
+  duplicateOfSourceId?: string;
 }
 
 export interface QuotaProviderResult {

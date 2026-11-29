@@ -25,6 +25,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   buildSyntheticProviderProbes,
+  SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID,
+  SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_LABEL,
   SYNTHETIC_MISTRAL_PROVIDER_ID,
   SYNTHETIC_MISTRAL_PROVIDER_LABEL,
   SYNTHETIC_OPENAI_PROVIDER_ID,
@@ -33,7 +35,10 @@ import {
   SYNTHETIC_PROVIDER_LABEL,
   seedSyntheticFixture,
 } from "./fixtures/synthetic-gui-dashboard.mjs";
-import { buildSyntheticUsageSnapshot } from "./fixtures/synthetic-usage.mjs";
+import {
+  buildSyntheticUsageActivity,
+  buildSyntheticUsageSnapshot,
+} from "./fixtures/synthetic-usage.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -89,7 +94,9 @@ async function importDistModules() {
 /**
  * Starts the built dashboard over a fresh synthetic fixture and returns
  * `{ url, close }`. `close()` is idempotent and removes only the temp root this
- * call created after restoring the previous environment.
+ * call created after restoring the previous environment. `antigravityWindows`
+ * selects the Antigravity card's three- or four-window account, because that
+ * provider's ring membership depends on how many windows the account reports.
  */
 export async function startSyntheticDashboard(options = {}) {
   const nowMs = options.nowMs ?? Date.now();
@@ -139,11 +146,20 @@ export async function startSyntheticDashboard(options = {}) {
       workspaceRoot: fixture.workspaceRoot,
       configDir: fixture.configDir,
       now: () => nowMs,
-      collectProviderResults: () => Promise.resolve(buildSyntheticProviderProbes(nowMs)),
+      collectProviderResults: () =>
+        Promise.resolve(
+          buildSyntheticProviderProbes(nowMs, {
+            ...(options.antigravityWindows === undefined
+              ? {}
+              : { antigravityWindows: options.antigravityWindows }),
+          }),
+        ),
       providerLabel: (providerId) => {
         if (providerId === SYNTHETIC_PROVIDER_ID) return SYNTHETIC_PROVIDER_LABEL;
         if (providerId === SYNTHETIC_OPENAI_PROVIDER_ID) return SYNTHETIC_OPENAI_PROVIDER_LABEL;
         if (providerId === SYNTHETIC_MISTRAL_PROVIDER_ID) return SYNTHETIC_MISTRAL_PROVIDER_LABEL;
+        if (providerId === SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID)
+          return SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_LABEL;
         return providerId;
       },
     });
@@ -166,6 +182,10 @@ export async function startSyntheticDashboard(options = {}) {
           };
     source.usage = async (input) =>
       buildSyntheticUsageSnapshot({ range: input.range, nowMs, runwayLink });
+    // The recorded-activity enrichment is its own read (D13), so the smoke
+    // serves it from the same synthetic data instead of a second quasi-source.
+    source.usageActivity = async (input) =>
+      buildSyntheticUsageActivity({ range: input.range, nowMs, runwayLink });
     const port = options.port ?? modules.types.DEFAULT_DASHBOARD_PORT;
     // Mirror the lifecycle-owned runtime: one shared snapshot service per host,
     // handed to the HTTP transport rather than constructed inside it.

@@ -89,16 +89,16 @@ describe("Antigravity CLI row identity (golden)", () => {
     expect(buildProviderScopeCardId(ANTIGRAVITY_CLI_PROVIDER_ID)).toBe(GOLDEN_CARD_ID);
     expect(built?.rows.map((row) => row.rowId)).toEqual([
       `${GOLDEN_CARD_ID}#named:gemini-weekly|quota:percent`,
-      `${GOLDEN_CARD_ID}#named:3p-weekly|quota:percent`,
       `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
+      `${GOLDEN_CARD_ID}#named:3p-weekly|quota:percent`,
     ]);
   });
 
   it("labels each row with its model group and window, never with its order", () => {
     expect(card()?.rows.map((row) => row.label)).toEqual([
       "Gemini Weekly",
-      "Claude/GPT Weekly",
       "Claude/GPT 5h",
+      "Claude/GPT Weekly",
     ]);
   });
 
@@ -106,19 +106,89 @@ describe("Antigravity CLI row identity (golden)", () => {
     const declared = getQuotaProviderRegistration(
       ANTIGRAVITY_CLI_PROVIDER_ID,
     )?.optionalVisibilityRows;
+    // The registration also declares the inferred Gemini five-hour bucket,
+    // which no observed `/usage` read on this account has ever reported, and
+    // lists the fields in the card's own order.
     expect(declared?.map((row) => row.rowKey)).toEqual([
+      "named:gemini-5h",
       "named:gemini-weekly",
-      "named:3p-weekly",
       "named:3p-5h",
+      "named:3p-weekly",
     ]);
-    // One declared control per emitted row, named exactly as the row renders.
-    expect(declared?.map((row) => row.label)).toEqual(
-      card()?.rows.map((row) => row.label.replace(/\s*:\s*$/u, "")),
-    );
+    // Every emitted row is named exactly as its declared control renders.
+    const declaredLabels = new Map(declared?.map((row) => [row.rowKey, row.label]) ?? []);
+    for (const row of card()?.rows ?? []) {
+      const key = row.rowId.slice(row.rowId.indexOf("#") + 1).split("|")[0];
+      expect(declaredLabels.get(key)).toBe(row.label.replace(/\s*:\s*$/u, ""));
+    }
     for (const row of declared ?? []) {
       expect(row.resultType).toBe("quota");
       expect(row.kind).toBe("percent");
     }
+  });
+
+  it("rings all three reported windows, five-hour outermost", () => {
+    const built = card();
+    // Three reported buckets: every one rings, shortest window outermost. The
+    // Claude/GPT 5h window is the outer track, Gemini Weekly the middle one and
+    // Claude/GPT Weekly the inner one; the unobserved Gemini five-hour bucket
+    // leaves no empty track behind it.
+    expect(built?.primaryQuotaWindows).toEqual([
+      {
+        rowId: `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
+        slot: 0,
+      },
+      {
+        rowId: `${GOLDEN_CARD_ID}#named:gemini-weekly|quota:percent`,
+        slot: 1,
+      },
+      {
+        rowId: `${GOLDEN_CARD_ID}#named:3p-weekly|quota:percent`,
+        slot: 2,
+      },
+    ]);
+  });
+
+  it("rings only the five-hour windows once the card reports four", () => {
+    const withGeminiFiveHour = buildProviderCards({
+      probes: [
+        {
+          providerId: ANTIGRAVITY_CLI_PROVIDER_ID,
+          result: {
+            attempted: true,
+            entries: buildAntigravityCliEntries({
+              buckets: [
+                ...GOLDEN_BUCKETS.map((bucket) => ({ ...bucket })),
+                {
+                  groupName: "Gemini Models",
+                  bucketId: "gemini-5h",
+                  label: "5h",
+                  modelGroup: "Gemini",
+                  window: "5h",
+                  percentRemaining: 40,
+                },
+              ],
+              observedAtIso: OBSERVED_AT_ISO,
+            }),
+            errors: [],
+          },
+        },
+      ],
+      preferences: { accountingDetail: "summary" },
+      nowMs: NOW,
+    });
+    // Four reported windows: the weekly ones stop ringing rather than
+    // substituting for a missing five-hour bucket.
+    expect(withGeminiFiveHour[0]?.primaryQuotaWindows).toEqual([
+      {
+        rowId: `${GOLDEN_CARD_ID}#named:gemini-5h|quota:percent`,
+        slot: 0,
+      },
+      {
+        rowId: `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
+        slot: 1,
+      },
+    ]);
   });
 
   it("claims no plan and no account identity", () => {

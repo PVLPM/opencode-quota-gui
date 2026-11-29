@@ -102,6 +102,10 @@ export function App(props: { client: DashboardClient }): JSX.Element {
   const [quotaReloadToken, setQuotaReloadToken] = createSignal(0);
   /** Usage reloads on quota observations and on settings/import changes. */
   const [usageReloadToken, setUsageReloadToken] = createSignal(0);
+  /** Bumped for an analytics generation: only Usage's recorded activity reads. */
+  const [activityReloadToken, setActivityReloadToken] = createSignal(0);
+  /** Bumped when a local history change may have removed rows Usage shows. */
+  const [usageHistoryToken, setUsageHistoryToken] = createSignal(0);
   const analyticsStore = createAnalyticsPresentationStore((input) => props.client.home(input), {
     owner: () => props.client,
   });
@@ -302,9 +306,13 @@ export function App(props: { client: DashboardClient }): JSX.Element {
       if (event.topic === "quota.changed") {
         setQuotaReloadToken((token) => token + 1);
         setUsageReloadToken((token) => token + 1);
+        // A local history change may have deleted rows the view still shows,
+        // which a provider poll never does.
+        if (event.scope === "usage-history") setUsageHistoryToken((token) => token + 1);
         return;
       }
       setReloadToken((token) => token + 1);
+      setActivityReloadToken((token) => token + 1);
     });
     void (async () => {
       try {
@@ -523,6 +531,8 @@ export function App(props: { client: DashboardClient }): JSX.Element {
                     client={props.client}
                     route={usageRoute()}
                     reloadToken={usageReloadToken()}
+                    activityReloadToken={activityReloadToken()}
+                    usageHistoryToken={usageHistoryToken()}
                     reconnectEpoch={reconnectEpoch()}
                     preferences={preferences()}
                     quotaQuery={quotaQuery}

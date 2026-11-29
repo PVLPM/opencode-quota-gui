@@ -46,6 +46,11 @@ function getDurationRankFromText(value?: string): number | null {
 
 function getDurationRank(entry: NormalizedGroupedQuotaEntry): number | null {
   if (Number.isFinite(entry.sortPriority)) return entry.sortPriority!;
+  // An entry that carries an explicit provider row key was emitted in the
+  // provider's own row order (Antigravity CLI's Gemini 5h, Gemini Weekly,
+  // Claude/GPT 5h, Claude/GPT Weekly), so the renderer keeps that order instead
+  // of re-reading a window out of the label and regrouping the rows by it.
+  if (entry.rowKey) return null;
   return entry.label ? getDurationRankFromText(entry.label) : getDurationRankFromText(entry.name);
 }
 

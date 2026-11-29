@@ -495,6 +495,25 @@ describe("session.header rings", () => {
     expect(view.cards[0]?.ariaLabel).toContain("Quota details in preview");
   });
 
+  it("names a card once in its aria label when the account label is the provider name", () => {
+    const vibe = row("card-same-label", "vibe", { label: "Vibe", resultType: "budget" });
+    const cardValue = card({
+      cardId: "card-same-label",
+      providerId: "mistral",
+      providerLabel: "Mistral Vibe",
+      accountLabel: "Mistral Vibe",
+      planLabel: "Pro",
+      rows: [vibe],
+    });
+
+    // A card is labelled with its provider name, so the account label repeats
+    // nothing a screen reader needs to hear twice. The visible header already
+    // hides it (`accountLabelDisambiguates`).
+    const { ariaLabel } = viewFor([cardValue]).cards[0] ?? { ariaLabel: "" };
+    expect(ariaLabel).toContain("Mistral Vibe, Pro.");
+    expect(ariaLabel).not.toContain("Mistral Vibe, Pro, Mistral Vibe");
+  });
+
   it("counts a zero-ring token in the header budget and +N", () => {
     const quota = row("card-zero", "quota", { label: "Quota" });
     const five = row("card-ring", "five", { label: "5h" });

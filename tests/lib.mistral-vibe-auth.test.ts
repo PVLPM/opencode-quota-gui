@@ -15,6 +15,7 @@ import {
   getVibeEnvFilePath,
   getVibeHomeDir,
   MISTRAL_API_KEY_ENV_VAR,
+  MISTRAL_VIBE_DEFAULT_LABEL,
   mistralVibeIdentityKey,
   parseDotenvValue,
   resolveMistralVibeCredentials,
@@ -234,12 +235,12 @@ describe("Mistral Vibe credential discovery", () => {
   });
 
   /**
-   * A saved OpenCode connection the user has not selected is a credential, not a
-   * second account. Reading it produced one card per stored key for a single
-   * subscription, so the resolver asks for OpenCode's active login only (the
-   * connection OpenCode itself calls with).
+   * Every saved OpenCode `mistral` login is a credential the user asked us to
+   * monitor, active or not: a genuinely different saved account must be read
+   * again. One organization's keys are collapsed for presentation by the
+   * provider's documented identity read, not by dropping saved logins here.
    */
-  it("asks OpenCode for its active Mistral login only", async () => {
+  it("reads every saved OpenCode Mistral login, active or not", async () => {
     const calls: Array<{ integrationIds: readonly string[]; firstOnly?: boolean }> = [];
     vi.resetModules();
     vi.doMock("../src/lib/opencode-auth.js", async (importOriginal) => ({
@@ -249,7 +250,15 @@ describe("Mistral Vibe credential discovery", () => {
         options: { firstOnly?: boolean } = {},
       ) => {
         calls.push({ integrationIds, firstOnly: options.firstOnly });
-        return [storedRow()];
+        return [
+          storedRow(),
+          storedRow({
+            id: "credential-row-2",
+            label: "work",
+            active: false,
+            value: { type: "api", key: "second-stored-key" },
+          }),
+        ];
       },
     }));
     try {
@@ -259,8 +268,15 @@ describe("Mistral Vibe credential discovery", () => {
       const resolution = await resolveFresh({ env: {}, homeDir: await makeRoot() });
       expect(resolution.credentials.map((credential) => credential.sourceId)).toEqual([
         "credential-row-1",
+        "credential-row-2",
       ]);
-      expect(calls).toEqual([{ integrationIds: ["mistral"], firstOnly: true }]);
+      expect(resolution.credentials.map((credential) => credential.active)).toEqual([true, false]);
+      // Two different keys stay two credentials with two identities; only the
+      // provider's identity read may collapse their presentation.
+      expect(new Set(resolution.credentials.map((credential) => credential.identityKey)).size).toBe(
+        2,
+      );
+      expect(calls).toEqual([{ integrationIds: ["mistral"], firstOnly: undefined }]);
     } finally {
       vi.doUnmock("../src/lib/opencode-auth.js");
       vi.resetModules();
@@ -282,6 +298,67 @@ describe("Mistral Vibe credential discovery", () => {
     expect(resolution.credentials[0]?.source).toBe("opencode.db");
     expect(resolution.credentials[0]?.sourceId).toBe("credential-row-1");
     expect(resolution.credentials[0]?.active).toBe(true);
+  });
+
+  it("labels every credential with the provider name, never the login alias or an active marker", async () => {
+    const vibeHome = await makeRoot();
+    const resolution = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome },
+      readStoredRows: async () => [
+        storedRow({ label: "Mistral Studio?" }),
+        storedRow({
+          id: "credential-row-2",
+          label: "default",
+          active: false,
+          value: { type: "api", key: "second-stored-key" },
+        }),
+      ],
+    });
+
+    // Nothing proves whether a key is a Vibe or a Studio key, so a card is never
+    // labelled with the connection's own alias, and the header shows no "active"
+    // marker: the account is the organization's, not the login's.
+    expect(resolution.credentials.map((credential) => credential.label)).toEqual([
+      MISTRAL_VIBE_DEFAULT_LABEL,
+      MISTRAL_VIBE_DEFAULT_LABEL,
+    ]);
+    // The active flag itself stays available to the consolidation rule.
+    expect(resolution.credentials.map((credential) => credential.active)).toEqual([true, false]);
+  });
+
+  it("names each credential's origin for Settings while the card keeps the provider name", async () => {
+    const vibeHome = await makeRoot();
+    await writeDotenv(vibeHome, "MISTRAL_API_KEY=dotenv-key");
+    // The dotenv is only read when the environment supplies no key.
+    const fromDotenv = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome },
+      readStoredRows: async () => [],
+    });
+    expect(fromDotenv.credentials.map(({ label, sourceLabel }) => [label, sourceLabel])).toEqual([
+      [MISTRAL_VIBE_DEFAULT_LABEL, "Vibe .env"],
+    ]);
+
+    const fromEnv = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: vibeHome, MISTRAL_API_KEY: "env-key" },
+      readStoredRows: async () => [],
+    });
+    expect(fromEnv.credentials.map(({ label, sourceLabel }) => [label, sourceLabel])).toEqual([
+      [MISTRAL_VIBE_DEFAULT_LABEL, "MISTRAL_API_KEY"],
+    ]);
+
+    // A saved OpenCode login is named by the user's own connection alias; one
+    // without an alias falls back to the credential source, never to an id.
+    const stored = await resolveMistralVibeCredentials({
+      env: { VIBE_HOME: path.join(await makeRoot(), "no-dotenv") },
+      readStoredRows: async () => [
+        storedRow({ label: "work-laptop" }),
+        storedRow({ id: "credential-row-2", label: "  ", value: { type: "api", key: "other" } }),
+      ],
+    });
+    expect(stored.credentials.map(({ label, sourceLabel }) => [label, sourceLabel])).toEqual([
+      [MISTRAL_VIBE_DEFAULT_LABEL, "work-laptop"],
+      [MISTRAL_VIBE_DEFAULT_LABEL, "OpenCode"],
+    ]);
   });
 
   it("never returns a credential value in its diagnostics-shaped output", async () => {

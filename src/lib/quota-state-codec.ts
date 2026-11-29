@@ -359,6 +359,7 @@ function isQuotaToastError(value: unknown): boolean {
       "kind",
       "sourceId",
       "retryAtMs",
+      "httpStatus",
       "attemptOutcome",
     ]) &&
     typeof value.label === "string" &&
@@ -366,6 +367,10 @@ function isQuotaToastError(value: unknown): boolean {
     typeof value.message === "string" &&
     (value.retryAtMs === undefined ||
       (Number.isSafeInteger(value.retryAtMs) && (value.retryAtMs as number) >= 0)) &&
+    (value.httpStatus === undefined ||
+      (Number.isSafeInteger(value.httpStatus) &&
+        (value.httpStatus as number) >= 100 &&
+        (value.httpStatus as number) <= 599)) &&
     (value.retryable === undefined || typeof value.retryable === "boolean") &&
     (value.failureCategory === undefined || isProviderFailureCategory(value.failureCategory)) &&
     (value.kind === undefined || value.kind === "intentional-filter") &&
@@ -376,12 +381,22 @@ function isQuotaToastError(value: unknown): boolean {
 function isQuotaProviderAccount(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return (
-    hasOnlyKeys(value, ["sourceId", "identityKey", "label", "planLabel", "active"]) &&
+    hasOnlyKeys(value, [
+      "sourceId",
+      "identityKey",
+      "label",
+      "planLabel",
+      "sourceLabel",
+      "active",
+      "duplicateOfSourceId",
+    ]) &&
     typeof value.sourceId === "string" &&
     (value.identityKey === undefined || typeof value.identityKey === "string") &&
     (value.label === undefined || typeof value.label === "string") &&
     (value.planLabel === undefined || typeof value.planLabel === "string") &&
-    (value.active === undefined || typeof value.active === "boolean")
+    (value.sourceLabel === undefined || typeof value.sourceLabel === "string") &&
+    (value.active === undefined || typeof value.active === "boolean") &&
+    (value.duplicateOfSourceId === undefined || typeof value.duplicateOfSourceId === "string")
   );
 }
 
@@ -559,6 +574,9 @@ export function normalizeQuotaProviderResult(value: unknown): QuotaProviderResul
               : {}),
             ...(account.planLabel !== undefined
               ? { planLabel: sanitizeSingleLineDisplayText(account.planLabel) }
+              : {}),
+            ...(account.sourceLabel !== undefined
+              ? { sourceLabel: sanitizeSingleLineDisplayText(account.sourceLabel) }
               : {}),
           })),
         }

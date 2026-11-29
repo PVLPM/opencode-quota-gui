@@ -1,7 +1,10 @@
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
+import {
+  buildSyntheticUsageActivity,
+  buildSyntheticUsageSnapshot,
+} from "../scripts/fixtures/synthetic-usage.mjs";
 import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
 import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
 import { formatPercentExact } from "../src/ui/format";
@@ -18,6 +21,9 @@ import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 
 const NOW = Date.UTC(2026, 10, 27, 12, 0, 0);
 const SNAPSHOT = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
+// Recorded activity comes from its own read (D13) and is never part of the
+// chart payload.
+const ACTIVITY = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
 
 function mount(
   mode: "used" | "remaining",
@@ -25,6 +31,8 @@ function mount(
     snapshot?: UsageSnapshot;
     cards?: Parameters<typeof UsageView>[0]["cards"];
     cardsStale?: boolean;
+    activity?: Parameters<typeof UsageView>[0]["activity"] | "none";
+    activityFailed?: boolean;
   } = {},
 ) {
   const target = document.createElement("div");
@@ -36,6 +44,8 @@ function mount(
         preferences: { percentMode: mode, detailed: false },
         ...(options.cards === undefined ? {} : { cards: options.cards }),
         ...(options.cardsStale === undefined ? {} : { cardsStale: options.cardsStale }),
+        ...(options.activity === "none" ? {} : { activity: options.activity ?? ACTIVITY }),
+        ...(options.activityFailed === undefined ? {} : { activityFailed: options.activityFailed }),
       }),
     target,
   );
@@ -443,6 +453,151 @@ describe("Usage view DOM", () => {
   });
 });
 
+describe("Usage recorded activity (D13)", () => {
+  function cardActivities(target: HTMLElement): string[] {
+    return [...target.querySelectorAll(".qg-usage-account__activity")].map(
+      (line) => line.textContent ?? "",
+    );
+  }
+
+  it("prints the card's recorded activity with the scope it can prove", () => {
+    const { target, dispose } = mount("remaining");
+
+    const lines = cardActivities(target);
+    expect(lines).toHaveLength(3);
+    // Two OpenAI accounts were observed, so neither card may claim the activity.
+    expect(lines[0]).toContain("Recorded via OpenAI, all accounts");
+    expect(lines[0]).toContain("31.2M tokens");
+    expect(lines[0]).toContain("≈ $18.60 API equivalent");
+    // Claude Agent is its provider's only account, and one model is unpriced —
+    // which is still never an account claim: no recorded step names a credential.
+    expect(lines[2]).toContain("Recorded via Claude Agent, all accounts");
+    expect(lines[2]).toContain("13.3M tokens");
+    expect(lines[2]).toContain("≥ $8.42, partly unpriced");
+    expect(lines[2]).not.toContain("this account only");
+    // An uncertified read is a state, never zero tokens or $0.00.
+    expect(lines[1]).toBe("Recorded activity unavailable");
+    expect(target.textContent).not.toContain("$0.00");
+    dispose();
+  });
+
+  it("says the activity is loading before the enrichment lands, and unavailable after a failure", () => {
+    const loading = mount("remaining", { activity: "none" });
+    expect(cardActivities(loading.target)[0]).toBe("Loading recorded activity");
+    expect(loading.target.querySelectorAll(".qg-usage-account__activity--muted")).toHaveLength(3);
+    // The charts are already there; only the recorded line is pending.
+    expect(loading.target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
+    loading.dispose();
+
+    const failed = mount("remaining", { activity: "none", activityFailed: true });
+    expect(cardActivities(failed.target)[0]).toBe("Recorded activity unavailable");
+    expect(failed.target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
+    failed.dispose();
+  });
+
+  it("adds recorded tokens and API-equivalent cost to the inspected interval", async () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
+    const text = tooltip?.textContent ?? "";
+    expect(text).toContain("Recorded tokens");
+    expect(text).toContain("31.2M tokens");
+    expect(text).toContain("API equivalent");
+    expect(text).toContain("≈ $18.60");
+    // Still compact: one time line, the observed rows and the activity rows.
+    expect(tooltip?.querySelectorAll(".qg-usage-tooltip__row").length).toBeLessThanOrEqual(5);
+    dispose();
+  });
+
+  it("says an interval recorded nothing instead of printing zero", async () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
+    surface?.focus();
+    // Every third synthetic interval carries no recorded activity.
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await Promise.resolve();
+
+    const text = window?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    expect(text).toContain("No recorded activity");
+    expect(text).not.toContain("0 tokens");
+    expect(text).not.toContain("$0.00");
+    dispose();
+  });
+
+  it("never says an interval recorded nothing when the two reads disagree", async () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const account = payload.accounts[0];
+    const window = account.windows[0];
+    // The enrichment was generated a moment after the chart: its first
+    // interval ends one millisecond later, so the bounds cannot be matched.
+    const shifted = {
+      ...payload,
+      accounts: [
+        {
+          ...account,
+          windows: [
+            {
+              ...window,
+              intervals: window.intervals.map((interval, index) =>
+                index === 0 ? { ...interval, endMs: interval.endMs + 1 } : interval,
+              ),
+            },
+            ...account.windows.slice(1),
+          ],
+        },
+        ...payload.accounts.slice(1),
+      ],
+    };
+    const { target, dispose } = mount("remaining", { activity: shifted });
+
+    const chart = target.querySelector<HTMLElement>(".qg-usage-window");
+    chart?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const text = chart?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    // A failed match proves nothing about the interval: no zero, no "none".
+    expect(text).not.toContain("No recorded activity");
+    expect(text).not.toContain("0 tokens");
+    dispose();
+  });
+
+  it("says nothing about recorded activity for a row with no billing link", async () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const account = payload.accounts[0];
+    // The enrichment lists no interval totals for this window: its row has no
+    // verified billing link, which is not the same as an interval recording
+    // nothing.
+    const withoutRows = {
+      ...payload,
+      accounts: [{ ...account, windows: [] }, ...payload.accounts.slice(1)],
+    };
+    const { target, dispose } = mount("remaining", { activity: withoutRows });
+
+    const chart = target.querySelector<HTMLElement>(".qg-usage-window");
+    chart?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const text = chart?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    expect(text).not.toContain("No recorded activity");
+    expect(text).not.toContain("Recorded tokens");
+    dispose();
+  });
+
+  it("keeps the imported harness sections out of every account card", () => {
+    const { target, dispose } = mount("remaining");
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
+    for (const card of target.querySelectorAll(".qg-usage-account")) {
+      expect(card.textContent).not.toContain("Imported from");
+    }
+    dispose();
+  });
+});
+
 describe("Usage route", () => {
   const CARD_ID = "synthetic-openai-work";
   const ROW_ID = "five_hour";
@@ -476,15 +631,40 @@ describe("Usage route", () => {
     cards?: ProviderCard[];
     stale?: boolean;
     withQuotaQuery: boolean;
-  }): { target: HTMLElement; quotaCalls: () => { count: number; refreshed: boolean } } {
+    /** The enrichment read for this mount; defaults to the synthetic payload. */
+    activity?: (input: { range: UsageRangeKey }) => Promise<unknown>;
+    /** Reactive shell tokens, so a mount can simulate an invalidation. */
+    reloadToken?: () => number;
+    activityReloadToken?: () => number;
+    usageHistoryToken?: () => number;
+  }): {
+    target: HTMLElement;
+    quotaCalls: () => { count: number; refreshed: boolean };
+    usageCalls: () => number;
+    activityCalls: () => number;
+  } {
     const snapshot = buildSyntheticUsageSnapshot({
       range: "current",
       nowMs: NOW,
       runwayLink: { accountKey: CARD_ID, rowId: ROW_ID },
     });
     const calls = { count: 0, refreshed: false };
+    let usageReads = 0;
+    let activityReads = 0;
+    const activity =
+      options.activity ??
+      (async (input: { range: UsageRangeKey }) => ({
+        ...buildSyntheticUsageActivity({ range: input.range, nowMs: NOW }),
+      }));
     const client = {
-      usage: async (input: { range: UsageRangeKey }) => ({ ...snapshot, range: input.range }),
+      usage: async (input: { range: UsageRangeKey }) => {
+        usageReads += 1;
+        return { ...snapshot, range: input.range };
+      },
+      usageActivity: async (input: { range: UsageRangeKey }) => {
+        activityReads += 1;
+        return await activity(input);
+      },
       quota: async (input?: { refresh?: boolean }) => {
         calls.count += 1;
         calls.refreshed = calls.refreshed || input?.refresh === true;
@@ -502,7 +682,15 @@ describe("Usage route", () => {
         createComponent(UsageRoute, {
           client,
           route: { name: "usage", usageRange: "current" } as never,
-          reloadToken: 0,
+          get reloadToken() {
+            return options.reloadToken?.() ?? 0;
+          },
+          get activityReloadToken() {
+            return options.activityReloadToken?.() ?? 0;
+          },
+          get usageHistoryToken() {
+            return options.usageHistoryToken?.() ?? 0;
+          },
           reconnectEpoch: 0,
           preferences: { percentMode: "remaining", detailed: false },
           onStale: () => {},
@@ -510,7 +698,12 @@ describe("Usage route", () => {
         }),
       target,
     );
-    return { target, quotaCalls: () => calls };
+    return {
+      target,
+      quotaCalls: () => calls,
+      usageCalls: () => usageReads,
+      activityCalls: () => activityReads,
+    };
   }
 
   it("shows the runway when /usage is opened directly, from the shared quota query", async () => {
@@ -613,6 +806,202 @@ describe("Usage route", () => {
     await vi.waitFor(() =>
       expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1),
     );
+    document.body.replaceChildren();
+  });
+
+  it("paints the charts while the enrichment is still loading", async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const { target } = mountUsageRoute({
+      withQuotaQuery: false,
+      activity: async () => {
+        await gate;
+        return buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+      },
+    });
+
+    // Charts first: the enrichment is a separate read and never blocks them.
+    await vi.waitFor(() => expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6));
+    expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
+      "Loading recorded activity",
+    );
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
+
+    release();
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Recorded via OpenAI, all accounts",
+      ),
+    );
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
+    document.body.replaceChildren();
+  });
+
+  it("re-joins an enrichment read the host timed out on", async () => {
+    const hostTimeout = {
+      name: "ClientError",
+      reason: "Transport",
+      cause: new DOMException("The operation timed out", "TimeoutError"),
+    };
+    let calls = 0;
+    const { target } = mountUsageRoute({
+      withQuotaQuery: false,
+      activity: async () => {
+        calls += 1;
+        if (calls === 1) throw hostTimeout;
+        return buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Recorded via OpenAI, all accounts",
+      ),
+    );
+    expect(calls).toBe(2);
+    document.body.replaceChildren();
+  });
+
+  it("keeps the charts intact when the enrichment fails for good", async () => {
+    const { target } = mountUsageRoute({
+      withQuotaQuery: false,
+      activity: async () => {
+        throw new Error("analytics unavailable");
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
+        "Recorded activity unavailable",
+      ),
+    );
+    // The chart read is untouched: every window still plots its own history.
+    expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
+    expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
+    expect(target.querySelector(".qg-section[aria-label='Usage']")).not.toBeNull();
+    document.body.replaceChildren();
+  });
+
+  it("drops a pre-invalidation enrichment when imported history is deleted", async () => {
+    const [reloadToken, setReloadToken] = createSignal(0);
+    const fresh = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    // The pre-invalidation payload still counts the rows that were just deleted.
+    const stale = {
+      ...fresh,
+      accounts: [{ ...fresh.accounts[0], state: "not-recorded" }, ...fresh.accounts.slice(1)],
+    };
+    let reads = 0;
+    let releaseFirst: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    const { target, activityCalls } = mountUsageRoute({
+      withQuotaQuery: false,
+      reloadToken,
+      activity: async () => {
+        reads += 1;
+        if (reads === 1) {
+          await gate;
+          return stale;
+        }
+        return fresh;
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
+        "Loading recorded activity",
+      ),
+    );
+
+    // The host invalidates both reads after the delete (quota.changed).
+    setReloadToken(1);
+    await vi.waitFor(() => expect(activityCalls()).toBe(2));
+
+    // The superseded read settles last; its payload must never paint.
+    releaseFirst();
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Recorded via OpenAI, all accounts",
+      ),
+    );
+    expect(target.textContent).not.toContain("Activity not recorded for this span");
+    document.body.replaceChildren();
+  });
+
+  it("drops the visible enrichment on a usage-history invalidation before its replacement lands", async () => {
+    const [reloadToken, setReloadToken] = createSignal(0);
+    const [usageHistoryToken, setUsageHistoryToken] = createSignal(0);
+    const recorded = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    // The replacement no longer counts the deleted rows.
+    const afterDelete = {
+      ...recorded,
+      accounts: [{ ...recorded.accounts[0], state: "not-recorded" }, ...recorded.accounts.slice(1)],
+    };
+    let reads = 0;
+    let releaseReplacement: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseReplacement = resolve;
+    });
+    const { target, usageCalls } = mountUsageRoute({
+      withQuotaQuery: false,
+      reloadToken,
+      usageHistoryToken,
+      activity: async () => {
+        reads += 1;
+        if (reads === 1) return recorded;
+        await gate;
+        return afterDelete;
+      },
+    });
+
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Recorded via OpenAI, all accounts",
+      ),
+    );
+    const chartReads = usageCalls();
+
+    // The delete invalidates both Usage reads in one quota.changed event.
+    setUsageHistoryToken(1);
+    setReloadToken(1);
+
+    // The rows the delete removed are no longer shown while the replacement
+    // loads, and the chart read runs only for its own invalidation.
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toBe(
+        "Loading recorded activity",
+      ),
+    );
+    expect(usageCalls()).toBe(chartReads + 1);
+
+    releaseReplacement();
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-usage-account__activity")?.textContent).toContain(
+        "Activity not recorded for this span",
+      ),
+    );
+    document.body.replaceChildren();
+  });
+
+  it("re-reads only the recorded activity for a new analytics generation", async () => {
+    const [activityReloadToken, setActivityReloadToken] = createSignal(0);
+    const { target, usageCalls, activityCalls } = mountUsageRoute({
+      withQuotaQuery: false,
+      activityReloadToken,
+    });
+
+    await vi.waitFor(() => expect(activityCalls()).toBe(1));
+    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
+    const chartReads = usageCalls();
+
+    // An analytics generation only refreshes the enrichment: the chart read is
+    // served from stored quota history and never re-derived by analytics.
+    setActivityReloadToken(1);
+    await vi.waitFor(() => expect(activityCalls()).toBe(2));
+    expect(usageCalls()).toBe(chartReads);
     document.body.replaceChildren();
   });
 

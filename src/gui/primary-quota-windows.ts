@@ -5,21 +5,24 @@
  * The projection only promotes an **existing** finite allowance percentage row
  * whose provider-owned identity says it is one of the subscription's main usage
  * windows. Display labels, emission position, current utilization and the
- * "most constraining" row never decide membership or slot. Spend, balance,
+ * "most constraining" row never decide membership or track. Spend, balance,
  * credits, model/tool-specific secondary allowances and response-defined
  * dynamic rows stay in the combined preview and full card; a `budget`
  * percentage is promoted only where the rule for that provider names its plan
  * allowance explicitly (Mistral Vibe reports the allowance that way).
  *
- * Slots are stable per-card family positions in full-card order (0 outer,
- * 1 middle, 2 inner), not global time-unit ranks; they are assigned from
- * established window semantics, never from utilization. A missing earlier
- * window leaves later windows on their original slot. Identity follows
- * `rowIdForEntry` exactly: `semantic.metric` first, then an explicit provider
- * `rowKey`, then the aggregate result-type identity. Rules are keyed by
- * provider id so a shared row key cannot leak across providers.
+ * A rule declares a `rank` per identity — the provider's preference, outermost
+ * first — and never the painted track. The card's own set of reported windows
+ * decides the tracks: the rings that survive are packed from the outermost
+ * track inward, so one or two ring windows always occupy the outer tracks and a
+ * missing bucket never leaves a gap. Shorter windows therefore ring outside
+ * longer ones (5h outside weekly inside), with the provider's model-group order
+ * breaking ties. Identity follows `rowIdForEntry` exactly: `semantic.metric`
+ * first, then an explicit provider `rowKey`, then the aggregate result-type
+ * identity. Rules are keyed by provider id so a shared row key cannot leak
+ * across providers.
  */
-import type { PrimaryQuotaWindowSlot } from "../contracts/dashboard.js";
+import { PRIMARY_QUOTA_WINDOW_LIMIT, type PrimaryQuotaWindowSlot } from "../contracts/dashboard.js";
 import {
   MISTRAL_VIBE_BUDGET_METRIC_NAME,
   MISTRAL_VIBE_BUDGET_ROW_KEY,
@@ -32,28 +35,42 @@ import type {
 } from "../lib/entries.js";
 import { isPercentEntry } from "../lib/entries.js";
 
-interface SlotValue<T> {
+interface RankValue<T> {
   readonly value: T;
-  readonly slot: PrimaryQuotaWindowSlot;
+  /** Provider preference, outermost first: rank 0 is painted outermost. */
+  readonly rank: number;
+  /**
+   * A five-hour window. Only Antigravity declares one, because only its card
+   * rings everything while the account reports few windows and just these once
+   * it reports more.
+   */
+  readonly fiveHour?: true;
 }
 
 interface PrimaryQuotaWindowRule {
   /** Explicit provider row keys (providers with no typed semantic). */
-  readonly rowKeys?: readonly SlotValue<string>[];
+  readonly rowKeys?: readonly RankValue<string>[];
   /** Typed semantic window metrics. */
-  readonly windows?: readonly SlotValue<AccountingWindow>[];
+  readonly windows?: readonly RankValue<AccountingWindow>[];
   /** Typed semantic named metrics that the provider itself marks primary. */
-  readonly namedMetrics?: readonly SlotValue<string>[];
+  readonly namedMetrics?: readonly RankValue<string>[];
   /** Typed semantic component metrics that still represent the plan quota. */
-  readonly components?: readonly SlotValue<AccountingComponent>[];
+  readonly components?: readonly RankValue<AccountingComponent>[];
   /** Providers whose single static percent row has no semantic or rowKey. */
-  readonly untypedSlot?: PrimaryQuotaWindowSlot;
+  readonly untypedRank?: number;
   /**
    * Result types this provider's rule may promote. Defaults to
    * `DEFAULT_RULE_RESULT_TYPES`; a rule adds `budget` only when the provider
    * reports its plan allowance as spend against a budget.
    */
   readonly resultTypes?: readonly AccountingResultType[];
+  /**
+   * How many reported windows this card still rings completely. Above it, only
+   * the candidates marked `fiveHour` ring, so a longer window never substitutes
+   * for a missing five-hour one. Antigravity is the one provider whose ring
+   * membership depends on what the account reports.
+   */
+  readonly ringAllAtMost?: number;
 }
 
 const ANTHROPIC_SUBSCRIPTION_WINDOWS: PrimaryQuotaWindowRule = {
@@ -61,7 +78,7 @@ const ANTHROPIC_SUBSCRIPTION_WINDOWS: PrimaryQuotaWindowRule = {
     ["five_hour", 0],
     ["week", 1],
   ]),
-  namedMetrics: [{ value: "Fable weekly", slot: 2 }],
+  namedMetrics: [{ value: "Fable weekly", rank: 2 }],
 };
 
 /**
@@ -70,15 +87,15 @@ const ANTHROPIC_SUBSCRIPTION_WINDOWS: PrimaryQuotaWindowRule = {
  * migration still carries.
  */
 function windowRule(
-  windows: readonly (readonly [AccountingWindow, PrimaryQuotaWindowSlot])[],
-  extraRowKeys: readonly SlotValue<string>[] = [],
+  windows: readonly (readonly [AccountingWindow, number])[],
+  extraRowKeys: readonly RankValue<string>[] = [],
 ): Pick<PrimaryQuotaWindowRule, "rowKeys" | "windows"> {
   return {
     rowKeys: [
-      ...windows.map(([value, slot]) => ({ value: `window:${value}`, slot })),
+      ...windows.map(([value, rank]) => ({ value: `window:${value}`, rank })),
       ...extraRowKeys,
     ],
-    windows: windows.map(([value, slot]) => ({ value, slot })),
+    windows: windows.map(([value, rank]) => ({ value, rank })),
   };
 }
 
@@ -124,45 +141,43 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
       ["month", 2],
     ]),
   },
-  // The plan entitlement is Copilot's only primary window, so it occupies the
-  // outer slot; the additional-usage row is a budget percent
-  // (`src/providers/copilot.ts`).
+  // The plan entitlement is Copilot's only primary window; the additional-usage
+  // row is a budget percent (`src/providers/copilot.ts`).
   copilot: {
     ...windowRule([["month", 0]]),
   },
-  // Daily/monthly subscription limits are the provider's two-window family in
-  // full-card order (`src/providers/nanogpt.ts` 70-105).
+  // Daily/monthly subscription limits are the provider's two-window family
+  // (`src/providers/nanogpt.ts` 70-105).
   nanogpt: {
     windows: [
-      { value: "day", slot: 0 },
-      { value: "month", slot: 1 },
+      { value: "day", rank: 0 },
+      { value: "month", rank: 1 },
     ],
   },
   // MiniMax token-plan 5h/weekly windows (`src/providers/minimax-coding-plan.ts`
   // 105-126, 246-260).
   "minimax-coding-plan": {
     windows: [
-      { value: "five_hour", slot: 0 },
-      { value: "week", slot: 1 },
+      { value: "five_hour", rank: 0 },
+      { value: "week", rank: 1 },
     ],
   },
   "minimax-china-coding-plan": {
     windows: [
-      { value: "five_hour", slot: 0 },
-      { value: "week", slot: 1 },
+      { value: "five_hour", rank: 0 },
+      { value: "week", rank: 1 },
     ],
   },
-  // MiMo's plan window is the card's only primary window, so it occupies the
-  // outer slot; its balance rows are quantities, not percentages
-  // (`src/providers/mimo.ts` 154-189).
-  xiaomi: { windows: [{ value: "month", slot: 0 }] },
+  // MiMo's plan window is the card's only primary window; its balance rows are
+  // quantities, not percentages (`src/providers/mimo.ts` 154-189).
+  xiaomi: { windows: [{ value: "month", rank: 0 }] },
   // Kilo Pass credits are a quota percentage with a used/limit/remaining basis,
-  // not a balance; the card has one stable primary slot (`src/providers/kilo.ts`
-  // 52-82).
-  kilo: { components: [{ value: "remaining_credits", slot: 0 }] },
+  // not a balance; the card has one stable primary window
+  // (`src/providers/kilo.ts` 52-82).
+  kilo: { components: [{ value: "remaining_credits", rank: 0 }] },
   // xAI always emits exactly one provider-supplied period row, so any valid
-  // period identity occupies the same outer slot even when the response-defined
-  // period changes (`src/providers/xai.ts`).
+  // period identity occupies the same single window even when the response-
+  // defined period changes (`src/providers/xai.ts`).
   xai: {
     ...windowRule(
       [
@@ -170,9 +185,9 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
         ["week", 0],
         ["month", 0],
       ],
-      [{ value: "named:period", slot: 0 }],
+      [{ value: "named:period", rank: 0 }],
     ),
-    namedMetrics: [{ value: "period", slot: 0 }],
+    namedMetrics: [{ value: "period", rank: 0 }],
   },
   // Zen's monthly budget/quota is the subscription's primary window; spend,
   // balance and auto-reload stay supplementary (`src/providers/opencode-zen.ts`).
@@ -180,27 +195,36 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
     ...windowRule([["month", 0]]),
   },
   // Mistral Vibe's subscription allowance is the card's only plan window and the
-  // pay-as-you-go API budget stays supplementary, so the allowance occupies the
-  // outer slot (`src/providers/mistral-vibe.ts`). The platform reports that
-  // allowance as spend against a budget, so this rule is the one that admits a
-  // `budget` percentage; `rowKeys` keeps entries cached before the typed metric.
+  // pay-as-you-go API budget stays supplementary (`src/providers/mistral-vibe.ts`).
+  // The platform reports that allowance as spend against a budget, so this rule
+  // is the one that admits a `budget` percentage; `rowKeys` keeps entries cached
+  // before the typed metric.
   mistral: {
     resultTypes: ["budget"],
-    rowKeys: [{ value: MISTRAL_VIBE_BUDGET_ROW_KEY, slot: 0 }],
-    namedMetrics: [{ value: MISTRAL_VIBE_BUDGET_METRIC_NAME, slot: 0 }],
+    rowKeys: [{ value: MISTRAL_VIBE_BUDGET_ROW_KEY, rank: 0 }],
+    namedMetrics: [{ value: MISTRAL_VIBE_BUDGET_METRIC_NAME, rank: 0 }],
   },
   // Antigravity CLI reports only the buckets this account has, each with its own
-  // stable bucket id as row key (`antigravityCliRowKey`). Its three declared
-  // windows are independent — the two model families' weekly windows and the
-  // third-party five-hour window — so each keeps its own ring, in the order the
-  // provider registration declares them (`src/lib/provider-registration.ts`
-  // 536-556); a missing bucket leaves its track empty instead of shifting the
-  // others.
+  // stable bucket id as row key (`antigravityCliRowKey`). Ring membership is the
+  // owner's rule: while the card reports three windows or fewer, every reported
+  // window rings, so a weekly window fills the track a missing five-hour bucket
+  // would leave empty; at four or more only the two five-hour windows ring and a
+  // weekly window never substitutes for either. Ranks are shortest window
+  // outermost with the model-group order breaking ties (Gemini before
+  // Claude/GPT), so the three windows the observed account reports ring
+  // Claude/GPT 5h outside, Gemini Weekly in the middle and Claude/GPT Weekly
+  // inside. The bucket ids follow the `<model-group>-<window>` pattern the
+  // observed ids spell (`gemini-weekly`, `3p-weekly`, `3p-5h`); a Gemini
+  // five-hour bucket has never been observed on any account and no public CLI
+  // documentation names the `/usage` bucket ids, so that id is inferred and
+  // unverified.
   "antigravity-cli": {
+    ringAllAtMost: 3,
     rowKeys: [
-      { value: "named:gemini-weekly", slot: 0 },
-      { value: "named:3p-weekly", slot: 1 },
-      { value: "named:3p-5h", slot: 2 },
+      { value: "named:gemini-5h", rank: 0, fiveHour: true },
+      { value: "named:3p-5h", rank: 1, fiveHour: true },
+      { value: "named:gemini-weekly", rank: 2 },
+      { value: "named:3p-weekly", rank: 3 },
     ],
   },
   // These provider cards compact their quota entries into one aggregate row.
@@ -218,17 +242,10 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
   // changes with availability, so a reference would be unstable.
   // - Custom `quota-providers` result types are user configuration, not
   //   provider-owned primary/auxiliary evidence.
-  synthetic: { untypedSlot: 0 },
-  chutes: { untypedSlot: 0 },
-  "alibaba-coding-plan": { untypedSlot: 0 },
+  synthetic: { untypedRank: 0 },
+  chutes: { untypedRank: 0 },
+  "alibaba-coding-plan": { untypedRank: 0 },
 };
-
-function slotFor<T>(
-  values: readonly SlotValue<T>[] | undefined,
-  value: T,
-): PrimaryQuotaWindowSlot | undefined {
-  return values?.find((entry) => entry.value === value)?.slot;
-}
 
 /**
  * Result types a rule promotes unless it declares its own: the two the plan
@@ -238,17 +255,28 @@ function slotFor<T>(
  */
 const DEFAULT_RULE_RESULT_TYPES: readonly AccountingResultType[] = ["quota", "rate_limit"];
 
-/**
- * Stable slot for an eligible primary window, or `undefined` when the entry is
- * not classified. Callers must still apply row-id deduplication and the
- * three-reference limit.
- */
-export function primaryQuotaWindowSlot(
-  providerId: string,
-  entry: QuotaToastEntry,
-): PrimaryQuotaWindowSlot | undefined {
-  const rule = PRIMARY_QUOTA_WINDOW_RULES[providerId];
-  if (!rule) return undefined;
+/** Tracks in paint order, so a packed position is never a cast. */
+const SLOT_BY_POSITION = [0, 1, 2] as const satisfies readonly PrimaryQuotaWindowSlot[];
+
+interface Candidate {
+  /** Position in the caller's entry list, so the caller maps it back to its row. */
+  readonly index: number;
+  readonly rank: number;
+  readonly fiveHour: boolean;
+}
+
+type RankMatch = Omit<Candidate, "index">;
+
+function matchRank<T>(
+  values: readonly RankValue<T>[] | undefined,
+  value: T,
+): RankMatch | undefined {
+  const match = values?.find((entry) => entry.value === value);
+  return match === undefined ? undefined : { rank: match.rank, fiveHour: match.fiveHour === true };
+}
+
+/** The rule's rank for one entry, or `undefined` when the entry never rings. */
+function candidateFor(rule: PrimaryQuotaWindowRule, entry: QuotaToastEntry): RankMatch | undefined {
   if (!isPercentEntry(entry) || !Number.isFinite(entry.percentRemaining)) return undefined;
   const resultTypes = rule.resultTypes ?? DEFAULT_RULE_RESULT_TYPES;
   if (!resultTypes.includes(entry.accounting.resultType)) return undefined;
@@ -256,14 +284,58 @@ export function primaryQuotaWindowSlot(
   if (entry.semantic) {
     if (entry.semantic.prominence !== "primary") return undefined;
     const metric = entry.semantic.metric;
-    if (metric.kind === "window") return slotFor(rule.windows, metric.window);
-    if (metric.kind === "named") return slotFor(rule.namedMetrics, metric.name);
-    if (metric.kind === "component") return slotFor(rule.components, metric.component);
+    if (metric.kind === "window") return matchRank(rule.windows, metric.window);
+    if (metric.kind === "named") return matchRank(rule.namedMetrics, metric.name);
+    if (metric.kind === "component") return matchRank(rule.components, metric.component);
     return undefined;
   }
 
-  if (entry.rowKey !== undefined) {
-    return slotFor(rule.rowKeys, entry.rowKey);
+  if (entry.rowKey !== undefined) return matchRank(rule.rowKeys, entry.rowKey);
+  return rule.untypedRank === undefined ? undefined : { rank: rule.untypedRank, fiveHour: false };
+}
+
+/**
+ * Packed ring slot per entry, aligned with the caller's list: `undefined` where
+ * that entry never rings.
+ *
+ * The rule declares only a preference rank; the card's own reported windows
+ * decide the tracks, so the rings that survive always start at the outermost
+ * track (0) and leave none empty between them. One ring per rank, so two
+ * identities that share a rank (xAI's response-defined period) ring once and
+ * the first emitted wins. A card is capped at the three-reference limit and
+ * keeps the three outermost windows. Hiding a row is a client display choice,
+ * so a hidden ring still leaves its track empty instead of moving the others.
+ */
+export function primaryQuotaWindowSlots(
+  providerId: string,
+  entries: readonly QuotaToastEntry[],
+): (PrimaryQuotaWindowSlot | undefined)[] {
+  const slots = entries.map((): PrimaryQuotaWindowSlot | undefined => undefined);
+  const rule = PRIMARY_QUOTA_WINDOW_RULES[providerId];
+  if (!rule) return slots;
+
+  const candidates: Candidate[] = [];
+  for (const [index, entry] of entries.entries()) {
+    const candidate = candidateFor(rule, entry);
+    if (candidate !== undefined) candidates.push({ index, ...candidate });
   }
-  return rule.untypedSlot;
+  // Above the rule's complete-ring count only the five-hour windows ring, so a
+  // longer window never stands in for a missing one.
+  const ringing =
+    rule.ringAllAtMost !== undefined && candidates.length > rule.ringAllAtMost
+      ? candidates.filter((candidate) => candidate.fiveHour)
+      : candidates;
+
+  const claimed = new Set<number>();
+  let position = 0;
+  for (const candidate of [...ringing].sort((left, right) => left.rank - right.rank)) {
+    if (claimed.has(candidate.rank)) continue;
+    const slot = SLOT_BY_POSITION[position];
+    if (slot === undefined) break;
+    claimed.add(candidate.rank);
+    slots[candidate.index] = slot;
+    position += 1;
+    if (position === PRIMARY_QUOTA_WINDOW_LIMIT) break;
+  }
+  return slots;
 }

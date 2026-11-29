@@ -1,5 +1,9 @@
 import { BUILD_IDENTITY, type BuildIdentity } from "../contracts/build-identity";
-import { isCardHidden, isLegacyProviderHidden } from "../contracts/card-visibility";
+import {
+  isCardHidden,
+  isLegacyProviderHidden,
+  isPresentationDuplicate,
+} from "../contracts/card-visibility";
 import type { Bucket, ProviderCard, QuotaCardRow, Usage } from "../contracts/dashboard";
 import {
   ANALYTICS_DEFAULT_REQUEST_TIMEOUT_MS,
@@ -11,7 +15,7 @@ import type { ConnectionState } from "./dashboard-client";
 import { DashboardError } from "./dashboard-client";
 
 /** UI consumers keep the existing view-model import path. */
-export { isCardHidden, isLegacyProviderHidden };
+export { isCardHidden, isLegacyProviderHidden, isPresentationDuplicate };
 
 /** Diagnostic only: never pass this warning to the contract/load-state gate. */
 export function buildMismatchMessage(
@@ -200,14 +204,17 @@ export function resolveLoadState<T>(
 
 /**
  * A card is visible unless the hidden-card list contains its `cardId` or its
- * `providerId`, or its authoritative bare provider-scope hash. Effective server
- * settings normalize legacy full scope ids to providerId; every full cardId is
- * now an exact hide. Row hiding is separate and unaffected by this list.
+ * `providerId`, or its authoritative bare provider-scope hash, or another card
+ * of the same billing account stands in for it (`presentation.duplicateOf`).
+ * Effective server settings normalize legacy full scope ids to providerId; every
+ * full cardId is now an exact hide. Row hiding is separate and unaffected by this
+ * list, and a presentation duplicate keeps its own card, rows and history.
  */
 export function visibleCards(cards: ProviderCard[], hiddenCards: string[]): ProviderCard[] {
-  if (hiddenCards.length === 0) return cards;
+  const shown = cards.filter((card) => !isPresentationDuplicate(card));
+  if (hiddenCards.length === 0) return shown;
   const hidden = new Set(hiddenCards);
-  return cards.filter((card) => !isCardHidden(card, hidden));
+  return shown.filter((card) => !isCardHidden(card, hidden));
 }
 
 /**

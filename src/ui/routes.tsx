@@ -13,7 +13,7 @@ import type {
   SettingsSnapshot,
 } from "../contracts/dashboard";
 import type { RangeKey } from "../contracts/ranges";
-import type { UsageSnapshot } from "../contracts/usage";
+import type { UsageActivitySnapshot, UsageSnapshot } from "../contracts/usage";
 import type { AnalyticsPresentationStore } from "./analytics-cache";
 import { BuildAbout } from "./components/build-info";
 import { type BusyIndicator, BusyOverlay, createBusyIndicator } from "./components/busy";
@@ -184,6 +184,7 @@ function retainedLoadState<T>(
 function analyticsQuery<T>(fetcher: () => Promise<T>): Query<T> & {
   invalidate: () => void;
   set: (value: T) => void;
+  clear: () => void;
 } {
   return createQuery(fetcher, shouldRejoinAnalyticsRead, shouldProbeAnalyticsRead);
 }
@@ -445,9 +446,24 @@ export interface UsageRouteProps extends RouteLifecycleProps {
   route: Extract<Route, { name: "usage" }>;
   preferences: ReturnType<typeof displayPreferencesFromValues>;
   /**
+   * Bumped for an analytics generation. Only the recorded-activity enrichment
+   * re-reads: it is an analytics-fed key, while the chart read stays on the
+   * stored quota history and never waits for the worker (D13).
+   */
+  activityReloadToken: number;
+  /**
+   * Bumped when a local usage-history invalidation may have removed rows (an
+   * imported-history delete). The enrichment's displayed payload is dropped so
+   * the section shows its loading state; the chart read is untouched.
+   */
+  usageHistoryToken?: number;
+  /**
    * The shell's one quota query, shared with the Quota route. Usage joins its
-   * single-flight cycle for the runway hint instead of owning a second poll; a
-   * plain read is served from the snapshot cache and never asks a provider.
+   * single-flight cycle for the runway hint instead of owning a second poll. A
+   * plain read is served from the host's snapshot cache or joins the quota
+   * cycle the host already runs (it primes one at startup and polls on the
+   * shared cadence); a stale cache enters that ordinary collection, which keeps
+   * every provider's own cache and cooldown, so the runway adds no polling.
    */
   quotaQuery?: QuotaQuery;
   /** Quota cards already handed down by the shell; their runway is reused. */
@@ -468,6 +484,13 @@ export interface UsageRouteProps extends RouteLifecycleProps {
 export function UsageRoute(props: UsageRouteProps): JSX.Element {
   const query = createQuery<UsageSnapshot>(() =>
     props.client.usage({ range: props.route.usageRange }),
+  );
+  // Recorded activity is its own read (D13): the charts render from the stored
+  // quota history first, and this enrichment joins afterwards. It is an
+  // analytics transport read, so a host RPC timeout re-joins exactly like the
+  // Analytics pages instead of surfacing a failed section.
+  const activityQuery = analyticsQuery<UsageActivitySnapshot>(() =>
+    props.client.usageActivity({ range: props.route.usageRange }),
   );
   const quotaSnapshot = () => props.quotaQuery?.data();
   /** A missing or stale quota payload suppresses runway, exactly as on Quota. */
@@ -493,6 +516,10 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     const data = query.data();
     return data !== undefined && data.range === props.route.usageRange ? data : undefined;
   };
+  const displayedActivity = () => {
+    const data = activityQuery.data();
+    return data !== undefined && data.range === props.route.usageRange ? data : undefined;
+  };
 
   createEffect(() =>
     busy.update({
@@ -503,6 +530,7 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
   onCleanup(() => {
     busy.dispose();
     query.invalidate();
+    activityQuery.invalidate();
   });
 
   createEffect(() => {
@@ -529,6 +557,32 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     });
   });
 
+  /**
+   * A usage-history invalidation (the imported-history delete) may have removed
+   * the activity behind the visible enrichment. Drop that payload so the
+   * sections show their loading state, and leave the chart query alone: it owns
+   * its own retained payload and its own refresh token.
+   */
+  createEffect(() => {
+    void props.usageHistoryToken;
+    activityQuery.clear();
+  });
+
+  /**
+   * The enrichment starts only once the charts have their own payload, so a
+   * slow cold worker can never delay or re-trigger the chart read. A failed
+   * enrichment leaves the charts intact and marks the recorded section only.
+   */
+  createEffect(() => {
+    if (!routeEnabled(props)) return;
+    if (displayed() === undefined) return;
+    void props.route.usageRange;
+    void props.reloadToken;
+    void props.activityReloadToken;
+    void props.reconnectEpoch;
+    void activityQuery.run();
+  });
+
   createEffect(() =>
     props.onStale(
       query.error() !== undefined || isStaleAfterReconnect(props.reconnectEpoch, freshEpoch()),
@@ -551,6 +605,8 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
             preferences={props.preferences}
             cards={cards()}
             cardsStale={cardsStale()}
+            activity={displayedActivity()}
+            activityFailed={activityQuery.error() !== undefined}
           />
         )}
       />

@@ -186,7 +186,7 @@ describe("session.header rings for every provider with a primary quota window", 
     expect(token?.previewRows[0]?.label).toBe("Studio");
   });
 
-  it("draws one independent ring per Antigravity bucket on its declared slot", () => {
+  it("rings the two five-hour buckets and never a weekly one", () => {
     const entries = buildAntigravityCliEntries({
       buckets: [
         antigravityBucket(),
@@ -202,30 +202,39 @@ describe("session.header rings for every provider with a primary quota window", 
           window: "5h",
           percentRemaining: 5,
         }),
+        antigravityBucket({
+          bucketId: "gemini-5h",
+          label: "5h",
+          window: "5h",
+          percentRemaining: 60,
+        }),
       ],
       observedAtIso: OBSERVED_AT_ISO,
     });
     const [card] = cardsFor([probe("antigravity-cli", result({ entries }))]);
     expect((card as ProviderCard).primaryQuotaWindows?.map((window) => window.slot)).toEqual([
-      0, 1, 2,
+      0, 1,
     ]);
 
     const [token] = viewFor([card as ProviderCard]).cards;
     expect(ringIds(token as HeaderCard)).toEqual([
-      ["named:gemini-weekly|quota:percent", 0],
-      ["named:3p-weekly|quota:percent", 1],
-      ["named:3p-5h|quota:percent", 2],
+      ["named:gemini-5h|quota:percent", 0],
+      ["named:3p-5h|quota:percent", 1],
     ]);
     // Never summed: each ring is its own window's percentage and severity.
-    expect((token as HeaderCard).rings.map((ring) => ring.percent)).toEqual([80, 55, 5]);
+    expect((token as HeaderCard).rings.map((ring) => ring.percent)).toEqual([60, 5]);
     expect((token as HeaderCard).rings.map((ring) => ring.severity)).toEqual([
-      "healthy",
       "healthy",
       "critical",
     ]);
+    // Both weekly rows stay in the full card and the combined preview.
+    for (const key of ["named:gemini-weekly", "named:3p-weekly"]) {
+      const row = rowFor(card as ProviderCard, `${key}|quota:percent`);
+      expect((token as HeaderCard).previewRows.map((row) => row.rowId)).toContain(row.rowId);
+    }
   });
 
-  it("leaves an absent Antigravity bucket's track empty instead of compacting", () => {
+  it("packs the one reported bucket onto the outer track", () => {
     const entries = buildAntigravityCliEntries({
       buckets: [
         antigravityBucket({
@@ -241,7 +250,9 @@ describe("session.header rings for every provider with a primary quota window", 
     const [card] = cardsFor([probe("antigravity-cli", result({ entries }))]);
 
     const [token] = viewFor([card as ProviderCard]).cards;
-    expect(ringIds(token as HeaderCard)).toEqual([["named:3p-5h|quota:percent", 2]]);
+    // One reported window occupies the outermost ring; the tracks an absent
+    // Gemini bucket would have claimed stay unpainted instead of empty.
+    expect(ringIds(token as HeaderCard)).toEqual([["named:3p-5h|quota:percent", 0]]);
   });
 
   it("ignores an Antigravity bucket id the provider registration does not declare", () => {
@@ -257,7 +268,14 @@ describe("session.header rings for every provider with a primary quota window", 
 
   it("follows the used/remaining preference while severity stays on true used quota", () => {
     const entries = buildAntigravityCliEntries({
-      buckets: [antigravityBucket({ percentRemaining: 25 })],
+      buckets: [
+        antigravityBucket({
+          bucketId: "gemini-5h",
+          label: "5h",
+          window: "5h",
+          percentRemaining: 25,
+        }),
+      ],
       observedAtIso: OBSERVED_AT_ISO,
     });
     const [card] = cardsFor([probe("antigravity-cli", result({ entries }))]);
@@ -280,8 +298,19 @@ describe("session.header rings for every provider with a primary quota window", 
     });
     const antigravityEntries = buildAntigravityCliEntries({
       buckets: [
-        antigravityBucket(),
-        antigravityBucket({ bucketId: "3p-weekly", percentRemaining: 55 }),
+        antigravityBucket({
+          bucketId: "gemini-5h",
+          label: "5h",
+          window: "5h",
+          percentRemaining: 55,
+        }),
+        antigravityBucket({
+          groupName: "Claude and GPT",
+          bucketId: "3p-5h",
+          label: "5h",
+          window: "5h",
+          percentRemaining: 64,
+        }),
       ],
       observedAtIso: OBSERVED_AT_ISO,
     });
@@ -291,13 +320,15 @@ describe("session.header rings for every provider with a primary quota window", 
     ]);
     expect(cards).toHaveLength(2);
     const [mistralCard, antigravityCard] = cards as [ProviderCard, ProviderCard];
-    const hiddenGemini = rowFor(antigravityCard, "named:gemini-weekly|quota:percent");
+    const hiddenGemini = rowFor(antigravityCard, "named:gemini-5h|quota:percent");
 
     const view = viewFor(cards, { hiddenRows: [hiddenGemini.rowId] });
     const antigravityToken = view.cards.find(
       (card) => card.cardId === antigravityCard.cardId,
     ) as HeaderCard;
-    expect(ringIds(antigravityToken)).toEqual([["named:3p-weekly|quota:percent", 1]]);
+    // The hidden five-hour row's track stays empty; the other five-hour ring is
+    // untouched and no weekly row is substituted for the hidden one.
+    expect(ringIds(antigravityToken)).toEqual([["named:3p-5h|quota:percent", 1]]);
     // Hiding a row never hides the card: it keeps its token and its other rows.
     expect(antigravityToken.previewRows.map((row) => row.rowId)).not.toContain(hiddenGemini.rowId);
 
@@ -374,7 +405,13 @@ describe("session.header rings for every provider with a primary quota window", 
       sourceId: "vibe-dotenv",
     });
     const antigravityEntries = buildAntigravityCliEntries({
-      buckets: [antigravityBucket()],
+      buckets: [
+        antigravityBucket({
+          bucketId: "gemini-5h",
+          label: "5h",
+          window: "5h",
+        }),
+      ],
       observedAtIso: OBSERVED_AT_ISO,
     });
     const cards = cardsFor([

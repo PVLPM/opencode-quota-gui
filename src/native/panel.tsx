@@ -431,6 +431,8 @@ export function DashboardPanel(props: DashboardPanelProps): JSX.Element {
                       client={props.client}
                       route={currentUsage()}
                       reloadToken={panel.usageReloadToken()}
+                      activityReloadToken={panel.activityReloadToken()}
+                      usageHistoryToken={panel.usageHistoryToken()}
                       reconnectEpoch={panel.reconnectEpoch()}
                       enabled={props.visible}
                       onFresh={panel.markFresh}

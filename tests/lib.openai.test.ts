@@ -343,6 +343,29 @@ describe("openai auth resolution", () => {
     });
   });
 
+  it("classifies a 2592000-second window as the same monthly row", async () => {
+    mockOpenAIUsageResponse({
+      plan_type: "team",
+      rate_limit: {
+        limit_reached: false,
+        primary_window: {
+          used_percent: 40,
+          limit_window_seconds: 2_592_000,
+          reset_at: 1_786_262_548,
+        },
+      },
+    });
+
+    const out = await queryOpenAIQuota();
+    expect(out && out.success ? out.windows : {}).toEqual({
+      monthly: {
+        percentRemaining: 60,
+        resetTimeIso: new Date(1_786_262_548_000).toISOString(),
+        resetPrecision: "exact",
+      },
+    });
+  });
+
   it("parses the sanitized Business individual spend limit as monthly quota", async () => {
     mockOpenAIUsageResponse(businessIndividualLimitUsage);
 

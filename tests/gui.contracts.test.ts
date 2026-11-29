@@ -2,9 +2,17 @@ import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
+import {
+  buildSyntheticUsageActivity,
+  buildSyntheticUsageSnapshot,
+} from "../scripts/fixtures/synthetic-usage.mjs";
 import { DASHBOARD_CONTRACT_VERSION, type SessionNode } from "../src/contracts/dashboard.js";
-import { isHomeSnapshot, isQuotaSnapshot, isUsageSnapshot } from "../src/contracts/dto-guards.js";
+import {
+  isHomeSnapshot,
+  isQuotaSnapshot,
+  isUsageActivitySnapshot,
+  isUsageSnapshot,
+} from "../src/contracts/dto-guards.js";
 import {
   DASHBOARD_EVENT_TOPICS,
   isCostedTokens,
@@ -381,6 +389,45 @@ describe("GUI contract guards", () => {
         importedActivity: [{ ...snapshot.importedActivity[0], totals: { input: 1 } }],
       }),
     ).toBe(false);
+  });
+
+  it("guards the recorded-activity enrichment: no state, scope or total is optional", () => {
+    const snapshot = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const recorded = snapshot.accounts[0]!;
+
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+    // A chart payload is not an enrichment payload and vice versa.
+    expect(isUsageActivitySnapshot(buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW }))).toBe(
+      false,
+    );
+    expect(isUsageSnapshot(snapshot)).toBe(false);
+    // Unknown states and scopes are rejected instead of read as activity.
+    expect(isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, state: "x" }] })).toBe(
+      false,
+    );
+    expect(isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, scope: "x" }] })).toBe(
+      false,
+    );
+    // A recorded entry without its totals is missing, not zero.
+    expect(
+      isUsageActivitySnapshot({
+        ...snapshot,
+        accounts: [{ accountKey: recorded.accountKey, providerId: "openai", state: "recorded" }],
+      }),
+    ).toBe(false);
+    expect(
+      isUsageActivitySnapshot({
+        ...snapshot,
+        accounts: [{ ...recorded, incomplete: "no" }],
+      }),
+    ).toBe(false);
+    expect(
+      isUsageActivitySnapshot({
+        ...snapshot,
+        accounts: [{ ...recorded, windows: [{ rowId: "x", intervals: [{}] }] }],
+      }),
+    ).toBe(false);
+    expect(isUsageActivitySnapshot({ ...snapshot, span: { startMs: 2, endMs: 1 } })).toBe(false);
   });
 
   it("keeps guard and HTTP parser parity for imported activity", () => {

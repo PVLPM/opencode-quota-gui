@@ -14,6 +14,7 @@ import type {
 } from "../contracts/temporal.js";
 import { formatPercent } from "../ui/format.js";
 import {
+  accountLabelDisambiguates,
   type DisplayPreferences,
   quotaSeverity,
   quotaUsedPercent,
@@ -39,15 +40,14 @@ import { visibleCards, visibleRows } from "../ui/view-model.js";
  * Ring membership comes only from the server's additive
  * `ProviderCard.primaryQuotaWindows`: unique references to existing allowance
  * percent rows, already capped at three and already stripped of
- * spend/balance/auxiliary percentages. Each reference carries the
- * provider-defined stable `slot`
- * (0 outer, 1 middle, 2 inner), so a missing earlier window leaves later rings
- * on their original track. The Slot resolves the reference by `rowId` and never
- * infers a ring (or a slot) from a label, an ordinal, a result type or current
- * utilization. An absent field means the provider/card has no defensible
- * primary mapping; it is not an empty quota and produces no rings. The card is
- * still eligible: it keeps a zero-ring (logo-only) token and all of its
- * meaningful percent rows stay in the combined preview.
+ * spend/balance/auxiliary percentages. Each reference carries its packed
+ * `slot` (0 outer, 1 middle, 2 inner), so a card with one or two ring windows
+ * always paints them on the outer tracks. The Slot resolves the reference by
+ * `rowId` and never infers a ring (or a track) from a label, an ordinal, a
+ * result type or current utilization. An absent field means the provider/card
+ * has no defensible primary mapping; it is not an empty quota and produces no
+ * rings. The card is still eligible: it keeps a zero-ring (logo-only) token and
+ * all of its meaningful percent rows stay in the combined preview.
  */
 
 /** Height/width of one ring token; mirrored by `session-header.css`. */
@@ -98,11 +98,12 @@ export interface HeaderCard {
   planLabel?: string;
   accountLabel?: string;
   /**
-   * Zero to three concentric primary usage windows, sorted by their stable
+   * Zero to three concentric primary usage windows, sorted by their packed
    * slot. Empty means no classified primary window, never an empty or zero
    * quota; the card still has a token and its rows remain in the combined
-   * preview. A hidden or missing window leaves its slot empty instead of
-   * compacting later rings into an earlier track.
+   * preview. The server packs the tracks, so the rings a card does have always
+   * start at the outermost one; a ring row the user hides leaves its track
+   * empty rather than moving the others.
    */
   rings: HeaderRing[];
   /** Every meaningful visible percentage row, including auxiliary metrics. */
@@ -173,10 +174,11 @@ export interface PrimaryRingRow {
 
 /**
  * Resolves the server's primary references against this card's visible rows.
- * The reference's `slot` is authoritative: a referenced row the user hid, or
- * one missing from the payload, contributes no ring and leaves that track
- * empty. Later windows never compact into an earlier slot, so the weekly ring
- * stays in the middle whether the 5h window is present, hidden or absent.
+ * The reference's `slot` is authoritative: the server already packed the tracks
+ * from the outermost one, so a reference the user hid, or one missing from the
+ * payload, contributes no ring and leaves that track empty instead of moving
+ * the others. Packing never happens on the client, so hiding one ring never
+ * repaints the rest.
  *
  * Defensive checks repeat the DTO guard's rules: a reference pointing at a
  * non-percent row, an out-of-range slot, a repeated rowId or a repeated slot is
@@ -450,7 +452,15 @@ function cardAriaLabel(
   preferences: DisplayPreferences,
   peak: HeaderPeak | undefined,
 ): string {
-  const identity = [card.providerLabel, card.planLabel, card.accountLabel]
+  const identity = [
+    card.providerLabel,
+    card.planLabel,
+    // A card labelled with its own provider name says nothing extra here, and
+    // the visible header already hides it (`accountLabelDisambiguates`).
+    accountLabelDisambiguates(card.providerLabel, card.accountLabel)
+      ? card.accountLabel
+      : undefined,
+  ]
     .filter((value): value is string => value !== undefined && value.trim().length > 0)
     .join(", ");
   const ringText =

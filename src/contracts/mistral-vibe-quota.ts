@@ -13,7 +13,7 @@
 
 /** Stable row key of the Vibe budget (the subscription allowance). */
 export const MISTRAL_VIBE_BUDGET_ROW_KEY = "named:Vibe budget";
-/** Stable row key of the pay-as-you-go API budget. */
+/** Stable row key of the Mistral Studio API budget. */
 export const MISTRAL_VIBE_API_BUDGET_ROW_KEY = "named:API budget";
 
 /** Named metric the rows carry; the row key above is its rendered id. */
@@ -31,4 +31,4 @@ export const MISTRAL_VIBE_ROW_KIND = "percent";
 export const MISTRAL_VIBE_BUDGET_INFO =
   "Your Vibe subscription allowance for the current billing period, as reported by Mistral.";
 export const MISTRAL_VIBE_API_BUDGET_INFO =
-  "Your Mistral Studio API (pay-as-you-go) budget, shown only when pay-as-you-go billing is enabled.";
+  "Your Mistral Studio API budget for the current billing period, shown when Mistral reports a limit for it.";

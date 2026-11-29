@@ -573,6 +573,20 @@ export function createDashboardServer(
       return;
     }
 
+    if (rest.length === 2 && rest[0] === "usage" && rest[1] === "activity") {
+      if (!requireMethods(req, res, ["GET", "HEAD"])) return;
+      const range = parseUsageRange(url);
+      if (range === undefined) {
+        sendError(res, "bad-request");
+        return;
+      }
+      // The enrichment read is analytics-fed and may be slow on a cold worker.
+      // It never shares a request, a cache entry or a refresh path with the
+      // chart read above, so a slow enrichment can never delay the charts.
+      sendJson(res, 200, await snapshots.usageActivity({ range }));
+      return;
+    }
+
     if (rest.length === 1 && rest[0] === "home") {
       if (!requireMethods(req, res, ["GET", "HEAD"])) return;
       const range = parseRange(url);
