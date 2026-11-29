@@ -406,6 +406,47 @@ its window first. Its gain comes from the one-pass sums.
 
 The footprint is unchanged (no schema change; 42.8 MB on this history).
 
+## Integrated Usage reads (release candidate)
+
+The Usage view has two reads with different speed classes, so they are measured
+separately: the quota chart (`usage()`) and the recorded-activity enrichment
+(`usageActivity()`). This round ran them through the production
+`createDashboardReadSource` wiring against the owner's real OpenCode database
+(7.6 GB) and a copy of the owner's `usage-history.sqlite` (2.3 MB, 5 account
+cards), on Windows with Node 22.23.2. Analytics state was redirected to a temp
+directory, so the owner's own files were only read for the copy.
+
+| Read | Cold, first in the process | Warm | Analytics worker created |
+| --- | ---: | ---: | ---: |
+| Quota chart, 7 days | 47 ms | 42 ms | 0 |
+| Quota chart, 7 days, both import harnesses enabled | 36 ms | — | 0 |
+| Quota chart, 7 days, after a restart with a persisted snapshot | 42–49 ms | 32–37 ms | 0 |
+
+| Recorded-activity enrichment, 7 days | Time | Host peak RSS |
+| --- | ---: | ---: |
+| First read after a restart (persisted snapshot, ~0.8 s index load) | 2.11–2.18 s | 269 MB |
+| Repeat read | 203–267 ms | 303 MB |
+| First read ever (no snapshot: full source scan of 7.6 GB) | 14.2 s | 290 MB |
+
+The enrichment reported `recorded`, `unavailable` and `not-recorded` per
+account, which is the documented set of states, and the chart read succeeded
+before, between and after those reads without ever creating the worker.
+
+An unrelated heavy Analytics read (Home Lifetime over 67 projects) took 20.6 s
+and peaked at 1.39 GB; the chart read measured 32–49 ms around it. Layers
+matter when comparing with the A/B/C round above: those figures measure the
+engine's own activity read (about 1.15 s for 7 days and 575 MB once the worker
+holds the model) and the snapshot builder on an already-open store (6–17 ms),
+while these measure the whole host read including the worker transport, the
+snapshot load and the store open. They are not a regression of either layer.
+
+Not measured in this round: the concurrent contention case (enrichment during a
+heavy Project Lifetime read) and the warm-reopen Home read. The local harness
+could not complete them — the worker transport left its promise unsettled when a
+snapshot written by an earlier aborted run was reused — so the accepted figures
+from the A/B/C round remain the reference for those two: activity during a large
+Project Lifetime read 1.27 s with the project read itself at 4.27 s.
+
 ## Deferred
 
 - Executing Home, Project and group queries in SQL, or over a scoped model,
