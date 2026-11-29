@@ -721,6 +721,47 @@ describe("usage activity enrichment: a window that ends in the future", () => {
   });
 });
 
+describe("usage activity enrichment: each card's own time range", () => {
+  it("totals each account over its own axis when one provider's current windows differ", async () => {
+    const db = await store();
+    const openai = { providerId: "openai", providerLabel: "OpenAI" };
+    const early = series("openai:aaaaaa", "window:five_hour|quota:percent", openai);
+    const late = series("openai:bbbbbb", "window:five_hour|quota:percent", openai);
+    // Current axes: the early account covers 0..250 min, the late one 150..400.
+    record(db, at(0), [{ series: early, remaining: 80, resetAtMs: at(250) }]);
+    record(db, at(60), [{ series: early, remaining: 70, resetAtMs: at(250) }]);
+    record(db, at(150), [{ series: late, remaining: 80, resetAtMs: at(400) }]);
+    record(db, at(200), [{ series: late, remaining: 70, resetAtMs: at(400) }]);
+    const reader = activityReader([
+      // Only inside the early account's axis.
+      { atMs: at(30), providerId: "openai", modelId: "gpt-5", tokenCount: 1000, costUsd: 1 },
+      // Inside both axes.
+      { atMs: at(170), providerId: "openai", modelId: "gpt-5", tokenCount: 300, costUsd: 0.3 },
+    ]);
+    const builder = build(db, { activity: reader.read });
+
+    const chart = await builder.usage({ range: "current" });
+    const axis = (key: string) =>
+      chart.accounts.find((account) => account.accountKey === key)?.windows[0]?.axis;
+    expect(axis("openai:aaaaaa")).toEqual({ startMs: at(0), endMs: at(250) });
+    expect(axis("openai:bbbbbb")).toEqual({ startMs: at(150), endMs: at(400) });
+
+    const snapshot = await builder.activity({ range: "current" });
+    // Still one shared provider read.
+    expect(reader.calls).toHaveLength(1);
+    const earlyEntry = accountEntry(snapshot, "openai:aaaaaa");
+    const lateEntry = accountEntry(snapshot, "openai:bbbbbb");
+    expect(earlyEntry?.scope).toBe("provider");
+    expect(lateEntry?.scope).toBe("provider");
+    expect(earlyEntry?.tokens?.total).toBe(1300);
+    expect(earlyEntry?.stepCount).toBe(2);
+    // The step before the late account's axis began is not shown on its card.
+    expect(lateEntry?.tokens?.total).toBe(300);
+    expect(lateEntry?.tokens?.apiEquivalentCostUsd).toBeCloseTo(0.3);
+    expect(lateEntry?.stepCount).toBe(1);
+  });
+});
+
 describe("usage activity enrichment: missing is not zero", () => {
   it("reports unavailable when no worker read exists", async () => {
     const db = await store();

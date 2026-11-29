@@ -951,14 +951,40 @@ export function createUsageSnapshotBuilder(
       : { ...part, entries, unidentifiedTokens: 0, unidentifiedSteps: 0 };
   }
 
+  /**
+   * The shared provider read's elementary segments that fall inside one card's
+   * own axis envelope. Accounts of one provider share the read and its account
+   * scope, but each card's time range is its own: a sibling's earlier or later
+   * window must not add activity outside the range this card displays.
+   */
+  function segmentsWithin(
+    group: ProviderActivity,
+    envelope: { startMs: number; endMs: number },
+  ): UsageActivityInterval[] {
+    const intervals = group.result?.intervals ?? [];
+    return intervals.filter(
+      (part) => part.startMs >= envelope.startMs && part.endMs <= envelope.endMs,
+    );
+  }
+
   function accountActivity(
     account: WorkingAccount,
     group: ProviderActivity | undefined,
+    nowMs: number,
   ): UsageAccountActivity {
     const base = { accountKey: account.cardId as CardId, providerId: account.providerId };
     if (group === undefined) return { ...base, state: "not-recorded" };
-    if (group.result === undefined) return { ...base, state: "unavailable" };
-    const totals = sumActivity(group.result.intervals);
+    const envelope = axisEnvelope(account.windows);
+    if (group.result === undefined || envelope === undefined) {
+      return { ...base, state: "unavailable" };
+    }
+    // The same clamp the read used, so the envelope ends on a segment boundary.
+    const totals = sumActivity(
+      segmentsWithin(group, {
+        startMs: Math.min(envelope.startMs, nowMs),
+        endMs: Math.min(envelope.endMs, nowMs),
+      }),
+    );
     const windows: UsageActivityWindowTotals[] = [];
     for (const window of account.windows) {
       const scope = account.rowScopes.get(window.rowId);
@@ -1063,7 +1089,7 @@ export function createUsageSnapshotBuilder(
       const { groups, groupKeyByAccount } = await readProviderActivity(accounts, nowMs);
       const items: UsageAccountActivity[] = accounts.map((account) => {
         const key = groupKeyByAccount.get(account.cardId);
-        return accountActivity(account, key === undefined ? undefined : groups.get(key));
+        return accountActivity(account, key === undefined ? undefined : groups.get(key), nowMs);
       });
 
       return {
