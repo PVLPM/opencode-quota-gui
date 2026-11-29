@@ -18,18 +18,26 @@ export function createQuotaQuery(fetchQuota: (refresh: boolean) => Promise<Quota
    * one follow-up read is owed after it. A forced refresh already asked the
    * provider, and a retired read is superseded, so neither owes one.
    */
-  function readChanged(): Promise<boolean> {
+  function readChanged(passive: boolean): Promise<boolean> {
     const current = active;
-    if (!current || current.forced) return run();
+    if (!current || current.forced) return run(false, false, passive);
     if (followUp?.after === current.promise) return followUp.promise;
     const requestEpoch = epoch;
-    const promise = current.promise.then((applied) => (requestEpoch === epoch ? run() : applied));
+    const promise = current.promise.then((applied) =>
+      requestEpoch === epoch ? run(false, false, passive) : applied,
+    );
     followUp = { after: current.promise, promise };
     return promise;
   }
 
-  function read(options?: { changed?: boolean }): Promise<boolean> {
-    const go = options?.changed ? readChanged : run;
+  /**
+   * `passive` is for a reader that only borrows the quota payload (Usage's
+   * runway): it joins an active request but never consumes a pending forced
+   * retry, which stays owed to the Quota surface that asked for it.
+   */
+  function read(options?: { changed?: boolean; passive?: boolean }): Promise<boolean> {
+    const passive = options?.passive === true;
+    const go = options?.changed ? () => readChanged(passive) : () => run(false, false, passive);
     return readsHeld ? readsHeld.then(() => go()) : go();
   }
   const query = createQuery(async () => {
@@ -41,9 +49,10 @@ export function createQuotaQuery(fetchQuota: (refresh: boolean) => Promise<Quota
     return result;
   });
 
-  function run(force = false, reconnect = false): Promise<boolean> {
+  function run(force = false, reconnect = false, passive = false): Promise<boolean> {
     if (active && (!force || active.forced)) return active.promise;
-    const forced = force || (retryForce && (reconnect || reconnectedEpoch > retryForceEpoch));
+    const forced =
+      force || (!passive && retryForce && (reconnect || reconnectedEpoch > retryForceEpoch));
     const requestEpoch = epoch;
     if (forced) retryForce = false;
     forceNext = forced;

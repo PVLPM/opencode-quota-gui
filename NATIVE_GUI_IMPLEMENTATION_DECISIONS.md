@@ -231,10 +231,16 @@ fixtures. Do not alter the user's protocol association or create isolation
 infrastructure; record real Desktop geometry and interaction as unverified.
 Why: The owner clarified that missing live geometry is not a blocker and that
 the product design must not change because of this limitation.
-Mapping: The shared card DTO carries optional existing row IDs with explicit,
-provider-local outer/middle/inner slots. Missing or hidden windows do not shift
-other rings. Unclassified visible percentage cards retain a logo-only token
-and combined-preview details; the client does not infer primary windows.
+Mapping: The shared card DTO carries optional existing row IDs with packed
+outer/middle/inner tracks. A provider rule declares only a preference order
+(rank), and the card's own reported windows decide the tracks: the rings always
+start at the outermost track with none empty between them, shortest window
+outermost and the provider's model-group order breaking ties, so a card with one
+or two ring windows uses the outer tracks. A ring row the user hides still
+leaves its track empty; packing happens on the server only, so hiding one ring
+never repaints the others. Unclassified visible percentage cards retain a
+logo-only token and combined-preview details; the client does not infer primary
+windows.
 Dynamic Kimi, Gemini and AGY rows, custom providers, and aggregate rows with
 unstable window identity are not assigned primary slots without reliable
 identities. Budget and auxiliary rows are not promoted to primary rings.
@@ -248,7 +254,27 @@ Correction: Peak status is refreshed by a local one-shot timer at relevant
 temporal boundaries, without backend polling. Header fit uses measured host
 title and action geometry and measured overflow-chip widths. A host too narrow
 for even one chip can still clip the fallback; real Desktop behavior remains an
-unverified integration check.
+unverified integration check. Mistral Vibe and Antigravity CLI joined the ring
+projection once their row identities were established (typed `Vibe budget`
+named metric, declared CLI bucket ids). Antigravity's ring membership is
+conditional on what the account reports, because the CLI prints only the buckets
+that account has: with three of its four declared ring candidates reported every
+one of them rings (the account observed so far rings Claude/GPT 5h outside,
+Gemini Weekly in the middle and Claude/GPT Weekly inside), and with all four of
+them reported only the two five-hour windows ring — the Gemini five-hour window
+on the outer track and the Claude/GPT five-hour window on the inner one — so a
+weekly window never substitutes for a missing five-hour bucket. The cutoff counts
+the declared ring candidates (`named:gemini-5h`, `named:gemini-weekly`,
+`named:3p-5h`, `named:3p-weekly`) the card actually carries, not every window the
+CLI prints: a bucket id outside those declarations neither rings nor pushes the
+card over the cutoff. The Gemini five-hour bucket id `gemini-5h` is inferred
+from the documented `<model-group>-<window>` pattern; no `/usage` read on any
+account has ever reported that bucket and no public CLI documentation names the
+bucket ids, so that track stays empty on this account. Ring packing and order
+apply to every provider with a known window length; the owner's rule order
+changed no other provider's relative ring order. A plan allowance that the
+provider reports as spend against a budget is promoted only by that provider's
+own primary-window rule, never by result type alone.
 Reversible: Yes.
 Owner review: owner-directed clarification
 

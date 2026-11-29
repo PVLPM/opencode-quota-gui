@@ -476,6 +476,26 @@ opencode auth login google-agy
 - With a manual provider list, include `google-agy` in `enabledProviders`.
 - If the login has no project id, set `OPENCODE_AGY_PROJECT_ID`, or `providers.google-agy.settings.projectId` in your user/global `opencode.json(c)` (the OpenCode 1 form `provider.google-agy.options.projectId` also works).
 
+<a id="antigravity-cli"></a>
+
+### Antigravity CLI
+
+Reads the installed official Antigravity CLI's own machine-readable usage command:
+
+```bash
+agy --output-format json -p "/usage"
+```
+
+- Requires `agy` 1.1.11 or newer (`agy --version`). An older build shows an update hint instead of quota. Nothing is installed, signed in to, or opened in a browser.
+- It shows one percentage for each bucket the CLI reports, and every row names its model group and window: **Gemini Weekly**, **Claude/GPT Weekly**, and **Claude/GPT 5h**. The model group comes from the CLI's own bucket id (`gemini-*` is the Gemini group, `3p-*` the third-party Claude and GPT group), never from the row's order; each row is keyed by that bucket id, so a renamed label never creates a new row.
+- No plan is shown. The usage output reports quota buckets only, and neither it nor its documented `/usage` payload names a plan, so the card states none: remaining quota never implies a paid plan, and [free and Google AI Plus accounts](https://antigravity.google/docs/plans) also receive a weekly Gemini quota.
+- A row can describe a model group this account cannot use. The CLI reports a bucket for each model group and window it knows, so the third-party `Claude/GPT` buckets can appear at 100% with no scheduled reset on an account without those models. A row is the CLI's report, never an availability or entitlement claim.
+- A reset is shown only when the CLI reports a real one; `1970-01-01T00:00:00Z` means no reset is scheduled. While a window is unused the CLI reports its reset as a rolling "now plus one window", so an unused window's reset follows the poll rather than a real boundary.
+- Exit code 2 means the CLI has no account quota (for example API-key mode). The card says so rather than reporting a failure.
+- It is a separate card from [Google AGY](#google-agy-quick-setup): the CLI output carries no account identity, so nothing links it to that login. Both cards may appear.
+- It never adds `--disable-slash-commands`; that flag would turn `/usage` into a real prompt that spends quota.
+- With a manual provider list, include `antigravity-cli` in `enabledProviders`.
+
 <a id="gemini-cli"></a>
 
 ### Gemini CLI
@@ -500,6 +520,25 @@ Shows your on-demand account balance from `GET https://api.deepseek.com/user/bal
 - With no valid total balance, it shows the API's availability status. A malformed number becomes a partial-data issue, not zero.
 - Key: `DEEPSEEK_API_KEY`, or `provider.deepseek.options.apiKey` in trusted user/global config (for example `"{env:DEEPSEEK_API_KEY}"`). See [API keys](#api-keys).
 - With a manual provider list, include `deepseek` in `enabledProviders`.
+
+<a id="mistral-vibe"></a>
+
+### Mistral Vibe
+
+Shows your Mistral Vibe subscription allowance from `GET https://api.mistral.ai/v1/billing/budget` and your plan label from `GET https://api.mistral.ai/v1/billing/subscription`. Nothing is installed or signed in to.
+
+- Key sources, each read the way its owning tool resolves it: `MISTRAL_API_KEY` in your environment (which takes precedence over `<VIBE_HOME>/.env`, the Vibe CLI dotenv, `VIBE_HOME` defaults to `~/.vibe`), else the dotenv key; plus **every** `mistral` API-key login saved in OpenCode 2, active or not. One key is one credential, and the same key found in both places stays one card.
+- Mistral bills an **organization**, not a key: keys are scoped to a Workspace inside it, and every key uses the organization's plan and pay-as-you-go settings, so the budgets are the organization's. Several saved keys of one organization therefore report one subscription, and only one card is shown for it. `GET https://api.mistral.ai/v1/whoami` is the documented read that proves it: it returns the organization id (and, when one is selected, the billing customer id) for the key being read. It is asked only when more than one credential is read, and it is read for those ids alone — no name, e-mail, principal or workspace is used. When it proves nothing (a Vibe key can be refused there), the console read the official Vibe CLI makes with an API key, `GET https://console.mistral.ai/api/vibe/whoami`, supplies the billing customer id alone; it reports no organization id, so it only groups keys that have no organization id either. A proven identity is remembered for that key while OpenCode runs, because a key never changes organization, so it is not asked again every poll; it is forgotten when the key is removed or rejected. For a key proven only by its billing customer id, this assumes Mistral does not move a key to another billing customer while OpenCode runs; restarting OpenCode reads it again.
+- Keys of one organization can see different budgets: a Vibe key the Vibe budget, a Studio key only the Studio budget. The one shown card carries both, each taken once from a key that reports it. A budget the shown key reports itself is never replaced, and the same budget seen by two keys is never added up.
+- **Presentation only.** Both credentials keep their own card, their own card id and their own recorded Usage history; the card that is not shown is marked internally and hidden on Quota, the native panel, the session-header rings and tokens, notifications and the Usage account list. Settings still lists it, so the account stays reachable, and it reappears the moment the platform stops reporting the same organization.
+- A credential whose billing identity cannot be read (the request failed, was denied, or reported no id) is never grouped: it stays its own card. Two keys are never merged because their balances, plan names or reset times match — the budget payload carries no id at all, so matching values prove nothing. Two genuinely different organizations on identical plans therefore stay two cards, whatever their numbers do.
+- **Vibe** is the subscription allowance and **Studio** is the Mistral Studio API budget. Each row shows the reported percentage and the exact `reset_at` reset; the used, limit and remaining amounts (in the reported currency, when the platform reports one) live in the row's percentage tooltip. The platform reports no absolute used value, so used and remaining are derived from the reported percentage and budget.
+- The plan label is display-only: `FREE`, `INDIVIDUAL` (shown as **Pro**), `EDU`, and `TEAM`.
+- **Studio** appears when the platform reports a parsable `api_budget` with a positive `initial_budget`, or a parsable `api_budget` while pay-as-you-go billing is enabled on that budget or on the subscription. Pay-as-you-go alone cannot create the row: without a parsable `api_budget` (absent, malformed, or carrying no finite limit) there is nothing to measure against, so no Studio row is invented. A zero limit without pay-as-you-go also stays hidden, and no Studio quota is ever derived from the Vibe allowance.
+- A card is labelled with the provider name. Nothing in a saved OpenCode login proves whether its key is a Vibe or a Studio key, so a card never repeats the login's own alias, a key-type label or OpenCode's "active" marker. Settings still tells two credentials apart by their own origin — the saved connection's alias when it has one, else the source it came from (`OpenCode`, `MISTRAL_API_KEY`, `Vibe .env`) — so two connections of one provider with the same plan are distinguishable.
+- A `403` means the credential cannot read this account's usage because the `see_org_inference_usage` permission is missing; the card reports that exact error. `401` means the key was rejected, and `404` means the platform has no billing API.
+- Cost per poll cycle: the budget and plan reads for each credential. When more than one is read, a key whose identity is not yet proven also gets one identity read, plus the console read when that proves nothing. A machine with one Mistral key makes two requests, as before.
+- With a manual provider list, include `mistral` in `enabledProviders`.
 
 <a id="nanogpt"></a>
 

@@ -19,6 +19,7 @@ export type SettingsGroupId =
   | "display"
   | "temporal"
   | "advanced"
+  | "usage-import"
   | "visibility"
   | "dashboard";
 
@@ -40,6 +41,11 @@ export const SETTINGS_GROUPS: readonly SettingsGroupDescriptor[] = [
     id: "advanced",
     title: "Advanced",
     note: "Provider selection, polling intervals, and accounting detail.",
+  },
+  {
+    id: "usage-import",
+    title: "Usage history import",
+    note: "Both are off by default. The importer extracts timestamps, models, effort and token counts (and Codex quota readings) from local transcript files. It does not store prompts, responses or paths. Turning one on starts a one-time import of its existing local history on the next quota refresh.",
   },
   {
     id: "visibility",
@@ -187,6 +193,20 @@ export const SETTINGS_FIELDS: readonly SettingsField[] = withImportEligibility([
       { value: "singleWindow", label: "Single window" },
       { value: "allWindows", label: "All windows" },
     ],
+  },
+  {
+    key: "usageImport.claudeCode",
+    group: "usage-import",
+    control: "switch",
+    label: "Claude Code",
+    help: "Import token activity from local Claude Code history. Reads only timestamps, models, effort and token counts from Claude Code's local transcript files on this computer. It does not store prompts, responses or paths, and nothing is uploaded. Sessions OpenCode already recorded through Claude Agent are skipped.",
+  },
+  {
+    key: "usageImport.codex",
+    group: "usage-import",
+    control: "switch",
+    label: "Codex",
+    help: "Import token activity and quota readings from local Codex history. Reads only timestamps, models, effort, token counts and Codex quota readings from Codex's local transcript files on this computer. It does not store prompts, responses or paths, and nothing is uploaded.",
   },
   {
     key: "enabledProviders",
@@ -567,11 +587,21 @@ export function cardIdentityLabel(card: {
   providerLabel: string;
   planLabel?: string;
   accountLabel?: string;
+  accountSourceLabel?: string;
 }): string {
+  // An account label that only repeats the provider name adds nothing, and two
+  // connections of one provider are told apart by their own source name.
+  const account = card.accountLabel
+    ? visibilityAccountLabel(card.providerLabel, card.accountLabel)
+    : undefined;
   return [
     card.providerLabel,
     card.planLabel,
-    card.accountLabel ? visibilityAccountLabel(card.providerLabel, card.accountLabel) : undefined,
+    account !== undefined &&
+    account.trim().toLowerCase() !== card.providerLabel.trim().toLowerCase()
+      ? account
+      : undefined,
+    card.accountSourceLabel,
   ]
     .filter(Boolean)
     .join(" · ");

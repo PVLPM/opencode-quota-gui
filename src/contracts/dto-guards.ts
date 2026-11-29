@@ -25,6 +25,7 @@ import type {
   Bucket,
   ClaudeAgentAliasPricingProvenance,
   DashboardHealth,
+  DeleteImportedHistoryResult,
   HomeSnapshot,
   ImportPreview,
   JsonValue,
@@ -43,7 +44,7 @@ import type {
   StepPoint,
   Usage,
 } from "./dashboard.js";
-import { PRIMARY_QUOTA_WINDOW_LIMIT } from "./dashboard.js";
+import { isPrimaryQuotaWindowResultType, PRIMARY_QUOTA_WINDOW_LIMIT } from "./dashboard.js";
 import { isCostedTokens, isTokenStack } from "./guards.js";
 import type { BankedResetAvailability } from "./openai-quota.js";
 import {
@@ -63,6 +64,27 @@ import type {
   TemporalWeeklySchedule,
   TemporalWeeklyWindow,
 } from "./temporal.js";
+import {
+  isUsageRangeKey,
+  USAGE_IMPORT_HARNESSES,
+  type UsageAccountActivity,
+  type UsageActivity,
+  type UsageActivityIntervalTotals,
+  type UsageActivitySnapshot,
+  type UsageActivityWindowTotals,
+  type UsageBoundaryKind,
+  type UsageBreakdownRow,
+  type UsageCoverage,
+  type UsageImportedActivity,
+  type UsageInterval,
+  type UsageLink,
+  type UsageMeasurementKind,
+  type UsageModelKey,
+  type UsagePoint,
+  type UsageSnapshot,
+  type UsageSource,
+  type UsageUnattributedReason,
+} from "./usage.js";
 
 type RecordValue = Record<string, unknown>;
 
@@ -199,6 +221,11 @@ function isAccountingUnit(value: unknown): value is AccountingUnit {
   return value.kind === "custom" && isText(value.symbol);
 }
 
+/** The `{ label, value }` line lists a row renders as details or badge lines. */
+function isLabelValueLines(value: unknown): value is { label: string; value: string }[] {
+  return isArrayOf(value, (line) => isRecord(line) && isText(line.label) && isText(line.value));
+}
+
 function isRunwayProjection(value: unknown): value is RunwayProjection {
   if (!isRecord(value)) return false;
   if (value.kind === "before_reset") return isText(value.projectedAtIso);
@@ -242,14 +269,16 @@ function isQuotaCardRow(value: unknown): value is QuotaCardRow {
     if (!isText(value.quantity.decimal) || !isAccountingUnit(value.quantity.unit)) return false;
   }
   if (!isOptional(value.runway, isRunwayProjection)) return false;
-  if (
-    !isOptional(value.detailRows, (rows): rows is { label: string; value: string }[] =>
-      isArrayOf(rows, (row) => isRecord(row) && isText(row.label) && isText(row.value)),
-    )
-  ) {
-    return false;
-  }
+  if (!isOptional(value.detailRows, isLabelValueLines)) return false;
+  if (!isOptional(value.badgeDetails, isLabelValueLines)) return false;
   return isOptional(value.bankedResets, isBankedResets);
+}
+
+function isCardPresentation(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  if (!isOptional(value.duplicateOf, isText)) return false;
+  // An empty marker (no key at all) claims nothing and is refused outright.
+  return value.duplicateOf !== undefined;
 }
 
 function isProviderCard(value: unknown): value is ProviderCard {
@@ -265,9 +294,11 @@ function isProviderCard(value: unknown): value is ProviderCard {
   }
   if (!isOptional(value.planLabel, isText)) return false;
   if (!isOptional(value.accountLabel, isText)) return false;
+  if (!isOptional(value.accountSourceLabel, isText)) return false;
   if (!isOptional(value.stale, (stale) => stale === true)) return false;
   if (!isOptional(value.providerScopeId, isText)) return false;
   if (!isOptional(value.providerScopeHash, isText)) return false;
+  if (!isOptional(value.presentation, isCardPresentation)) return false;
   if (!isOptional(value.observedAtIso, isText)) return false;
   if (
     !isOptional(
@@ -302,13 +333,7 @@ function isProviderCard(value: unknown): value is ProviderCard {
   ) {
     return false;
   }
-  if (
-    !isOptional(value.details, (details): details is { label: string; value: string }[] =>
-      isArrayOf(details, (entry) => isRecord(entry) && isText(entry.label) && isText(entry.value)),
-    )
-  ) {
-    return false;
-  }
+  if (!isOptional(value.details, isLabelValueLines)) return false;
   if (
     !isOptional(
       value.visibilityRows,
@@ -355,7 +380,7 @@ function isProviderCard(value: unknown): value is ProviderCard {
       if (
         row === undefined ||
         row.kind !== "percent" ||
-        (row.resultType !== "quota" && row.resultType !== "rate_limit") ||
+        !isPrimaryQuotaWindowResultType(row.resultType) ||
         !isFiniteNumber(row.percentRemaining)
       ) {
         return false;
@@ -544,6 +569,321 @@ export function isQuotaSnapshot(value: unknown): value is QuotaSnapshot {
     isProviders(value.providers) &&
     isOptional(value.temporal, isTemporalStatus)
   );
+}
+
+const USAGE_SOURCES = ["opencode-poll", "codex-import"] as const satisfies readonly UsageSource[];
+const USAGE_ACTIVITY_SOURCES = [
+  "opencode-poll",
+  "codex-import",
+  "claude-code-import",
+] as const satisfies readonly UsageActivity["source"][];
+const USAGE_MEASUREMENT_KINDS = [
+  "provider-observed",
+  "locally-estimated",
+] as const satisfies readonly UsageMeasurementKind[];
+const USAGE_LINK_KINDS = [
+  "observed",
+  "unobserved",
+  "boundary",
+] as const satisfies readonly UsageLink["kind"][];
+const USAGE_BOUNDARY_KINDS = [
+  "reset",
+  "replenished",
+  "identity-change",
+  "uncertain",
+] as const satisfies readonly UsageBoundaryKind[];
+const USAGE_UNATTRIBUTED_REASONS = [
+  "no-activity",
+  "ambiguous-account",
+  "unpriced",
+  "zero-weight",
+  "unobserved-interval",
+  "unidentified-activity",
+] as const satisfies readonly UsageUnattributedReason[];
+const USAGE_IMPORT_STATUSES = ["disabled", "ok", "unavailable", "error"] as const;
+
+function isPercentValue(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= 100;
+}
+
+function isNonNegative(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
+function isUsageModelKey(value: unknown): value is UsageModelKey {
+  return (
+    isRecord(value) &&
+    isText(value.providerId) &&
+    isText(value.modelId) &&
+    isOptional(value.effort, isText)
+  );
+}
+
+function isUsagePoint(value: unknown): value is UsagePoint {
+  return (
+    isRecord(value) &&
+    isFiniteNumber(value.startMs) &&
+    isFiniteNumber(value.endMs) &&
+    value.endMs >= value.startMs &&
+    isPercentValue(value.remainingPercent) &&
+    isIntegerBetween(value.sampleCount, 1, Number.MAX_SAFE_INTEGER) &&
+    isOptional(value.resetAtMs, isFiniteNumber) &&
+    isOneOf(value.source, USAGE_SOURCES)
+  );
+}
+
+function isUsageLink(value: unknown): value is UsageLink {
+  if (!isRecord(value)) return false;
+  if (value.kind === "observed" || value.kind === "unobserved") return true;
+  return (
+    value.kind === "boundary" &&
+    isOneOf(value.boundary, USAGE_BOUNDARY_KINDS) &&
+    isOptional(value.atMs, isFiniteNumber)
+  );
+}
+
+function isUsageActivity(value: unknown, modelCount: number): value is UsageActivity {
+  return (
+    isRecord(value) &&
+    isIntegerBetween(value.model, 0, Math.max(0, modelCount - 1)) &&
+    isCostedTokens(value.tokens) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
+    isOptional(value.estimatedBurnPercentPoints, isNonNegative) &&
+    isOneOf(value.source, USAGE_ACTIVITY_SOURCES)
+  );
+}
+
+function isUsageInterval(value: unknown, modelCount: number): value is UsageInterval {
+  return (
+    isRecord(value) &&
+    isIntegerBetween(value.fromPoint, 0, Number.MAX_SAFE_INTEGER) &&
+    isIntegerBetween(value.toPoint, 0, Number.MAX_SAFE_INTEGER) &&
+    value.toPoint >= value.fromPoint &&
+    isFiniteNumber(value.startMs) &&
+    isFiniteNumber(value.endMs) &&
+    value.endMs >= value.startMs &&
+    isPercentValue(value.previousRemainingPercent) &&
+    isPercentValue(value.currentRemainingPercent) &&
+    isOneOf(value.link, USAGE_LINK_KINDS) &&
+    (value.burnPercentPoints === null || isNonNegative(value.burnPercentPoints)) &&
+    isNonNegative(value.attributedBurnPercentPoints) &&
+    isNonNegative(value.unattributedBurnPercentPoints) &&
+    isOptional(value.unattributedReason, (entry) => isOneOf(entry, USAGE_UNATTRIBUTED_REASONS)) &&
+    isOptional(value.conflictAtMs, isFiniteNumber) &&
+    isArrayOf(value.activity, (entry) => isUsageActivity(entry, modelCount))
+  );
+}
+
+function isUsageCoverage(value: unknown): value is UsageCoverage {
+  return (
+    isRecord(value) &&
+    isOptional(value.firstObservedAtMs, isFiniteNumber) &&
+    isOptional(value.lastObservedAtMs, isFiniteNumber) &&
+    isNonNegative(value.observedMs) &&
+    isIntegerBetween(value.sampleCount, 0, Number.MAX_SAFE_INTEGER)
+  );
+}
+
+function isUsageBreakdownEffort(value: unknown, allowEstimatedBurn = true): boolean {
+  return (
+    isRecord(value) &&
+    isOptional(value.effort, isText) &&
+    isCostedTokens(value.tokens) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
+    (allowEstimatedBurn || value.estimatedBurnPercentPoints === undefined) &&
+    isOptional(value.estimatedBurnPercentPoints, isNonNegative)
+  );
+}
+
+function isUsageBreakdownRow(
+  value: unknown,
+  allowEstimatedBurn = true,
+): value is UsageBreakdownRow {
+  return (
+    isRecord(value) &&
+    isText(value.providerId) &&
+    isText(value.modelId) &&
+    isCostedTokens(value.tokens) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
+    (allowEstimatedBurn || value.estimatedBurnPercentPoints === undefined) &&
+    isOptional(value.estimatedBurnPercentPoints, isNonNegative) &&
+    isArrayOf(value.efforts, (entry) => isUsageBreakdownEffort(entry, allowEstimatedBurn))
+  );
+}
+
+function isUsageWindowConflict(value: unknown): value is { atMs: number } {
+  return isRecord(value) && isFiniteNumber(value.atMs);
+}
+
+function isUsageWindowSeries(
+  value: unknown,
+  modelCount: number,
+): value is UsageSnapshot["accounts"][number]["windows"][number] {
+  if (
+    !isRecord(value) ||
+    !isText(value.rowId) ||
+    !isText(value.label) ||
+    !isOptional(value.metric, isAccountingMetric) ||
+    !isOneOf(value.measurement, USAGE_MEASUREMENT_KINDS) ||
+    !isRecord(value.axis) ||
+    !isFiniteNumber(value.axis.startMs) ||
+    !isFiniteNumber(value.axis.endMs) ||
+    value.axis.endMs < value.axis.startMs ||
+    !isUsageCoverage(value.coverage) ||
+    !isArrayOf(value.points, isUsagePoint) ||
+    !isArrayOf(value.links, isUsageLink) ||
+    !isArrayOf(value.intervals, (entry) => isUsageInterval(entry, modelCount)) ||
+    !isOptional(value.conflicts, (entry) => isArrayOf(entry, isUsageWindowConflict)) ||
+    !isRecord(value.totals) ||
+    !isNonNegative(value.totals.observedBurnPercentPoints) ||
+    !isNonNegative(value.totals.attributedBurnPercentPoints) ||
+    !isNonNegative(value.totals.unattributedBurnPercentPoints) ||
+    !isArrayOf(value.breakdown, (entry) => isUsageBreakdownRow(entry, true))
+  ) {
+    return false;
+  }
+  const points = value.points as UsagePoint[];
+  const links = value.links as UsageLink[];
+  const intervals = value.intervals as UsageInterval[];
+  // The link array relates consecutive points, so it has exactly one fewer
+  // entry; every interval must reference points that exist on this window.
+  if (links.length !== Math.max(0, points.length - 1)) return false;
+  return intervals.every(
+    (interval) =>
+      interval.fromPoint < points.length &&
+      interval.toPoint < points.length &&
+      interval.toPoint <= interval.fromPoint + 1,
+  );
+}
+
+function isUsageAccount(
+  value: unknown,
+  modelCount: number,
+): value is UsageSnapshot["accounts"][number] {
+  return (
+    isRecord(value) &&
+    isText(value.accountKey) &&
+    isText(value.providerId) &&
+    isText(value.providerLabel) &&
+    isOptional(value.planLabel, isText) &&
+    isOptional(value.accountLabel, isText) &&
+    isOneOf(value.source, USAGE_SOURCES) &&
+    isArrayOf(value.windows, (entry) => isUsageWindowSeries(entry, modelCount))
+  );
+}
+
+function isUsageImport(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isOneOf(value.harness, USAGE_IMPORT_HARNESSES) &&
+    isBoolean(value.enabled) &&
+    isOptional(value.lastImportedAtMs, isFiniteNumber) &&
+    isOneOf(value.status, USAGE_IMPORT_STATUSES)
+  );
+}
+
+function isUsageImportedActivity(value: unknown): value is UsageImportedActivity {
+  return (
+    isRecord(value) &&
+    isOneOf(value.harness, USAGE_IMPORT_HARNESSES) &&
+    isRecord(value.span) &&
+    isFiniteNumber(value.span.startMs) &&
+    isFiniteNumber(value.span.endMs) &&
+    value.span.endMs >= value.span.startMs &&
+    isArrayOf(value.models, (entry) => isUsageBreakdownRow(entry, false)) &&
+    isCostedTokens(value.totals) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
+    isBoolean(value.incomplete)
+  );
+}
+
+/** The span every Usage payload shares: absent for `current`, ordered otherwise. */
+function isUsageSpan(value: unknown): boolean {
+  return (
+    value === undefined ||
+    (isRecord(value) &&
+      isFiniteNumber(value.startMs) &&
+      isFiniteNumber(value.endMs) &&
+      value.endMs >= value.startMs)
+  );
+}
+
+/** Strict structural guard for the v1.4.0 usage history payload. */
+export function isUsageSnapshot(value: unknown): value is UsageSnapshot {
+  if (
+    !isRecord(value) ||
+    !isFiniteNumber(value.generatedAtMs) ||
+    !isUsageRangeKey(value.range) ||
+    !isText(value.timeZone) ||
+    !isArrayOf(value.models, isUsageModelKey) ||
+    !isArrayOf(value.imports, isUsageImport) ||
+    !isOptional(value.historyUnavailable, (entry) => entry === true) ||
+    !isOptional(value.importedActivity, (entries) => isArrayOf(entries, isUsageImportedActivity)) ||
+    !isOptional(value.activityUnavailable, (entry) => entry === true) ||
+    !isUsageSpan(value.span)
+  ) {
+    return false;
+  }
+  const modelCount = (value.models as UsageModelKey[]).length;
+  return isArrayOf(value.accounts, (entry) => isUsageAccount(entry, modelCount));
+}
+
+/** One interval's recorded tokens; `index` addresses the chart's interval list. */
+function isUsageActivityIntervalTotals(value: unknown): value is UsageActivityIntervalTotals {
+  return (
+    isRecord(value) &&
+    isIntegerBetween(value.index, 0, Number.MAX_SAFE_INTEGER) &&
+    isFiniteNumber(value.startMs) &&
+    isFiniteNumber(value.endMs) &&
+    isCostedTokens(value.tokens) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
+    isBoolean(value.incomplete) &&
+    isOptional(value.unidentifiedTokens, (entry) =>
+      isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER),
+    )
+  );
+}
+
+function isUsageActivityWindowTotals(value: unknown): value is UsageActivityWindowTotals {
+  return (
+    isRecord(value) &&
+    isText(value.rowId) &&
+    isArrayOf(value.intervals, isUsageActivityIntervalTotals)
+  );
+}
+
+function isUsageAccountActivity(value: unknown): value is UsageAccountActivity {
+  if (!isRecord(value) || !isText(value.accountKey) || !isText(value.providerId)) return false;
+  if (value.state === "recorded") {
+    return (
+      (value.scope === "account" || value.scope === "provider") &&
+      isCostedTokens(value.tokens) &&
+      isOptional(value.unidentifiedTokens, (entry) =>
+        isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER),
+      ) &&
+      isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
+      isBoolean(value.incomplete) &&
+      isArrayOf(value.windows, isUsageActivityWindowTotals)
+    );
+  }
+  return value.state === "not-recorded" || value.state === "unavailable";
+}
+
+/** Strict structural guard for the recorded-activity enrichment payload. */
+export function isUsageActivitySnapshot(value: unknown): value is UsageActivitySnapshot {
+  if (
+    !isRecord(value) ||
+    !isFiniteNumber(value.generatedAtMs) ||
+    !isUsageRangeKey(value.range) ||
+    !isText(value.timeZone) ||
+    !isArrayOf(value.accounts, isUsageAccountActivity) ||
+    !isArrayOf(value.imports, isUsageImport) ||
+    !isArrayOf(value.importedActivity, isUsageImportedActivity) ||
+    !isUsageSpan(value.span)
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isHomeSnapshot(value: unknown): value is HomeSnapshot {
@@ -851,5 +1191,17 @@ export function isImportPreview(value: unknown): value is ImportPreview {
     ) &&
     isKeyMessages(value.issues) &&
     isText(value.expectedRevision)
+  );
+}
+
+/** Counts only: a deleted import is never described by an id, path or row. */
+export function isDeleteImportedHistoryResult(
+  value: unknown,
+): value is DeleteImportedHistoryResult {
+  return (
+    isRecord(value) &&
+    isIntegerBetween(value.invocations, 0, Number.MAX_SAFE_INTEGER) &&
+    isIntegerBetween(value.rateLimitSeries, 0, Number.MAX_SAFE_INTEGER) &&
+    Object.keys(value).length === 2
   );
 }

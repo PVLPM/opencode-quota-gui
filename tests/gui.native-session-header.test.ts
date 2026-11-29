@@ -452,16 +452,18 @@ describe("session.header rings", () => {
 
   it("ignores malformed references and repeated references", () => {
     const quota = row("card-malformed", "quota", { label: "Quota" });
-    const budget = row("card-malformed", "budget", {
-      label: "Budget",
-      resultType: "budget",
+    // A spend percentage is never an allowance row, so a reference to it stays
+    // malformed even though an allowance `budget` percentage may be referenced.
+    const spend = row("card-malformed", "spend", {
+      label: "Spend",
+      resultType: "spend",
       percentUsed: 60,
       percentRemaining: 40,
     });
     const cardValue = card({
       cardId: "card-malformed",
-      rows: [quota, budget],
-      windows: [windowRef(budget, 0), windowRef(quota, 1), windowRef(quota, 2)],
+      rows: [quota, spend],
+      windows: [windowRef(spend, 0), windowRef(quota, 1), windowRef(quota, 2)],
     });
     const view = viewFor([cardValue]);
     expect(view.cards[0]?.rings.map((ring) => ring.label)).toEqual(["Quota"]);
@@ -491,6 +493,25 @@ describe("session.header rings", () => {
     expect(view.cards[0]?.rings).toEqual([]);
     expect(view.cards[0]?.previewRows.map((entry) => entry.label)).toEqual(["Quota"]);
     expect(view.cards[0]?.ariaLabel).toContain("Quota details in preview");
+  });
+
+  it("names a card once in its aria label when the account label is the provider name", () => {
+    const vibe = row("card-same-label", "vibe", { label: "Vibe", resultType: "budget" });
+    const cardValue = card({
+      cardId: "card-same-label",
+      providerId: "mistral",
+      providerLabel: "Mistral Vibe",
+      accountLabel: "Mistral Vibe",
+      planLabel: "Pro",
+      rows: [vibe],
+    });
+
+    // A card is labelled with its provider name, so the account label repeats
+    // nothing a screen reader needs to hear twice. The visible header already
+    // hides it (`accountLabelDisambiguates`).
+    const { ariaLabel } = viewFor([cardValue]).cards[0] ?? { ariaLabel: "" };
+    expect(ariaLabel).toContain("Mistral Vibe, Pro.");
+    expect(ariaLabel).not.toContain("Mistral Vibe, Pro, Mistral Vibe");
   });
 
   it("counts a zero-ring token in the header budget and +N", () => {
@@ -1240,6 +1261,45 @@ describe("session.header combined preview", () => {
     expect(html).toContain("--qg-used-position:88%");
     expect(html).not.toMatch(/off.?peak/iu);
     expect(html).not.toContain("4 rings");
+  });
+
+  it("does not repeat an account label that only restates the provider in the preview", () => {
+    const fiveHour = row("card-dup", "five", { label: "5h", resultType: "rate_limit" });
+    const withDuplicate = card({
+      cardId: "card-dup",
+      providerId: "synthetic-provider",
+      providerLabel: "Synthetic Provider",
+      accountLabel: "Synthetic Provider",
+      planLabel: "Plus",
+      rows: [fiveHour],
+      windows: [windowRef(fiveHour, 0)],
+    });
+    const withDistinct = card({
+      cardId: "card-dup-2",
+      providerId: "synthetic-provider",
+      providerLabel: "Synthetic Provider",
+      accountLabel: "Work",
+      rows: [fiveHour],
+      windows: [windowRef(fiveHour, 0)],
+    });
+    const previewHtml = (cards: (typeof withDuplicate)[]) => {
+      const view = viewFor(cards, { nowMs: NOW });
+      return render(previewModule.SessionHeaderPreviewBody, {
+        cards: view.cards,
+        preferences,
+        nowMs: view.nowMs,
+        id: "preview-dup",
+      });
+    };
+
+    const duplicate = previewHtml([withDuplicate]);
+    expect(duplicate.match(/class="qg-slot-preview__meta"/g)).toHaveLength(1);
+    expect(duplicate).toContain("Plus");
+    expect(duplicate).not.toContain("Synthetic Provider</span></span>");
+
+    const distinct = previewHtml([withDistinct]);
+    expect(distinct.match(/class="qg-slot-preview__meta"/g)).toHaveLength(1);
+    expect(distinct).toContain("Work");
   });
 
   it("advances the preview Peak countdown with the latest view time", () => {

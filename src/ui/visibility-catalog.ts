@@ -21,6 +21,8 @@ export interface VisibilityCard {
   providerLabel: string;
   planLabel?: string;
   accountLabel?: string;
+  /** Settings-only origin of the credential; never a card title or identity. */
+  accountSourceLabel?: string;
   providerScopeId?: string;
   providerScopeHash?: string;
   rows: VisibilityRow[];
@@ -85,6 +87,7 @@ function sanitizeCatalog(value: unknown): VisibilityCatalog {
     seenCards.add(cardId);
     const planLabel = text(candidate.planLabel);
     const accountLabel = text(candidate.accountLabel);
+    const accountSourceLabel = text(candidate.accountSourceLabel);
     const providerScopeId = cardIdentifier(candidate.providerScopeId, providerId);
     const scopeHash = identifier(candidate.providerScopeHash);
     const providerScopeHash =
@@ -136,6 +139,7 @@ function sanitizeCatalog(value: unknown): VisibilityCatalog {
       providerLabel,
       ...(planLabel === undefined ? {} : { planLabel }),
       ...(accountLabel === undefined ? {} : { accountLabel }),
+      ...(accountSourceLabel === undefined ? {} : { accountSourceLabel }),
       ...(providerScopeId === undefined ? {} : { providerScopeId }),
       ...(providerScopeHash === undefined ? {} : { providerScopeHash }),
       rows,
@@ -196,6 +200,7 @@ export function visibilityCatalogEquals(
         card.providerLabel === other.providerLabel &&
         card.planLabel === other.planLabel &&
         card.accountLabel === other.accountLabel &&
+        card.accountSourceLabel === other.accountSourceLabel &&
         card.providerScopeId === other.providerScopeId &&
         card.providerScopeHash === other.providerScopeHash &&
         card.rows.length === other.rows.length &&
@@ -235,6 +240,9 @@ export function catalogFromQuotaSnapshot(snapshot: QuotaSnapshot | undefined): V
       providerLabel: card.providerLabel,
       ...(card.planLabel === undefined ? {} : { planLabel: card.planLabel }),
       ...(card.accountLabel === undefined ? {} : { accountLabel: card.accountLabel }),
+      ...(card.accountSourceLabel === undefined
+        ? {}
+        : { accountSourceLabel: card.accountSourceLabel }),
       ...(card.providerScopeId === undefined ? {} : { providerScopeId: card.providerScopeId }),
       ...(card.providerScopeHash === undefined
         ? {}

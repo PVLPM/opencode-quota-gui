@@ -1,8 +1,11 @@
 import { encodeAnalyticsEntityToken } from "../contracts/analytics-entity";
 import type {
+  AccountingComponent,
   AccountingCountUnit,
+  AccountingMetric,
   AccountingResultType,
   AccountingUnit,
+  AccountingWindow,
   AnalyticsDimension,
   AnalyticsEntityIdentity,
   AnalyticsGroupFilter,
@@ -35,7 +38,7 @@ import type {
   TokenStack,
   Usage,
 } from "../contracts/dashboard";
-import { PRIMARY_QUOTA_WINDOW_LIMIT } from "../contracts/dashboard";
+import { isPrimaryQuotaWindowResultType, PRIMARY_QUOTA_WINDOW_LIMIT } from "../contracts/dashboard";
 import { isCostedTokens, isDashboardEvent, isTokenStack } from "../contracts/guards";
 import type { CardId, RowId } from "../contracts/identity";
 import type { BankedResetAvailability, BankedResetCredit } from "../contracts/openai-quota";
@@ -54,6 +57,28 @@ import type {
   TemporalWeeklySchedule,
   TemporalWeeklyWindow,
 } from "../contracts/temporal";
+import {
+  isUsageRangeKey,
+  USAGE_IMPORT_HARNESSES,
+  type UsageAccount,
+  type UsageAccountActivity,
+  type UsageAccountActivityRecorded,
+  type UsageActivity,
+  type UsageActivityIntervalTotals,
+  type UsageActivitySnapshot,
+  type UsageActivityWindowTotals,
+  type UsageBreakdownRow,
+  type UsageCoverage,
+  type UsageImportedActivity,
+  type UsageImportHarness,
+  type UsageInterval,
+  type UsageLink,
+  type UsageModelKey,
+  type UsagePoint,
+  type UsageSnapshot,
+  type UsageSource,
+  type UsageWindowSeries,
+} from "../contracts/usage";
 
 /**
  * Browser-side HTTP data source (design spec §5.1, §5.3; R37).
@@ -184,6 +209,74 @@ const TEMPORAL_WEEKDAYS = [
   "sat",
   "sun",
 ] as const satisfies readonly TemporalWeekday[];
+
+const ACCOUNTING_METRIC_KINDS = [
+  "aggregate",
+  "window",
+  "component",
+  "named",
+] as const satisfies readonly AccountingMetric["kind"][];
+
+const ACCOUNTING_WINDOWS = [
+  "rpm",
+  "hour",
+  "five_hour",
+  "day",
+  "week",
+  "month",
+  "year",
+  "mcp",
+  "code_review",
+] as const satisfies readonly AccountingWindow[];
+
+const ACCOUNTING_COMPONENTS = [
+  "current_balance",
+  "total_balance",
+  "cash_balance",
+  "gift_balance",
+  "granted_balance",
+  "topped_up_balance",
+  "remaining_credits",
+  "auto_reload",
+  "auto_reload_amount",
+  "auto_reload_trigger",
+] as const satisfies readonly AccountingComponent[];
+
+const USAGE_SOURCES = ["opencode-poll", "codex-import"] as const satisfies readonly UsageSource[];
+const USAGE_ACTIVITY_SOURCES = [
+  "opencode-poll",
+  "codex-import",
+  "claude-code-import",
+] as const satisfies readonly UsageActivity["source"][];
+const USAGE_MEASUREMENTS = [
+  "provider-observed",
+  "locally-estimated",
+] as const satisfies readonly UsageWindowSeries["measurement"][];
+const USAGE_LINK_KINDS = [
+  "observed",
+  "unobserved",
+  "boundary",
+] as const satisfies readonly UsageLink["kind"][];
+const USAGE_BOUNDARY_KINDS = [
+  "reset",
+  "replenished",
+  "identity-change",
+  "uncertain",
+] as const satisfies readonly (UsageLink & { kind: "boundary" })["boundary"][];
+const USAGE_UNATTRIBUTED_REASONS = [
+  "no-activity",
+  "ambiguous-account",
+  "unpriced",
+  "zero-weight",
+  "unobserved-interval",
+  "unidentified-activity",
+] as const satisfies readonly UsageInterval["unattributedReason"][];
+const USAGE_IMPORT_STATUSES = [
+  "disabled",
+  "ok",
+  "unavailable",
+  "error",
+] as const satisfies readonly UsageSnapshot["imports"][number]["status"][];
 
 function faulty(endpoint: string, detail: string): DashboardError {
   return new DashboardError(
@@ -451,6 +544,9 @@ function readRow(value: JsonValue, endpoint: string): QuotaCardRow {
   if (row.detailRows !== undefined) {
     parsed.detailRows = readDetailRows(row.detailRows, endpoint, `${detail}.detailRows`);
   }
+  if (row.badgeDetails !== undefined) {
+    parsed.badgeDetails = readDetailRows(row.badgeDetails, endpoint, `${detail}.badgeDetails`);
+  }
   if (row.bankedResets !== undefined) {
     parsed.bankedResets = readBankedResets(row.bankedResets, endpoint, `${detail}.bankedResets`);
   }
@@ -516,6 +612,12 @@ function readCard(value: JsonValue, endpoint: string): ProviderCard {
   }
   const accountLabel = readOptionalText(card.accountLabel, endpoint, `${detail}.accountLabel`);
   if (accountLabel !== undefined) parsed.accountLabel = accountLabel;
+  const accountSourceLabel = readOptionalText(
+    card.accountSourceLabel,
+    endpoint,
+    `${detail}.accountSourceLabel`,
+  );
+  if (accountSourceLabel !== undefined) parsed.accountSourceLabel = accountSourceLabel;
   const planLabel = readOptionalText(card.planLabel, endpoint, `${detail}.planLabel`);
   if (planLabel !== undefined) parsed.planLabel = planLabel;
   if (card.providerScopeId !== undefined) {
@@ -533,6 +635,15 @@ function readCard(value: JsonValue, endpoint: string): ProviderCard {
   if (providerScopeHash !== undefined) parsed.providerScopeHash = providerScopeHash;
   const observedAtIso = readOptionalText(card.observedAtIso, endpoint, `${detail}.observedAtIso`);
   if (observedAtIso !== undefined) parsed.observedAtIso = observedAtIso;
+  if (card.presentation !== undefined) {
+    const presentation = readRecord(card.presentation, endpoint, `${detail}.presentation`);
+    const duplicateOf = presentation.duplicateOf;
+    if (duplicateOf !== undefined) {
+      parsed.presentation = {
+        duplicateOf: readCardId(duplicateOf, endpoint, `${detail}.presentation.duplicateOf`),
+      };
+    }
+  }
   if (card.details !== undefined) {
     parsed.details = readDetailRows(card.details, endpoint, `${detail}.details`);
   }
@@ -592,7 +703,7 @@ function readCard(value: JsonValue, endpoint: string): ProviderCard {
         return (
           row !== undefined &&
           row.kind === "percent" &&
-          (row.resultType === "quota" || row.resultType === "rate_limit") &&
+          isPrimaryQuotaWindowResultType(row.resultType) &&
           Number.isFinite(row.percentRemaining)
         );
       })
@@ -1083,25 +1194,674 @@ function readTemporalStatus(
   };
 }
 
+function readAccountingMetric(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): AccountingMetric {
+  const metric = readRecord(value, endpoint, detail);
+  const kind = readEnum(metric.kind, ACCOUNTING_METRIC_KINDS, endpoint, `${detail}.kind`);
+  if (kind === "aggregate") return { kind };
+  if (kind === "window") {
+    return {
+      kind,
+      window: readEnum(metric.window, ACCOUNTING_WINDOWS, endpoint, `${detail}.window`),
+    };
+  }
+  if (kind === "component") {
+    return {
+      kind,
+      component: readEnum(metric.component, ACCOUNTING_COMPONENTS, endpoint, `${detail}.component`),
+    };
+  }
+  return { kind, name: readText(metric.name, endpoint, `${detail}.name`) };
+}
+
+function readUsageModelKey(value: JsonValue, endpoint: string, detail: string): UsageModelKey {
+  const model = readRecord(value, endpoint, detail);
+  const parsed: UsageModelKey = {
+    providerId: readText(model.providerId, endpoint, `${detail}.providerId`),
+    modelId: readText(model.modelId, endpoint, `${detail}.modelId`),
+  };
+  const effort = readOptionalText(model.effort, endpoint, `${detail}.effort`);
+  if (effort !== undefined) parsed.effort = effort;
+  return parsed;
+}
+
+function readUsagePoint(value: JsonValue, endpoint: string, detail: string): UsagePoint {
+  const point = readRecord(value, endpoint, detail);
+  const remainingPercent = readNumber(
+    point.remainingPercent,
+    endpoint,
+    `${detail}.remainingPercent`,
+  );
+  if (remainingPercent < 0 || remainingPercent > 100) throw faulty(endpoint, detail);
+  const parsed: UsagePoint = {
+    startMs: readNumber(point.startMs, endpoint, `${detail}.startMs`),
+    endMs: readNumber(point.endMs, endpoint, `${detail}.endMs`),
+    remainingPercent,
+    sampleCount: readIntegerInRange(
+      point.sampleCount,
+      endpoint,
+      `${detail}.sampleCount`,
+      1,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    source: readEnum(point.source, USAGE_SOURCES, endpoint, `${detail}.source`),
+  };
+  if (parsed.endMs < parsed.startMs) throw faulty(endpoint, detail);
+  const resetAtMs = readOptionalNumber(point.resetAtMs, endpoint, `${detail}.resetAtMs`);
+  if (resetAtMs !== undefined) parsed.resetAtMs = resetAtMs;
+  return parsed;
+}
+
+function readUsageLink(value: JsonValue, endpoint: string, detail: string): UsageLink {
+  const link = readRecord(value, endpoint, detail);
+  const kind = readEnum(link.kind, USAGE_LINK_KINDS, endpoint, `${detail}.kind`);
+  if (kind === "observed") return { kind };
+  if (kind === "unobserved") return { kind };
+  const parsed: UsageLink = {
+    kind,
+    boundary: readEnum(link.boundary, USAGE_BOUNDARY_KINDS, endpoint, `${detail}.boundary`),
+  };
+  const atMs = readOptionalNumber(link.atMs, endpoint, `${detail}.atMs`);
+  if (atMs !== undefined) parsed.atMs = atMs;
+  return parsed;
+}
+
+function readUsageActivity(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+  modelCount: number,
+): UsageActivity {
+  const activity = readRecord(value, endpoint, detail);
+  const parsed: UsageActivity = {
+    model: readIntegerInRange(
+      activity.model,
+      endpoint,
+      `${detail}.model`,
+      0,
+      Math.max(0, modelCount - 1),
+    ),
+    tokens: readCostedTokens(activity.tokens, endpoint, `${detail}.tokens`),
+    stepCount: readIntegerInRange(
+      activity.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    source: readEnum(activity.source, USAGE_ACTIVITY_SOURCES, endpoint, `${detail}.source`),
+  };
+  const estimated = readOptionalNumber(
+    activity.estimatedBurnPercentPoints,
+    endpoint,
+    `${detail}.estimatedBurnPercentPoints`,
+  );
+  if (estimated !== undefined) {
+    if (estimated < 0) throw faulty(endpoint, `${detail}.estimatedBurnPercentPoints`);
+    parsed.estimatedBurnPercentPoints = estimated;
+  }
+  return parsed;
+}
+
+function readUsageInterval(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+  modelCount: number,
+): UsageInterval {
+  const interval = readRecord(value, endpoint, detail);
+  const previousRemainingPercent = readNumber(
+    interval.previousRemainingPercent,
+    endpoint,
+    `${detail}.previousRemainingPercent`,
+  );
+  const currentRemainingPercent = readNumber(
+    interval.currentRemainingPercent,
+    endpoint,
+    `${detail}.currentRemainingPercent`,
+  );
+  if (
+    previousRemainingPercent < 0 ||
+    previousRemainingPercent > 100 ||
+    currentRemainingPercent < 0 ||
+    currentRemainingPercent > 100
+  ) {
+    throw faulty(endpoint, detail);
+  }
+  const parsed: UsageInterval = {
+    fromPoint: readIntegerInRange(
+      interval.fromPoint,
+      endpoint,
+      `${detail}.fromPoint`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    toPoint: readIntegerInRange(
+      interval.toPoint,
+      endpoint,
+      `${detail}.toPoint`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    startMs: readNumber(interval.startMs, endpoint, `${detail}.startMs`),
+    endMs: readNumber(interval.endMs, endpoint, `${detail}.endMs`),
+    previousRemainingPercent,
+    currentRemainingPercent,
+    link: readEnum(interval.link, USAGE_LINK_KINDS, endpoint, `${detail}.link`),
+    burnPercentPoints:
+      interval.burnPercentPoints === null
+        ? null
+        : readNumber(interval.burnPercentPoints, endpoint, `${detail}.burnPercentPoints`),
+    attributedBurnPercentPoints: readNumber(
+      interval.attributedBurnPercentPoints,
+      endpoint,
+      `${detail}.attributedBurnPercentPoints`,
+    ),
+    unattributedBurnPercentPoints: readNumber(
+      interval.unattributedBurnPercentPoints,
+      endpoint,
+      `${detail}.unattributedBurnPercentPoints`,
+    ),
+    activity: readArray(interval.activity, endpoint, `${detail}.activity`).map((entry) =>
+      readUsageActivity(entry, endpoint, `${detail}.activity[]`, modelCount),
+    ),
+  };
+  if (
+    parsed.toPoint < parsed.fromPoint ||
+    parsed.endMs < parsed.startMs ||
+    (parsed.burnPercentPoints !== null && parsed.burnPercentPoints < 0) ||
+    parsed.attributedBurnPercentPoints < 0 ||
+    parsed.unattributedBurnPercentPoints < 0
+  ) {
+    throw faulty(endpoint, detail);
+  }
+  const reason = readOptionalEnum(
+    interval.unattributedReason,
+    USAGE_UNATTRIBUTED_REASONS,
+    endpoint,
+    `${detail}.unattributedReason`,
+  );
+  if (reason !== undefined) parsed.unattributedReason = reason;
+  const conflictAtMs = readOptionalNumber(
+    interval.conflictAtMs,
+    endpoint,
+    `${detail}.conflictAtMs`,
+  );
+  if (conflictAtMs !== undefined) parsed.conflictAtMs = conflictAtMs;
+  return parsed;
+}
+
+function readUsageCoverage(value: JsonValue, endpoint: string, detail: string): UsageCoverage {
+  const coverage = readRecord(value, endpoint, detail);
+  const parsed: UsageCoverage = {
+    observedMs: readNumber(coverage.observedMs, endpoint, `${detail}.observedMs`),
+    sampleCount: readIntegerInRange(
+      coverage.sampleCount,
+      endpoint,
+      `${detail}.sampleCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+  };
+  if (parsed.observedMs < 0) throw faulty(endpoint, detail);
+  const first = readOptionalNumber(
+    coverage.firstObservedAtMs,
+    endpoint,
+    `${detail}.firstObservedAtMs`,
+  );
+  if (first !== undefined) parsed.firstObservedAtMs = first;
+  const last = readOptionalNumber(
+    coverage.lastObservedAtMs,
+    endpoint,
+    `${detail}.lastObservedAtMs`,
+  );
+  if (last !== undefined) parsed.lastObservedAtMs = last;
+  return parsed;
+}
+
+function readUsageEffort(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+  allowEstimatedBurn = true,
+): UsageBreakdownRow["efforts"][number] {
+  const effort = readRecord(value, endpoint, detail);
+  const parsed: UsageBreakdownRow["efforts"][number] = {
+    tokens: readCostedTokens(effort.tokens, endpoint, `${detail}.tokens`),
+    stepCount: readIntegerInRange(
+      effort.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+  };
+  const label = readOptionalText(effort.effort, endpoint, `${detail}.effort`);
+  if (label !== undefined) parsed.effort = label;
+  if (!allowEstimatedBurn && effort.estimatedBurnPercentPoints !== undefined) {
+    throw faulty(endpoint, `${detail}.estimatedBurnPercentPoints`);
+  }
+  const estimated = readOptionalNumber(
+    effort.estimatedBurnPercentPoints,
+    endpoint,
+    `${detail}.estimatedBurnPercentPoints`,
+  );
+  if (estimated !== undefined) {
+    if (estimated < 0) throw faulty(endpoint, `${detail}.estimatedBurnPercentPoints`);
+    parsed.estimatedBurnPercentPoints = estimated;
+  }
+  return parsed;
+}
+
+function readUsageBreakdownRow(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+  allowEstimatedBurn = true,
+): UsageBreakdownRow {
+  const row = readRecord(value, endpoint, detail);
+  const parsed: UsageBreakdownRow = {
+    providerId: readText(row.providerId, endpoint, `${detail}.providerId`),
+    modelId: readText(row.modelId, endpoint, `${detail}.modelId`),
+    tokens: readCostedTokens(row.tokens, endpoint, `${detail}.tokens`),
+    stepCount: readIntegerInRange(
+      row.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    efforts: readArray(row.efforts, endpoint, `${detail}.efforts`).map((entry) =>
+      readUsageEffort(entry, endpoint, `${detail}.efforts[]`, allowEstimatedBurn),
+    ),
+  };
+  if (!allowEstimatedBurn && row.estimatedBurnPercentPoints !== undefined) {
+    throw faulty(endpoint, `${detail}.estimatedBurnPercentPoints`);
+  }
+  const estimated = readOptionalNumber(
+    row.estimatedBurnPercentPoints,
+    endpoint,
+    `${detail}.estimatedBurnPercentPoints`,
+  );
+  if (estimated !== undefined) {
+    if (estimated < 0) throw faulty(endpoint, `${detail}.estimatedBurnPercentPoints`);
+    parsed.estimatedBurnPercentPoints = estimated;
+  }
+  return parsed;
+}
+
+function readUsageWindow(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+  modelCount: number,
+): UsageWindowSeries {
+  const window = readRecord(value, endpoint, detail);
+  const axis = readRecord(window.axis, endpoint, `${detail}.axis`);
+  const points = readArray(window.points, endpoint, `${detail}.points`).map((entry) =>
+    readUsagePoint(entry, endpoint, `${detail}.points[]`),
+  );
+  const links = readArray(window.links, endpoint, `${detail}.links`).map((entry) =>
+    readUsageLink(entry, endpoint, `${detail}.links[]`),
+  );
+  if (links.length !== Math.max(0, points.length - 1)) throw faulty(endpoint, `${detail}.links`);
+  const intervals = readArray(window.intervals, endpoint, `${detail}.intervals`).map((entry) =>
+    readUsageInterval(entry, endpoint, `${detail}.intervals[]`, modelCount),
+  );
+  for (const interval of intervals) {
+    if (
+      interval.fromPoint >= points.length ||
+      interval.toPoint >= points.length ||
+      interval.toPoint > interval.fromPoint + 1
+    ) {
+      throw faulty(endpoint, `${detail}.intervals`);
+    }
+  }
+  const totals = readRecord(window.totals, endpoint, `${detail}.totals`);
+  const parsed: UsageWindowSeries = {
+    rowId: readRowId(window.rowId, endpoint, `${detail}.rowId`),
+    label: readText(window.label, endpoint, `${detail}.label`),
+    measurement: readEnum(
+      window.measurement,
+      USAGE_MEASUREMENTS,
+      endpoint,
+      `${detail}.measurement`,
+    ),
+    axis: {
+      startMs: readNumber(axis.startMs, endpoint, `${detail}.axis.startMs`),
+      endMs: readNumber(axis.endMs, endpoint, `${detail}.axis.endMs`),
+    },
+    coverage: readUsageCoverage(window.coverage, endpoint, `${detail}.coverage`),
+    points,
+    links,
+    intervals,
+    totals: {
+      observedBurnPercentPoints: readNumber(
+        totals.observedBurnPercentPoints,
+        endpoint,
+        `${detail}.totals.observedBurnPercentPoints`,
+      ),
+      attributedBurnPercentPoints: readNumber(
+        totals.attributedBurnPercentPoints,
+        endpoint,
+        `${detail}.totals.attributedBurnPercentPoints`,
+      ),
+      unattributedBurnPercentPoints: readNumber(
+        totals.unattributedBurnPercentPoints,
+        endpoint,
+        `${detail}.totals.unattributedBurnPercentPoints`,
+      ),
+    },
+    breakdown: readArray(window.breakdown, endpoint, `${detail}.breakdown`).map((entry) =>
+      readUsageBreakdownRow(entry, endpoint, `${detail}.breakdown[]`),
+    ),
+  };
+  if (window.conflicts !== undefined) {
+    parsed.conflicts = readArray(window.conflicts, endpoint, `${detail}.conflicts`).map((entry) => {
+      const conflict = readRecord(entry, endpoint, `${detail}.conflicts[]`);
+      return { atMs: readNumber(conflict.atMs, endpoint, `${detail}.conflicts[].atMs`) };
+    });
+  }
+  if (parsed.axis.endMs < parsed.axis.startMs) throw faulty(endpoint, `${detail}.axis`);
+  if (
+    parsed.totals.observedBurnPercentPoints < 0 ||
+    parsed.totals.attributedBurnPercentPoints < 0 ||
+    parsed.totals.unattributedBurnPercentPoints < 0
+  ) {
+    throw faulty(endpoint, `${detail}.totals`);
+  }
+  if (window.metric !== undefined) {
+    parsed.metric = readAccountingMetric(window.metric, endpoint, `${detail}.metric`);
+  }
+  return parsed;
+}
+
+function readUsageAccount(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+  modelCount: number,
+): UsageAccount {
+  const account = readRecord(value, endpoint, detail);
+  const parsed: UsageAccount = {
+    accountKey: readText(account.accountKey, endpoint, `${detail}.accountKey`),
+    providerId: readText(account.providerId, endpoint, `${detail}.providerId`),
+    providerLabel: readText(account.providerLabel, endpoint, `${detail}.providerLabel`),
+    source: readEnum(account.source, USAGE_SOURCES, endpoint, `${detail}.source`),
+    windows: readArray(account.windows, endpoint, `${detail}.windows`).map((entry) =>
+      readUsageWindow(entry, endpoint, `${detail}.windows[]`, modelCount),
+    ),
+  };
+  const planLabel = readOptionalText(account.planLabel, endpoint, `${detail}.planLabel`);
+  if (planLabel !== undefined) parsed.planLabel = planLabel;
+  const accountLabel = readOptionalText(account.accountLabel, endpoint, `${detail}.accountLabel`);
+  if (accountLabel !== undefined) parsed.accountLabel = accountLabel;
+  return parsed;
+}
+
+function readUsageImport(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageSnapshot["imports"][number] {
+  const entry = readRecord(value, endpoint, detail);
+  const parsed: UsageSnapshot["imports"][number] = {
+    harness: readEnum(entry.harness, USAGE_IMPORT_HARNESSES, endpoint, `${detail}.harness`),
+    enabled: readBoolean(entry.enabled, endpoint, `${detail}.enabled`),
+    status: readEnum(entry.status, USAGE_IMPORT_STATUSES, endpoint, `${detail}.status`),
+  };
+  const lastImportedAtMs = readOptionalNumber(
+    entry.lastImportedAtMs,
+    endpoint,
+    `${detail}.lastImportedAtMs`,
+  );
+  if (lastImportedAtMs !== undefined) parsed.lastImportedAtMs = lastImportedAtMs;
+  return parsed;
+}
+
+function readUsageImportedActivity(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageImportedActivity {
+  const entry = readRecord(value, endpoint, detail);
+  const span = readRecord(entry.span, endpoint, `${detail}.span`);
+  const startMs = readNumber(span.startMs, endpoint, `${detail}.span.startMs`);
+  const endMs = readNumber(span.endMs, endpoint, `${detail}.span.endMs`);
+  if (endMs < startMs) throw faulty(endpoint, `${detail}.span`);
+  return {
+    harness: readEnum(entry.harness, USAGE_IMPORT_HARNESSES, endpoint, `${detail}.harness`),
+    span: { startMs, endMs },
+    models: readArray(entry.models, endpoint, `${detail}.models`).map((model) =>
+      readUsageBreakdownRow(model, endpoint, `${detail}.models[]`, false),
+    ),
+    totals: readCostedTokens(entry.totals, endpoint, `${detail}.totals`),
+    stepCount: readIntegerInRange(
+      entry.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    incomplete: readBoolean(entry.incomplete, endpoint, `${detail}.incomplete`),
+  };
+}
+
+/** The span both Usage reads share: absent for `current`, ordered otherwise. */
+function readUsageSpan(
+  root: JsonRecord,
+  endpoint: string,
+): { startMs: number; endMs: number } | undefined {
+  if (root.span === undefined) return undefined;
+  const span = readRecord(root.span, endpoint, "span");
+  const parsed = {
+    startMs: readNumber(span.startMs, endpoint, "span.startMs"),
+    endMs: readNumber(span.endMs, endpoint, "span.endMs"),
+  };
+  if (parsed.endMs < parsed.startMs) throw faulty(endpoint, "span");
+  return parsed;
+}
+
+function readUsageImports(root: JsonRecord, endpoint: string): UsageSnapshot["imports"] {
+  return readArray(root.imports, endpoint, "imports").map((entry) =>
+    readUsageImport(entry, endpoint, "imports[]"),
+  );
+}
+
+function readImportedActivity(root: JsonRecord, endpoint: string): UsageImportedActivity[] {
+  return readArray(root.importedActivity, endpoint, "importedActivity").map((entry) =>
+    readUsageImportedActivity(entry, endpoint, "importedActivity[]"),
+  );
+}
+
+type UsageHead = Pick<UsageSnapshot, "generatedAtMs" | "range" | "timeZone" | "imports">;
+
+/**
+ * The envelope both Usage reads share: the generated stamp, the range, the time
+ * zone and the import status. Only `accounts` (and the enrichment-only
+ * imported sections) differ between the chart read and the activity read.
+ */
+function readUsageHead(value: JsonValue, endpoint: string): { root: JsonRecord; head: UsageHead } {
+  const root = readRecord(value, endpoint, "not an object");
+  if (!isUsageRangeKey(root.range)) throw faulty(endpoint, "range");
+  const head: UsageHead = {
+    generatedAtMs: readNumber(root.generatedAtMs, endpoint, "generatedAtMs"),
+    range: root.range,
+    timeZone: readText(root.timeZone, endpoint, "timeZone"),
+    imports: readUsageImports(root, endpoint),
+  };
+  return { root, head };
+}
+
+/** Decodes the v1.4.0 observation-history payload (`/api/v1/usage`). */
+export function parseUsageSnapshot(value: JsonValue, endpoint = "/api/v1/usage"): UsageSnapshot {
+  const { root, head } = readUsageHead(value, endpoint);
+  const models = readArray(root.models, endpoint, "models").map((entry) =>
+    readUsageModelKey(entry, endpoint, "models[]"),
+  );
+  const parsed: UsageSnapshot = {
+    ...head,
+    accounts: readArray(root.accounts, endpoint, "accounts").map((entry) =>
+      readUsageAccount(entry, endpoint, "accounts[]", models.length),
+    ),
+    models,
+  };
+  // Absent means the chart read does not carry imported activity; the
+  // enrichment read does (D13). Never invent an empty section for it.
+  if (root.importedActivity !== undefined) {
+    parsed.importedActivity = readImportedActivity(root, endpoint);
+  }
+  const span = readUsageSpan(root, endpoint);
+  if (span !== undefined) parsed.span = span;
+  if (root.historyUnavailable !== undefined) {
+    if (root.historyUnavailable !== true) throw faulty(endpoint, "historyUnavailable");
+    parsed.historyUnavailable = true;
+  }
+  if (root.activityUnavailable !== undefined) {
+    if (root.activityUnavailable !== true) throw faulty(endpoint, "activityUnavailable");
+    parsed.activityUnavailable = true;
+  }
+  return parsed;
+}
+
+/** The measured part of a recorded activity entry, shared by card and interval. */
+function readRecordedMeasures(
+  entry: JsonRecord,
+  endpoint: string,
+  detail: string,
+): Pick<UsageAccountActivityRecorded, "tokens" | "stepCount" | "incomplete"> {
+  return {
+    tokens: readCostedTokens(entry.tokens, endpoint, `${detail}.tokens`),
+    stepCount: readIntegerInRange(
+      entry.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+    incomplete: readBoolean(entry.incomplete, endpoint, `${detail}.incomplete`),
+  };
+}
+
+function readUsageActivityIntervalTotals(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageActivityIntervalTotals {
+  const entry = readRecord(value, endpoint, detail);
+  const startMs = readNumber(entry.startMs, endpoint, `${detail}.startMs`);
+  const endMs = readNumber(entry.endMs, endpoint, `${detail}.endMs`);
+  if (endMs < startMs) throw faulty(endpoint, `${detail}.endMs`);
+  const parsed: UsageActivityIntervalTotals = {
+    index: readIntegerInRange(entry.index, endpoint, `${detail}.index`, 0, Number.MAX_SAFE_INTEGER),
+    startMs,
+    endMs,
+    ...readRecordedMeasures(entry, endpoint, detail),
+  };
+  const unidentifiedTokens = readOptionalNumber(
+    entry.unidentifiedTokens,
+    endpoint,
+    `${detail}.unidentifiedTokens`,
+  );
+  if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
+  return parsed;
+}
+
+function readUsageActivityWindow(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageActivityWindowTotals {
+  const entry = readRecord(value, endpoint, detail);
+  return {
+    rowId: readRowId(entry.rowId, endpoint, `${detail}.rowId`),
+    intervals: readArray(entry.intervals, endpoint, `${detail}.intervals`).map((interval) =>
+      readUsageActivityIntervalTotals(interval, endpoint, `${detail}.intervals[]`),
+    ),
+  };
+}
+
+function readUsageAccountActivity(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageAccountActivity {
+  const entry = readRecord(value, endpoint, detail);
+  const accountKey = readText(entry.accountKey, endpoint, `${detail}.accountKey`);
+  const providerId = readText(entry.providerId, endpoint, `${detail}.providerId`);
+  if (entry.state === "not-recorded" || entry.state === "unavailable") {
+    return { accountKey, providerId, state: entry.state };
+  }
+  if (entry.state !== "recorded") throw faulty(endpoint, `${detail}.state`);
+  const scope = entry.scope;
+  if (scope !== "account" && scope !== "provider") throw faulty(endpoint, `${detail}.scope`);
+  const parsed: UsageAccountActivity = {
+    accountKey,
+    providerId,
+    state: "recorded",
+    scope,
+    ...readRecordedMeasures(entry, endpoint, detail),
+    windows: readArray(entry.windows, endpoint, `${detail}.windows`).map((window) =>
+      readUsageActivityWindow(window, endpoint, `${detail}.windows[]`),
+    ),
+  };
+  const unidentifiedTokens = readOptionalNumber(
+    entry.unidentifiedTokens,
+    endpoint,
+    `${detail}.unidentifiedTokens`,
+  );
+  if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
+  return parsed;
+}
+
+/**
+ * Decodes the recorded-activity enrichment payload
+ * (`/api/v1/usage/activity`). It is a separate read from the chart payload and
+ * may arrive much later; nothing here is a quota allocation.
+ */
+export function parseUsageActivitySnapshot(
+  value: JsonValue,
+  endpoint = "/api/v1/usage/activity",
+): UsageActivitySnapshot {
+  const { root, head } = readUsageHead(value, endpoint);
+  const parsed: UsageActivitySnapshot = {
+    ...head,
+    accounts: readArray(root.accounts, endpoint, "accounts").map((entry) =>
+      readUsageAccountActivity(entry, endpoint, "accounts[]"),
+    ),
+    importedActivity: readImportedActivity(root, endpoint),
+  };
+  const span = readUsageSpan(root, endpoint);
+  if (span !== undefined) parsed.span = span;
+  return parsed;
+}
+
+function readQuotaProviders(root: JsonRecord, endpoint: string): QuotaSnapshot["providers"] {
+  const providers = readRecord(root.providers, endpoint, "providers");
+  return {
+    cards: readArray(providers.cards, endpoint, "providers.cards").map((card) =>
+      readCard(card, endpoint),
+    ),
+    enabledProviders: readEnabledProviders(
+      providers.enabledProviders,
+      endpoint,
+      "providers.enabledProviders",
+    ),
+    polledAtMs: readNumber(providers.polledAtMs, endpoint, "providers.polledAtMs"),
+  };
+}
+
 /** Decodes the independent, range-free quota payload. */
 export function parseQuotaSnapshot(value: JsonValue, endpoint = "/api/v1/quota"): QuotaSnapshot {
   const root = readRecord(value, endpoint, "not an object");
-  const providers = readRecord(root.providers, endpoint, "providers");
   const parsed: QuotaSnapshot = {
     generatedAtMs: readNumber(root.generatedAtMs, endpoint, "generatedAtMs"),
     stale: readBoolean(root.stale, endpoint, "stale"),
     timeZone: readText(root.timeZone, endpoint, "timeZone"),
-    providers: {
-      cards: readArray(providers.cards, endpoint, "providers.cards").map((card) =>
-        readCard(card, endpoint),
-      ),
-      enabledProviders: readEnabledProviders(
-        providers.enabledProviders,
-        endpoint,
-        "providers.enabledProviders",
-      ),
-      polledAtMs: readNumber(providers.polledAtMs, endpoint, "providers.polledAtMs"),
-    },
+    providers: readQuotaProviders(root, endpoint),
   };
   const temporal = readTemporalStatus(root.temporal, endpoint);
   if (temporal !== undefined) parsed.temporal = temporal;
@@ -1111,23 +1871,12 @@ export function parseQuotaSnapshot(value: JsonValue, endpoint = "/api/v1/quota")
 /** Decodes the compatible Analytics payload (`HomeSnapshot`, spec §5.2). */
 export function parseHomeSnapshot(value: JsonValue, endpoint = "/api/v1/home"): HomeSnapshot {
   const root = readRecord(value, endpoint, "not an object");
-  const providers = readRecord(root.providers, endpoint, "providers");
   const usage = readUsage(root.usage, endpoint);
   const parsed: HomeSnapshot = {
     generatedAtMs: readNumber(root.generatedAtMs, endpoint, "generatedAtMs"),
     range: readRangeKey(root.range, endpoint, "range"),
     stale: readBoolean(root.stale, endpoint, "stale"),
-    providers: {
-      cards: readArray(providers.cards, endpoint, "providers.cards").map((card) =>
-        readCard(card, endpoint),
-      ),
-      enabledProviders: readEnabledProviders(
-        providers.enabledProviders,
-        endpoint,
-        "providers.enabledProviders",
-      ),
-      polledAtMs: readNumber(providers.polledAtMs, endpoint, "providers.polledAtMs"),
-    },
+    providers: readQuotaProviders(root, endpoint),
     usage,
     projects: readArray(root.projects, endpoint, "projects").map((row) =>
       readProjectActivityRow(row, endpoint, usage.buckets.length),
@@ -1548,7 +2297,8 @@ type DashboardWriteBody =
   | { scope: ActiveViewScope }
   | Parameters<DashboardDataSource["saveSettings"]>[0]
   | Parameters<DashboardDataSource["saveVisibility"]>[0]
-  | Parameters<DashboardDataSource["importApply"]>[0];
+  | Parameters<DashboardDataSource["importApply"]>[0]
+  | { harness: UsageImportHarness };
 
 export interface DashboardClientOptions {
   /** Defaults to the page origin: the dashboard is same-origin by construction. */
@@ -1629,6 +2379,16 @@ export function createHttpDashboardClient(options: DashboardClientOptions = {}):
       );
     },
 
+    async usage(input) {
+      const endpoint = `/api/v1/usage?range=${encodeURIComponent(input.range)}`;
+      return parseUsageSnapshot(await request(endpoint), endpoint);
+    },
+
+    async usageActivity(input) {
+      const endpoint = `/api/v1/usage/activity?range=${encodeURIComponent(input.range)}`;
+      return parseUsageActivitySnapshot(await request(endpoint), endpoint);
+    },
+
     async home(input) {
       const endpoint = `/api/v1/home?range=${encodeURIComponent(input.range)}${input.background ? "&background=true" : ""}`;
       return parseHomeSnapshot(await request(endpoint), endpoint);
@@ -1692,6 +2452,31 @@ export function createHttpDashboardClient(options: DashboardClientOptions = {}):
         await write("/api/v1/settings/import", input, "POST"),
         "/api/v1/settings/import",
       );
+    },
+
+    async deleteImportedHistory(harness) {
+      const endpoint = "/api/v1/imported-history/delete";
+      const root = readRecord(
+        await write(endpoint, { harness }, "POST"),
+        endpoint,
+        "not an object",
+      );
+      return {
+        invocations: readIntegerInRange(
+          root.invocations,
+          endpoint,
+          "invocations",
+          0,
+          Number.MAX_SAFE_INTEGER,
+        ),
+        rateLimitSeries: readIntegerInRange(
+          root.rateLimitSeries,
+          endpoint,
+          "rateLimitSeries",
+          0,
+          Number.MAX_SAFE_INTEGER,
+        ),
+      };
     },
 
     subscribe(onEvent: (event: DashboardEvent) => void) {

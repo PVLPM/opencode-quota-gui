@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HomeSnapshot } from "../src/contracts/dashboard.js";
 import type { RangeKey } from "../src/contracts/ranges.js";
@@ -7,9 +10,73 @@ import { createAnalyticsReadService } from "../src/gui/analytics-service.js";
 import { createGuiLogger } from "../src/gui/log.js";
 import { createSnapshotService, type SnapshotSource } from "../src/gui/snapshot-service.js";
 import { createDashboardReadSource } from "../src/gui/sources.js";
+import { createUsageSnapshotBuilder } from "../src/gui/usage-service.js";
+import {
+  openUsageStore,
+  type UsageCycleSample,
+  type UsageSeriesMetadata,
+  type UsageStore,
+} from "../src/lib/usage-store.js";
 
 const NOW = Date.parse("2026-10-19T12:00:00.000Z");
+const MINUTE = 60_000;
 const logger = createGuiLogger({ sink: () => {} });
+
+const roots: string[] = [];
+const stores: UsageStore[] = [];
+
+afterEach(async () => {
+  for (const store of stores.splice(0)) {
+    try {
+      store.close();
+    } catch {
+      // best effort
+    }
+  }
+  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
+});
+
+function usageSeries(): UsageSeriesMetadata {
+  return {
+    rowId: "anthropic:aaaaaa#window:five_hour|quota:percent",
+    cardId: "anthropic:aaaaaa",
+    rowKey: "window:five_hour|quota:percent",
+    providerId: "anthropic",
+    providerLabel: "Anthropic",
+    label: "5h",
+    metricJson: JSON.stringify({ kind: "window", window: "five_hour" }),
+    measurement: "provider-observed",
+    source: "opencode-poll",
+  };
+}
+
+async function storeWithBurn(): Promise<UsageStore> {
+  const root = await mkdtemp(join(tmpdir(), "ocq-usage-notify-"));
+  roots.push(root);
+  const opened = await openUsageStore(join(root, "usage-history.sqlite"));
+  stores.push(opened);
+  const series = usageSeries();
+  [80, 70].forEach((remaining, index) => {
+    const sample: UsageCycleSample = {
+      series,
+      remainingPercent: remaining,
+      measuredAtMs: NOW + index * MINUTE,
+    };
+    opened.recordCycle({
+      collectorRunId: `run-${index}`,
+      collectorSessionId: "session-1",
+      intervalMs: MINUTE,
+      observedCards: [
+        { cardId: series.cardId, providerId: series.providerId, atMs: sample.measuredAtMs },
+      ],
+      providerIds: [series.providerId],
+      samples: [sample],
+      interruptions: [],
+      nowMs: sample.measuredAtMs,
+    });
+  });
+  return opened;
+}
 
 function flushAsync(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -210,5 +277,118 @@ describe("analytics generation notifications", () => {
     release();
     snapshots.close();
     await source.close?.();
+  });
+
+  it("exposes the internal activity read without touching quota polling", async () => {
+    const transport: AnalyticsTransport = {
+      async init() {},
+      async home(range) {
+        return homeFor(range, 0);
+      },
+      async project() {
+        throw new Error("unused");
+      },
+      async session() {
+        throw new Error("unused");
+      },
+      async groups() {
+        throw new Error("unused");
+      },
+      async refresh() {},
+      async activity(query) {
+        return {
+          intervals: query.intervals.map(({ startMs, endMs }) => ({
+            startMs,
+            endMs,
+            entries: [],
+            incomplete: false,
+            unpricedTokens: 0,
+            unknownTokens: 0,
+          })),
+        };
+      },
+      async close() {},
+    };
+    const analytics = createAnalyticsReadService({ createTransport: () => transport });
+    const collectProviderResults = vi.fn();
+    const source = createDashboardReadSource({
+      client: {} as never,
+      workspaceRoot: ".",
+      analyticsService: analytics,
+      collectProviderResults,
+    });
+
+    const result = await source.activity({
+      intervals: [{ startMs: NOW - 3_600_000, endMs: NOW }],
+      providerIds: ["openai"],
+    });
+    expect(result.intervals[0]?.startMs).toBe(NOW - 3_600_000);
+    expect(collectProviderResults).not.toHaveBeenCalled();
+    await source.close?.();
+  });
+
+  it("leaves the Usage snapshot alone on a generation notification", async () => {
+    const store = await storeWithBurn();
+    let usageReads = 0;
+    const usage = createUsageSnapshotBuilder({
+      store,
+      now: () => NOW + MINUTE,
+      timeZone: "UTC",
+    });
+    let notify: (() => void) | undefined;
+    const source: SnapshotSource = {
+      home: async () => {
+        throw new Error("unused");
+      },
+      project: async () => {
+        throw new Error("unused");
+      },
+      session: async () => {
+        throw new Error("unused");
+      },
+      usage: async (input) => {
+        usageReads += 1;
+        return usage.usage(input);
+      },
+      subscribeAnalytics(listener) {
+        notify = listener;
+        return () => {
+          notify = undefined;
+        };
+      },
+    };
+    const service = createSnapshotService({
+      source,
+      analyticsIntervalMs: 600_000,
+      quotaIntervalMs: 600_000,
+      now: () => NOW + MINUTE,
+      logger,
+    });
+    const topics: string[] = [];
+    service.subscribe((event) => topics.push(event.topic));
+    const release = service.addViewer();
+    // Usage lives in the Quota area: it is the only active surface here.
+    service.setViewScope("quota");
+
+    const first = await service.usage({ range: "lifetime" });
+    // Attribution is deferred (D7.2): the deferred shape is not a failed read.
+    expect(first.activityUnavailable).toBeUndefined();
+    expect(first.models).toEqual([]);
+    expect(first.accounts[0]?.windows[0]?.intervals[0]?.attributedBurnPercentPoints).toBe(0);
+    expect(topics).toEqual([]);
+
+    // Usage reads stored provider observations only (D7.2), so a worker
+    // generation neither invalidates nor re-derives it, and emits nothing.
+    notify?.();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(topics).toEqual([]);
+
+    const published = await service.usage({ range: "lifetime" });
+    expect(published).toEqual(first);
+    // Served from cache: no second compute was started by the notification.
+    expect(usageReads).toBe(1);
+
+    release();
+    service.close();
   });
 });

@@ -7,11 +7,13 @@ import type {
   DashboardDataSource,
   HomeSnapshot,
   ProjectSnapshot,
+  ProviderCard,
   QuotaSnapshot,
   SessionSnapshot,
   SettingsSnapshot,
 } from "../contracts/dashboard";
 import type { RangeKey } from "../contracts/ranges";
+import type { UsageActivitySnapshot, UsageSnapshot } from "../contracts/usage";
 import type { AnalyticsPresentationStore } from "./analytics-cache";
 import { BuildAbout } from "./components/build-info";
 import { type BusyIndicator, BusyOverlay, createBusyIndicator } from "./components/busy";
@@ -39,6 +41,7 @@ import { ProjectView } from "./views/project";
 import { ProviderDetailView } from "./views/provider";
 import { SessionView } from "./views/session";
 import { SettingsView } from "./views/settings";
+import { UsageLoading, UsageView } from "./views/usage";
 import type { VisibilityCatalog } from "./visibility-catalog";
 
 /**
@@ -156,6 +159,24 @@ function routeEnabled(props: RouteLifecycleProps): boolean {
 }
 
 /**
+ * The shared resolved state for a route that keeps a previous payload while a
+ * new one loads: a payload from another range or identity stays hidden, but a
+ * failed hand-off surfaces the error instead of spinning forever.
+ */
+function retainedLoadState<T>(
+  query: Pick<Query<T>, "data" | "error" | "loading">,
+  displayed: () => T | undefined,
+) {
+  return resolveLoadState({
+    data: displayed(),
+    error: query.error(),
+    loading:
+      query.loading() ||
+      (query.error() === undefined && query.data() !== undefined && displayed() === undefined),
+  });
+}
+
+/**
  * The analytics transport's host RPC can time out while the single-flighted
  * server read keeps running for up to its 180 s budget. Re-join that read, then
  * probe once more at the deadline so a result committed there is still applied.
@@ -163,6 +184,7 @@ function routeEnabled(props: RouteLifecycleProps): boolean {
 function analyticsQuery<T>(fetcher: () => Promise<T>): Query<T> & {
   invalidate: () => void;
   set: (value: T) => void;
+  clear: () => void;
 } {
   return createQuery(fetcher, shouldRejoinAnalyticsRead, shouldProbeAnalyticsRead);
 }
@@ -419,6 +441,179 @@ export function QuotaRoute(props: QuotaRouteProps): JSX.Element {
   );
 }
 
+export interface UsageRouteProps extends RouteLifecycleProps {
+  client: DashboardDataSource;
+  route: Extract<Route, { name: "usage" }>;
+  preferences: ReturnType<typeof displayPreferencesFromValues>;
+  /**
+   * Bumped for an analytics generation. Only the recorded-activity enrichment
+   * re-reads: it is an analytics-fed key, while the chart read stays on the
+   * stored quota history and never waits for the worker (D13).
+   */
+  activityReloadToken: number;
+  /**
+   * Bumped when a local usage-history invalidation may have removed rows (an
+   * imported-history delete). The enrichment's displayed payload is dropped so
+   * the section shows its loading state; the chart read is untouched.
+   */
+  usageHistoryToken?: number;
+  /**
+   * The shell's one quota query, shared with the Quota route. Usage joins its
+   * single-flight cycle for the runway hint instead of owning a second poll. A
+   * plain read is served from the host's snapshot cache or joins the quota
+   * cycle the host already runs (it primes one at startup and polls on the
+   * shared cadence); a stale cache enters that ordinary collection, which keeps
+   * every provider's own cache and cooldown, so the runway adds no polling.
+   */
+  quotaQuery?: QuotaQuery;
+  /** Quota cards already handed down by the shell; their runway is reused. */
+  cards?: readonly ProviderCard[];
+  cardsStale?: boolean;
+}
+
+/**
+ * Usage is range-scoped by its own `UsageRangeKey`, not the Analytics
+ * `RangeKey`. A quota change (the poll that fills history) re-reads it; the
+ * read itself never asks a provider for anything.
+ *
+ * The runway projection comes from the quota cards, which the Quota route
+ * normally loads. Opening `/usage` directly must still show it, so this route
+ * reads the same shared quota query (an ordinary read, never `refresh: true`)
+ * and joins its single-flight cycle rather than starting a second poll.
+ */
+export function UsageRoute(props: UsageRouteProps): JSX.Element {
+  const query = createQuery<UsageSnapshot>(() =>
+    props.client.usage({ range: props.route.usageRange }),
+  );
+  // Recorded activity is its own read (D13): the charts render from the stored
+  // quota history first, and this enrichment joins afterwards. It is an
+  // analytics transport read, so a host RPC timeout re-joins exactly like the
+  // Analytics pages instead of surfacing a failed section.
+  const activityQuery = analyticsQuery<UsageActivitySnapshot>(() =>
+    props.client.usageActivity({ range: props.route.usageRange }),
+  );
+  const quotaSnapshot = () => props.quotaQuery?.data();
+  /** A missing or stale quota payload suppresses runway, exactly as on Quota. */
+  const cards = (): readonly ProviderCard[] | undefined =>
+    quotaSnapshot()?.providers.cards ?? props.cards;
+  const cardsStale = (): boolean | undefined => {
+    const quota = props.quotaQuery;
+    if (quota === undefined) return props.cardsStale;
+    const snapshot = quota.data();
+    if (snapshot === undefined) return true;
+    // A payload kept across a reconnect is not fresh until a quota read in
+    // the current epoch applies, exactly as the Quota route gates its display.
+    return (
+      snapshot.stale === true ||
+      quota.error() !== undefined ||
+      isStaleAfterReconnect(props.reconnectEpoch, quotaFreshEpoch())
+    );
+  };
+  const [freshEpoch, setFreshEpoch] = createSignal(0);
+  const [quotaFreshEpoch, setQuotaFreshEpoch] = createSignal(0);
+  const busy = createBusyIndicator();
+  const displayed = () => {
+    const data = query.data();
+    return data !== undefined && data.range === props.route.usageRange ? data : undefined;
+  };
+  const displayedActivity = () => {
+    const data = activityQuery.data();
+    return data !== undefined && data.range === props.route.usageRange ? data : undefined;
+  };
+
+  createEffect(() =>
+    busy.update({
+      active: query.loading() && displayed() === undefined,
+      hasData: displayed() !== undefined,
+    }),
+  );
+  onCleanup(() => {
+    busy.dispose();
+    query.invalidate();
+    activityQuery.invalidate();
+  });
+
+  createEffect(() => {
+    if (!routeEnabled(props)) return;
+    const quota = props.quotaQuery;
+    if (quota !== undefined) {
+      // An invalidation (a reconnect bumps the epoch) may postdate a read still
+      // in flight, so `changed` joins it and owes exactly one follow-up.
+      // `passive` leaves a pending forced retry to the Quota route.
+      const quotaEpoch = props.reconnectEpoch;
+      void quota.read({ changed: true, passive: true }).then((applied) => {
+        if (applied && quotaEpoch === props.reconnectEpoch) setQuotaFreshEpoch(quotaEpoch);
+      });
+    }
+    const epoch = props.reconnectEpoch;
+    // Read through the range and both refresh tokens so a quota.changed tick,
+    // a reconnect or a new history range starts exactly one new read.
+    void props.route.usageRange;
+    void props.reloadToken;
+    void query.run().then((applied) => {
+      if (!applied) return;
+      setFreshEpoch(epoch);
+      props.onFresh?.();
+    });
+  });
+
+  /**
+   * A usage-history invalidation (the imported-history delete) may have removed
+   * the activity behind the visible enrichment. Drop that payload so the
+   * sections show their loading state, and leave the chart query alone: it owns
+   * its own retained payload and its own refresh token.
+   */
+  createEffect(() => {
+    void props.usageHistoryToken;
+    activityQuery.clear();
+  });
+
+  /**
+   * The enrichment starts only once the charts have their own payload, so a
+   * slow cold worker can never delay or re-trigger the chart read. A failed
+   * enrichment leaves the charts intact and marks the recorded section only.
+   */
+  createEffect(() => {
+    if (!routeEnabled(props)) return;
+    if (displayed() === undefined) return;
+    void props.route.usageRange;
+    void props.reloadToken;
+    void props.activityReloadToken;
+    void props.reconnectEpoch;
+    void activityQuery.run();
+  });
+
+  createEffect(() =>
+    props.onStale(
+      query.error() !== undefined || isStaleAfterReconnect(props.reconnectEpoch, freshEpoch()),
+    ),
+  );
+
+  const state = () => retainedLoadState(query, displayed);
+
+  return (
+    <>
+      <BusyOverlay indicator={busy} label="usage" />
+      <QueryState
+        state={state()}
+        label="Loading usage history"
+        skeleton={<UsageLoading />}
+        onRetry={() => void query.run()}
+        render={(snapshot) => (
+          <UsageView
+            snapshot={snapshot}
+            preferences={props.preferences}
+            cards={cards()}
+            cardsStale={cardsStale()}
+            activity={displayedActivity()}
+            activityFailed={activityQuery.error() !== undefined}
+          />
+        )}
+      />
+    </>
+  );
+}
+
 interface AnalyticsRouteProps extends RouteLifecycleProps {
   client: DashboardDataSource;
   range: RangeKey;
@@ -661,32 +856,17 @@ function GroupDetailRoute(props: GroupDetailRouteProps): JSX.Element {
       return undefined;
     return data;
   };
-  const state = () =>
-    resolveLoadState({
-      data: displayed(),
-      error: query.error(),
-      // A retained payload from another identity is not this route's data.
-      // Keep the first-load skeleton during that hand-off, but once the
-      // hand-off has failed, surface the error instead of spinning forever.
-      loading:
-        query.loading() ||
-        (query.error() === undefined && query.data() !== undefined && displayed() === undefined),
-    });
+  const state = () => retainedLoadState(query, displayed);
   const rangeFailure = () =>
     describeRangeFailure(displayed(), props.range, query.loading(), query.error() !== undefined);
   const busy = createBusyIndicator();
-  createEffect(() => {
-    const data = query.data();
+  createEffect(() =>
     busy.update({
-      active:
-        query.loading() &&
-        (data === undefined ||
-          data.dimension !== grouping() ||
-          data.filter === undefined ||
-          !sameIdentity(data.filter.identity, props.identity)),
+      // A payload from another grouping/filter is not this route's data.
+      active: query.loading() && displayed() === undefined,
       hasData: displayed() !== undefined,
-    });
-  });
+    }),
+  );
   onCleanup(() => busy.dispose());
   useReadStale(props, freshEpoch, () => query.error() !== undefined || displayed()?.stale === true);
 

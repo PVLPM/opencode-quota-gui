@@ -4,6 +4,12 @@ import type { BankedResetAvailability } from "./openai-quota.js";
 import type { ProviderFailureCategory, QuotaAttemptOutcome } from "./provider-failure.js";
 import type { BucketUnit, RangeKey, RangeWindow } from "./ranges.js";
 import type { TemporalStatusSnapshot } from "./temporal.js";
+import type {
+  UsageActivitySnapshot,
+  UsageImportHarness,
+  UsageQuery,
+  UsageSnapshot,
+} from "./usage.js";
 
 /**
  * Frozen GUI contracts (design spec §5.1–§5.4).
@@ -306,6 +312,12 @@ export interface QuotaCardRow {
   countdown?: string;
   runway?: RunwayProjection;
   detailRows?: { label: string; value: string }[];
+  /**
+   * Detail lines carried by the row's value badge tooltip instead of the card
+   * face. A provider opts in through its entry's `basisInBadge`; absent means
+   * the row renders no badge tooltip.
+   */
+  badgeDetails?: { label: string; value: string }[];
   /** Additive OpenAI resets metadata; absent for every other row/provider. */
   bankedResets?: BankedResetAvailability;
 }
@@ -318,18 +330,59 @@ export type RunwayProjection =
 export const PRIMARY_QUOTA_WINDOW_LIMIT = 3;
 
 /**
- * Stable provider-defined ring slot: 0 outermost, 1 middle, 2 innermost.
- * Slots are per-card family positions in full-card order, not global time-unit
- * ranks. They are assigned from established window semantics, never from
- * current utilization, and remain fixed when earlier windows are absent.
+ * Result types a primary quota-window reference may point at: a percentage of
+ * an allowance the provider granted for a window. `spend`, `usage`, `balance`
+ * and `status` rows are amounts or states, never an allowance percentage, so a
+ * reference to one is malformed. `budget` covers the providers that report
+ * their plan allowance as spend against a budget (Mistral Vibe); which
+ * allowance is the plan's primary window stays the provider rule's decision.
+ */
+export const PRIMARY_QUOTA_WINDOW_RESULT_TYPES = [
+  "quota",
+  "rate_limit",
+  "budget",
+] as const satisfies readonly AccountingResultType[];
+
+/** True when a row of this result type can back a primary quota-window ring. */
+export function isPrimaryQuotaWindowResultType(resultType: AccountingResultType): boolean {
+  return (PRIMARY_QUOTA_WINDOW_RESULT_TYPES as readonly AccountingResultType[]).includes(
+    resultType,
+  );
+}
+
+/**
+ * Painted ring track: 0 outermost, 1 middle, 2 innermost.
+ *
+ * Slots are packed per card: the referenced windows are ordered by the provider
+ * rule's window ranks (shortest window outermost, then the provider's model
+ * group order) and the surviving rings start at track 0 with no gap between
+ * them, so one or two ring windows always occupy the outer tracks. The track is
+ * assigned from the card's own set of reported windows, never from current
+ * utilization. A window the user hides is a client display choice and leaves
+ * its track empty instead of moving the other rings.
  */
 export type PrimaryQuotaWindowSlot = 0 | 1 | 2;
 
 export interface PrimaryQuotaWindowRef {
   /** Existing row on the owning card. */
   rowId: RowId;
-  /** Stable provider-defined ring slot, not the array position. */
+  /** Packed ring track, not the array position. */
   slot: PrimaryQuotaWindowSlot;
+}
+
+/**
+ * Additive presentation metadata for one card (optional for backwards
+ * compatibility).
+ *
+ * A card is never renamed, merged into another card or deleted by this: its id,
+ * rows and recorded history stay its own. `duplicateOf` names the card that
+ * represents the same billing account instead, and every surface that lists
+ * cards hides this one for as long as the marker stands. The card remains
+ * reachable through Settings and diagnostics.
+ */
+export interface CardPresentation {
+  /** Id of the card shown in place of this one. */
+  duplicateOf?: CardId;
 }
 
 export interface ProviderCard {
@@ -341,6 +394,13 @@ export interface ProviderCard {
   /** Display-only plan shown before the account; never an identity input. */
   planLabel?: string;
   accountLabel?: string;
+  /**
+   * Display-only origin of this card's credential (the user's own connection
+   * alias, else the credential source name). Settings shows it to tell two
+   * connections with one name apart; it is never a card title and never an
+   * identity input.
+   */
+  accountSourceLabel?: string;
   labelSource: "connection" | "org" | "account" | "provider";
   /**
    * Additive presentation metadata (optional for backwards compatibility): the
@@ -350,14 +410,16 @@ export interface ProviderCard {
    */
   providerScopeId?: CardId;
   providerScopeHash?: string;
+  /** Additive: this card stands in for another account's card on every list. */
+  presentation?: CardPresentation;
   rows: QuotaCardRow[];
   /**
    * Primary quota-window references for the native `session.header` rings
-   * (additive, optional): unique existing percent rows, at most three, never
-   * budget/spend/auxiliary percentages. Each entry carries the stable
-   * provider-defined `slot` (0..2), so a missing earlier window does not move
-   * later rings. Absent means the provider/card has no defensible primary
-   * mapping, not an empty quota.
+   * (additive, optional): unique existing allowance percent rows, at most
+   * three, never spend/balance/auxiliary percentages. Each entry carries its
+   * packed `slot` (0..2), so the rings of this card always start at the
+   * outermost track with none empty between them. Absent means the
+   * provider/card has no defensible primary mapping, not an empty quota.
    */
   primaryQuotaWindows?: PrimaryQuotaWindowRef[];
   errors: {
@@ -627,12 +689,38 @@ export interface ImportPreview {
   expectedRevision: string;
 }
 
+/**
+ * How much imported history one deletion removed. Only counts cross the wire:
+ * an imported row holds hashes and counters, never anything a caller may read
+ * back.
+ */
+export interface DeleteImportedHistoryResult {
+  /** Stored invocations removed for the harness. */
+  invocations: number;
+  /** Imported Codex rate-limit series removed; always 0 for Claude Code. */
+  rateLimitSeries: number;
+}
+
+/**
+ * Host seam for the per-harness imported-history delete (`UsageRecorder`
+ * satisfies it). Transports hold only this interface, so the delete never
+ * reaches the store around the importer's single-flight.
+ */
+export interface ImportedHistoryDeleter {
+  deleteImportedHistory(harness: UsageImportHarness): Promise<DeleteImportedHistoryResult>;
+}
+
 export type DashboardEventTopic = "quota.changed" | "sessions.changed" | "settings.changed";
 
 export interface DashboardEvent {
   topic: DashboardEventTopic;
   at: number;
-  scope?: "visibility";
+  /**
+   * What invalidated, when the topic alone cannot say: a visibility-only
+   * settings write, or a local usage-history change (an import, or the
+   * imported-history delete) that may have removed rows a client still shows.
+   */
+  scope?: "visibility" | "usage-history";
 }
 
 /** Transport-neutral browser seam (spec §5.1); every member has a producer. */
@@ -640,6 +728,17 @@ export interface DashboardDataSource {
   health(): Promise<DashboardHealth>;
   home(input: { range: RangeKey; exact?: boolean; background?: boolean }): Promise<HomeSnapshot>;
   quota(input?: { refresh?: boolean }): Promise<QuotaSnapshot>;
+  /**
+   * Local observation history (v1.4.0). A read never performs a provider
+   * request; it is served from the stored history the existing poll captured.
+   */
+  usage(input: UsageQuery): Promise<UsageSnapshot>;
+  /**
+   * Recorded-activity enrichment for the same range (v1.4.0 D13). A separate
+   * read on purpose: `usage()` paints from stored history and never waits for
+   * the analytics worker, and this one may be slow on a cold worker.
+   */
+  usageActivity(input: UsageQuery): Promise<UsageActivitySnapshot>;
   project(input: { projectId: string; range: RangeKey }): Promise<ProjectSnapshot>;
   session(input: { sessionId: string }): Promise<SessionSnapshot>;
   /** Range-certified grouped model/provider analytics (one exact query). */
@@ -661,6 +760,12 @@ export interface DashboardDataSource {
    * the OS default application. No arguments, no caller path.
    */
   openSettingsFile?(): Promise<void>;
+  /**
+   * Optional additive seam: delete one harness's imported history from the
+   * plugin's private usage store. It never changes the import switches, and a
+   * harness that is still enabled re-imports on its next opportunity.
+   */
+  deleteImportedHistory?(harness: UsageImportHarness): Promise<DeleteImportedHistoryResult>;
   subscribe(onEvent: (event: DashboardEvent) => void): () => void;
 }
 

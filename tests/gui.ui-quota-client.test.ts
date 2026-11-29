@@ -674,6 +674,65 @@ describe("independent browser quota transport", () => {
     expect(() => parseQuotaSnapshot(wrongAlias)).toThrow(DashboardError);
   });
 
+  it("decodes a row's badge detail lines and rejects a malformed line", () => {
+    const payload = {
+      generatedAtMs: NOW,
+      stale: false,
+      timeZone: "UTC",
+      providers: {
+        enabledProviders: "auto" as const,
+        polledAtMs: NOW,
+        cards: [
+          {
+            cardId: "mistral:synthetic",
+            providerId: "mistral",
+            providerLabel: "Mistral Vibe",
+            labelSource: "provider" as const,
+            rows: [
+              {
+                rowId: "mistral:synthetic#named:Vibe budget|budget:percent",
+                label: "Vibe",
+                kind: "percent" as const,
+                resultType: "budget" as const,
+                percentRemaining: 82,
+                percentUsed: 18,
+                badgeDetails: [
+                  { label: "Used", value: "EUR 45.54" },
+                  { label: "Limit", value: "EUR 255.00" },
+                  { label: "Remaining", value: "EUR 209.46" },
+                ],
+              },
+            ],
+            errors: [],
+          },
+        ],
+      },
+    };
+
+    const parsed = parseQuotaSnapshot(payload);
+    expect(parsed.providers.cards[0]?.rows[0]?.badgeDetails).toEqual([
+      { label: "Used", value: "EUR 45.54" },
+      { label: "Limit", value: "EUR 255.00" },
+      { label: "Remaining", value: "EUR 209.46" },
+    ]);
+
+    for (const mutate of [
+      (row: { badgeDetails: unknown }) => {
+        row.badgeDetails = [{ label: 7, value: "EUR 45.54" }];
+      },
+      (row: { badgeDetails: unknown }) => {
+        row.badgeDetails = [{ label: "Used" }];
+      },
+      (row: { badgeDetails: unknown }) => {
+        row.badgeDetails = "Used";
+      },
+    ]) {
+      const wrong = JSON.parse(JSON.stringify(payload)) as typeof payload;
+      mutate(wrong.providers.cards[0]!.rows[0] as never);
+      expect(() => parseQuotaSnapshot(wrong)).toThrow(DashboardError);
+    }
+  });
+
   it("requests only the range-free quota endpoint", async () => {
     const requests: string[] = [];
     const client = createHttpDashboardClient({

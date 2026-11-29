@@ -25,12 +25,20 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   buildSyntheticProviderProbes,
+  SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID,
+  SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_LABEL,
+  SYNTHETIC_MISTRAL_PROVIDER_ID,
+  SYNTHETIC_MISTRAL_PROVIDER_LABEL,
   SYNTHETIC_OPENAI_PROVIDER_ID,
   SYNTHETIC_OPENAI_PROVIDER_LABEL,
   SYNTHETIC_PROVIDER_ID,
   SYNTHETIC_PROVIDER_LABEL,
   seedSyntheticFixture,
 } from "./fixtures/synthetic-gui-dashboard.mjs";
+import {
+  buildSyntheticUsageActivity,
+  buildSyntheticUsageSnapshot,
+} from "./fixtures/synthetic-usage.mjs";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -40,6 +48,8 @@ const DIST_MODULES = {
   sources: join(REPO_ROOT, "dist", "gui", "sources.js"),
   config: join(REPO_ROOT, "dist", "gui", "config.js"),
   types: join(REPO_ROOT, "dist", "lib", "types.js"),
+  identity: join(REPO_ROOT, "dist", "contracts", "identity.js"),
+  quotaIdentity: join(REPO_ROOT, "dist", "lib", "quota-identity.js"),
 };
 
 /** Every path-bearing env var the fixture pins before dist modules load. */
@@ -69,20 +79,24 @@ function assertBuiltDist() {
 
 async function importDistModules() {
   assertBuiltDist();
-  const [server, snapshots, sources, config, types] = await Promise.all([
+  const [server, snapshots, sources, config, types, identity, quotaIdentity] = await Promise.all([
     import(pathToFileURL(DIST_MODULES.server).href),
     import(pathToFileURL(DIST_MODULES.snapshots).href),
     import(pathToFileURL(DIST_MODULES.sources).href),
     import(pathToFileURL(DIST_MODULES.config).href),
     import(pathToFileURL(DIST_MODULES.types).href),
+    import(pathToFileURL(DIST_MODULES.identity).href),
+    import(pathToFileURL(DIST_MODULES.quotaIdentity).href),
   ]);
-  return { server, snapshots, sources, config, types };
+  return { server, snapshots, sources, config, types, identity, quotaIdentity };
 }
 
 /**
  * Starts the built dashboard over a fresh synthetic fixture and returns
  * `{ url, close }`. `close()` is idempotent and removes only the temp root this
- * call created after restoring the previous environment.
+ * call created after restoring the previous environment. `antigravityWindows`
+ * selects the Antigravity card's three- or four-window account, because that
+ * provider's ring membership depends on how many windows the account reports.
  */
 export async function startSyntheticDashboard(options = {}) {
   const nowMs = options.nowMs ?? Date.now();
@@ -132,13 +146,46 @@ export async function startSyntheticDashboard(options = {}) {
       workspaceRoot: fixture.workspaceRoot,
       configDir: fixture.configDir,
       now: () => nowMs,
-      collectProviderResults: () => Promise.resolve(buildSyntheticProviderProbes(nowMs)),
+      collectProviderResults: () =>
+        Promise.resolve(
+          buildSyntheticProviderProbes(nowMs, {
+            ...(options.antigravityWindows === undefined
+              ? {}
+              : { antigravityWindows: options.antigravityWindows }),
+          }),
+        ),
       providerLabel: (providerId) => {
         if (providerId === SYNTHETIC_PROVIDER_ID) return SYNTHETIC_PROVIDER_LABEL;
         if (providerId === SYNTHETIC_OPENAI_PROVIDER_ID) return SYNTHETIC_OPENAI_PROVIDER_LABEL;
+        if (providerId === SYNTHETIC_MISTRAL_PROVIDER_ID) return SYNTHETIC_MISTRAL_PROVIDER_LABEL;
+        if (providerId === SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID)
+          return SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_LABEL;
         return providerId;
       },
     });
+    // Usage history is synthetic and deterministic: the smoke never reads real
+    // observation history, and the read stays local (no provider request).
+    // One synthetic window shares the OpenAI quota row's identity, so the
+    // Usage chart draws that row's runway projection.
+    const runwayCardId = modules.quotaIdentity.buildProviderScopeCardId(
+      SYNTHETIC_OPENAI_PROVIDER_ID,
+    );
+    const runwayEntry = buildSyntheticProviderProbes(nowMs).find(
+      (probe) => probe.providerId === SYNTHETIC_OPENAI_PROVIDER_ID,
+    )?.result.entries[0];
+    const runwayLink =
+      runwayEntry === undefined
+        ? undefined
+        : {
+            accountKey: runwayCardId,
+            rowId: modules.identity.rowIdForEntry(runwayCardId, runwayEntry),
+          };
+    source.usage = async (input) =>
+      buildSyntheticUsageSnapshot({ range: input.range, nowMs, runwayLink });
+    // The recorded-activity enrichment is its own read (D13), so the smoke
+    // serves it from the same synthetic data instead of a second quasi-source.
+    source.usageActivity = async (input) =>
+      buildSyntheticUsageActivity({ range: input.range, nowMs, runwayLink });
     const port = options.port ?? modules.types.DEFAULT_DASHBOARD_PORT;
     // Mirror the lifecycle-owned runtime: one shared snapshot service per host,
     // handed to the HTTP transport rather than constructed inside it.

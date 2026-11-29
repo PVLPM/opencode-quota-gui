@@ -52,7 +52,7 @@
  */
 import { createHash } from "node:crypto";
 
-import { isCardHidden } from "../contracts/card-visibility.js";
+import { isCardHidden, isPresentationDuplicate } from "../contracts/card-visibility.js";
 import type { QuotaCardRow } from "../contracts/dashboard.js";
 import type {
   ProviderFailureCategory,
@@ -174,6 +174,12 @@ export interface QuotaNotificationCardObservation {
    */
   visibilityRows?: readonly { rowId: string; aliases?: readonly string[] }[];
   errors?: readonly QuotaNotificationProviderErrorObservation[];
+  /**
+   * When another card stands in for this billing account on every list, this
+   * observation is skipped: one account never notifies twice. Presentation only;
+   * the card, its rows and its history are untouched.
+   */
+  presentation?: { duplicateOf?: string };
 }
 
 /** Only the safe structured category is read; labels and messages are ignored. */
@@ -394,7 +400,10 @@ export function detectQuotaNotifications(
   };
 
   for (const card of input.cards) {
+    // A presentation duplicate is the same billing account as the card it
+    // defers to; notifying both would report one subscription twice.
     if (seenCards.has(card.cardId) || isCardHidden(card, hiddenCards)) continue;
+    if (isPresentationDuplicate(card)) continue;
     seenCards.add(card.cardId);
 
     const hiddenRows = effectiveHiddenRowIds(
