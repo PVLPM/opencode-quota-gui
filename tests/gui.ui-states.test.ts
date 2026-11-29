@@ -850,8 +850,12 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Usage request paused after a rate limit");
     expect(html).toContain("Updated 4m ago");
-    expect(html).toContain("retrying in 2m");
+    expect(html).toContain("Next attempt in 2m");
+    expect(html).toContain('class="qg-card__rows"');
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -877,6 +881,10 @@ describe("home view composition", () => {
     });
     expect(html).toContain("Claude sign-in could not be used.");
     expect(html).toContain('data-error="true"');
+    // A rejected credential may belong to a different account now, so the
+    // retained rows are never shown behind it.
+    expect(html).not.toContain('class="qg-card__rows"');
+    expect(html).not.toContain('class="qg-card__status"');
   });
 
   it("treats an unknown failure category as red until the source classifies it", async () => {
@@ -931,8 +939,11 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Usage request paused after a rate limit");
     expect(html).toContain("Updated 4m ago");
-    expect(html).toContain("retrying in 2m");
+    expect(html).toContain("Next attempt in 2m");
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -957,7 +968,10 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Provider unavailable");
     expect(html).toContain("Updated 4m ago");
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -1015,13 +1029,14 @@ describe("home view composition", () => {
         root,
       );
       const textNow = () => renderGraph.textOf(root);
+      expect(textNow()).toContain("Usage request paused after a rate limit");
       expect(textNow()).toContain("Updated 4m ago");
-      expect(textNow()).toContain("retrying in 4m");
+      expect(textNow()).toContain("Next attempt in 4m");
 
       // One minute passes without a poll: the mounted card still advances.
       await vi.advanceTimersByTimeAsync(60_000);
       expect(textNow()).toContain("Updated 5m ago");
-      expect(textNow()).toContain("retrying in 3m");
+      expect(textNow()).toContain("Next attempt in 3m");
 
       // A poll replaces the snapshot clock; the local minute offset rebases so
       // the age is not double-counted.
@@ -1033,6 +1048,56 @@ describe("home view composition", () => {
       dispose();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("removes the retention marker once a fresh measurement recovers the card", async () => {
+    const retained = providerCard({
+      stale: true,
+      observedAtIso: new Date(NOW - 4 * 60_000).toISOString(),
+      rows: [percentRow({ resetAtIso: new Date(NOW + 60 * 60_000).toISOString() })],
+      errors: [
+        {
+          label: "Claude Agent",
+          message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+          failureCategory: "provider_api",
+          attemptOutcome: "cooldown",
+          retryAtMs: NOW + 2 * 60_000,
+        },
+      ],
+    });
+    const recovered = providerCard({
+      observedAtIso: new Date(NOW).toISOString(),
+      rows: [percentRow({ resetAtIso: new Date(NOW + 60 * 60_000).toISOString() })],
+      errors: [],
+    });
+    const [cardSignal, setCard] = renderGraph.createSignal(retained);
+    const root = renderGraph.createTestRoot();
+    const dispose = renderGraph.mount(
+      () =>
+        renderGraph.card({
+          get card() {
+            return cardSignal();
+          },
+          preferences,
+          hiddenRows: [],
+          get stale() {
+            return cardSignal().stale === true;
+          },
+          timeZone: "UTC",
+          nowMs: NOW,
+        }),
+      root,
+    );
+    try {
+      expect(renderGraph.textOf(root)).toContain("Usage request paused after a rate limit");
+      setCard(recovered);
+      expect(renderGraph.textOf(root)).not.toContain("Usage request paused after a rate limit");
+      expect(renderGraph.textOf(root)).not.toContain("Updated");
+      // The measurement itself survives the recovery; only the marker goes.
+      expect(renderGraph.textOf(root)).toContain("62%");
+    } finally {
+      dispose();
     }
   });
 

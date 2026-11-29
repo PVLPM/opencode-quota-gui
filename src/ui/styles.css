@@ -659,6 +659,28 @@
   border-bottom: 1px solid var(--qg-border);
 }
 
+.qg-card__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* One red marker in the header keeps a retained measurement honest without a
+   stale badge, an inline sentence or a second row of text. */
+.qg-card__status {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--qg-danger);
+  cursor: help;
+}
+
+.qg-card__status-tooltip {
+  max-width: 260px;
+}
+
 .qg-card__copy {
   flex: none;
   display: grid;

@@ -719,10 +719,27 @@ export async function fetchQuotaProviderResult(params: {
     const retentionFailures = allFailuresTransient
       ? failures
       : snapshot.errors.filter((error) => error.retryAtMs !== undefined);
-    const previous = inMemoryCache.get(key);
+    const previousInMemory = inMemoryCache.get(key);
+    // A cooldown or an outage outlives the process that measured the account, and the
+    // cooldown itself is cross-process. The persisted cache holds that measurement, so it
+    // is read here past its TTL: otherwise a still-running cooldown starts this process with
+    // no last-good rows and the card has nothing to keep. The scope check below still
+    // refuses another login's rows, and a credentials rejection never reaches here.
+    const previous =
+      previousInMemory ??
+      (retentionFailures.length === 0 || memoryOnly
+        ? undefined
+        : ((await readPersistedQuotaProviderCacheEntry({
+            key,
+            providerId: provider.id,
+            packageVersion,
+            ttlMs,
+            now,
+            ignoreExpiry: true,
+          })) ?? undefined));
     if (
       retentionFailures.length > 0 &&
-      previous &&
+      previous !== undefined &&
       (await isProviderCacheScopeCurrent(provider, ctx, scope))
     ) {
       const failedAccounts = new Set(

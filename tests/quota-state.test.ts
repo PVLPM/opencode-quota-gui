@@ -1698,6 +1698,134 @@ describe("quota-state shared cache", () => {
     expect(provider.fetch).toHaveBeenCalledTimes(3);
   });
 
+  it("keeps the persisted last measurement when a cooldown outlives the process", async () => {
+    const { fetchQuotaProviderResult, __resetQuotaStateForTests } = await import(
+      "../src/lib/quota-state.js"
+    );
+    let attempts = 0;
+    const provider = {
+      id: "cooldown-survives-restart",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => "account-a" },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 62 }],
+            errors: [],
+          };
+        }
+        // A cooldown makes no request; the 429 it remembers was raised before this process.
+        return {
+          attempted: false,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+              failureCategory: "provider_api",
+              attemptOutcome: "cooldown",
+              retryAtMs: Date.now() + 120_000,
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    // A restart: the in-memory stores are gone, the persisted cache is not, and the
+    // cooldown it must not replace is still running.
+    __resetQuotaStateForTests();
+    const duringCooldown = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(duringCooldown.entries).toMatchObject([{ name: "Weekly", percentRemaining: 62 }]);
+    expect(duringCooldown.errors).toHaveLength(1);
+  });
+
+  it("never reattaches a persisted measurement after a credentials rejection", async () => {
+    const { fetchQuotaProviderResult, __resetQuotaStateForTests } = await import(
+      "../src/lib/quota-state.js"
+    );
+    let attempts = 0;
+    const provider = {
+      id: "rejected-after-restart",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => "account-a" },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 62 }],
+            errors: [],
+          };
+        }
+        return {
+          attempted: true,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Claude sign-in could not be used.",
+              failureCategory: "credentials",
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    __resetQuotaStateForTests();
+
+    const rejected = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(rejected.entries).toEqual([]);
+    expect(rejected.errors).toHaveLength(1);
+  });
+
+  it("never reattaches another login's persisted measurement", async () => {
+    const { fetchQuotaProviderResult, __resetQuotaStateForTests } = await import(
+      "../src/lib/quota-state.js"
+    );
+    let identity = "account-a";
+    let attempts = 0;
+    const provider = {
+      id: "switch-after-restart",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 62 }],
+            errors: [],
+          };
+        }
+        return {
+          attempted: false,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+              failureCategory: "provider_api",
+              attemptOutcome: "cooldown",
+              retryAtMs: Date.now() + 120_000,
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    __resetQuotaStateForTests();
+    identity = "account-b";
+
+    const otherLogin = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(otherLogin.entries).toEqual([]);
+    expect(otherLogin.errors).toHaveLength(1);
+  });
+
   it("does not let a delayed disk read overwrite a failed refresh's stale cache", async () => {
     let pauseRead = false;
     let releaseRead!: () => void;

@@ -46,8 +46,12 @@ it("marks only retained account values stale and excludes their runway and copy 
   const cards = target.querySelectorAll("article");
   expect(cards).toHaveLength(2);
   expect(cards[0]?.textContent).not.toContain("Data may be stale");
+  // A fresh card carries no retention marker at all.
+  expect(cards[0]?.querySelector(".qg-card__status")).toBeNull();
   expect(cards[0]?.querySelector(".qg-row__value-tip")).not.toBeNull();
-  expect(cards[1]?.textContent).toContain("Data may be stale");
+  // An error with no category fails closed: the message stands alone, because
+  // nothing proves the rows behind it may be kept.
+  expect(cards[1]?.querySelector(".qg-card__status")).toBeNull();
   expect(cards[1]?.textContent).toContain("offline");
   expect(cards[1]?.textContent).toContain("50%");
   expect(cards[1]?.querySelector(".qg-row__value-tip")).toBeNull();

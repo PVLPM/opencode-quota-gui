@@ -433,3 +433,54 @@ Test evidence: Contract/security review and focused tests passed; real host
 authorization and Desktop integration were not exercised in this workspace.
 Reversible: Yes.
 Owner review: review recommended
+
+## D11 — Keep a measured card through transient failures
+
+Stage: 1
+Status: accepted
+Problem: A cooldown, a 429, a timeout or another transient failure replaced an
+available last-known quota with an error-only card, and the owner read that as
+losing the measurement rather than as one failed poll. The retention that
+existed could not cover the reported state: the cooldown claim is
+cross-process, while the two stores holding the measurement it must not replace
+were process-local (`anthropicOAuthLastGood` for the Claude Agent route and the
+`inMemoryCache` entry read by the retention branch in `quota-state`). A restart,
+or simply the expiry of the persisted provider cache, left a still-running
+cooldown with nothing to fall back to.
+Evidence: `fetchQuotaProviderResult` consults the persisted cache only while it
+is inside the provider TTL, and its retention branch read `inMemoryCache` alone;
+`claimAnthropicOAuthUsageRequest` is backed by the state file, so its cooldown
+outlives the process that measured the account. Both behaviours were reproduced
+with the persisted cache present and the memory cache reset.
+Options considered: Show the error card and accept the gap; add a second
+retention store; let the existing retention branch read the last measurement the
+persisted cache already holds.
+Decision: Keep the existing infrastructure and widen its source. A transient or
+rate-limited failure that produced no fresh rows now falls back to the persisted
+measurement (`ignoreExpiry`), guarded by the same `isProviderCacheScopeCurrent`
+check that already fenced it, and a credentials rejection still purges instead
+of reattaching. Presentation is one red info marker in the card header whose
+tooltip and accessible text carry the concise reason, the measurement time and
+the next attempt; the rows stay, no inline sentence and no stale badge appear,
+the marker disappears when a fresh measurement lands, and the full error block
+is rendered only when nothing is left to show. A rejected credential also
+suppresses retained rows at the card, so an earlier account's quota is never
+displayed again.
+Why: It reuses the retention, scope check, error categories and stale flag that
+already existed, adds no polling or retry change, and turns a lost measurement
+into one failed attempt the user can see and reason about.
+Trade-offs: A persisted measurement is read once past its TTL after a restart,
+then removed as before, so a second restart during the same cooldown has nothing
+to fall back to until the next successful read. The displayed rows are older than
+the card's attempt time, which is why the marker names the measurement age.
+Product impact: Transient failures keep the card usable; genuine credential
+rejections and account switches look exactly as before.
+Compatibility impact: None: no DTO field, storage format or provider contract
+changed; the persisted provider cache keeps its existing file and validator.
+Test evidence: Focused regressions cover a cooldown surviving a restart, a
+credentials rejection never reattaching, another login's measurement never being
+reattached, the marker's wording, the marker disappearing on recovery, retained
+rows suppressed behind a rejection, and the existing retained-as-interruption
+Usage evidence.
+Reversible: Yes.
+Owner review: accepted for manual UI acceptance
