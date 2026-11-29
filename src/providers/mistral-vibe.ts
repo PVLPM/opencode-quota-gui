@@ -276,6 +276,12 @@ export const mistralVibeProvider: QuotaProvider = {
 
   async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
     const resolution = await resolveMistralVibeCredentials({});
+    // A key that left the credential set forgets its identity, even when no key
+    // is left at all.
+    const present = new Set(resolution.credentials.map((credential) => credential.identityKey));
+    for (const identityKey of [...confirmedIdentities.keys()]) {
+      if (!present.has(identityKey)) confirmedIdentities.delete(identityKey);
+    }
 
     if (resolution.credentials.length === 0) {
       return withStatusDetails(
@@ -291,10 +297,6 @@ export const mistralVibeProvider: QuotaProvider = {
     // credential there is nothing to consolidate, so the extra request is not
     // made; a credential whose identity is already proven is not asked again.
     const readAccountIdentity = resolution.credentials.length > 1;
-    const present = new Set(resolution.credentials.map((credential) => credential.identityKey));
-    for (const identityKey of [...confirmedIdentities.keys()]) {
-      if (!present.has(identityKey)) confirmedIdentities.delete(identityKey);
-    }
     const results = await Promise.all(
       resolution.credentials.map(async (credential) => {
         const known = readAccountIdentity

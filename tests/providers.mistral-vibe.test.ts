@@ -1032,6 +1032,29 @@ describe("Mistral Vibe billing consolidation", () => {
     ).toEqual([false, true]);
   });
 
+  it("forgets every identity when no key is left, so re-added keys are asked again", async () => {
+    const credentials = [
+      credential({ key: "key-one", source: "env", sourceId: "vibe-env" }),
+      credential({ key: "key-two", source: "opencode.db", sourceId: "credential-row-1" }),
+    ];
+    await fetchWith({
+      credentials,
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+      ],
+    });
+    await fetchWith({ credentials: [], results: [] });
+
+    queryMock.queryMistralVibeQuota.mockClear();
+    await fetchWith({ credentials, results: [successResult(), successResult()] });
+    expect(
+      queryMock.queryMistralVibeQuota.mock.calls.map(
+        (call) => (call[0] as { readAccountIdentity?: boolean }).readAccountIdentity,
+      ),
+    ).toEqual([true, true]);
+  });
+
   it("ignores a hint that names an unknown or chained account", async () => {
     const result: QuotaProviderResult = {
       attempted: true,
