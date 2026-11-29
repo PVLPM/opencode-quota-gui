@@ -440,14 +440,19 @@ so it is consumption inside the displayed period rather than `100 - remaining`,
 and it is never capped at 100% when a range spans several quota windows. The
 token and cost numbers are summed over that window's own elementary intervals,
 never over the account: a current five-hour chart and a current weekly chart
-therefore report different totals. A window whose read has not certified, or
-whose row has no verified billing link, prints no numbers at all.
+therefore report different totals. A total must also describe the interval that is
+plotted: when the enrichment payload's boundaries no longer match the chart's
+own interval, that interval contributes nothing rather than a number for a span
+nobody drew. A window whose read has not certified, or whose row has no
+verified billing link, prints no numbers at all.
 
 There is no account-level recorded-activity line any more, and no per-card `[i]`
 trigger. One shared legend below all provider cards explains the asterisk (the
 monitored value), that tokens and cost are recorded provider activity whose
 API-equivalent cost is not the subscription charge, and what the dashed gap,
-amber runway dashes and green reset mark mean.
+amber runway dashes and green reset mark mean. Each header's `*` references that
+legend line programmatically, so the marker carries the same meaning to a screen
+reader without a second copy of the sentence inside every card.
 
 Two reads, two speeds. `usage()` stays the chart read: stored quota history
 only, no analytics seam, no importer, immediately paint-able (6–17 ms on a copy
