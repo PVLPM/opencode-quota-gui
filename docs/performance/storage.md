@@ -131,6 +131,39 @@ partially loaded set would make the next write delete the slots it did not
 load. The possible saving is about 50 ms once per worker start, and doing it
 safely needs engine changes.
 
+### Cold index build
+
+The first-ever index build is the only path that reads the whole OpenCode
+source, and it is what a large "loading" report is measuring. Phase split on a
+real 7.6 GB source (Windows, Bun 1.3.14, engine in process, fresh
+`analytics.sqlite`):
+
+| Phase | ms |
+| --- | ---: |
+| `historicalPayloadRead` | 124,676 |
+| `revisionDiscovery` | 27,650 |
+| `modelUpdate` | 1,274 |
+| `metadataRead` | 100 |
+| `dtoAggregation` | 94 |
+| `presentationLoad` | 14 |
+| `indexLoad` | 1 |
+| `changedPayloadRead`, `activityModelUpdate`, `persistenceWrite` | 0 |
+| wall | 155,462 |
+| process CPU | 52,781 |
+
+Reading source payloads is 80% and revision discovery 18%; decoding, index
+construction and SQLite persistence together are about 1.4 s. Wall exceeds CPU
+by about 102 s, and that wait sits inside the two payload phases rather than in
+lock or checkpoint work: `persistenceWrite` is 0 ms cold and 19 ms warm.
+
+The same read under machine contention took 94.7 s and 99.5 s against 15.9 s
+quiet, with 42.4 s of host CPU in the 99.5 s run. That is amplified I/O wait, not
+CPU starvation: the scan had CPU available and spent its time waiting on reads.
+With the index present the read is 5.7 s once after a restart and 0.8 s
+thereafter, and a quota chart read stays at 106-185 ms without creating the
+worker at all. No scheduling change removes the first-ever scan; the accepted
+scoped-activity work only keeps it off the ordinary read path.
+
 ## Migration from analytics-v3.json
 
 - On the first load without a SQLite index, a valid `analytics-v3.json` is
