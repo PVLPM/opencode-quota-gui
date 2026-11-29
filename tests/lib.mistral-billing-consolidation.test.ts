@@ -10,6 +10,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   type MistralBillingCandidate,
+  mistralBillingConsolidation,
   mistralBillingDuplicates,
   mistralBillingGroupKey,
 } from "../src/lib/mistral-billing-consolidation.js";
@@ -296,5 +297,73 @@ describe("Mistral billing duplicate detection", () => {
     );
 
     expect(pairs([first, second])).toEqual([]);
+  });
+});
+
+describe("Mistral billing complementary budgets", () => {
+  it("gives the shown card the Vibe budget only its sibling reports, and nothing else", () => {
+    // The Studio key reports only the API budget; the Vibe key only the Vibe one.
+    const studio = candidate(
+      { key: "key-studio", source: "opencode.db", sourceId: "credential-row-1" },
+      success({
+        identity: { organizationId: ORGANIZATION_ID },
+        vibeBudget: undefined,
+        apiBudget: API_BUDGET,
+      }),
+    );
+    const vibe = candidate({ key: "key-vibe", source: "vibe_dotenv", sourceId: "vibe-dotenv" });
+
+    const { duplicates, complements } = mistralBillingConsolidation([vibe, studio]);
+
+    // The API-budget key is shown; the Vibe key stands behind it.
+    expect([...duplicates]).toEqual([["vibe-dotenv", "credential-row-1"]]);
+    const borrowed = complements.get("credential-row-1");
+    expect(borrowed?.vibeBudget?.credential.sourceId).toBe("vibe-dotenv");
+    // The shown card reports its own API budget, so none is borrowed.
+    expect(borrowed?.apiBudget).toBeUndefined();
+  });
+
+  it("never replaces or adds to a budget kind the shown card reports itself", () => {
+    const first = candidate(
+      { key: "key-one", source: "env", sourceId: "vibe-env" },
+      success({ identity: { organizationId: ORGANIZATION_ID }, apiBudget: API_BUDGET }),
+    );
+    const second = candidate(
+      { key: "key-two", source: "vibe_dotenv", sourceId: "vibe-dotenv" },
+      success({ identity: { organizationId: ORGANIZATION_ID }, apiBudget: API_BUDGET }),
+    );
+
+    const { duplicates, complements } = mistralBillingConsolidation([first, second]);
+
+    expect(duplicates.size).toBe(1);
+    expect(complements.size).toBe(0);
+  });
+
+  it("borrows nothing across organizations or from an unproven credential", () => {
+    const studio = candidate(
+      { key: "key-studio", source: "opencode.db", sourceId: "credential-row-1" },
+      success({
+        identity: { organizationId: ORGANIZATION_ID },
+        vibeBudget: undefined,
+        apiBudget: API_BUDGET,
+      }),
+    );
+    const otherOrganization = candidate(
+      { key: "key-other", source: "env", sourceId: "vibe-env" },
+      success({ identity: { organizationId: OTHER_ORGANIZATION_ID } }),
+    );
+    const unproven = candidate(
+      { key: "key-unproven", source: "vibe_dotenv", sourceId: "vibe-dotenv" },
+      success(),
+    );
+
+    const { duplicates, complements } = mistralBillingConsolidation([
+      studio,
+      otherOrganization,
+      unproven,
+    ]);
+
+    expect(duplicates.size).toBe(0);
+    expect(complements.size).toBe(0);
   });
 });

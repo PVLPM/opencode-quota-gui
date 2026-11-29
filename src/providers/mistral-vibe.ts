@@ -35,8 +35,9 @@ import type {
   QuotaProviderStatusDetail,
   QuotaToastEntry,
 } from "../lib/entries.js";
-import { mistralBillingDuplicates } from "../lib/mistral-billing-consolidation.js";
+import { mistralBillingConsolidation } from "../lib/mistral-billing-consolidation.js";
 import {
+  type MistralVibeAccountIdentity,
   type MistralVibeBudget,
   type MistralVibeQuotaResult,
   queryMistralVibeQuota,
@@ -125,40 +126,49 @@ function budgetRow(params: {
   };
 }
 
+type MistralVibeSuccess = Extract<MistralVibeQuotaResult, { success: true }>;
+
 /**
  * Rows for one successfully read account. The Vibe budget is the primary row;
  * the API budget is supplementary and only present when the platform reports it
  * as a limit (see `queryMistralVibeQuota`).
+ *
+ * `complements` are budget kinds this account does not report itself, read by
+ * another credential of the same proven billing organization. Each keeps that
+ * read's own observation time; a kind this account reports is never replaced.
  */
 export function buildMistralVibeEntries(params: {
-  result: Extract<MistralVibeQuotaResult, { success: true }>;
+  result: MistralVibeSuccess;
   group: string;
   sourceId: string;
+  complements?: { vibeBudget?: MistralVibeSuccess; apiBudget?: MistralVibeSuccess };
 }): QuotaToastEntry[] {
   const entries: QuotaToastEntry[] = [];
-  if (params.result.vibeBudget) {
+  const vibeSource = params.result.vibeBudget ? params.result : params.complements?.vibeBudget;
+  if (vibeSource?.vibeBudget) {
     entries.push(
       budgetRow({
-        budget: params.result.vibeBudget,
+        budget: vibeSource.vibeBudget,
         metricName: MISTRAL_VIBE_BUDGET_METRIC_NAME,
         label: MISTRAL_VIBE_BUDGET_LABEL,
         prominence: "primary",
         group: params.group,
         sourceId: params.sourceId,
-        observedAtIso: params.result.observedAtIso,
+        observedAtIso: vibeSource.observedAtIso,
       }),
     );
   }
-  if (params.result.apiBudget) {
+  const apiSource = params.result.apiBudget ? params.result : params.complements?.apiBudget;
+  if (apiSource?.apiBudget) {
     entries.push(
       budgetRow({
-        budget: params.result.apiBudget,
+        budget: apiSource.apiBudget,
         metricName: MISTRAL_VIBE_API_BUDGET_METRIC_NAME,
         label: MISTRAL_VIBE_API_BUDGET_LABEL,
         prominence: "supplementary",
         group: params.group,
         sourceId: params.sourceId,
-        observedAtIso: params.result.observedAtIso,
+        observedAtIso: apiSource.observedAtIso,
       }),
     );
   }
@@ -226,6 +236,33 @@ function credentialSourceStatusDetails(params: {
   });
 }
 
+/**
+ * Billing identities already proven for a credential, keyed by its fingerprint.
+ *
+ * An API key belongs to one workspace of one organization for its whole life,
+ * so a proven identity stays true while the key exists; it is not re-read every
+ * poll and has no expiry. It is forgotten when the key leaves the credential
+ * set or when the platform rejects the key, and replaced when a fresh read
+ * reports another identity. A failed or empty read is never remembered, so it
+ * is asked again next cycle. Process memory only: an id is never persisted or
+ * reported.
+ */
+const confirmedIdentities = new Map<string, MistralVibeAccountIdentity>();
+
+/** Test seam: forget every remembered identity. */
+export function resetMistralVibeIdentityCache(): void {
+  confirmedIdentities.clear();
+}
+
+function rememberIdentity(credential: MistralVibeCredential, result: MistralVibeQuotaResult): void {
+  if (result.success) {
+    if (result.identity) confirmedIdentities.set(credential.identityKey, result.identity);
+    return;
+  }
+  // A rejected key proves nothing any more about the account behind it.
+  if (result.failureCategory === "credentials") confirmedIdentities.delete(credential.identityKey);
+}
+
 export const mistralVibeProvider: QuotaProvider = {
   id: "mistral",
 
@@ -252,19 +289,33 @@ export const mistralVibeProvider: QuotaProvider = {
       : undefined;
     // The identity read exists only to compare two credentials. With a single
     // credential there is nothing to consolidate, so the extra request is not
-    // made.
+    // made; a credential whose identity is already proven is not asked again.
     const readAccountIdentity = resolution.credentials.length > 1;
+    const present = new Set(resolution.credentials.map((credential) => credential.identityKey));
+    for (const identityKey of [...confirmedIdentities.keys()]) {
+      if (!present.has(identityKey)) confirmedIdentities.delete(identityKey);
+    }
     const results = await Promise.all(
-      resolution.credentials.map(async (credential) => ({
-        credential,
-        result: await queryMistralVibeQuota({
+      resolution.credentials.map(async (credential) => {
+        const known = readAccountIdentity
+          ? confirmedIdentities.get(credential.identityKey)
+          : undefined;
+        const result = await queryMistralVibeQuota({
           apiKey: credential.key,
-          readAccountIdentity,
+          readAccountIdentity: readAccountIdentity && known === undefined,
           ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
-        }),
-      })),
+        });
+        rememberIdentity(credential, result);
+        return {
+          credential,
+          result:
+            result.success && result.identity === undefined && known !== undefined
+              ? { ...result, identity: known }
+              : result,
+        };
+      }),
     );
-    const duplicates = mistralBillingDuplicates(results);
+    const { duplicates, complements } = mistralBillingConsolidation(results);
 
     const entries: QuotaToastEntry[] = [];
     const errors: QuotaProviderResult["errors"] = [];
@@ -272,16 +323,19 @@ export const mistralVibeProvider: QuotaProvider = {
 
     for (const { credential, result } of results) {
       const duplicateOfSourceId = duplicates.get(credential.sourceId);
-      accounts.push(
-        result.success
-          ? {
-              ...accountDescriptor(credential, duplicateOfSourceId),
-              ...(result.subscription?.planLabel
-                ? { planLabel: result.subscription.planLabel }
-                : {}),
-            }
-          : accountDescriptor(credential, duplicateOfSourceId),
-      );
+      const borrowed = complements.get(credential.sourceId);
+      const vibeDonor = borrowed?.vibeBudget?.result;
+      const apiDonor = borrowed?.apiBudget?.result;
+      // The plan belongs to the organization too: a Studio-only key shows the
+      // plan its Vibe sibling read.
+      const planLabel = result.success
+        ? (result.subscription?.planLabel ??
+          (vibeDonor?.success ? vibeDonor.subscription?.planLabel : undefined))
+        : undefined;
+      accounts.push({
+        ...accountDescriptor(credential, duplicateOfSourceId),
+        ...(planLabel ? { planLabel } : {}),
+      });
 
       if (!result.success) {
         errors.push({
@@ -299,6 +353,10 @@ export const mistralVibeProvider: QuotaProvider = {
         result,
         group: credential.label,
         sourceId: credential.sourceId,
+        complements: {
+          ...(vibeDonor?.success ? { vibeBudget: vibeDonor } : {}),
+          ...(apiDonor?.success ? { apiBudget: apiDonor } : {}),
+        },
       });
       if (accountEntries.length === 0) {
         // A successful read that reports no budget is a visible state, not a

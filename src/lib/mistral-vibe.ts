@@ -10,6 +10,12 @@
  * - `GET /v1/whoami` reports the identity behind the credential: the
  *   organization it bills and, when one is selected, the billing customer.
  *
+ * When `/v1/whoami` proves no identity (a Vibe key can be refused there), the
+ * console read the official Vibe CLI makes with an API key,
+ * `GET https://console.mistral.ai/api/vibe/whoami`, is asked instead. Its
+ * `WhoAmIResult` carries `customer_id`, the same billing customer; it carries
+ * no organization id, and only `customer_id` is read from it.
+ *
  * A budget object carries `usage_percentage`, `initial_budget`, `currency`,
  * `reset_at` and `payg_enabled`. It carries no absolute used value and no period
  * start, so `used` is derived locally from the two reported facts.
@@ -33,6 +39,11 @@ export const MISTRAL_VIBE_BUDGET_URL = `${MISTRAL_VIBE_API_BASE_URL}/v1/billing/
 export const MISTRAL_VIBE_SUBSCRIPTION_URL = `${MISTRAL_VIBE_API_BASE_URL}/v1/billing/subscription`;
 /** Documented principal-agnostic identity read; ids only, never a profile. */
 export const MISTRAL_VIBE_IDENTITY_URL = `${MISTRAL_VIBE_API_BASE_URL}/v1/whoami`;
+/**
+ * The account read the official Vibe CLI (`vibe/setup/auth/whoami.py`) makes
+ * with an API key. Used only as the identity fallback, for `customer_id` alone.
+ */
+export const MISTRAL_VIBE_CONSOLE_IDENTITY_URL = "https://console.mistral.ai/api/vibe/whoami";
 
 /**
  * The official Vibe CLI allows 3 seconds for these billing reads; a longer
@@ -243,6 +254,20 @@ function identityIdOrUndefined(value: unknown): string | undefined {
 }
 
 /**
+ * Read the billing customer out of the console `GET /api/vibe/whoami`.
+ *
+ * Only `customer_id` is read. The payload also reports plan and tenant fields,
+ * but no organization id, so this can only ever prove a billing customer.
+ */
+export function parseMistralVibeConsoleIdentity(
+  payload: unknown,
+): MistralVibeAccountIdentity | undefined {
+  if (!isRecord(payload)) return undefined;
+  const customerId = identityIdOrUndefined(payload.customer_id);
+  return customerId ? { customerId } : undefined;
+}
+
+/**
  * Read the billing identity out of `GET /v1/whoami`.
  *
  * Only the two documented id fields are read: `organization.id` (the
@@ -297,6 +322,28 @@ async function getJson(params: {
       }
     },
   });
+}
+
+/**
+ * This cycle's identity read: `/v1/whoami` first, then the console read only
+ * when the first proved nothing. A failure of either is "no proven identity",
+ * never an error of the account.
+ */
+async function readIdentity(params: {
+  apiKey: string;
+  timeoutMs: number;
+  fetchFn?: typeof fetch;
+}): Promise<MistralVibeAccountIdentity | undefined> {
+  const platform = await getJson({ ...params, url: MISTRAL_VIBE_IDENTITY_URL }).catch(
+    () => undefined,
+  );
+  const fromPlatform =
+    platform?.ok === true ? parseMistralVibeAccountIdentity(platform.body) : undefined;
+  if (fromPlatform) return fromPlatform;
+  const consoleRead = await getJson({ ...params, url: MISTRAL_VIBE_CONSOLE_IDENTITY_URL }).catch(
+    () => undefined,
+  );
+  return consoleRead?.ok === true ? parseMistralVibeConsoleIdentity(consoleRead.body) : undefined;
 }
 
 /** The exact user-facing failure for one rejected budget read. */
@@ -412,18 +459,20 @@ export async function queryMistralVibeQuota(params: {
 
   let budget: JsonResponse;
   let subscription: JsonResponse | { thrown: true };
-  let identity: JsonResponse | { skipped: true } | { thrown: true };
+  let accountIdentity: MistralVibeAccountIdentity | undefined;
   try {
-    [budget, subscription, identity] = await Promise.all([
+    [budget, subscription, accountIdentity] = await Promise.all([
       getJson({ ...params, url: MISTRAL_VIBE_BUDGET_URL, timeoutMs }),
       getJson({ ...params, url: MISTRAL_VIBE_SUBSCRIPTION_URL, timeoutMs }).catch(
         () => ({ thrown: true }) as const,
       ),
       params.readAccountIdentity === true
-        ? getJson({ ...params, url: MISTRAL_VIBE_IDENTITY_URL, timeoutMs }).catch(
-            () => ({ thrown: true }) as const,
-          )
-        : Promise.resolve({ skipped: true } as const),
+        ? readIdentity({
+            apiKey: params.apiKey,
+            timeoutMs,
+            ...(params.fetchFn ? { fetchFn: params.fetchFn } : {}),
+          })
+        : Promise.resolve(undefined),
     ]);
   } catch (error) {
     return transportFailure(error);
@@ -446,11 +495,6 @@ export async function queryMistralVibeQuota(params: {
     (rawApiBudget.initialBudget > 0 || rawApiBudget.paygEnabled || plan?.paygEnabled === true)
       ? rawApiBudget
       : undefined;
-  const accountIdentity =
-    identity && "ok" in identity && identity.ok
-      ? parseMistralVibeAccountIdentity(identity.body)
-      : undefined;
-
   return {
     success: true,
     observedAtIso: new Date(observedAtMs).toISOString(),

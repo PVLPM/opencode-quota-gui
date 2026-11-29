@@ -9,6 +9,7 @@ import {
   isWellFormedMistralVibeApiKey,
   MISTRAL_VIBE_BILLING_UNAVAILABLE_MESSAGE,
   MISTRAL_VIBE_BUDGET_URL,
+  MISTRAL_VIBE_CONSOLE_IDENTITY_URL,
   MISTRAL_VIBE_FORBIDDEN_MESSAGE,
   MISTRAL_VIBE_IDENTITY_URL,
   MISTRAL_VIBE_INVALID_KEY_MESSAGE,
@@ -20,6 +21,7 @@ import {
   MISTRAL_VIBE_UNAUTHORIZED_MESSAGE,
   parseMistralVibeAccountIdentity,
   parseMistralVibeBudget,
+  parseMistralVibeConsoleIdentity,
   parseMistralVibeSubscription,
   queryMistralVibeQuota,
 } from "../src/lib/mistral-vibe.js";
@@ -63,6 +65,7 @@ function fetchStub(routes: {
   budget: RouteResult | (() => Promise<Response>);
   subscription?: RouteResult | (() => Promise<Response>);
   identity?: RouteResult | (() => Promise<Response>);
+  consoleIdentity?: RouteResult | (() => Promise<Response>);
 }) {
   const calls: Array<{
     url: string;
@@ -86,7 +89,9 @@ function fetchStub(routes: {
           ? routes.subscription
           : url === MISTRAL_VIBE_IDENTITY_URL
             ? routes.identity
-            : undefined;
+            : url === MISTRAL_VIBE_CONSOLE_IDENTITY_URL
+              ? routes.consoleIdentity
+              : undefined;
     // Any route the caller did not describe is a programming error: a request
     // this test did not expect must fail loudly, never reach the network.
     if (route === undefined) throw new Error(`unexpected Mistral request: ${url}`);
@@ -592,6 +597,94 @@ describe("Mistral Vibe identity reads", () => {
     if (!result.success) return;
     expect(result.vibeBudget?.usagePercentage).toBe(42.5);
     expect(result.identity).toBeUndefined();
+  });
+
+  /** The console `WhoAmIResult` shape the official Vibe CLI reads with an API key. */
+  const CONSOLE_WHOAMI = {
+    plan_type: "CHAT",
+    plan_name: "INDIVIDUAL",
+    organization_kind: "S",
+    customer_id: "3b241101-e2bb-4255-8caf-4136c566a962",
+    api_base: "https://api.mistral.ai",
+    vibe_base: "https://chat.mistral.ai",
+    has_paid_vibe_entitlement: true,
+    primitive_access_scope: "personal_and_shared",
+  };
+
+  it("falls back to the console identity read when /v1/whoami proves nothing", async () => {
+    const { fetchFn, calls } = fetchStub({
+      budget: { status: 200, body: { vibe_budget: VIBE_BUDGET } },
+      subscription: { status: 200, body: SUBSCRIPTION },
+      identity: { status: 403 },
+      consoleIdentity: { status: 200, body: CONSOLE_WHOAMI },
+    });
+
+    const result = await queryMistralVibeQuota({
+      apiKey: API_KEY,
+      readAccountIdentity: true,
+      fetchFn,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    // Only the billing customer: the console read carries no organization id.
+    expect(result.identity).toEqual({ customerId: CONSOLE_WHOAMI.customer_id });
+    const consoleCall = calls.find((call) => call.url === MISTRAL_VIBE_CONSOLE_IDENTITY_URL);
+    expect(consoleCall?.authorization).toBe(`Bearer ${API_KEY}`);
+    expect(consoleCall?.redirect).toBe("error");
+    // Plan and tenant fields are never read from it.
+    const serialized = JSON.stringify(result);
+    expect(serialized).not.toContain("chat.mistral.ai");
+    expect(serialized).not.toContain("personal_and_shared");
+  });
+
+  it("never asks the console when /v1/whoami proved an identity", async () => {
+    const { fetchFn, calls } = fetchStub({
+      budget: { status: 200, body: { vibe_budget: VIBE_BUDGET } },
+      subscription: { status: 200, body: SUBSCRIPTION },
+      identity: { status: 200, body: WHOAMI },
+    });
+
+    const result = await queryMistralVibeQuota({
+      apiKey: API_KEY,
+      readAccountIdentity: true,
+      fetchFn,
+    });
+
+    expect(result.success).toBe(true);
+    expect(calls.some((call) => call.url === MISTRAL_VIBE_CONSOLE_IDENTITY_URL)).toBe(false);
+  });
+
+  it("keeps the budget and proves nothing when both identity reads fail", async () => {
+    const { fetchFn } = fetchStub({
+      budget: { status: 200, body: { vibe_budget: VIBE_BUDGET } },
+      subscription: { status: 200, body: SUBSCRIPTION },
+      identity: { status: 403 },
+      consoleIdentity: { status: 401 },
+    });
+
+    const result = await queryMistralVibeQuota({
+      apiKey: API_KEY,
+      readAccountIdentity: true,
+      fetchFn,
+    });
+
+    expect(result.success).toBe(true);
+    if (!result.success) return;
+    expect(result.vibeBudget?.usagePercentage).toBe(42.5);
+    expect(result.identity).toBeUndefined();
+  });
+
+  it("reads only a well-formed customer id from the console payload", () => {
+    expect(parseMistralVibeConsoleIdentity(CONSOLE_WHOAMI)).toEqual({
+      customerId: CONSOLE_WHOAMI.customer_id,
+    });
+    // An organization object there is never trusted as an organization id.
+    expect(
+      parseMistralVibeConsoleIdentity({ organization: { id: "1a2b3c4d" }, customer_id: null }),
+    ).toBeUndefined();
+    expect(parseMistralVibeConsoleIdentity({ customer_id: "line\nbreak" })).toBeUndefined();
+    expect(parseMistralVibeConsoleIdentity(null)).toBeUndefined();
   });
 
   it("reports only the ids the platform documents, never a malformed one", () => {

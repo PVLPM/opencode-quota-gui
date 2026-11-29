@@ -7,18 +7,21 @@
  * the organization's, not the key's. Two keys of one organization therefore
  * report one subscription, and showing both would duplicate a single budget.
  *
- * The platform documents exactly one read-only, key-authenticated identity
- * source for this question: `GET /v1/whoami`, whose `organization.id` is the
- * organization that owns the plan and the budgets and whose `customer_id` is the
- * billing customer (a different documented identifier, never interchangeable
- * with the organization id). Neither budget payload carries such an id.
+ * The platform documents one read-only, key-authenticated identity source for
+ * this question: `GET /v1/whoami`, whose `organization.id` is the organization
+ * that owns the plan and the budgets and whose `customer_id` is the billing
+ * customer (a different documented identifier, never interchangeable with the
+ * organization id). When it proves nothing, the console read the official Vibe
+ * CLI makes with an API key supplies `customer_id` alone. Neither budget
+ * payload carries such an id.
  *
  * Rules, applied per poll cycle:
  *
- * - Grouping uses ids from *this* cycle's identity read only. A credential whose
- *   read failed, was skipped or reported no id has no proven identity and stays
- *   its own account; nothing is inferred from balances, plan names, reset times
- *   or labels.
+ * - Grouping uses only ids the platform reported for that very key, in this
+ *   cycle or in an earlier read the provider still remembers for it. A
+ *   credential with no such id has no proven identity and stays its own
+ *   account; nothing is inferred from balances, plan names, reset times or
+ *   labels.
  * - An organization id and a billing customer id never match each other: the
  *   group key is kind-prefixed, so the two namespaces cannot collide.
  * - The organization id wins when both are reported; the billing customer is the
@@ -31,6 +34,12 @@
  *   Labels and array order never decide it.
  * - Every credential of a group keeps its own account, card id and history; the
  *   only effect is a presentation marker on the cards that are not shown.
+ * - Keys of one organization can each see a different budget: a Vibe key the
+ *   Vibe budget and a Studio key only the Studio API budget. The shown card
+ *   therefore carries each budget kind it does not report itself from the
+ *   best-ranked sibling that does. A kind the shown card reports is never
+ *   replaced, and two reports of one kind are never added together: they are
+ *   one organization budget seen twice.
  */
 
 import type { MistralVibeAccountIdentity, MistralVibeQuotaResult } from "./mistral-vibe.js";
@@ -111,6 +120,19 @@ function compareCandidates(left: MistralBillingCandidate, right: MistralBillingC
   return compareText(left.credential.sourceId, right.credential.sourceId);
 }
 
+/** One budget kind of the shown card, taken from a sibling of the same group. */
+export interface MistralBillingComplements {
+  vibeBudget?: MistralBillingCandidate;
+  apiBudget?: MistralBillingCandidate;
+}
+
+export interface MistralBillingConsolidation {
+  /** `duplicateSourceId -> shownSourceId`. */
+  duplicates: Map<string, string>;
+  /** `shownSourceId -> budget kinds it lacks, with the sibling that reports each`. */
+  complements: Map<string, MistralBillingComplements>;
+}
+
 /**
  * The account source ids hidden behind another account of the same billing
  * group: `duplicateSourceId -> shownSourceId`.
@@ -121,6 +143,24 @@ function compareCandidates(left: MistralBillingCandidate, right: MistralBillingC
 export function mistralBillingDuplicates(
   candidates: readonly MistralBillingCandidate[],
 ): Map<string, string> {
+  return mistralBillingConsolidation(candidates).duplicates;
+}
+
+/** The first sibling, in preference order, that reports this budget kind. */
+function siblingReporting(
+  ordered: readonly MistralBillingCandidate[],
+  kind: "vibeBudget" | "apiBudget",
+): MistralBillingCandidate | undefined {
+  return ordered.find((candidate) => candidate.result.success && candidate.result[kind]);
+}
+
+/**
+ * Which card each billing group shows, which cards stand behind it, and which
+ * budget kinds the shown card takes from a sibling.
+ */
+export function mistralBillingConsolidation(
+  candidates: readonly MistralBillingCandidate[],
+): MistralBillingConsolidation {
   const groups = new Map<string, MistralBillingCandidate[]>();
   for (const candidate of candidates) {
     if (!candidate.result.success) continue;
@@ -132,14 +172,26 @@ export function mistralBillingDuplicates(
   }
 
   const duplicates = new Map<string, string>();
+  const complements = new Map<string, MistralBillingComplements>();
   for (const group of groups.values()) {
     if (group.length < 2) continue;
     const ordered = [...group].sort(compareCandidates);
-    const shown = ordered[0];
+    const [shown, ...siblings] = ordered;
     if (shown === undefined) continue;
-    for (const candidate of ordered.slice(1)) {
+    for (const candidate of siblings) {
       duplicates.set(candidate.credential.sourceId, shown.credential.sourceId);
     }
+    if (!shown.result.success) continue;
+    const vibeBudget = shown.result.vibeBudget
+      ? undefined
+      : siblingReporting(siblings, "vibeBudget");
+    const apiBudget = shown.result.apiBudget ? undefined : siblingReporting(siblings, "apiBudget");
+    if (vibeBudget !== undefined || apiBudget !== undefined) {
+      complements.set(shown.credential.sourceId, {
+        ...(vibeBudget ? { vibeBudget } : {}),
+        ...(apiBudget ? { apiBudget } : {}),
+      });
+    }
   }
-  return duplicates;
+  return { duplicates, complements };
 }
