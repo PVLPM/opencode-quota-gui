@@ -979,12 +979,14 @@ export function createUsageSnapshotBuilder(
       return { ...base, state: "unavailable" };
     }
     // The same clamp the read used, so the envelope ends on a segment boundary.
-    const totals = sumActivity(
-      segmentsWithin(group, {
-        startMs: Math.min(envelope.startMs, nowMs),
-        endMs: Math.min(envelope.endMs, nowMs),
-      }),
-    );
+    const covered = segmentsWithin(group, {
+      startMs: Math.min(envelope.startMs, nowMs),
+      endMs: Math.min(envelope.endMs, nowMs),
+    });
+    // A card whose own span was never queried (an axis that starts at the read
+    // time) has no recorded answer: it is unavailable, never a recorded zero.
+    if (covered.length === 0) return { ...base, state: "unavailable" };
+    const totals = sumActivity(covered);
     const windows: UsageActivityWindowTotals[] = [];
     for (const window of account.windows) {
       const scope = account.rowScopes.get(window.rowId);

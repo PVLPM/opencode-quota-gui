@@ -762,6 +762,35 @@ describe("usage activity enrichment: each card's own time range", () => {
   });
 });
 
+describe("usage activity enrichment: a card whose span was never queried", () => {
+  it("reports unavailable, never a recorded zero, beside a sibling with a certified read", async () => {
+    const db = await store();
+    const openai = { providerId: "openai", providerLabel: "OpenAI" };
+    const expired = series("openai:aaaaaa", "window:five_hour|quota:percent", openai);
+    const open = series("openai:bbbbbb", "window:five_hour|quota:percent", openai);
+    // The first account's window resets exactly at the read time.
+    record(db, at(0), [{ series: expired, remaining: 80, resetAtMs: NOW }]);
+    record(db, at(60), [{ series: expired, remaining: 70, resetAtMs: NOW }]);
+    record(db, at(150), [{ series: open, remaining: 80, resetAtMs: at(400) }]);
+    record(db, at(200), [{ series: open, remaining: 70, resetAtMs: at(400) }]);
+    const reader = activityReader([
+      { atMs: at(170), providerId: "openai", modelId: "gpt-5", tokenCount: 300, costUsd: 0.3 },
+    ]);
+    const builder = build(db, { activity: reader.read });
+
+    const chart = await builder.usage({ range: "current" });
+    const expiredAxis = chart.accounts.find((account) => account.accountKey === "openai:aaaaaa")
+      ?.windows[0]?.axis;
+    const snapshot = await builder.activity({ range: "current" });
+
+    // The successor window starts at the read time: nothing of it was queried.
+    expect(expiredAxis).toEqual({ startMs: NOW, endMs: NOW });
+    expect(accountEntry(snapshot, "openai:bbbbbb")?.tokens?.total).toBe(300);
+    expect(accountEntry(snapshot, "openai:aaaaaa")?.state).toBe("unavailable");
+    expect(accountEntry(snapshot, "openai:aaaaaa")?.tokens).toBeUndefined();
+  });
+});
+
 describe("usage activity enrichment: missing is not zero", () => {
   it("reports unavailable when no worker read exists", async () => {
     const db = await store();
