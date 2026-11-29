@@ -825,3 +825,9 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
     remembered.
   - An OpenAI window of 2,592,000 s (30 days) is read as the same `monthly`
     row as 2,628,000 s.
+  - Review of these fixes: removing every Mistral key now forgets every
+    remembered identity, and a card whose own span was never queried (its
+    successor window starts at the read time) reports `unavailable`, never a
+    recorded zero. Known limit: a borrowed Mistral row is recorded in Usage
+    history at the card's latest observation time, not the donor read's own;
+    both reads run in the same cycle, milliseconds apart.
