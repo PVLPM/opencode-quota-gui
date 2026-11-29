@@ -9,14 +9,11 @@ import type { RangeKey } from "../../contracts/ranges";
 import { cacheHitRate } from "../chart-geometry";
 import { AnalyticsBreakdown } from "../components/analytics-breakdown";
 import { ChartSummary, type ChartSummaryItem } from "../components/chart-shell";
-import { CostInfo } from "../components/cost-estimate";
 import { ModelUsageChart } from "../components/model-usage-chart";
-import { formatExactCount, formatPercentExact } from "../format";
+import { formatPercentExact } from "../format";
 import {
   type BreakdownSort,
-  costValueTitle,
   entityKey,
-  formatCostText,
   identityLabel,
   rankSeries,
   seriesKey,
@@ -24,6 +21,7 @@ import {
 } from "../model-analytics";
 import { formatPath } from "../routing";
 import { createSeriesInspection } from "../series-inspection";
+import { totalsSummaryItems } from "../summary-items";
 
 /**
  * Model detail (design spec §2).
@@ -64,23 +62,7 @@ export function ModelDetailView(props: {
   };
   const rate = () => cacheHitRate(props.snapshot.totals);
   const summaryItems = (): ChartSummaryItem[] => {
-    const items: ChartSummaryItem[] = [
-      {
-        label: "Total tokens",
-        value: formatExactCount(props.snapshot.totals.total),
-        emphasis: "primary",
-      },
-      {
-        label: "API-equivalent estimate",
-        value: formatCostText(props.snapshot.totals),
-        info: <CostInfo />,
-        title: costValueTitle(props.snapshot.totals),
-      },
-      {
-        label: "Sessions",
-        value: formatExactCount(props.snapshot.sessionCount),
-      },
-    ];
+    const items = totalsSummaryItems(props.snapshot.totals, props.snapshot.sessionCount);
     const value = rate();
     if (value !== null) {
       items.push({ label: "Cache hit rate", value: formatPercentExact(value) });

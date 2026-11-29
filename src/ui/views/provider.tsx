@@ -8,15 +8,12 @@ import type {
 import type { RangeKey } from "../../contracts/ranges";
 import { AnalyticsBreakdown } from "../components/analytics-breakdown";
 import { ChartSummary, type ChartSummaryItem } from "../components/chart-shell";
-import { CostInfo } from "../components/cost-estimate";
 import { ModelUsageChart } from "../components/model-usage-chart";
 import { ProviderLogo } from "../components/provider-logo";
 import { formatExactCount } from "../format";
 import {
   type BreakdownSort,
-  costValueTitle,
   entityKey,
-  formatCostText,
   identityLabel,
   rankSeries,
   seriesKey,
@@ -24,6 +21,7 @@ import {
 } from "../model-analytics";
 import { formatPath } from "../routing";
 import { createSeriesInspection } from "../series-inspection";
+import { totalsSummaryItems } from "../summary-items";
 
 /**
  * Provider detail (design spec §2), symmetric with Model detail.
@@ -66,21 +64,7 @@ export function ProviderDetailView(props: {
     return label() === props.identity.id ? undefined : props.identity.id;
   };
   const summaryItems = (): ChartSummaryItem[] => [
-    {
-      label: "Total tokens",
-      value: formatExactCount(props.snapshot.totals.total),
-      emphasis: "primary",
-    },
-    {
-      label: "API-equivalent estimate",
-      value: formatCostText(props.snapshot.totals),
-      info: <CostInfo />,
-      title: costValueTitle(props.snapshot.totals),
-    },
-    {
-      label: "Sessions",
-      value: formatExactCount(props.snapshot.sessionCount),
-    },
+    ...totalsSummaryItems(props.snapshot.totals, props.snapshot.sessionCount),
     {
       label: "Models",
       value: formatExactCount(props.snapshot.rows.length),
