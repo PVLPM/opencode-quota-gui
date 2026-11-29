@@ -493,6 +493,7 @@ agy --output-format json -p "/usage"
 - A reset is shown only when the CLI reports a real one; `1970-01-01T00:00:00Z` means no reset is scheduled. While a window is unused the CLI reports its reset as a rolling "now plus one window", so an unused window's reset follows the poll rather than a real boundary.
 - Exit code 2 means the CLI has no account quota (for example API-key mode). The card says so rather than reporting a failure.
 - It is a separate card from [Google AGY](#google-agy-quick-setup): the CLI output carries no account identity, so nothing links it to that login. Both cards may appear.
+- It is also the quota source for OpenCode providers that hand their prompts to this same `agy` binary: `opencode-agy-bridge` registers the provider id `agy` and `opencode-antigravity-cli-provider` registers `agy-cli`, so a session on those routes shows this card. That is a route mapping only: it proves no shared billing account, adds no recorded activity to the card, and never makes one of those routes eligible for auto-resume.
 - It never adds `--disable-slash-commands`; that flag would turn `/usage` into a real prompt that spends quota.
 - With a manual provider list, include `antigravity-cli` in `enabledProviders`.
 

@@ -518,9 +518,13 @@ export const QUOTA_PROVIDER_REGISTRATION_SOURCE = [
   {
     id: "antigravity-cli",
     label: "Antigravity CLI",
-    // The CLI owns no OpenCode runtime id: its quota belongs to the Antigravity
-    // harness, and nothing proves it serves an OpenCode provider.
-    runtimeIds: [],
+    // The runtime providers that delegate inference to the official CLI, and
+    // therefore share its quota source: `opencode-agy-bridge` registers the
+    // provider id `agy` and `opencode-antigravity-cli-provider` registers
+    // `agy-cli`, both spawning the installed `agy`. A route mapping only — it
+    // proves no shared billing account, no account continuity and no
+    // auto-resume eligibility.
+    runtimeIds: ["agy", "agy-cli"],
     synonyms: ["agy", "antigravity"],
     // `agy /usage` names no account and exposes no account-change signal; a
     // login switch would otherwise splice two subscriptions into one series.

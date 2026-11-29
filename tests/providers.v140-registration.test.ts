@@ -48,10 +48,13 @@ describe("v1.4.0 provider registration", () => {
 
   it("claims only its own runtime ids", () => {
     expect(getQuotaProviderIdsForRuntimeId("mistral")).toEqual(["mistral"]);
-    // The CLI has no OpenCode runtime id: nothing else may route through it.
-    expect(getQuotaProviderIdsForRuntimeId("agy")).toEqual([]);
+    // The two runtime providers that spawn the installed `agy`: the bridge's
+    // `agy` and the CLI-backed provider's `agy-cli`. Neither is claimed by
+    // another card, and the CLI's own canonical id routes nowhere.
+    expect(getQuotaProviderIdsForRuntimeId("agy")).toEqual(["antigravity-cli"]);
+    expect(getQuotaProviderIdsForRuntimeId("agy-cli")).toEqual(["antigravity-cli"]);
     expect(getQuotaProviderIdsForRuntimeId("antigravity-cli")).toEqual([]);
-    expect(getQuotaProviderRuntimeIds("antigravity-cli")).toEqual([]);
+    expect(getQuotaProviderRuntimeIds("antigravity-cli")).toEqual(["agy", "agy-cli"]);
   });
 
   it("resolves presentation without inventing a logo path", () => {

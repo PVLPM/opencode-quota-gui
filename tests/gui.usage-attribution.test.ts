@@ -439,6 +439,19 @@ describe("quota provider attribution scope", () => {
     expect(attributionScopeForRow("not-a-provider", "window:week|quota:percent").known).toBe(false);
   });
 
+  it("never attributes recorded activity to an Antigravity CLI row", () => {
+    // The card gained the `agy`/`agy-cli` runtime routes, but its own usage read
+    // names no account, so the billing scope stays unproven for every row.
+    for (const rowKey of [
+      "named:gemini-5h|quota:percent",
+      "named:gemini-weekly|quota:percent",
+      "named:3p-5h|quota:percent",
+      "named:3p-weekly|quota:percent",
+    ]) {
+      expect(attributionScopeForRow("antigravity-cli", rowKey).known).toBe(false);
+    }
+  });
+
   it("never awards the shared minimax runtime id to either MiniMax card", () => {
     for (const providerId of ["minimax-coding-plan", "minimax-china-coding-plan"]) {
       const scope = attributionScopeForRow(providerId, "window:five_hour|quota:percent");
@@ -468,7 +481,8 @@ describe("quota provider attribution scope", () => {
       known: true,
       providerIds: ["mistral"],
     });
-    // The Antigravity CLI has no OpenCode runtime id to attribute activity to.
+    // The Antigravity CLI's `/usage` read names no account, so claiming the
+    // `agy`/`agy-cli` routes must not make its rows attributable.
     expect(
       attributionScopeForRow("antigravity-cli", "named:gemini-weekly|quota:percent").known,
     ).toBe(false);
