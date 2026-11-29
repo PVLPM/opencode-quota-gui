@@ -79,6 +79,13 @@ export function usageActivityCardState(
   return failed ? "unavailable" : "loading";
 }
 
+/**
+ * The legend line that defines the `*` in a window header's monitored figure.
+ * Window headers point at it, so the asterisk carries the same meaning to a
+ * screen reader as it does on screen without repeating the sentence per chart.
+ */
+export const USAGE_MONITORED_LEGEND_ID = "qg-usage-legend-monitored";
+
 /** The one muted line a chart tooltip or card shows when there are no numbers. */
 export function usageActivityStateText(state: UsageActivityCardState): string {
   switch (state) {

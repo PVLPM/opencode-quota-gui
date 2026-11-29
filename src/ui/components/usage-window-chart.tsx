@@ -31,6 +31,7 @@ import {
   observedChangeText,
   percentModeLabel,
   type QuotaPercentMode,
+  USAGE_MONITORED_LEGEND_ID,
   type UsageActivityCardState,
   usageActivityStateText,
 } from "../usage-model";
@@ -191,12 +192,22 @@ export function UsageWindowChart(props: {
   const windowStats = createMemo(() => {
     const window = props.activityWindow;
     if (window === undefined) return undefined;
+    // Only an interval that still describes the plotted one contributes: a
+    // payload whose list shifted since the chart read is not this window's
+    // numbers. That is the rule the per-interval tooltip already applies.
+    const intervals = window.intervals.filter((entry) => {
+      const plotted = props.window.intervals[entry.index];
+      return (
+        plotted === undefined ||
+        (plotted.startMs === entry.startMs && plotted.endMs === entry.endMs)
+      );
+    });
     let tokens = 0;
     let unidentified = 0;
     let cost = 0;
     let priced = false;
     let incomplete = false;
-    for (const interval of window.intervals) {
+    for (const interval of intervals) {
       tokens += interval.tokens.total;
       unidentified += interval.unidentifiedTokens ?? 0;
       incomplete ||= interval.incomplete;
@@ -402,7 +413,11 @@ export function UsageWindowChart(props: {
           </Show>
         </div>
         <Show when={windowStats()}>
-          {(stats) => <span class="qg-usage-window__stats">{stats()}</span>}
+          {(stats) => (
+            <span class="qg-usage-window__stats" aria-describedby={USAGE_MONITORED_LEGEND_ID}>
+              {stats()}
+            </span>
+          )}
         </Show>
       </header>
 

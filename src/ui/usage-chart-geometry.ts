@@ -8,7 +8,8 @@ import { toMonotoneLinePath } from "./chart-geometry";
  * Quota percentages are stored as *remaining* percent; `mode` flips them to
  * used at render time without touching the data. The requested axis is always
  * drawn in full: a point never invents a value before its first sample or after
- * its last, and the untouched axis ends are returned as unavailable bands.
+ * its last, and the untouched axis ends are reported as unavailable spans so
+ * callers can name them; the plot area itself stays one uniform surface.
  *
  * A solid run is a sequence of `UsagePoint` plateaus joined by `observed`
  * links. It is drawn as one monotone cubic through every plateau corner, so the
@@ -17,8 +18,9 @@ import { toMonotoneLinePath } from "./chart-geometry";
  * runs. Smoothing is presentation only; the knots are the stored observations
  * and nothing is added between them.
  *
- * A break is never smoothed. An `unobserved` link becomes a shaded band plus
- * one dashed straight connector because the trajectory in between is unknown. A
+ * A break is never smoothed. An `unobserved` link is drawn as one dashed
+ * straight connector because the trajectory in between is unknown; its span is
+ * reported for inspection but never shaded or banded. A
  * `boundary` link ends the observed run, starts a new one and yields a marker at
  * the precise `atMs` when the provider fixed it, otherwise halfway between
  * observations. No simplification drops a stored change, reset or gap.
@@ -67,15 +69,18 @@ export interface UsageStepGeometry {
   /** One monotone cubic per continuously observed run. */
   solidPaths: string[];
   unobservedPaths: string[];
-  /** Spans whose trajectory was not observed: shaded, then crossed by a dash. */
+  /** Spans whose trajectory was not observed; drawn as a dashed connector. */
   gapBands: { startMs: number; endMs: number }[];
-  /** Zero-width single samples, drawn as small marks so they stay visible. */
+  /**
+   * Zero-width single samples. Nothing marks them separately: the round line
+   * cap keeps one visible, and a persistent dot was removed by owner request.
+   */
   isolated: { x: number; y: number }[];
   markers: UsageBoundaryMarker[];
   unavailable: { startMs: number; endMs: number }[];
   /** Chronological inspection units; server intervals when present. */
   units: UsageInspectionUnit[];
-  /** The latest measured sample, drawn as the dot the inspection snaps to. */
+  /** The latest measured sample: the inspection anchor, not a drawn dot. */
   latest?: { x: number; y: number };
   /** Dashed runway projection path, when one is available and inside this axis. */
   projectionPath?: string;

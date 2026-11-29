@@ -10,6 +10,7 @@ import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
 import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
+import { USAGE_MONITORED_LEGEND_ID } from "../src/ui/usage-model";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 
@@ -95,6 +96,16 @@ describe("Usage view DOM", () => {
     expect(legend).toContain("API-equivalent cost is not the charge");
     expect(legend).toContain("monitoring gap");
     expect(legend).toContain("runway");
+
+    // The asterisk carries its meaning to a screen reader too, without a
+    // second copy of the sentence inside a card.
+    const described = target
+      .querySelector(".qg-usage-window__stats")
+      ?.getAttribute("aria-describedby");
+    expect(described).toBe(USAGE_MONITORED_LEGEND_ID);
+    expect(target.querySelector(`#${USAGE_MONITORED_LEGEND_ID}`)?.textContent).toContain(
+      "Monitored usage",
+    );
 
     dispose();
   });
@@ -538,6 +549,57 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
+  it("drops totals whose intervals no longer match the window that is plotted", () => {
+    const accountIndex = ACTIVITY.accounts.findIndex(
+      (account) =>
+        account.state === "recorded" && account.windows.some((w) => w.intervals.length > 0),
+    );
+    expect(accountIndex).toBeGreaterThanOrEqual(0);
+    const account = ACTIVITY.accounts[accountIndex];
+    const windowIndex = account?.windows.findIndex((w) => w.intervals.length > 0) ?? -1;
+    expect(windowIndex).toBeGreaterThanOrEqual(0);
+
+    const statsOf = (target: HTMLElement): string | undefined => {
+      const card = target.querySelectorAll<HTMLElement>("article.qg-usage-account")[accountIndex];
+      const window = card?.querySelectorAll<HTMLElement>(".qg-usage-window")[windowIndex];
+      return window?.querySelector(".qg-usage-window__stats")?.textContent;
+    };
+
+    const honest = mount("remaining");
+    const expected = statsOf(honest.target);
+    expect(expected).toContain("tokens");
+    honest.dispose();
+
+    // A payload whose interval list shifted by a millisecond describes other
+    // spans than the ones this chart plots, so it must not be summed here.
+    const shifted = {
+      ...ACTIVITY,
+      accounts: ACTIVITY.accounts.map((entry, index) =>
+        index !== accountIndex
+          ? entry
+          : {
+              ...entry,
+              windows: entry.windows.map((window, position) =>
+                position !== windowIndex
+                  ? window
+                  : {
+                      ...window,
+                      intervals: window.intervals.map((interval) => ({
+                        ...interval,
+                        startMs: interval.startMs + 1,
+                      })),
+                    },
+              ),
+            },
+      ),
+    };
+    const mismatched = mount("remaining", { activity: shifted });
+    const printed = statsOf(mismatched.target);
+    expect(printed ?? "").not.toContain("tokens");
+    expect(printed ?? "").not.toContain(expected as string);
+    mismatched.dispose();
+  });
+
   it("omits the numbers while the enrichment is loading and after it failed", () => {
     const loading = mount("remaining", { activity: "none" });
     // The charts are already there; only the recorded numbers are pending.
@@ -973,10 +1035,16 @@ describe("Usage route", () => {
     await vi.waitFor(() => expect(activityCalls()).toBe(2));
 
     // The superseded read settles last; its payload must never paint, so the
-    // only numbers that can appear are the replacement's.
+    // only numbers that can appear are the replacement's. The stale payload
+    // marks the first account not-recorded, so that card's windows are the
+    // discriminator: they carry totals only when the replacement won.
     releaseFirst();
     await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
-    expect(target.querySelector(".qg-usage-account__activity")).toBeNull();
+    const firstCard = target.querySelector<HTMLElement>(".qg-usage-account");
+    expect(firstCard).not.toBeNull();
+    const firstCardHeaders = firstCard === null ? [] : recordedHeaders(firstCard);
+    expect(firstCardHeaders.length).toBeGreaterThan(0);
+    expect(firstCardHeaders[0]).toContain("tokens");
     document.body.replaceChildren();
   });
 

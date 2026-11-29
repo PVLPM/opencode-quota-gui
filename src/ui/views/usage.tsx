@@ -6,13 +6,14 @@ import type { DisplayPreferences } from "../components/quota-card";
 import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
 import { UsageImportedSection } from "../components/usage-imported";
+import { USAGE_MONITORED_LEGEND_ID } from "../usage-model";
 import { usageRunwayIndex } from "../usage-runway";
 
 /** The view's one caveat legend; it sits below every provider card. */
 function UsageLegend(): JSX.Element {
   return (
     <footer class="qg-usage-legend">
-      <p>
+      <p id={USAGE_MONITORED_LEGEND_ID}>
         <span class="qg-usage-legend__mark">*</span> Monitored usage is the consumption observed
         within the displayed period.
       </p>
