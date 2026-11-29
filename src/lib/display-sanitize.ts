@@ -42,6 +42,18 @@ export function sanitizeSingleLineDisplayText(text: string): string {
   return sanitizeDisplayText(text).replace(/\s+/gu, " ").trim();
 }
 
+const WINDOWS_PATH_RE = /\b[A-Za-z]:\\[^\s"']*/g;
+const UNC_PATH_RE = /\\\\[^\s"']+/g;
+const POSIX_PATH_RE = /(^|[\s(])\/(?:[^\s/]+\/)+[^\s"')]*/g;
+
+/** Absolute paths never belong in displayed or logged text: rewrite them. */
+export function redactAbsolutePaths(text: string): string {
+  return text
+    .replace(WINDOWS_PATH_RE, "[path]")
+    .replace(UNC_PATH_RE, "[path]")
+    .replace(POSIX_PATH_RE, "$1[path]");
+}
+
 export function sanitizeDisplaySnippet(text: string, maxLength: number): string {
   return sanitizeDisplayText(text).slice(0, maxLength);
 }

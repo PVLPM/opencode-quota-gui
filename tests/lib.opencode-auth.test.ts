@@ -805,6 +805,30 @@ describe("integration credential source", () => {
     expect(getCredentialSourceDiagnostics().lastListError).toBeUndefined();
   });
 
+  it("does not share a resolve with a read that started under another source", async () => {
+    const first = createFakeIntegration([oauthCredential("openai", "cred_shared")]);
+    const older = deferred<Record<string, unknown>>();
+    first.connection.resolve.mockReturnValueOnce(older.promise);
+    unbinds.push(bindCredentialSource(createIntegrationCredentialSource(first as never)));
+
+    const oldRead = readCredentialRows(["openai"]);
+    await flush();
+    expect(first.connection.resolve).toHaveBeenCalledTimes(1);
+
+    const second = createFakeIntegration([oauthCredential("openai", "cred_shared")]);
+    unbinds.push(bindCredentialSource(createIntegrationCredentialSource(second as never)));
+    const newRead = await readCredentialRows(["openai"]);
+
+    // The same connection id from another source is another login: it resolves on its own.
+    expect(second.connection.resolve).toHaveBeenCalledTimes(1);
+    expect(newRead[0]?.value.access).toBe("cred_shared-access");
+
+    // The old source's late failure neither reaches the new source's diagnostics…
+    older.reject(new Error("old source rejected"));
+    expect((await oldRead)[0]?.resolveError).toBe("refresh_failed: old source rejected");
+    expect(getCredentialSourceDiagnostics().failures).toEqual([]);
+  });
+
   it("reports a failed active() as a failed row of that id until active() works again", async () => {
     const integration = bindFakeIntegration([oauthCredential("openai", "cred_openai")]);
     integration.connection.active.mockRejectedValueOnce(new Error("database is locked"));
@@ -886,6 +910,24 @@ describe("integration credential source", () => {
       expect(text).not.toContain(opaque);
       expect(text).not.toContain(opaque.slice(-24));
     }
+  });
+
+  it("keeps an absolute path out of a stored credential error", async () => {
+    const integration = bindFakeIntegration([
+      oauthCredential("openai", "cred_openai", {
+        resolveError: "cannot open C:\\Users\\alice\\AppData\\Local\\opencode\\auth.json",
+      }),
+    ]);
+    integration.list.mockRejectedValueOnce(
+      new Error("database is locked: /home/alice/.local/share/opencode/opencode.db"),
+    );
+
+    const rows = await readCredentialRows(["openai"]);
+    const diagnostics = getCredentialSourceDiagnostics();
+
+    expect(rows[0]?.resolveError).toBe("refresh_failed: cannot open [path]");
+    expect(diagnostics.lastListError?.detail).toBe("database is locked: [path]");
+    expect(JSON.stringify(diagnostics)).not.toContain("alice");
   });
 
   it("scrubs error text to one short line before cutting it to length", () => {

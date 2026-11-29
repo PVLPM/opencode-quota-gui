@@ -11,7 +11,7 @@
 
 import type { Plugin } from "@opencode/plugin";
 
-import { sanitizeSingleLineDisplayText } from "./display-sanitize.js";
+import { redactAbsolutePaths, sanitizeSingleLineDisplayText } from "./display-sanitize.js";
 import { getOpenCodeDbPath } from "./opencode-db-path.js";
 
 import type { AuthData } from "./types.js";
@@ -202,13 +202,22 @@ export function getCredentialDatabasePaths(): string[] {
 /**
  * Makes `source` the one reads use until the returned function unbinds it.
  * Unbinding removes only this binding; the last binding still bound wins.
+ *
+ * Another source brings another set of logins, so changing the one in effect
+ * drops what the previous source cached and fences the reads it still has
+ * running, exactly as a credential change does.
  */
 export function bindCredentialSource(source: CredentialSource): () => void {
   const binding = { source };
   credentialSources.push(binding);
+  notifyCredentialsChanged();
   return () => {
     const index = credentialSources.indexOf(binding);
-    if (index !== -1) credentialSources.splice(index, 1);
+    if (index === -1) return;
+    // Removing a binding another one already shadowed changes nothing.
+    const wasInEffect = index === credentialSources.length - 1;
+    credentialSources.splice(index, 1);
+    if (wasInEffect) notifyCredentialsChanged();
   };
 }
 
@@ -254,7 +263,11 @@ export function scrubCredentialErrorText(message: string): string {
 }
 
 function credentialErrorDetail(error: unknown): string {
-  return scrubCredentialErrorText(error instanceof Error ? error.message : String(error));
+  // The detail reaches quota status, so a path from an OpenCode error is scrubbed here,
+  // where every stored failure and list error passes.
+  return redactAbsolutePaths(
+    scrubCredentialErrorText(error instanceof Error ? error.message : String(error)),
+  );
 }
 
 type ConnectionSlot =
