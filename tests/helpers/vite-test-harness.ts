@@ -20,16 +20,28 @@ import { createServer, type InlineConfig, type ViteDevServer } from "vite";
  * The servers only ever `ssrLoadModule`, which externalizes `node_modules`, so
  * nothing is pre-bundled for them. Vite still crawls the project for entries on
  * the first load, and from this repository root that crawl took 13-14 s per
- * server (measured on Windows, Vite 8): sixteen test files then spent their
- * whole 60 s `beforeAll` budget on crawling alone and timed out under the
- * default worker count. An empty entry list says there is nothing to discover,
- * which brings that first load down to about 2 s without skipping any test.
+ * server (measured on Windows, Vite 8). An empty entry list says there is
+ * nothing to discover, which brings that first load down to about 2 s.
+ *
+ * Watching is disabled for the same reason, and it is the larger half. Vite
+ * starts its repository crawl when the module graph is first used, so the cost
+ * landed on the second `ssrLoadModule` of every server: measured here at 11-12 s
+ * against 40-60 ms with the watcher off (Windows, Vite 8.3.4, same files, same
+ * order). A test never needs HMR, and with the crawl gone the whole `beforeAll`
+ * of a GUI file costs about 1 s instead of 18-21 s, so the 60 s budget holds
+ * under the default worker count instead of expiring on setup.
  */
 export async function createIsolatedViteServer(config: InlineConfig): Promise<ViteDevServer> {
   const cacheDir = await mkdtemp(path.join(tmpdir(), "opencode-quota-gui-vite-"));
+  const { server: serverConfig, ...rest } = config;
   let server: ViteDevServer;
   try {
-    server = await createServer({ optimizeDeps: { entries: [] }, ...config, cacheDir });
+    server = await createServer({
+      optimizeDeps: { entries: [] },
+      ...rest,
+      server: { ...serverConfig, watch: null },
+      cacheDir,
+    });
   } catch (error) {
     await removeCacheDir(cacheDir);
     throw error;
