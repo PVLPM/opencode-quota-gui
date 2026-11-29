@@ -175,20 +175,6 @@ export function UsageWindowChart(props: {
           }),
     }),
   );
-  /**
-   * Both kinds of skipped time are the same opaque span, and differ only in how
-   * strongly they read: an unobserved span inside the data vs the axis ends
-   * outside the stored history.
-   */
-  const skippedBands = createMemo(() =>
-    [
-      ...geometry().unavailable.map((band) => ({ band, className: "qg-usage-chart__unavailable" })),
-      ...geometry().gapBands.map((band) => ({ band, className: "qg-usage-chart__gap-band" })),
-    ].map(({ band, className }) => {
-      const x = geometry().xForMs(band.startMs);
-      return { className, x, width: Math.max(0, geometry().xForMs(band.endMs) - x) };
-    }),
-  );
   const activeUnit = () => {
     const index = active();
     return index === undefined ? undefined : geometry().units[index];
@@ -331,7 +317,7 @@ export function UsageWindowChart(props: {
   const chartAriaLabel = (): string => {
     const axis = renderAxis();
     const estimate = projection() === undefined ? "" : " An amber dashed line projects runway.";
-    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. Dashed connectors mark monitoring gaps; shaded bands have no history.${estimate}`;
+    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. Dashed connectors mark monitoring gaps; time outside the stored history stays empty.${estimate}`;
   };
 
   const pointerAt = (event: PointerEvent): void => {
@@ -372,17 +358,6 @@ export function UsageWindowChart(props: {
               </span>
             </Show>
           </span>
-          {/*
-            Consumed, not the balance: this adds up every observed decrease in
-            the range, so it keeps growing after a reset while the balance above
-            starts over. Both are shares of the window's allowance.
-          */}
-          <span
-            class="qg-usage-window__change"
-            title="Consumed across this range, counted across every reset and gap in it. Not a change in the latest balance above."
-          >
-            {`${observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)} of the allowance`}
-          </span>
         </div>
       </header>
 
@@ -392,6 +367,7 @@ export function UsageWindowChart(props: {
           tooltipLayout.chartRef(element);
         }}
         class="qg-chart qg-usage-chart"
+        data-usage-latest-x={geometry().latest?.x}
       >
         <svg
           class="qg-usage-chart__plot"
@@ -406,18 +382,6 @@ export function UsageWindowChart(props: {
             width={geometry().plot.width}
             height={geometry().plot.height}
           />
-
-          <For each={skippedBands()}>
-            {(band) => (
-              <rect
-                class={band.className}
-                x={band.x}
-                y={geometry().plot.top}
-                width={band.width}
-                height={geometry().plot.height}
-              />
-            )}
-          </For>
 
           <For each={PERCENT_TICKS}>
             {(value) => {
@@ -463,31 +427,9 @@ export function UsageWindowChart(props: {
           <For each={geometry().unobservedPaths}>
             {(path) => <path class="qg-usage-chart__gap" d={path} />}
           </For>
-          <For each={geometry().isolated}>
-            {(point) => <circle class="qg-usage-chart__sample" cx={point.x} cy={point.y} r="2.2" />}
-          </For>
 
           <Show when={geometry().projectionPath}>
             {(path) => <path class="qg-usage-chart__projection" d={path()} />}
-          </Show>
-
-          <Show when={geometry().latest}>
-            {(point) => (
-              <circle class="qg-usage-chart__latest" cx={point().x} cy={point().y} r="3.2" />
-            )}
-          </Show>
-
-          <Show when={geometry().projectionEnd}>
-            {(point) => (
-              <Show when={projection()?.toRemainingPercent !== undefined}>
-                <circle
-                  class="qg-usage-chart__projection-end"
-                  cx={point().x}
-                  cy={point().y}
-                  r="2"
-                />
-              </Show>
-            )}
           </Show>
 
           <For each={geometry().markers}>

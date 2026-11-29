@@ -3839,11 +3839,6 @@
   font-weight: 400;
 }
 
-.qg-usage-window__change {
-  color: var(--qg-text-muted);
-  font-size: 11px;
-}
-
 .qg-usage-chart {
   position: relative;
   min-width: 0;
@@ -3889,24 +3884,6 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* The unobserved span itself, one step stronger than the empty axis ends. */
-.qg-usage-chart__gap-band {
-  fill: var(--qg-text-muted);
-  opacity: 0.14;
-}
-
-.qg-usage-chart__sample {
-  fill: var(--qg-chart-context);
-  stroke: var(--qg-frame);
-  stroke-width: 1;
-}
-
-/* Time outside the stored history: present, but never a monitoring gap. */
-.qg-usage-chart__unavailable {
-  fill: var(--qg-text-muted);
-  opacity: 0.05;
-}
-
 /* A boundary is a break, never usage: neutral unless it is a reset, which
    restores capacity and therefore reads in the success colour. */
 .qg-usage-chart__boundary-line {
@@ -3938,16 +3915,6 @@
   stroke-dasharray: 2 3;
   stroke-linecap: round;
   vector-effect: non-scaling-stroke;
-}
-
-.qg-usage-chart__projection-end {
-  fill: var(--qg-warning);
-}
-
-.qg-usage-chart__latest {
-  fill: var(--qg-chart-context);
-  stroke: var(--qg-frame);
-  stroke-width: 1.5;
 }
 
 .qg-usage-chart__active-point {

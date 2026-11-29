@@ -106,7 +106,9 @@ describe("Usage view DOM", () => {
 
     const withRunway = mount("remaining", { snapshot, cards: [card] });
     expect(withRunway.target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(1);
-    expect(withRunway.target.querySelectorAll(".qg-usage-chart__latest").length).toBeGreaterThan(0);
+    // Point markers are gone: the projection is a line, never a dot.
+    expect(withRunway.target.querySelectorAll(".qg-usage-chart__latest")).toHaveLength(0);
+    expect(withRunway.target.querySelectorAll(".qg-usage-chart__sample")).toHaveLength(0);
     withRunway.dispose();
 
     // A stale quota payload suppresses the projection exactly as the cards do.
@@ -115,12 +117,13 @@ describe("Usage view DOM", () => {
     stale.dispose();
   });
 
-  it("marks unobserved gaps dashed, boundaries disconnected and missing history banded", () => {
+  it("marks unobserved gaps dashed and boundaries disconnected on a uniform background", () => {
     const { target, dispose } = mount("remaining");
 
     expect(target.querySelectorAll(".qg-usage-chart__gap").length).toBeGreaterThan(0);
     expect(target.querySelectorAll(".qg-usage-chart__boundary").length).toBeGreaterThan(0);
-    expect(target.querySelectorAll(".qg-usage-chart__unavailable").length).toBeGreaterThan(0);
+    expect(target.querySelectorAll(".qg-usage-chart__unavailable")).toHaveLength(0);
+    expect(target.querySelectorAll(".qg-usage-chart__gap-band")).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
 
     dispose();
@@ -173,16 +176,17 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("snaps the crosshair onto the latest dot, even from a pointer past it", async () => {
+  it("snaps the crosshair onto the latest observation, even from a pointer past it", async () => {
     const { target, dispose } = mount("remaining");
     const window = target.querySelector<HTMLElement>(".qg-usage-window");
     const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
-    const latest = window?.querySelector(".qg-usage-chart__latest");
+    const chart = window?.querySelector(".qg-chart");
     // The top grid line spans the plot, so the axis labels stay the only gutter.
     const grid = window?.querySelector(".qg-chart__grid-line");
     const plotLeft = Number(grid?.getAttribute("x1"));
     const plotRight = Number(grid?.getAttribute("x2"));
-    const dotX = Number(latest?.getAttribute("cx"));
+    const dotX = Number(chart?.getAttribute("data-usage-latest-x"));
+    const plotTop = Number(grid?.getAttribute("y1"));
     expect(Number.isFinite(dotX)).toBe(true);
 
     if (surface) {
@@ -208,16 +212,16 @@ describe("Usage view DOM", () => {
 
     const cursor = window?.querySelector(".qg-chart__cursor");
     const active = window?.querySelector(".qg-usage-chart__active-point");
-    expect(cursor?.getAttribute("x1")).toBe(latest?.getAttribute("cx"));
-    expect(active?.getAttribute("cx")).toBe(latest?.getAttribute("cx"));
-    expect(active?.getAttribute("cy")).toBe(latest?.getAttribute("cy"));
+    expect(cursor?.getAttribute("x1")).toBe(String(dotX));
+    expect(active?.getAttribute("cx")).toBe(String(dotX));
+    // The active point sits on the latest measured instant: same x, and a y
+    // inside the plot rather than the axis.
+    expect(Number(active?.getAttribute("cy"))).toBeGreaterThan(plotTop);
 
     // The keyboard reaches the same dot: End is the last measured instant.
     surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     await Promise.resolve();
-    expect(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1")).toBe(
-      latest?.getAttribute("cx"),
-    );
+    expect(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1")).toBe(String(dotX));
 
     dispose();
   });
@@ -423,12 +427,12 @@ describe("Usage view DOM", () => {
     const window = target.querySelector<HTMLElement>(".qg-usage-window");
     const text = window?.textContent ?? "";
 
-    // 82 -> 71 -> 58 -> 44 is 38 points of the allowance consumed in the range.
+    // The header shows the latest balance only: the owner removed the
+    // secondary "of the allowance" wording, so no consumed sentence is printed.
     expect(text).toContain("44% remaining");
-    expect(text).toContain("−38% of the allowance");
+    expect(text).not.toContain("of the allowance");
     expect(text).not.toContain("pp");
-    const change = window?.querySelector(".qg-usage-window__change");
-    expect(change?.getAttribute("title")).toContain("Not a change in the latest balance");
+    expect(window?.querySelector(".qg-usage-window__change")).toBeNull();
     expect(window?.querySelector(".qg-usage-window__value")?.getAttribute("title")).toBe(
       "Latest observed balance",
     );
