@@ -957,6 +957,86 @@ describe("Mistral Vibe billing consolidation", () => {
     expect(shown.map((entry) => entry.percentRemaining)).toEqual([57.5]);
   });
 
+  it("consolidates a customer-only Vibe key with the organization key that proved it", async () => {
+    const CUSTOMER_ID = "3b241101-e2bb-4255-8caf-4136c566a962";
+    const VIBE_OBSERVED_AT_ISO = "2026-12-02T12:00:01.000Z";
+    const vibe = credential({ key: "key-vibe", source: "vibe_dotenv", sourceId: "vibe-dotenv" });
+    const studio = credential({
+      key: "key-studio",
+      source: "opencode.db",
+      sourceId: "credential-row-1",
+    });
+
+    const result = await fetchWith({
+      credentials: [vibe, studio],
+      results: [
+        // The Vibe key proves only the billing customer…
+        successResult({
+          identity: { customerId: CUSTOMER_ID },
+          observedAtIso: VIBE_OBSERVED_AT_ISO,
+        }),
+        // …while the Studio key's own read puts that customer in this organization.
+        successResult({
+          identity: { organizationId: ORGANIZATION_ID, customerId: CUSTOMER_ID },
+          vibeBudget: undefined,
+          subscription: undefined,
+          apiBudget: apiBudget(),
+        }),
+      ],
+    });
+
+    // One shown card: the Studio key (it reports the Studio API budget), with the
+    // Vibe key standing behind it and marked, not merged.
+    expect(result.accounts?.[0]?.duplicateOfSourceId).toBe("credential-row-1");
+    expect(result.accounts?.[1]?.duplicateOfSourceId).toBeUndefined();
+
+    const [vibeCard, studioCard] = cardsFor(result);
+    expect(vibeCard?.presentation).toEqual({ duplicateOf: studioCard?.cardId });
+    expect(studioCard?.rows.map((row) => row.label)).toEqual(["Vibe", "Studio"]);
+    expect(studioCard?.rows.every((row) => row.rowId.startsWith(`${studioCard.cardId}#`))).toBe(
+      true,
+    );
+    const studioEntries = result.entries.filter(
+      (entry) => entry.accounting.sourceId === "credential-row-1",
+    );
+    // Both budgets once each, never summed, and the borrowed row keeps its own
+    // observation time.
+    expect(studioEntries.map((entry) => entry.percentRemaining)).toEqual([57.5, 90]);
+    expect(studioEntries[0]?.accounting.observedAtIso).toBe(VIBE_OBSERVED_AT_ISO);
+    // The hidden Vibe card keeps its own card, row and history.
+    expect(vibeCard?.rows.map((row) => row.label)).toEqual(["Vibe"]);
+    expect(vibeCard?.rows[0]?.rowId.startsWith(`${vibeCard?.cardId}#`)).toBe(true);
+  });
+
+  it("keeps two organizations' cards apart when both claim one customer id", async () => {
+    const CUSTOMER_ID = "3b241101-e2bb-4255-8caf-4136c566a962";
+    const first = credential({ key: "key-a", source: "opencode.db", sourceId: "credential-row-1" });
+    const second = credential({
+      key: "key-b",
+      source: "opencode.db",
+      sourceId: "credential-row-2",
+    });
+    const customerOnly = credential({ key: "key-c", source: "env", sourceId: "vibe-env" });
+
+    const result = await fetchWith({
+      credentials: [first, second, customerOnly],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID, customerId: CUSTOMER_ID } }),
+        successResult({
+          identity: { organizationId: OTHER_ORGANIZATION_ID, customerId: CUSTOMER_ID },
+        }),
+        successResult({ identity: { customerId: CUSTOMER_ID } }),
+      ],
+    });
+
+    // No card stands behind another: the ambiguous customer-only key stays its
+    // own account and the two known organizations never meet.
+    expect(result.accounts?.every((account) => account.duplicateOfSourceId === undefined)).toBe(
+      true,
+    );
+    expect(cardsFor(result)).toHaveLength(3);
+  });
+
   it("reuses a proven identity instead of reading it every poll", async () => {
     const credentials = [
       credential({ key: "key-one", source: "env", sourceId: "vibe-env" }),
