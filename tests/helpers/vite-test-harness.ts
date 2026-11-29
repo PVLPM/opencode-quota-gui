@@ -16,12 +16,20 @@ import { createServer, type InlineConfig, type ViteDevServer } from "vite";
  * `afterAll` already closes these servers, so closing is wrapped to remove the
  * directory once Vite has released its watchers and optimizer handles; the
  * wrapper is idempotent like `ViteDevServer.close` itself.
+ *
+ * The servers only ever `ssrLoadModule`, which externalizes `node_modules`, so
+ * nothing is pre-bundled for them. Vite still crawls the project for entries on
+ * the first load, and from this repository root that crawl took 13-14 s per
+ * server (measured on Windows, Vite 8): sixteen test files then spent their
+ * whole 60 s `beforeAll` budget on crawling alone and timed out under the
+ * default worker count. An empty entry list says there is nothing to discover,
+ * which brings that first load down to about 2 s without skipping any test.
  */
 export async function createIsolatedViteServer(config: InlineConfig): Promise<ViteDevServer> {
   const cacheDir = await mkdtemp(path.join(tmpdir(), "opencode-quota-gui-vite-"));
   let server: ViteDevServer;
   try {
-    server = await createServer({ ...config, cacheDir });
+    server = await createServer({ optimizeDeps: { entries: [] }, ...config, cacheDir });
   } catch (error) {
     await removeCacheDir(cacheDir);
     throw error;
