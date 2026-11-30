@@ -287,9 +287,12 @@ describe("session.header rings", () => {
     expect(panel.map((item) => item.cardId)).toEqual(["d", "a", "b", "c", "error"]);
     const header = viewFor(panelCards, { hiddenCards: ["hidden"], hiddenRows: [a.rowId], prefs });
     expect(header.cards.map((item) => item.cardId)).toEqual(["d", "a"]);
+    // Visibility applies before packing: the track of a hidden ring is not
+    // reserved, so a card whose outer ring is hidden (A) and a card that only
+    // reports an inner window (D) both start at the outermost track.
     expect(header.cards.map((item) => item.rings.map((ring) => [ring.rowId, ring.slot]))).toEqual([
-      [[d.rowId, 2]],
-      [[aWeekly.rowId, 1]],
+      [[d.rowId, 0]],
+      [[aWeekly.rowId, 0]],
     ]);
   });
   it("shows fresh account rings while omitting retained account rings", () => {
@@ -400,7 +403,7 @@ describe("session.header rings", () => {
     expect(view.cards[0]?.previewRows.map((preview) => preview.label)).toEqual(["5h", "Monthly"]);
   });
 
-  it("keeps the weekly ring on slot 1 when 5h is hidden and when it returns", () => {
+  it("packs the weekly ring onto the outer track while 5h is hidden", () => {
     const five = row("card-stable", "five", { label: "5h" });
     const weekly = row("card-stable", "weekly", { label: "Weekly" });
     const cardValue = card({
@@ -415,14 +418,18 @@ describe("session.header rings", () => {
       ["5h", 0],
       ["Weekly", 1],
     ]);
-    expect(ringsFor([five.rowId])).toEqual([["Weekly", 1]]);
+    // Contract: a hidden row holds no track, so the surviving ring is packed
+    // outward instead of leaving the outer track empty.
+    expect(ringsFor([five.rowId])).toEqual([["Weekly", 0]]);
+    // The row order, not the hidden state, decided which ring is outermost, so
+    // showing 5h again restores the original pair unchanged.
     expect(ringsFor()).toEqual([
       ["5h", 0],
       ["Weekly", 1],
     ]);
   });
 
-  it("leaves a missing middle slot empty without compacting the inner ring", () => {
+  it("packs a lone inner ring onto the outer track instead of leaving a gap", () => {
     const five = row("card-gap", "five", { label: "5h" });
     const monthly = row("card-gap", "monthly", { label: "Monthly" });
     const cardValue = card({
@@ -430,9 +437,11 @@ describe("session.header rings", () => {
       rows: [five, monthly],
       windows: [windowRef(five, 0), windowRef(monthly, 2)],
     });
+    // Contract: the server-ordered references are packed outermost inward over
+    // the rows that survive visibility, so track 1 is never skipped.
     expect(viewFor([cardValue]).cards[0]?.rings.map((ring) => [ring.label, ring.slot])).toEqual([
       ["5h", 0],
-      ["Monthly", 2],
+      ["Monthly", 1],
     ]);
   });
 
@@ -467,7 +476,9 @@ describe("session.header rings", () => {
     });
     const view = viewFor([cardValue]);
     expect(view.cards[0]?.rings.map((ring) => ring.label)).toEqual(["Quota"]);
-    expect(view.cards[0]?.rings.map((ring) => ring.slot)).toEqual([1]);
+    // The malformed spend reference and the repeated Quota rowId are dropped, so
+    // the one surviving ring is packed onto the outer track.
+    expect(view.cards[0]?.rings.map((ring) => ring.slot)).toEqual([0]);
   });
 
   it("ignores an out-of-range slot instead of guessing one", () => {
@@ -1092,7 +1103,7 @@ describe("session.header rendered tokens", () => {
     expect(html).not.toContain("qg-slot-token");
   });
 
-  it("keeps the weekly ring in its middle slot when 5h is absent", () => {
+  it("packs the weekly ring onto the outer track when 5h is absent", () => {
     const five = row("card-id", "five", { label: "5h" });
     const weekly = row("card-id", "weekly", { label: "Weekly" });
     const fullCard = card({
@@ -1123,15 +1134,16 @@ describe("session.header rendered tokens", () => {
 
     const full = renderStrip(fullCard);
     const compact = renderStrip(compactCard);
-    // The weekly window keeps both its identity and its middle slot: the empty
-    // outer slot is not filled by compacting the remaining ring outward.
+    // The weekly window keeps its identity and takes the outer track when it is
+    // the only ring: visibility applies before packing, so the inner track never
+    // renders on its own outside a gap.
     expect(full).toContain('data-row-id="card-id#weekly"');
     expect(full).toContain('data-ring-slot="1"');
     expect(full).toContain('r="9.5"');
     expect(compact).toContain('data-row-id="card-id#weekly"');
-    expect(compact).toContain('data-ring-slot="1"');
-    expect(compact).toContain('r="9.5"');
-    expect(compact).not.toContain('data-ring-slot="0"');
+    expect(compact).toContain('data-ring-slot="0"');
+    expect(compact).toContain('r="12"');
+    expect(compact).not.toContain('data-ring-slot="1"');
     expect(compact).not.toContain('data-row-id="card-id#five"');
   });
 

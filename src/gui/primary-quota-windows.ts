@@ -11,16 +11,19 @@
  * percentage is promoted only where the rule for that provider names its plan
  * allowance explicitly (Mistral Vibe reports the allowance that way).
  *
- * A rule declares a `rank` per identity — the provider's preference, outermost
- * first — and never the painted track. The card's own set of reported windows
- * decides the tracks: the rings that survive are packed from the outermost
- * track inward, so one or two ring windows always occupy the outer tracks and a
- * missing bucket never leaves a gap. Shorter windows therefore ring outside
- * longer ones (5h outside weekly inside), with the provider's model-group order
- * breaking ties. Identity follows `rowIdForEntry` exactly: `semantic.metric`
- * first, then an explicit provider `rowKey`, then the aggregate result-type
- * identity. Rules are keyed by provider id so a shared row key cannot leak
- * across providers.
+ * A rule declares a `rank` per identity — the ring membership key and the
+ * fallback order — and never the painted track. Ring *order* is the effective
+ * Quota row order: the caller passes every candidate row's display position
+ * under the saved `dashboard.rowOrder`, so the rings follow the rows exactly as
+ * the card, the combined preview and Settings list them. The card's own set of
+ * reported windows decides the tracks: the rings that survive are packed from
+ * the outermost track inward, so one or two ring windows always occupy the outer
+ * tracks and a missing bucket never leaves a gap. A row the caller gives no
+ * display position falls back to its rule rank, which is also the whole order
+ * when no row order is saved. Identity follows `rowIdForEntry` exactly:
+ * `semantic.metric` first, then an explicit provider `rowKey`, then the
+ * aggregate result-type identity. Rules are keyed by provider id so a shared row
+ * key cannot leak across providers.
  */
 import { PRIMARY_QUOTA_WINDOW_LIMIT, type PrimaryQuotaWindowSlot } from "../contracts/dashboard.js";
 import {
@@ -37,7 +40,10 @@ import { isPercentEntry } from "../lib/entries.js";
 
 interface RankValue<T> {
   readonly value: T;
-  /** Provider preference, outermost first: rank 0 is painted outermost. */
+  /**
+   * Provider preference, lower first: the ring membership key, the shared-rank
+   * dedupe key, and the sort key for a row the caller gives no display position.
+   */
   readonly rank: number;
   /**
    * A five-hour window. Only Antigravity declares one, because only its card
@@ -209,12 +215,13 @@ const PRIMARY_QUOTA_WINDOW_RULES: Readonly<Record<string, PrimaryQuotaWindowRule
   // owner's rule: while the card reports three windows or fewer, every reported
   // window rings, so a weekly window fills the track a missing five-hour bucket
   // would leave empty; at four or more only the two five-hour windows ring and a
-  // weekly window never substitutes for either. Ranks are shortest window
-  // outermost with the model-group order breaking ties (Gemini before
-  // Claude/GPT), so the three windows the observed account reports ring
-  // Claude/GPT 5h outside, Gemini Weekly in the middle and Claude/GPT Weekly
-  // inside. The bucket ids follow the `<model-group>-<window>` pattern the
-  // observed ids spell (`gemini-weekly`, `3p-weekly`, `3p-5h`); a Gemini
+  // weekly window never substitutes for either. The ranks below are the
+  // provider's own row order (model group, then shorter window first) and decide
+  // membership; the painted order follows the effective Quota row order, so the
+  // three buckets the observed account reports ring Gemini Weekly outside,
+  // Claude/GPT 5h in the middle and Claude/GPT Weekly inside. The bucket ids
+  // follow the `<model-group>-<window>` pattern the observed ids spell
+  // (`gemini-weekly`, `3p-weekly`, `3p-5h`); a Gemini
   // five-hour bucket has never been observed on any account and no public CLI
   // documentation names the `/usage` bucket ids, so that id is inferred and
   // unverified.
@@ -298,17 +305,22 @@ function candidateFor(rule: PrimaryQuotaWindowRule, entry: QuotaToastEntry): Ran
  * Packed ring slot per entry, aligned with the caller's list: `undefined` where
  * that entry never rings.
  *
- * The rule declares only a preference rank; the card's own reported windows
- * decide the tracks, so the rings that survive always start at the outermost
- * track (0) and leave none empty between them. One ring per rank, so two
- * identities that share a rank (xAI's response-defined period) ring once and
- * the first emitted wins. A card is capped at the three-reference limit and
- * keeps the three outermost windows. Hiding a row is a client display choice,
- * so a hidden ring still leaves its track empty instead of moving the others.
+ * `displayPositions` is the effective Quota row order: each entry's row position
+ * under the saved `dashboard.rowOrder`, aligned with `entries`. It is the only
+ * ring-order input, so the outermost ring is always the first ringing row of the
+ * card. An entry with no display position keeps its rule rank as the sort key,
+ * which is also the whole order when the caller passes none. Membership still
+ * comes from the rule alone. The rings that survive always start at the
+ * outermost track (0) and leave none empty between them. One ring per rank, so
+ * two identities that share a rank (xAI's response-defined period) ring once and
+ * the outermost of them in row order wins. A card is capped at the
+ * three-reference limit. Hiding a row is a client display choice: the native
+ * preview drops a hidden reference and repacks the tracks it keeps.
  */
 export function primaryQuotaWindowSlots(
   providerId: string,
   entries: readonly QuotaToastEntry[],
+  displayPositions?: readonly (number | undefined)[],
 ): (PrimaryQuotaWindowSlot | undefined)[] {
   const slots = entries.map((): PrimaryQuotaWindowSlot | undefined => undefined);
   const rule = PRIMARY_QUOTA_WINDOW_RULES[providerId];
@@ -326,9 +338,14 @@ export function primaryQuotaWindowSlots(
       ? candidates.filter((candidate) => candidate.fiveHour)
       : candidates;
 
+  // The row's display position decides the ring order; the rule rank is only the
+  // fallback for a row the caller placed nowhere.
+  const sortKey = (candidate: Candidate): number =>
+    displayPositions?.[candidate.index] ?? candidate.rank;
+
   const claimed = new Set<number>();
   let position = 0;
-  for (const candidate of [...ringing].sort((left, right) => left.rank - right.rank)) {
+  for (const candidate of [...ringing].sort((left, right) => sortKey(left) - sortKey(right))) {
     if (claimed.has(candidate.rank)) continue;
     const slot = SLOT_BY_POSITION[position];
     if (slot === undefined) break;

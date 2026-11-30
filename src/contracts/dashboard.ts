@@ -353,13 +353,17 @@ export function isPrimaryQuotaWindowResultType(resultType: AccountingResultType)
 /**
  * Painted ring track: 0 outermost, 1 middle, 2 innermost.
  *
- * Slots are packed per card: the referenced windows are ordered by the provider
- * rule's window ranks (shortest window outermost, then the provider's model
- * group order) and the surviving rings start at track 0 with no gap between
- * them, so one or two ring windows always occupy the outer tracks. The track is
- * assigned from the card's own set of reported windows, never from current
- * utilization. A window the user hides is a client display choice and leaves
- * its track empty instead of moving the other rings.
+ * Which reported rows may ring is the provider rule's membership decision: its
+ * window ranks, result types and `ringAllAtMost` cap select the candidates, and
+ * a shared rank dedupes two identities into one ring. The order those rings
+ * take is the card's effective Quota row order, so a saved row order decides
+ * which ring is outermost, and the provider's shortest-window preference is
+ * only the fallback for a row the caller placed nowhere. The surviving rings
+ * start at track 0 with no gap between them, so one or two ring windows always
+ * occupy the outer tracks. The track is assigned from the card's own set of
+ * reported windows, never from current utilization. A window the user hides is
+ * a client display choice: the client closes the hole, so the remaining rings
+ * keep the outer tracks and the hidden window holds none.
  */
 export type PrimaryQuotaWindowSlot = 0 | 1 | 2;
 

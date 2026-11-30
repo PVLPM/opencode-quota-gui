@@ -230,7 +230,7 @@ describe("session.header strip in a real DOM", () => {
     expect(anchor).toBe(root);
   });
 
-  it("keeps the weekly ring in slot 1 when 5h disappears, is hidden and returns", () => {
+  it("packs the weekly ring on the outer track when 5h disappears, is hidden and returns", () => {
     const five = row("card-slot", "five", { label: "5h" });
     const weekly = row("card-slot", "weekly", { label: "Weekly" });
     const fullCard = card({
@@ -259,26 +259,27 @@ describe("session.header strip in a real DOM", () => {
       ringElements(root, ".qg-slot-token__track").map((track) => track.getAttribute("r")),
     ).toEqual(["12", "9.5"]);
 
-    // 5h hidden: its slot stays empty; Weekly is still the middle ring.
+    // Contract: visibility applies before packing, so hiding the outer ring
+    // moves Weekly outward instead of leaving its track empty.
     setCards(hiddenFiveCards);
-    expect(weeklyRing()?.getAttribute("data-ring-slot")).toBe("1");
-    expect(weeklyRing()?.getAttribute("r")).toBe("9.5");
-    expect(root.querySelector('.qg-slot-token__track[data-ring-slot="0"]')).toBeNull();
+    expect(weeklyRing()?.getAttribute("data-ring-slot")).toBe("0");
+    expect(weeklyRing()?.getAttribute("r")).toBe("12");
+    expect(root.querySelector('.qg-slot-token__track[data-ring-slot="1"]')).toBeNull();
 
-    // 5h absent from the payload entirely: no compaction outward.
+    // 5h absent from the payload entirely: the same packed result, no gap.
     setCards(weeklyOnlyCards);
-    expect(weeklyRing()?.getAttribute("data-ring-slot")).toBe("1");
-    expect(weeklyRing()?.getAttribute("r")).toBe("9.5");
-    expect(root.querySelector('.qg-slot-token__track[data-ring-slot="0"]')).toBeNull();
+    expect(weeklyRing()?.getAttribute("data-ring-slot")).toBe("0");
+    expect(weeklyRing()?.getAttribute("r")).toBe("12");
+    expect(root.querySelector('.qg-slot-token__track[data-ring-slot="1"]')).toBeNull();
 
-    // 5h returns: the outer ring comes back, Weekly does not move.
+    // 5h returns: the outer ring is 5h again and Weekly moves back to the middle.
     setCards(fullCards);
     expect(weeklyRing()?.getAttribute("data-ring-slot")).toBe("1");
     expect(weeklyRing()?.getAttribute("r")).toBe("9.5");
     expect(root.querySelector('.qg-slot-token__track[data-ring-slot="0"]')).not.toBeNull();
   });
 
-  it("leaves a missing middle slot empty instead of compacting the inner ring", () => {
+  it("packs a lone inner ring onto the outer track instead of skipping a track", () => {
     const five = row("card-gap", "five", { label: "5h" });
     const monthly = row("card-gap", "monthly", { label: "Monthly" });
     const cards = cardsFor([
@@ -291,13 +292,15 @@ describe("session.header strip in a real DOM", () => {
     ]);
     const { root } = mountStrip({ cards: () => cards });
 
+    // Contract: the kept rings are packed outermost inward, so the middle track
+    // is never empty and the inner ring never renders alone at r="7".
     expect(
       ringElements(root, ".qg-slot-token__track").map((track) => track.getAttribute("r")),
-    ).toEqual(["12", "7"]);
-    expect(root.querySelector('.qg-slot-token__track[data-ring-slot="1"]')).toBeNull();
+    ).toEqual(["12", "9.5"]);
+    expect(root.querySelector('.qg-slot-token__track[data-ring-slot="1"]')).not.toBeNull();
     expect(
       root.querySelector('.qg-slot-token__ring[data-row-id="card-gap#monthly"]')?.getAttribute("r"),
-    ).toBe("7");
+    ).toBe("9.5");
   });
 
   it("keeps a zero-ring token actionable without inventing progress", () => {

@@ -13,6 +13,7 @@ import { orderCardsByPreference } from "../contracts/card-order.js";
 import type { PrimaryQuotaWindowRef, ProviderCard, QuotaCardRow } from "../contracts/dashboard.js";
 import type { CardId } from "../contracts/identity.js";
 import { optionalRowId, rowIdForEntry } from "../contracts/identity.js";
+import { orderRowsByPreference } from "../contracts/row-order.js";
 import {
   formatAccountingQuantity,
   interpretAccountingRow,
@@ -87,7 +88,8 @@ export interface ProviderCardPreferences {
    * Sparse per-card row display order (`dashboard.rowOrder`) is presentation
    * only and applied by the UI, native header and Settings surfaces. The card
    * payload keeps provider emission order so legacy aggregate hidden ids keep
-   * resolving to the row that was emitted first.
+   * resolving to the row that was emitted first. It is also the ring order: the
+   * card's `primaryQuotaWindows` slots follow this order.
    */
   rowOrder?: Readonly<Record<string, readonly string[]>>;
 }
@@ -310,6 +312,25 @@ function mapEntryRow(params: {
 }
 
 /**
+ * Each row's position in the card's effective display order, aligned with
+ * `rows`.
+ *
+ * This is the exact rule the Quota card, the native preview and Settings apply
+ * (`orderRowsByPreference`), so a ring can never disagree with the row it names.
+ * The saved order is sparse: listed rows come first, every other row keeps
+ * emission position after them, and an absent order keeps emission order.
+ */
+function displayPositionsFor(
+  rows: readonly QuotaCardRow[],
+  rowOrder: readonly string[] | undefined,
+  controls: ProviderCard["visibilityRows"],
+): (number | undefined)[] {
+  const ordered = orderRowsByPreference(rows, rowOrder, (row) => row.rowId, controls ?? []);
+  const positionByRowId = new Map(ordered.map((row, index) => [row.rowId, index] as const));
+  return rows.map((row) => positionByRowId.get(row.rowId));
+}
+
+/**
  * Rows are deduplicated by `rowId`: two entries that resolve to the same typed
  * key (a provider metadata gap the provider must fix with `semantic`/`rowKey`)
  * never produce duplicate DOM ids. The first occurrence in emission order wins.
@@ -340,16 +361,27 @@ function mapEntryRows(params: {
     rows.push(row);
     keptEntries.push(sanitizedEntry);
   }
+  const visibilityRows = optionalVisibilityRowsFor(params.providerId, params.cardId, rows);
+  // Ring order is the row order: the server resolves the saved order here, so no
+  // surface has to decide which window is outermost.
+  const displayPositions = displayPositionsFor(
+    rows,
+    params.preferences.rowOrder?.[params.cardId],
+    visibilityRows,
+  );
   // Ring tracks come from the windows this card actually kept, packed from the
   // outermost track, so the slots are read after deduplication.
   const primaryQuotaWindows: PrimaryQuotaWindowRef[] = [];
-  for (const [index, slot] of primaryQuotaWindowSlots(params.providerId, keptEntries).entries()) {
+  for (const [index, slot] of primaryQuotaWindowSlots(
+    params.providerId,
+    keptEntries,
+    displayPositions,
+  ).entries()) {
     const row = rows[index];
     if (slot === undefined || row === undefined) continue;
     primaryQuotaWindows.push({ rowId: row.rowId, slot });
   }
   primaryQuotaWindows.sort((left, right) => left.slot - right.slot);
-  const visibilityRows = optionalVisibilityRowsFor(params.providerId, params.cardId, rows);
   return { rows, primaryQuotaWindows, visibilityRows };
 }
 
