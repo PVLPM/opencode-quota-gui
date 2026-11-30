@@ -221,7 +221,9 @@ derived from the observations themselves and is unaffected.
 
 Unchanged: burn, points, links, resets, conflicts, monitoring gaps, the
 `importedActivity` sections read from the plugin's own SQLite store, and the
-quota-history store schema. `usage-attribution.ts` and the worker `activity`
+quota-history store schema. Each section is now shown inside its provider card
+when that provider has exactly one account, and stays a standalone section when
+ownership is ambiguous. `usage-attribution.ts` and the worker `activity`
 command stay in place as reusable implementation for v1.5.0. The D8.1
 presence-span rival eligibility left the snapshot builder with the deferral
 (it only ever fed attribution); the store still computes the spans.
@@ -291,8 +293,9 @@ D10.2 integration (part 2):
   absolute provider timestamp (`exact`), while `resets_in_seconds` is a local
   offset (`estimated`). Import cursors and last outcome live in
   `usage_meta` (`import_state:<harness>`), so restarts resume, and a
-  disabled-to-enabled transition re-reads from offset 0 (idempotent through
-  dedupe keys).
+  disabled-to-enabled transition resumes from those persisted per-file cursors
+  too: disabling keeps the cursor, so only an absent cursor — a fresh opt-in or
+  a deleted history — backfills from offset 0.
 - Import runs only after a live quota cycle the host already performs. It is
   single-flight and debounced by that poll interval, reads at most 16 MiB of
   newly appended data per harness per opportunity, and never performs a
@@ -320,6 +323,16 @@ D10.2 integration (part 2):
   `openai` for Codex. It is returned only as `UsageSnapshot.importedActivity`
   sections labelled per harness, read over the requested range and never
   attached to a quota-window interval.
+- A harness section's identity is its import source, never the quota provider
+  that bills the same tokens: the name comes from the harness id (`claude-code`
+  → Claude Code, `codex` → Codex) and the mark is resolved from that same id
+  through the provider catalogue, while the provider ids above price and group
+  the rows and are not a display identity. Mistral stays the vendor identity of
+  its Quota card, and Vibe and Studio remain distinct budget rows inside that
+  card. Nothing is renamed to make the breakdown legible: provider ids, card
+  ids, row ids and the `ProviderCard` schema are unchanged. The duplicate
+  Mistral billing presentation stays a separate issue, and it is not a naming
+  one.
 - Imported fields are whitelisted before persistence: effort must be a known
   Codex/OpenCode value, model ids must match a conservative model-id shape
   (otherwise `unknown`), and an opaque Codex `limit_id` is hashed for row keys,
@@ -605,7 +618,7 @@ loop or scheduler of their own.
 | Provider | Polled | Quota windows | Reset precision | Identity source | Attribution eligibility |
 |---|---|---|---|---|---|
 | Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per credential per fetch, 3 s short timeout; one extra `/v1/whoami` identity read (then the console `/api/vibe/whoami` read when it proves nothing) per credential whose identity is not yet proven, in the same fetch, only while more than one credential is read | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus a `named:API budget` budget row whenever the platform reports an `api_budget` object with a positive `initial_budget`, or pay-as-you-go billing is enabled on that object or on the subscription (a zero limit with no PAYG stays hidden) | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key. Each source is read the way its owning tool resolves it — `MISTRAL_API_KEY` shadows `<VIBE_HOME>/.env`, and OpenCode contributes **every** saved `mistral` API-key login, active or not. Mistral bills the organization (keys are Workspace-scoped and use the organization's plan and PAYG settings), so the budgets are the organization's and several keys of one organization report one subscription. The budget payload carries no account id at all; `GET /v1/whoami` is the one documented read that does,  so it supplies `organization.id` (the budgets' owner) with `customer_id` as a kind-prefixed fallback. A key that reports only a billing customer joins the **single** organization whose own read reported that same customer id (`/v1/whoami` stated the link for that organization's key); when two known organizations claim one customer, or none does, the customer-only key keeps its own fallback group, and an organization group key only ever comes from an organization id a credential itself reported, so two known organizations are never merged — directly or through a customer-only key. Grouping uses those ids only, from this cycle or remembered for that same key fingerprint (a key never changes organization; forgotten on removal or rejection): matching values, labels and array order never group anything, and a credential whose identity read failed is its own account. The grouped pair is presentation-only — one shown card per billing group, the others keep their own card ids, rows and recorded history, marked `duplicateOfSourceId`/`presentation.duplicateOf` and hidden on Quota, the native panel, the session-header rings and tokens, notifications and the Usage account list (Settings and diagnostics still list them). Shown-card preference: a successful read, then a credential that reports a budget at all, then the one reporting the Studio API budget, then the active OpenCode connection, then `env` → `vibe_dotenv` → `opencode.db`, then the stable source id — a sibling whose budget is momentarily absent can never hide the one that has it. Rows display as `Vibe` / `Studio` with unchanged row keys | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
-| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`, plus the inferred `gemini-5h` — see the header-rings note below); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone. The card lists its rows by model group and shorter window first (Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly), never in the order the CLI printed them. The native session header rings every reported window while the card reports three or fewer (Claude/GPT 5h outer, Gemini Weekly middle, Claude/GPT Weekly inner on the account observed so far) and only the two five-hour buckets (`gemini-5h` outer, `3p-5h` inner) once it reports four or more, so a weekly window never substitutes for a missing five-hour one; rings are always packed from the outermost track, so a card with one or two windows leaves no empty track | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI's own `/usage` read carries no account identity, so no recorded activity is attributed even though the card now claims the `agy` and `agy-cli` routes (the Antigravity bridge and the CLI-backed provider, both spawning `agy`): a route mapping says which quota source is relevant, never which account a recorded step used |
+| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`, plus the inferred `gemini-5h` — see the header-rings note below); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone. The card lists its rows by model group and shorter window first (Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly), never in the order the CLI printed them. The native session header rings every reported window while the card reports three or fewer and only the two five-hour buckets once it reports four or more, so a weekly window never substitutes for a missing five-hour one; ring order is the card's own effective row order (the saved `dashboard.rowOrder` applied over the card's default order), so the account observed so far rings Gemini Weekly outermost, Claude/GPT 5h in the middle and Claude/GPT Weekly innermost on three reported windows, and `gemini-5h` outermost with `3p-5h` innermost on all four; visibility is applied before packing, so the shown rings start at the outermost track and leave none empty | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI's own `/usage` read carries no account identity, so no recorded activity is attributed even though the card now claims the `agy` and `agy-cli` routes (the Antigravity bridge and the CLI-backed provider, both spawning `agy`): a route mapping says which quota source is relevant, never which account a recorded step used |
 
 Notification eligibility follows from those row shapes:
 
@@ -635,10 +648,13 @@ Import limitations:
 - Imported Codex rate-limit runs are written by a synthetic `codex-import`
   cycle with no linked live polling, so intervals between them render as
   unobserved rather than continuous monitoring.
-- Toggling an import off and on re-reads from offset 0 to pick up the disabled
-  period. Imported invocations dedupe by key, and repeated Codex rate-limit
-  points are idempotent under the stored-sample policy: an exact
-  `(series, measuredAtMs, value)` replay is a no-op, never a second point.
+- Toggling an import off and on resumes from the transactionally committed
+  per-file cursors and reads only what was appended while it was disabled. A
+  fresh opt-in, a deleted history, a truncated or rewritten source, or an
+  unreadable cursor still re-reads from offset 0. Imported invocations dedupe
+  by key, and repeated Codex rate-limit points are idempotent under the
+  stored-sample policy: an exact `(series, measuredAtMs, value)` replay is a
+  no-op, never a second point.
 - Imported activity is shown only as separate recorded activity in
   `UsageSnapshot.importedActivity`; it is never merged into OpenCode
   attribution weights or estimated burn, and Codex activity is included.
@@ -680,7 +696,9 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
 - Model attribution in the Usage view (D7.2): the analytics activity read made
   opening Usage time out behind the worker's cold index scan, and activity from
   other harnesses carries no quota account identity. `usage-attribution.ts`, the
-  worker `activity` command and the isolated `importedActivity` sections remain.
+  worker `activity` command and the `importedActivity` sections remain, now
+  folded into the provider card that owns them, or shown standalone where no
+  single card can claim them.
 - Mistral Vibe and Antigravity CLI local session import.
 - Analytics queries executed in SQL (filtering history by range or scope in
   the database instead of loading the whole index into memory) and selective

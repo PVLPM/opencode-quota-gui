@@ -4,6 +4,55 @@ This log records material implementation decisions against the owner-approved
 `docs/research/native-gui-migration-architecture.md` baseline. The research
 report is intentionally ignored and remains unchanged.
 
+## D16 — Ring order follows the effective Quota row order
+
+Stage: 6
+Status: accepted
+Problem: Ring order came from a fixed provider preference. Each rule ranked its
+identities from the outermost ring inward, shortest window first, with the
+provider's model-group order breaking ties, so a user who saved a different
+Quota row order reordered the card's rows and not the session-header rings, and
+a header could disagree with the card it summarizes.
+Evidence: `src/gui/primary-quota-windows.ts` held that rank per identity and
+sorted the surviving candidates by it, while the order a card displays is
+resolved independently by `orderRowsByPreference` in `src/contracts/row-order.ts`
+from the saved `dashboard.rowOrder` plus the remaining emission order. Two
+answers to one question, and the header read the one the user cannot set.
+Options considered: Keep the fixed rank and document it; add a separate
+ring-order setting; take the order from the effective Quota row order.
+Decision: Use the effective Quota row order as the source of ring ordering for
+all providers, and keep ring membership and ring ordering separate: a rule still
+declares which reported rows may ring, and its existing provider-specific
+membership rule is preserved. For Antigravity that keeps all eligible windows
+ringing while the card reports three or fewer and only the five-hour windows
+once it reports four or more. Visibility is applied and the rings that remain
+pack from outermost inward without empty tracks. The order is the user's
+existing Quota row order, so row order takes precedence over the previous
+independent shortest-window-outermost rule, and no separate ring-order setting
+is introduced. Existing row identities and saved ordering preferences are
+preserved. The approved default Antigravity row order remains Gemini 5h, Gemini
+Weekly, Claude/GPT 5h, Claude/GPT Weekly, so a card that reports three windows
+rings Gemini Weekly on the outer track, Claude/GPT 5h in the middle and
+Claude/GPT Weekly inside, while a card that reports all four rings only Gemini 5h
+outside and Claude/GPT 5h inside.
+Why: One order answers both questions. The header then restates the card the
+user arranged instead of a second order they can neither see nor set.
+Trade-offs: Ring order now depends on user configuration: reordering a card's
+rows repaints its header rings, and the same provider can present different ring
+orders on two histories. A rule's declared rank no longer decides the ring
+order, so it cannot override the order the card presents.
+Product impact: The rings agree with the card's row order, and there is no new
+setting to keep in sync.
+Compatibility impact: None — row ids, saved `dashboard.rowOrder` preferences and
+the `primaryQuotaWindows` references are unchanged, so an existing saved order
+keeps applying.
+Test evidence: This entry records the decision, not a verification run; the
+coverage belongs to the ring projection's own suites
+(`tests/gui.primary-quota-windows.test.ts`,
+`tests/gui.native-session-header.test.ts`).
+Reversible: Yes.
+Owner review: owner-resolved
+
 ## D15 — Keep a measured card through transient failures
 
 Stage: 1
@@ -283,15 +332,13 @@ infrastructure; record real Desktop geometry and interaction as unverified.
 Why: The owner clarified that missing live geometry is not a blocker and that
 the product design must not change because of this limitation.
 Mapping: The shared card DTO carries optional existing row IDs with packed
-outer/middle/inner tracks. A provider rule declares only a preference order
-(rank), and the card's own reported windows decide the tracks: the rings always
-start at the outermost track with none empty between them, shortest window
-outermost and the provider's model-group order breaking ties, so a card with one
-or two ring windows uses the outer tracks. A ring row the user hides still
-leaves its track empty; packing happens on the server only, so hiding one ring
-never repaints the others. Unclassified visible percentage cards retain a
-logo-only token and combined-preview details; the client does not infer primary
-windows.
+outer/middle/inner tracks. A provider rule declares only which reported rows may
+ring, and D16 takes the order from the card's effective Quota row order:
+visibility is applied, the rings that survive start at the outermost track with
+none empty between them, so a card with one or two shown ring windows uses the
+outer tracks and a hidden ring no longer leaves an empty one. Unclassified
+visible percentage cards retain a logo-only token and combined-preview details;
+the client does not infer primary windows.
 Dynamic Kimi, Gemini and AGY rows, custom providers, and aggregate rows with
 unstable window identity are not assigned primary slots without reliable
 identities. Budget and auxiliary rows are not promoted to primary rings.
@@ -310,22 +357,23 @@ projection once their row identities were established (typed `Vibe budget`
 named metric, declared CLI bucket ids). Antigravity's ring membership is
 conditional on what the account reports, because the CLI prints only the buckets
 that account has: with three of its four declared ring candidates reported every
-one of them rings (the account observed so far rings Claude/GPT 5h outside,
-Gemini Weekly in the middle and Claude/GPT Weekly inside), and with all four of
-them reported only the two five-hour windows ring — the Gemini five-hour window
-on the outer track and the Claude/GPT five-hour window on the inner one — so a
-weekly window never substitutes for a missing five-hour bucket. The cutoff counts
-the declared ring candidates (`named:gemini-5h`, `named:gemini-weekly`,
-`named:3p-5h`, `named:3p-weekly`) the card actually carries, not every window the
-CLI prints: a bucket id outside those declarations neither rings nor pushes the
-card over the cutoff. The Gemini five-hour bucket id `gemini-5h` is inferred
-from the documented `<model-group>-<window>` pattern; no `/usage` read on any
-account has ever reported that bucket and no public CLI documentation names the
-bucket ids, so that track stays empty on this account. Ring packing and order
-apply to every provider with a known window length; the owner's rule order
-changed no other provider's relative ring order. A plan allowance that the
-provider reports as spend against a budget is promoted only by that provider's
-own primary-window rule, never by result type alone.
+one of them rings (under D16's row order the account observed so far rings Gemini
+Weekly outside, Claude/GPT 5h in the middle and Claude/GPT Weekly inside), and
+with all four of them reported only the two five-hour windows ring — the Gemini
+five-hour window on the outer track and the Claude/GPT five-hour window on the
+inner one — so a weekly window never substitutes for a missing five-hour bucket.
+The cutoff counts the declared ring candidates (`named:gemini-5h`,
+`named:gemini-weekly`, `named:3p-5h`, `named:3p-weekly`) the card actually
+carries, not every window the CLI prints: a bucket id outside those declarations
+neither rings nor pushes the card over the cutoff. The Gemini five-hour bucket id
+`gemini-5h` is inferred from the documented `<model-group>-<window>` pattern; no
+`/usage` read on any account has ever reported that bucket and no public CLI
+documentation names the bucket ids, so that track stays empty on this account.
+Ring packing applies to every provider with a known window length, and since D16
+each provider orders the rings it keeps by its own effective row order rather
+than by a shared window-length rule. A plan allowance that the provider reports
+as spend against a budget is promoted only by that provider's own primary-window
+rule, never by result type alone.
 Reversible: Yes.
 Owner review: owner-directed clarification
 
