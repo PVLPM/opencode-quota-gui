@@ -3076,6 +3076,24 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       ensurePricingRevision();
       const atMs = now();
       lastProjectScopes.set(projectId, widerRange(lastProjectScopes.get(projectId), range));
+      // Both project paths make the same staleness decision and schedule the same
+      // scoped read. An index-derived window is certified by nothing, so the
+      // derived first frame stays stale here until the scheduled scoped read
+      // lands.
+      const projectStale = (certified: number | undefined): boolean => {
+        const stale =
+          sidecarNewerThanIndex ||
+          certified === undefined ||
+          unavailable ||
+          atMs - certified >= refreshIntervalMs;
+        if (stale) {
+          requestBackground(
+            { detailSessionIds: [], projectScopes: [{ projectId, range }] },
+            sidecarNewerThanIndex || certified === undefined,
+          );
+        }
+        return stale;
+      };
       const cached = cachedProject(projectId, range);
       if (cached && (await warmCacheAllowed())) {
         let current = cached;
@@ -3097,17 +3115,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           }
         }
         if (!expired) {
-          const stale =
-            sidecarNewerThanIndex ||
-            certified === undefined ||
-            unavailable ||
-            atMs - certified >= refreshIntervalMs;
-          if (stale) {
-            requestBackground(
-              { detailSessionIds: [], projectScopes: [{ projectId, range }] },
-              sidecarNewerThanIndex || certified === undefined,
-            );
-          }
+          const stale = projectStale(certified);
           return projectSnapshotWithStaleness(current, stale);
         }
       }
@@ -3116,24 +3124,38 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       const certifiedBefore = projectCertifiedSyncAtMs(projectId, range, atMs);
       const covered = certifiedBefore !== undefined;
       if (!covered || !stateHasProject(projectId)) {
-        await requestRefresh({
-          detailSessionIds: [],
-          projectScopes: [{ projectId, range }],
-        });
+        // The scoped read does two jobs: it certifies the window and it discovers
+        // the external fork owners a project aggregate has to deduplicate against.
+        // For a real project it walks every message row of every session in the
+        // project (124 s measured on this checkout), and awaiting it in front of
+        // the first frame is what made opening - and reopening - a project cost a
+        // scan. So when the loaded index can already answer, the read still runs,
+        // but behind a stale answer instead of in front of it. Nothing here
+        // certifies: the answer below reports `stale` until that read lands, and
+        // no Home or other range is advanced.
+        //
+        // A loaded extent that starts after the requested window is the index
+        // saying it is missing rows the aggregate cannot see, so that case still
+        // reads first; an absent extent is not such a claim, and the scoped read
+        // that establishes coverage runs right behind this frame.
+        const windowSinceMs = rangeWindow(range, atMs).sinceMs;
+        const indexMissesWindow =
+          state.extent !== undefined && !coversSince(windowSinceMs, state.extent);
+        const deriveFromIndex =
+          stateHasProject(projectId) &&
+          !unavailable &&
+          state.occurrences.size > 0 &&
+          !indexMissesWindow;
+        if (!deriveFromIndex) {
+          await requestRefresh({
+            detailSessionIds: [],
+            projectScopes: [{ projectId, range }],
+          });
+        }
       }
       if (!stateHasProject(projectId)) throw new AnalyticsLookupError("project-not-found");
       const certified = projectCertifiedSyncAtMs(projectId, range, atMs);
-      const stale =
-        sidecarNewerThanIndex ||
-        certified === undefined ||
-        unavailable ||
-        atMs - certified >= refreshIntervalMs;
-      if (stale) {
-        requestBackground(
-          { detailSessionIds: [], projectScopes: [{ projectId, range }] },
-          sidecarNewerThanIndex || certified === undefined,
-        );
-      }
+      const stale = projectStale(certified);
       ensureModel();
       const result = measureSync("dtoAggregation", (): ProjectSnapshot => {
         const snapshot = model.project(

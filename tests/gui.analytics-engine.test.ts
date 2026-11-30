@@ -762,6 +762,93 @@ describe("analytics engine: rollup views and coverage", () => {
     expect(reads[0]?.params).not.toHaveProperty("sinceMs");
   });
 
+  /**
+   * The measured P0: opening a project re-read every message payload of that
+   * project (124 s on a real 7.6 GB source, 141 s after a restart) before it
+   * returned its first frame, even though the loaded index already held those
+   * rows. A scoped refresh may still run - it certifies the window - but it runs
+   * behind a stale answer instead of in front of it.
+   */
+  it("answers a project from the loaded index without reading its payloads", async () => {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("7d");
+    await first.engine.project("p1", "7d");
+    await flushAsync();
+    const saved = first.savedStates[first.savedStates.length - 1];
+    if (!saved) throw new Error("expected a persisted index");
+    const persisted = cloneState(saved);
+    await first.engine.close();
+
+    const calls: ReaderCall[] = [];
+    const second = harness(db, {
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => cloneState(persisted),
+    });
+    calls.length = 0;
+    const project = await second.engine.project("p1", "7d");
+    // Nothing was read before the answer went out...
+    expect(calls.filter((call) => call.method === "loadCompletedRows")).toHaveLength(0);
+    // Derived, not certified: the answer says so instead of claiming freshness.
+    expect(project.stale).toBe(true);
+    expect(project.usage.stale).toBe(true);
+    expect(project.totals.input).toBeGreaterThan(0);
+    // ...and the certification read still happens, behind that answer.
+    await flushAsync();
+    expect(calls.filter((call) => call.method === "loadCompletedRows").length).toBeGreaterThan(0);
+    await second.engine.close();
+  });
+
+  /**
+   * The reopen half of the P0: a sidecar saved after the index cannot certify
+   * coverage, so the project read used to run in front of the first frame even
+   * though the loaded extent already covered the requested window.
+   */
+  it("answers a project from a covering index when the sidecar is newer", async () => {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    const saved = first.savedStates[first.savedStates.length - 1];
+    if (!saved) throw new Error("expected a persisted index");
+    const presentation = first.savedPresentations[first.savedPresentations.length - 1];
+    if (!presentation) throw new Error("expected a persisted presentation");
+    const persisted = cloneState(saved);
+    await first.engine.close();
+    const newerSidecar: WarmAnalyticsPresentation = {
+      ...structuredClone(presentation),
+      sourceIdentity: db.identity,
+      savedAtMs: NOW + 60_000,
+    };
+
+    const calls: ReaderCall[] = [];
+    const second = harness(db, {
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => cloneState(persisted),
+      loadPresentation: async () => structuredClone(newerSidecar),
+    });
+    calls.length = 0;
+    // The shape under test: an index that already covers the window, and a
+    // sidecar saved after it, so nothing certifies coverage yet.
+    expect(persisted.extent).toEqual({ sinceMs: NOW - 24 * HOUR, untilMs: NOW });
+    expect(persisted.frontierAtMs).toBe(NOW);
+    const project = await second.engine.project("p1", "24h");
+    expect(calls.filter((call) => call.method === "loadCompletedRows")).toHaveLength(0);
+    expect(project.stale).toBe(true);
+    expect(project.totals.input).toBe(300);
+    // The scoped read that certifies this window still runs, behind that frame.
+    await flushAsync();
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "loadCompletedRows" &&
+          Array.isArray(call.params?.sessionIDs) &&
+          (call.params.sessionIDs as string[]).includes("ses_root"),
+      ),
+    ).toBe(true);
+    await second.engine.close();
+  });
+
   it("matches createUsageAnalytics exactly on a mixed dataset", async () => {
     const db = baseDb();
     db.rows.push(row("ses_other", "msg_tie", NOW - HOUR, { input: 7 }));
@@ -1668,10 +1755,18 @@ describe("analytics engine: scope reads", () => {
     });
 
     const after = await engine.project("p1", "7d");
-    // The unseen second external copy must be discovered even though one
-    // same-fingerprint external occurrence was already indexed.
-    expect(after.totals.input).toBe(200);
+    // The restarted index only knows the external copies it has already seen, so
+    // the first frame is that stale aggregate - served stale, never certified.
+    expect(after.stale).toBe(true);
+    expect(after.usage.stale).toBe(true);
+    expect(after.totals.input).toBe(300);
     await flushAsync();
+    // The scoped read behind that frame must still discover the unseen second
+    // external copy even though one same-fingerprint external occurrence was
+    // already indexed, and the next read is the exact certified total.
+    const certified = await engine.project("p1", "7d");
+    expect(certified.stale).toBe(false);
+    expect(certified.totals.input).toBe(200);
     const latest = savedStates[savedStates.length - 1];
     expect(latest?.occurrences.get("msg!2")?.updatedAtMs).toBe(NOW - HOUR);
     await engine.close();
