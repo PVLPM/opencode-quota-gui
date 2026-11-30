@@ -7,7 +7,7 @@
  * upsert-max, cross-harness exclusion, Codex rate-limit series, pricing and the
  * privacy-safe text columns.
  */
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -25,9 +25,14 @@ import {
 } from "../src/gui/quota-observation.js";
 import { createUsageImporter } from "../src/gui/usage-import-service.js";
 import { createUsageRecorder, type UsageRecorder } from "../src/gui/usage-recorder.js";
+import type { ClaudeCodeImportCursor } from "../src/lib/claude-code-history.js";
 import { openOpenCodeSqliteReadOnly } from "../src/lib/opencode-sqlite.js";
-import { hashUsageImport, sanitizeUsageImportModelId } from "../src/lib/usage-import.js";
-import { openUsageStore, type UsageStore } from "../src/lib/usage-store.js";
+import {
+  hashUsageImport,
+  sanitizeUsageImportModelId,
+  usageImportFileKey,
+} from "../src/lib/usage-import.js";
+import { openUsageStore, type UsageImportState, type UsageStore } from "../src/lib/usage-store.js";
 
 const BASE = Date.parse("2026-11-01T10:00:00.000Z");
 const MINUTE = 60_000;
@@ -89,6 +94,21 @@ async function store(): Promise<UsageStore> {
   const opened = await openUsageStore(dbPath);
   stores.push(opened);
   return opened;
+}
+
+/** One harness's stored invocation rows, read outside the writer. */
+async function invocationCount(harness: "claude-code" | "codex"): Promise<number> {
+  const reader = await openOpenCodeSqliteReadOnly(dbPath);
+  try {
+    return (
+      reader.get<{ total: number }>(
+        "SELECT COUNT(*) AS total FROM usage_import_invocations WHERE harness = ?",
+        [harness],
+      )?.total ?? 0
+    );
+  } finally {
+    reader.close();
+  }
 }
 
 function card(): ProviderCard {
@@ -158,8 +178,8 @@ function claudeLine(options: ClaudeLine = {}): string {
   })}\n`;
 }
 
-async function writeClaude(lines: string): Promise<string> {
-  const path = join(claudeRoot, "projects", "-SECRET-PROJECT", `${CLAUDE_SESSION}.jsonl`);
+async function writeClaude(lines: string, session = CLAUDE_SESSION): Promise<string> {
+  const path = join(claudeRoot, "projects", "-SECRET-PROJECT", `${session}.jsonl`);
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, lines);
   return path;
@@ -842,21 +862,6 @@ describe("usage import", () => {
 });
 
 describe("deleting imported history", () => {
-  /** One harness's stored invocation rows, read outside the writer. */
-  async function invocationCount(harness: "claude-code" | "codex"): Promise<number> {
-    const reader = await openOpenCodeSqliteReadOnly(dbPath);
-    try {
-      return (
-        reader.get<{ total: number }>(
-          "SELECT COUNT(*) AS total FROM usage_import_invocations WHERE harness = ?",
-          [harness],
-        )?.total ?? 0
-      );
-    } finally {
-      reader.close();
-    }
-  }
-
   function makeImporter(options: {
     store: UsageStore;
     settings: { claudeCode: boolean; codex: boolean };
@@ -1029,6 +1034,281 @@ describe("deleting imported history", () => {
     }
     // The polled series the recorder captured is not import data.
     expect(db.query({ startMs: 0, endMs: BASE + 60 * MINUTE }).runs.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * A switched-off harness keeps its cursor in the store, so the next enable
+ * resumes the persisted offsets. The run byte budget is the observable cost of
+ * getting that wrong: a scan that restarts at offset 0 spends it on history
+ * that is already imported and never reaches the records appended meanwhile.
+ */
+describe("resuming an importer after a disable", () => {
+  function makeImporter(options: {
+    store: UsageStore;
+    settings: { claudeCode: boolean; codex: boolean };
+    now: () => number;
+    maxBytesPerRun?: number;
+  }) {
+    return createUsageImporter({
+      store: async () => options.store,
+      loadSettings: async () => options.settings,
+      rootFor: (harness) => (harness === "claude-code" ? claudeRoot : codexRoot),
+      now: options.now,
+      ...(options.maxBytesPerRun === undefined ? {} : { maxBytesPerRun: options.maxBytesPerRun }),
+    });
+  }
+
+  function claudeCursor(state: UsageImportState | undefined): ClaudeCodeImportCursor | undefined {
+    return state?.cursor === undefined
+      ? undefined
+      : (JSON.parse(state.cursor) as ClaudeCodeImportCursor);
+  }
+
+  async function claudeEntry(importer: ReturnType<typeof createUsageImporter>) {
+    const result = await importer.queryActivity(
+      { intervals: [{ startMs: 0, endMs: BASE + 60 * MINUTE }], providerIds: ["alpha"] },
+      ["claude-code"],
+    );
+    return result.intervals[0]?.entries.find((entry) => entry.providerId === "anthropic");
+  }
+
+  it("backfills a fresh enable from offset zero and records the end offset", async () => {
+    const lines = claudeLine();
+    const path = await writeClaude(lines);
+    const db = await store();
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    const cursor = claudeCursor(db.getImportState("claude-code"));
+    expect(cursor?.version).toBe(1);
+    // No cursor existed, so the whole transcript was read from its start.
+    const file = cursor?.files[usageImportFileKey(path)];
+    expect(file?.byteOffset).toBe(Buffer.byteLength(lines));
+    expect(file?.size).toBe(Buffer.byteLength(lines));
+  });
+
+  it("resumes at the persisted cursor instead of rereading history after a disable", async () => {
+    const firstLines = claudeLine();
+    const firstPath = await writeClaude(firstLines);
+    const secondPath = await writeClaude(
+      claudeLine({
+        id: "msg-SECRET-0002",
+        requestId: "req-SECRET-0002",
+        uuid: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        timestamp: "2026-11-01T10:03:00.000Z",
+      }),
+      CLAUDE_SESSION_B,
+    );
+    const db = await store();
+    let clock = BASE;
+    // Discovery order is the budget lever: the unchanged transcript is read
+    // first, so a scan that restarted at offset 0 spends its budget there.
+    expect(firstPath < secondPath).toBe(true);
+    const settings = { claudeCode: true, codex: false };
+    const enabled = makeImporter({ store: db, settings, now: () => clock });
+    await enabled.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(2);
+    const imported = db.getImportState("claude-code");
+    expect(imported).toMatchObject({ enabled: true, status: "ok" });
+    const cursorsBefore = claudeCursor(imported)?.files ?? {};
+    expect(cursorsBefore[usageImportFileKey(firstPath)]?.byteOffset).toBe(
+      Buffer.byteLength(firstLines),
+    );
+
+    // Turning the switch off stops collection but keeps the cursor: only an
+    // explicit history reset deletes it.
+    settings.claudeCode = false;
+    clock += 2 * MINUTE;
+    await enabled.maybeRun(MINUTE);
+    const disabled = db.getImportState("claude-code");
+    expect(disabled?.enabled).toBe(false);
+    expect(disabled?.cursor).toBe(imported?.cursor);
+
+    // History that arrived while the importer was off. The resumed scan reads
+    // only these appended bytes; one that restarted at offset 0 would spend its
+    // whole budget on the two unchanged transcripts above and miss them.
+    await appendFile(
+      secondPath,
+      claudeLine({
+        id: "msg-SECRET-0003",
+        requestId: "req-SECRET-0003",
+        uuid: "cccccccc-dddd-4eee-8fff-000000000000",
+        timestamp: "2026-11-01T10:06:00.000Z",
+        tokens: {
+          input_tokens: 7,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: 3,
+        },
+      }),
+    );
+    clock += 2 * MINUTE;
+    settings.claudeCode = true;
+    const resumed = makeImporter({ store: db, settings, now: () => clock, maxBytesPerRun: 1 });
+    await resumed.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(3);
+    const claude = await claudeEntry(resumed);
+    expect(claude?.stepCount).toBe(3);
+    expect(claude?.tokens.input).toBe(27);
+    const state = db.getImportState("claude-code");
+    expect(state).toMatchObject({ enabled: true, status: "ok" });
+    const cursorsAfter = claudeCursor(state)?.files ?? {};
+    // The transcript that did not change kept its recorded frontier.
+    expect(cursorsAfter[usageImportFileKey(firstPath)]).toEqual(
+      cursorsBefore[usageImportFileKey(firstPath)],
+    );
+    expect(cursorsAfter[usageImportFileKey(secondPath)]?.byteOffset).toBe(
+      (await stat(secondPath)).size,
+    );
+  });
+
+  it("rereads from offset zero when the source file was truncated", async () => {
+    const path = await writeClaude(claudeLine());
+    const db = await store();
+    let clock = BASE;
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => clock,
+    });
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(1);
+    const before = (await stat(path)).size;
+
+    // A shorter rewrite is a truncation: the recorded offset is past its end.
+    await writeFile(
+      path,
+      claudeLine({
+        id: "msg-SECRET-0004",
+        requestId: "req-SECRET-0004",
+        uuid: "dddddddd-eeee-4fff-8000-111111111111",
+        timestamp: "2026-11-01T10:05:00.000Z",
+        tokens: { input_tokens: 4, output_tokens: 2 },
+      }),
+    );
+    const after = (await stat(path)).size;
+    expect(after).toBeLessThan(before);
+
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(2);
+    const claude = await claudeEntry(importer);
+    expect(claude?.stepCount).toBe(2);
+    expect(claude?.tokens.input).toBe(14);
+    expect(
+      claudeCursor(db.getImportState("claude-code"))?.files[usageImportFileKey(path)],
+    ).toMatchObject({ size: after, byteOffset: after });
+  });
+
+  it("rereads from offset zero when the persisted cursor is not readable", async () => {
+    const lines = claudeLine();
+    const path = await writeClaude(lines);
+    const db = await store();
+    db.setImportState("claude-code", { enabled: true, cursor: "{not-json" });
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    const cursor = claudeCursor(db.getImportState("claude-code"));
+    expect(cursor?.version).toBe(1);
+    expect(cursor?.files[usageImportFileKey(path)]?.byteOffset).toBe(Buffer.byteLength(lines));
+  });
+
+  it("rereads from offset zero when the persisted cursor has an unknown version", async () => {
+    await writeClaude(claudeLine());
+    const db = await store();
+    db.setImportState("claude-code", {
+      enabled: true,
+      cursor: JSON.stringify({ version: 2, files: {}, parentReplayKeys: [] }),
+    });
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    expect(claudeCursor(db.getImportState("claude-code"))?.version).toBe(1);
+  });
+
+  it("stays idempotent when a cursor commit fails", async () => {
+    const lines = claudeLine();
+    const path = await writeClaude(lines);
+    const db = await store();
+    let clock = BASE;
+    let failNext = false;
+    // Rows and cursor land in one transaction, so a failure must leave the
+    // previous frontier in place and the retry must upsert, not duplicate.
+    const flaky = Object.assign(Object.create(db) as UsageStore, {
+      commitImportChunk: (chunk: Parameters<UsageStore["commitImportChunk"]>[0]) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("commit-failed");
+        }
+        return db.commitImportChunk(chunk);
+      },
+    });
+    const importer = makeImporter({
+      store: flaky,
+      settings: { claudeCode: true, codex: false },
+      now: () => clock,
+    });
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(1);
+
+    await appendFile(
+      path,
+      claudeLine({
+        id: "msg-SECRET-0005",
+        requestId: "req-SECRET-0005",
+        uuid: "eeeeeeee-ffff-4000-8111-222222222222",
+        timestamp: "2026-11-01T10:07:00.000Z",
+        tokens: {
+          input_tokens: 7,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: 3,
+        },
+      }),
+    );
+    failNext = true;
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    expect(db.getImportState("claude-code")?.status).toBe("error");
+    expect(
+      claudeCursor(db.getImportState("claude-code"))?.files[usageImportFileKey(path)]?.byteOffset,
+    ).toBe(Buffer.byteLength(lines));
+
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(2);
+    const claude = await claudeEntry(importer);
+    expect(claude?.stepCount).toBe(2);
+    expect(claude?.tokens.input).toBe(17);
+
+    // The record that landed is not written twice on the next opportunity.
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(2);
   });
 });
 

@@ -322,18 +322,22 @@ export function createUsageImporter(options: UsageImporterOptions): UsageImporte
     generation: number,
   ): Promise<void> {
     const previous = store.getImportState(harness);
-    const resume = previous?.enabled === true;
-    // A transition to on restarts from offset 0; subsequent runs resume the
-    // persisted cursor. Re-reading is idempotent through the dedupe keys.
-    const state: UsageImportState = resume
-      ? (previous ?? { enabled: true })
-      : {
-          enabled: true,
-          ...(previous?.lastImportedAtMs !== undefined
-            ? { lastImportedAtMs: previous.lastImportedAtMs }
-            : {}),
-          ...(previous?.status !== undefined ? { status: previous.status } : {}),
-        };
+    // The cursor is the resume evidence, not the switch: turning an importer
+    // off keeps the cursor, so a later enable continues from the persisted
+    // offsets instead of rereading unchanged history. Only an explicit history
+    // reset drops the cursor, and a missing or unreadable one backfills from
+    // offset 0 (idempotent through the dedupe keys).
+    const resume = previous?.cursor !== undefined;
+    const state: UsageImportState =
+      resume && previous !== undefined
+        ? { ...previous, enabled: true }
+        : {
+            enabled: true,
+            ...(previous?.lastImportedAtMs !== undefined
+              ? { lastImportedAtMs: previous.lastImportedAtMs }
+              : {}),
+            ...(previous?.status !== undefined ? { status: previous.status } : {}),
+          };
     if (!resume && !persist(store, harness, state, generation)) return;
     if (harness === "claude-code") {
       await importClaudeCode(
