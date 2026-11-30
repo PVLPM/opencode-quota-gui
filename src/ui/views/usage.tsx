@@ -5,7 +5,7 @@ import type { UsageActivitySnapshot, UsageSnapshot } from "../../contracts/usage
 import type { DisplayPreferences } from "../components/quota-card";
 import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
-import { UsageImportedSection } from "../components/usage-imported";
+import { partitionImportedActivity, UsageImportedSection } from "../components/usage-imported";
 import { USAGE_MONITORED_LEGEND_ID } from "../usage-model";
 import { usageRunwayIndex } from "../usage-runway";
 
@@ -29,6 +29,12 @@ function UsageLegend(): JSX.Element {
  * request. One compact card per account; the tab already names the view, so the
  * page keeps no heading and no counts. What the plots and their numbers mean is
  * explained once, in the shared legend below every card, never once per card.
+ *
+ * Imported harness activity is placed by evidence, not by tidiness: a harness
+ * joins the card of its own provider only while that provider has exactly one
+ * account, and otherwise keeps its own standalone section
+ * (`partitionImportedActivity`). Nothing here names a billing association the
+ * payload never recorded.
  */
 export function UsageView(props: {
   snapshot: UsageSnapshot;
@@ -53,6 +59,10 @@ export function UsageView(props: {
       : undefined;
   const activityFor = (accountKey: string) =>
     activity()?.accounts.find((entry) => entry.accountKey === accountKey);
+  /** Evidence decides placement; the card never guesses a billing association. */
+  const imported = createMemo(() =>
+    partitionImportedActivity(activity()?.importedActivity ?? [], props.snapshot.accounts),
+  );
 
   return (
     <section class="qg-section qg-usage-view" aria-label="Usage">
@@ -82,6 +92,7 @@ export function UsageView(props: {
                 index={index()}
                 activity={activityFor(account.accountKey)}
                 activityFailed={props.activityFailed === true}
+                importedActivity={imported().attached.get(account.accountKey)}
               />
             )}
           </For>
@@ -89,7 +100,7 @@ export function UsageView(props: {
       </Show>
 
       <div class="qg-usage-imported-activity">
-        <For each={activity()?.importedActivity ?? []}>
+        <For each={imported().standalone}>
           {(section) => (
             <UsageImportedSection activity={section} timeZone={props.snapshot.timeZone} />
           )}

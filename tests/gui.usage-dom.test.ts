@@ -1,3 +1,8 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -6,7 +11,8 @@ import {
   buildSyntheticUsageSnapshot,
 } from "../scripts/fixtures/synthetic-usage.mjs";
 import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
-import type { UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
+import type { RowId } from "../src/contracts/identity";
+import type { UsageAccount, UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
 import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
@@ -25,6 +31,30 @@ const SNAPSHOT = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
 // Recorded activity comes from its own read (D13) and is never part of the
 // chart payload.
 const ACTIVITY = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+
+/**
+ * The Mistral billing card as the provider registers it: one vendor identity
+ * (`mistral`, `Mistral Vibe`) whose Vibe allowance and Studio API budget are two
+ * separate budget rows. Its window series are the fixture's own, re-keyed to the
+ * registered `named` metrics so the two rows stay distinguishable.
+ */
+function mistralAccount(): UsageAccount {
+  const [series] = SNAPSHOT.accounts[0]?.windows ?? [];
+  if (series === undefined) throw new Error("the usage fixture has no window series to re-key");
+  const budgetRow = (metricName: string, label: string) => ({
+    ...series,
+    rowId: `named:${metricName}` as RowId,
+    label,
+    metric: { kind: "named" as const, name: metricName },
+  });
+  return {
+    accountKey: "synthetic-mistral",
+    providerId: "mistral",
+    providerLabel: "Mistral Vibe",
+    source: "opencode-poll",
+    windows: [budgetRow("Vibe budget", "Vibe"), budgetRow("API budget", "Studio")],
+  };
+}
 
 function mount(
   mode: "used" | "remaining",
@@ -386,28 +416,196 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("renders imported harness activity as its own labelled section", () => {
+  it("renders a harness that no single card owns as its own labelled section", () => {
     const { target, dispose } = mount("remaining");
 
+    // Two OpenAI cards (Work, Personal) share the provider the Codex harness
+    // bills, so no card may claim its activity: it keeps its own labelled
+    // section instead of being placed by a guess.
     const sections = target.querySelectorAll(".qg-usage-imported");
-    expect(sections).toHaveLength(2);
+    expect(sections).toHaveLength(1);
     expect(sections[0]?.getAttribute("aria-label")).toContain(
-      "Imported from Claude Code — recorded activity, not attributed to quota",
-    );
-    expect(sections[1]?.getAttribute("aria-label")).toContain(
       "Imported from Codex — recorded activity, not attributed to quota",
     );
     expect(target.textContent).toContain("Claude Code");
     expect(target.textContent).toContain("Codex");
     expect(target.textContent).toContain("imported");
-    expect(sections[0]?.textContent).toContain("claude-sonnet-4-5");
+    expect(sections[0]?.textContent).toContain("gpt-5.2-codex");
+    expect(sections[0]?.textContent).toContain("high");
     expect(sections[0]?.textContent).toContain("API-equivalent");
-    expect(sections[1]?.textContent).toContain("gpt-5.2-codex");
-    expect(sections[1]?.textContent).toContain("high");
 
-    // Imported sections sit after every quota account card, outside their charts.
+    // A standalone section still sits outside every quota account card.
     const cards = [...target.querySelectorAll(".qg-usage-account")];
     expect(cards.some((card) => card.querySelector(".qg-usage-imported"))).toBe(false);
+
+    dispose();
+  });
+
+  it("renders a harness inside the one card that can own it", () => {
+    const { target, dispose } = mount("remaining");
+    const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
+    expect(cards).toHaveLength(3);
+
+    // The Claude Agent card is the provider's only account, so the Claude Code
+    // harness joins it as its collapsed Usage breakdown instead of standing
+    // beside it as a second large card.
+    const [openaiWork, openaiPersonal, claudeAgent] = cards;
+    expect(openaiWork?.querySelector(".qg-usage-breakdown")).toBeNull();
+    expect(openaiPersonal?.querySelector(".qg-usage-breakdown")).toBeNull();
+    const breakdown = claudeAgent?.querySelector<HTMLElement>(
+      "details.qg-usage-breakdown.qg-details",
+    );
+    expect(breakdown).not.toBeNull();
+
+    const harness = breakdown?.querySelector<HTMLElement>('[data-usage-harness="claude-code"]');
+    expect(harness).not.toBeNull();
+    // The harness keeps its own name, mark, recorded totals and model rows: the
+    // card's vendor identity is never restated inside its rows.
+    expect(harness?.querySelector(".qg-usage-breakdown__harness-name")?.textContent).toBe(
+      "Claude Code",
+    );
+    expect(harness?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
+      "claude-agent",
+    );
+    expect(harness?.getAttribute("role")).toBe("group");
+    expect(harness?.getAttribute("aria-label")).toContain(
+      "Imported from Claude Code — recorded activity, not attributed to quota",
+    );
+    expect(harness?.textContent).toContain("2 steps");
+    expect(harness?.textContent).toContain("tokens");
+    expect(harness?.textContent).toContain("API-equivalent");
+    expect(harness?.textContent).toContain("claude-sonnet-4-5");
+    // Represented inside the card, it is not repeated as a large card surface.
+    expect(claudeAgent?.querySelector(".qg-usage-imported")).toBeNull();
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+
+    dispose();
+  });
+
+  it("keeps a harness standalone when its provider has more than one account", () => {
+    const [agent] = SNAPSHOT.accounts.filter((account) => account.providerId === "claude-agent");
+    if (agent === undefined) throw new Error("the usage fixture has no Claude Agent account");
+    const second = { ...agent, accountKey: "synthetic-claude-agent-second" };
+    const { target, dispose } = mount("remaining", {
+      snapshot: { ...SNAPSHOT, accounts: [agent, second] },
+    });
+
+    // Two Claude Agent accounts: which one the imported Claude Code history was
+    // billed to is unknowable, so nothing may put it inside either card. The
+    // section stays truthful on its own rather than inventing an association.
+    for (const card of target.querySelectorAll<HTMLElement>("article.qg-usage-account")) {
+      expect(card.querySelector(".qg-usage-breakdown")).toBeNull();
+      expect(card.querySelector("[data-usage-harness]")).toBeNull();
+    }
+    const harnesses = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    expect(harnesses.map((node) => node.dataset.usageHarness)).toEqual(["claude-code", "codex"]);
+
+    dispose();
+  });
+
+  it("keeps the breakdown collapsed until it is opened", () => {
+    const { target, dispose } = mount("remaining");
+    const breakdown = target.querySelector<HTMLDetailsElement>("details.qg-usage-breakdown");
+    expect(breakdown).not.toBeNull();
+    // Collapsed by default, and placed after the window list: the approved
+    // compact per-window headers stay the card's only visible content.
+    expect(breakdown?.open).toBe(false);
+    const windows = breakdown?.closest("article")?.querySelector(".qg-usage-account__windows");
+    expect(windows?.nextElementSibling).toBe(breakdown);
+    expect(breakdown?.querySelector("summary")?.textContent).toContain("Usage breakdown");
+    expect(breakdown?.querySelector("summary")?.textContent).toContain("Claude Code");
+
+    // The model rows keep their own disclosure, also collapsed, with the
+    // payload's effort children underneath each one.
+    const models = [
+      ...(breakdown?.querySelectorAll<HTMLDetailsElement>("details.qg-usage-breakdown__model") ??
+        []),
+    ];
+    expect(models).toHaveLength(1);
+    expect(models[0]?.open).toBe(false);
+    expect(models[0]?.querySelectorAll(".qg-usage-breakdown__effort")).toHaveLength(1);
+
+    // Opening is the browser's own disclosure state; nothing here needs script.
+    if (breakdown !== null) breakdown.open = true;
+    expect(breakdown?.open).toBe(true);
+    expect(breakdown?.querySelector('[data-usage-harness="claude-code"]')).not.toBeNull();
+
+    dispose();
+  });
+
+  it("marks each imported harness from its own import source, not its vendor", () => {
+    const { target, dispose } = mount("remaining");
+
+    const markOf = (section: Element | null | undefined) =>
+      section?.querySelector<HTMLElement>(".qg-card__identity > .qg-card__logo");
+
+    // The import source decides the mark, in either placement: `codex` resolves
+    // to the OpenAI artwork on its standalone section and `claude-code` to the
+    // Claude Agent artwork on the row inside its card. Neither falls back to the
+    // generic mark, and neither takes the mark of the provider that bills them.
+    const [standalone] = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    const nested = target.querySelector<HTMLElement>(
+      '.qg-usage-breakdown [data-usage-harness="claude-code"]',
+    );
+    expect(markOf(standalone)?.dataset.providerLogo).toBe("openai");
+    expect(markOf(nested)?.dataset.providerLogo).toBe("claude-agent");
+    expect(markOf(standalone)?.style.getPropertyValue("--qg-provider-logo")).toContain(
+      "/assets/providers/openai.svg",
+    );
+    expect(markOf(nested)?.style.getPropertyValue("--qg-provider-logo")).toContain(
+      "/assets/providers/claude-agent.svg",
+    );
+
+    // The mark is decorative; the harness name beside it carries the identity,
+    // and it is the harness name, never a vendor product name.
+    expect(markOf(standalone)?.getAttribute("aria-hidden")).toBe("true");
+    expect(markOf(nested)?.getAttribute("aria-hidden")).toBe("true");
+    expect(standalone?.querySelector(".qg-card__provider")?.textContent).toBe("Codex");
+    expect(nested?.querySelector(".qg-usage-breakdown__harness-name")?.textContent).toBe(
+      "Claude Code",
+    );
+    expect(target.querySelector('[data-usage-harness] [data-provider-logo="mistral"]')).toBeNull();
+    expect(target.querySelector('[data-usage-harness] [data-provider-logo="generic"]')).toBeNull();
+
+    dispose();
+  });
+
+  it("leaves the Mistral card's mark, label and two budget rows alone", () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: { ...SNAPSHOT, accounts: [mistralAccount()] },
+    });
+
+    const card = target.querySelector<HTMLElement>("article.qg-usage-account");
+    expect(card).not.toBeNull();
+    // The vendor identity is untouched by the harness marks: the card keeps the
+    // Mistral mark and the Mistral Vibe label, and no harness mark reaches it.
+    expect(card?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
+      "mistral",
+    );
+    expect(card?.querySelector(".qg-card__provider")?.textContent).toBe("Mistral Vibe");
+    expect(card?.querySelector('[data-provider-logo="claude-agent"]')).toBeNull();
+    expect(card?.querySelector('[data-provider-logo="openai"]')).toBeNull();
+    expect(card?.textContent).not.toContain("Claude Code");
+    expect(card?.textContent).not.toContain("Codex");
+    // Vibe and Studio stay two rows of the one Mistral billing card.
+    const rows = [...(card?.querySelectorAll<HTMLElement>(".qg-usage-window__title") ?? [])].map(
+      (title) => title.textContent,
+    );
+    expect(rows).toEqual(["Vibe", "Studio"]);
+
+    // Neither harness is billed by this card, so neither joins it: a Mistral
+    // login can charge for a Claude Code session, but nothing in the payload
+    // says so, and the section stays standalone rather than claiming it.
+    expect(card?.querySelector(".qg-usage-breakdown")).toBeNull();
+    expect(card?.querySelector("[data-usage-harness]")).toBeNull();
+    const sections = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    expect(sections).toHaveLength(2);
+    expect(sections[0]?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
+      "claude-agent",
+    );
+    expect(sections[1]?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
+      "openai",
+    );
 
     dispose();
   });
@@ -439,8 +637,10 @@ describe("Usage view DOM", () => {
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
     expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
 
-    // The separate imported-activity sections are untouched.
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
+    // The cards that no harness owns still carry no breakdown, and both
+    // harnesses are represented: one inside its card, one on its own section.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(2);
     dispose();
   });
 
@@ -520,10 +720,14 @@ describe("Usage recorded activity (D13)", () => {
         ...(cards[cardIndex]?.querySelectorAll<HTMLElement>(".qg-usage-window") ?? []),
       ];
       if (account.state !== "recorded") {
-        // An uncertified read prints no number at all, never zero tokens or $0.00.
+        // No enrichment for this card: its headers carry the monitored figure
+        // alone, never a made-up zero and never an empty slot.
         expect(charts.length).toBeGreaterThan(0);
         for (const chart of charts) {
-          expect(chart.querySelector(".qg-usage-window__stats")).toBeNull();
+          const stats = chart.querySelector(".qg-usage-window__stats")?.textContent ?? "";
+          expect(stats).toMatch(/Monitored \d+%?\* usage/);
+          expect(stats).not.toContain("tokens");
+          expect(stats).not.toContain("$");
         }
         return;
       }
@@ -540,7 +744,13 @@ describe("Usage recorded activity (D13)", () => {
     });
     // Two certified windows on the first card and three on the last one.
     expect(counted).toBe(5);
-    expect(target.querySelectorAll(".qg-usage-window__stats")).toHaveLength(5);
+    // Every window keeps a header: the monitored figure needs no enrichment, so
+    // the sixth window (the uncertified card) still shows one - without tokens.
+    const headers = [...target.querySelectorAll(".qg-usage-window__stats")].map(
+      (node) => node.textContent ?? "",
+    );
+    expect(headers).toHaveLength(6);
+    expect(headers.filter((text) => text.includes("tokens"))).toHaveLength(5);
 
     // No account-level sentence survives anywhere on the view.
     expect(target.textContent).not.toContain("Recorded via");
@@ -600,19 +810,122 @@ describe("Usage recorded activity (D13)", () => {
     mismatched.dispose();
   });
 
-  it("omits the numbers while the enrichment is loading and after it failed", () => {
+  it("reads a partly matched enrichment as a lower bound, never as a complete total", () => {
+    const honest = mount("remaining");
+    const atomsOf = (target: HTMLElement, accountIndex: number, windowIndex: number) => {
+      const card = target.querySelectorAll<HTMLElement>("article.qg-usage-account")[accountIndex];
+      const window = card?.querySelectorAll<HTMLElement>(".qg-usage-window")[windowIndex];
+      return [...(window?.querySelectorAll<HTMLElement>(".qg-usage-window__stat") ?? [])].map(
+        (atom) => atom.textContent ?? "",
+      );
+    };
+
+    // A certified window with more than one interval: dropping exactly one of
+    // them leaves a real total that is still incomplete.
+    let found: { accountIndex: number; windowIndex: number } | undefined;
+    for (const [accountIndex, account] of ACTIVITY.accounts.entries()) {
+      if (account.state !== "recorded") continue;
+      const windowIndex = account.windows.findIndex((window) => window.intervals.length > 1);
+      if (windowIndex >= 0) {
+        found = { accountIndex, windowIndex };
+        break;
+      }
+    }
+    if (found === undefined) throw new Error("no multi-interval certified window in the fixture");
+    const complete = atomsOf(honest.target, found.accountIndex, found.windowIndex);
+    expect(complete).toHaveLength(3);
+    expect(complete[2]).toMatch(/^≈ \$/);
+    honest.dispose();
+
+    const partial = {
+      ...ACTIVITY,
+      accounts: ACTIVITY.accounts.map((entry, index) =>
+        index !== found.accountIndex
+          ? entry
+          : {
+              ...entry,
+              windows: entry.windows.map((window, position) =>
+                position !== found.windowIndex
+                  ? window
+                  : {
+                      ...window,
+                      intervals: window.intervals.map((interval, intervalIndex) =>
+                        intervalIndex === 0 ? { ...interval, endMs: interval.endMs + 1 } : interval,
+                      ),
+                    },
+              ),
+            },
+      ),
+    };
+    const mounted = mount("remaining", { activity: partial });
+    const printed = atomsOf(mounted.target, found.accountIndex, found.windowIndex);
+    // The numbers this window could still attribute are printed, and the price
+    // of a total that lost an interval is a floor, not an approximation.
+    expect(printed).toHaveLength(3);
+    expect(printed[1]).toMatch(/tokens$/);
+    expect(printed[2]).toMatch(/^≥ \$/);
+    expect(printed).not.toEqual(complete);
+    mounted.dispose();
+  });
+
+  it("keeps the monitored figure when the enrichment is loading or failed", () => {
     const loading = mount("remaining", { activity: "none" });
-    // The charts are already there; only the recorded numbers are pending.
+    // The charts are already there, and so is the figure that needs no enrichment.
     expect(loading.target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
-    expect(loading.target.querySelectorAll(".qg-usage-window__stats")).toHaveLength(0);
+    const loadingStats = loading.target.querySelectorAll(".qg-usage-window__stats");
+    expect(loadingStats.length).toBeGreaterThan(0);
+    for (const stats of loadingStats) {
+      expect(stats.textContent).toMatch(/Monitored \d+%?\* usage/);
+      expect(stats.textContent).not.toContain("tokens");
+      expect(stats.textContent).not.toContain("$");
+    }
     expect(loading.target.textContent).not.toContain("Loading recorded activity");
     loading.dispose();
 
     const failed = mount("remaining", { activity: "none", activityFailed: true });
     expect(failed.target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
-    expect(failed.target.querySelectorAll(".qg-usage-window__stats")).toHaveLength(0);
+    const failedStats = failed.target.querySelectorAll(".qg-usage-window__stats");
+    expect(failedStats.length).toBe(loadingStats.length);
+    for (const stats of failedStats) {
+      expect(stats.textContent).toMatch(/Monitored \d+%?\* usage/);
+      expect(stats.textContent).not.toContain("tokens");
+    }
     expect(failed.target.textContent).not.toContain("Recorded activity unavailable");
     failed.dispose();
+  });
+
+  it("keeps each header number whole, so a narrow card wraps instead of cutting it", () => {
+    const { target, dispose } = mount("remaining");
+    const headers = [...target.querySelectorAll<HTMLElement>(".qg-usage-window__stats")];
+    expect(headers).toHaveLength(6);
+
+    for (const header of headers) {
+      const atoms = [...header.querySelectorAll<HTMLElement>(".qg-usage-window__stat")].map(
+        (atom) => atom.textContent ?? "",
+      );
+      // One atom per number, and the separator between them is real text: the
+      // header reads and copies exactly as it prints, and a break can only fall
+      // between atoms - never inside "12.9M tokens" or "$3.92".
+      expect(atoms.length).toBeGreaterThan(0);
+      expect(header.textContent).toBe(atoms.join(" · "));
+      for (const atom of atoms) {
+        expect(atom).not.toContain("·");
+        expect(atom).not.toContain("  ");
+        expect(atom.trim()).toBe(atom);
+      }
+    }
+
+    // The approved compact header on a certified window, in this order and
+    // with nothing verbose beside it.
+    const atoms = [...(headers[0]?.querySelectorAll(".qg-usage-window__stat") ?? [])].map(
+      (atom) => atom.textContent ?? "",
+    );
+    expect(atoms).toHaveLength(3);
+    expect(atoms[0]).toMatch(/^Monitored [\d<]+%\* usage$/);
+    expect(atoms[1]).toMatch(/^(0|[\d.]+\w?) tokens$/);
+    expect(atoms[2]).toMatch(/^(≈|≥) \$\d+\.\d{2}$/);
+    expect(headers[0]?.textContent).toBe(atoms.join(" · "));
+    dispose();
   });
 
   it("adds recorded tokens and API-equivalent cost to the inspected interval", async () => {
@@ -708,12 +1021,32 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
-  it("keeps the imported harness sections out of every account card", () => {
+  it("places a harness only in the card that owns it, never beside it twice", () => {
     const { target, dispose } = mount("remaining");
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
-    for (const card of target.querySelectorAll(".qg-usage-account")) {
-      expect(card.textContent).not.toContain("Imported from");
+    // Contract (owner requirement 5, "stop repeating a harness as a large
+    // standalone card where it is now represented inside a card"): a harness
+    // appears exactly once, and the placement follows the provider evidence -
+    // Claude Code inside the sole Claude Agent card, Codex on its own section
+    // because two OpenAI cards leave its account unknowable.
+    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(2);
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+    const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
+    const owned = cards.map((card) => [
+      ...card.querySelectorAll<HTMLElement>("[data-usage-harness]"),
+    ]);
+    expect(owned.map((rows) => rows.map((row) => row.dataset.usageHarness))).toEqual([
+      [],
+      [],
+      ["claude-code"],
+    ]);
+    // The harness inside a card draws no card surface of its own, and the one
+    // that stays standalone sits outside every card.
+    for (const card of cards) {
+      expect(card.querySelector(".qg-usage-imported")).toBeNull();
     }
+    const [standalone] = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    expect(standalone?.closest("article.qg-usage-account")).toBeNull();
+    expect(standalone?.dataset.usageHarness).toBe("codex");
     dispose();
   });
 });
@@ -731,11 +1064,16 @@ describe("Usage route", () => {
     } as unknown as QuotaSnapshot;
   }
 
-  /** Recorded headers are the view's only visible enrichment evidence. */
+  /**
+   * Recorded headers are the view's only visible enrichment evidence. The
+   * monitored figure prints without enrichment, so this counts the headers that
+   * actually carry recorded tokens - otherwise the race tests below could not
+   * tell one payload from another.
+   */
   function recordedHeaders(target: HTMLElement): string[] {
-    return [...target.querySelectorAll(".qg-usage-window__stats")].map(
-      (header) => header.textContent ?? "",
-    );
+    return [...target.querySelectorAll(".qg-usage-window__stats")]
+      .map((header) => header.textContent ?? "")
+      .filter((text) => text.includes("tokens"));
   }
 
   function runwayCard(): ProviderCard {
@@ -953,10 +1291,14 @@ describe("Usage route", () => {
     await vi.waitFor(() => expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6));
     expect(recordedHeaders(target)).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
+    expect(target.querySelectorAll(".qg-usage-breakdown")).toHaveLength(0);
 
     release();
     await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(2);
+    // Both harnesses arrive late: one inside its card, one on its own section.
+    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(2);
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+    expect(target.querySelectorAll(".qg-usage-breakdown")).toHaveLength(1);
     document.body.replaceChildren();
   });
 
@@ -1121,5 +1463,311 @@ describe("Usage route", () => {
     expect(target.querySelectorAll(".qg-usage-chart__projection")).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
     document.body.replaceChildren();
+  });
+});
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PRODUCT_STYLES = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
+const NATIVE_STYLES = readFileSync(path.join(repoRoot, "src/native/native.css"), "utf8");
+
+/** First exact rule body for a selector; an absent selector is an empty body. */
+function cssRuleBody(source: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "s").exec(source)?.[1] ?? "";
+}
+
+/** Bodies of every `@container` block, nested braces included. */
+function containerBlocks(source: string): string[] {
+  const blocks: string[] = [];
+  let start = source.indexOf("@container");
+  while (start !== -1) {
+    const open = source.indexOf("{", start);
+    if (open === -1) break;
+    let depth = 0;
+    let cursor = open;
+    for (; cursor < source.length; cursor += 1) {
+      if (source[cursor] === "{") depth += 1;
+      else if (source[cursor] === "}") {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    blocks.push(source.slice(open + 1, cursor));
+    start = source.indexOf("@container", cursor);
+  }
+  return blocks;
+}
+
+/**
+ * The header is laid out from the card's own width and from text atoms, not
+ * from a media query and not from one nowrap string: a narrow panel wraps the
+ * numbers between them instead of cutting the last one off, and the strip that
+ * carries no enrichment cannot take a different number of rows than the one
+ * that does.
+ */
+describe("Usage header layout contract", () => {
+  it("sizes the header by the card it sits in, never by the browser window", () => {
+    expect(cssRuleBody(PRODUCT_STYLES, ".qg-usage-window")).toContain(
+      "container-type: inline-size",
+    );
+    expect(PRODUCT_STYLES).toContain("@container (max-width: 400px)");
+    const stacking = containerBlocks(PRODUCT_STYLES).filter((block) =>
+      block.includes(".qg-usage-window__head"),
+    );
+    expect(stacking).toHaveLength(1);
+    expect(stacking[0]).toContain("flex-direction: column");
+    expect(stacking[0]).toContain("align-items: stretch");
+  });
+
+  it("breaks the line between numbers and never inside one", () => {
+    const stats = cssRuleBody(PRODUCT_STYLES, ".qg-usage-window__stats");
+    expect(stats).toContain("white-space: normal");
+    expect(stats).not.toContain("nowrap");
+    expect(stats).toContain("min-width: 0");
+    expect(cssRuleBody(PRODUCT_STYLES, ".qg-usage-window__stat")).toContain("white-space: nowrap");
+  });
+
+  it("lets the status rail move under the navigation instead of past the pane edge", () => {
+    const chrome = cssRuleBody(PRODUCT_STYLES, ".qg-chrome");
+    // The row keeps its height while both groups fit and grows when they do not,
+    // so neither the status text nor the settings control leaves the pane.
+    expect(chrome).toContain("flex-wrap: wrap");
+    expect(chrome).toContain("flex: 0 0 48px");
+  });
+});
+
+/**
+ * The two defects the owner could see are layout, not markup: the right-hand
+ * rail ran past the pane edge and the header took an extra row once the
+ * recorded numbers landed. A local Chromium makes both measurable; CI may not
+ * have one, so the check skips there.
+ */
+const layoutBrowser = [
+  process.env.QG_LAYOUT_BROWSER,
+  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
+  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+  "/usr/bin/google-chrome",
+  "/usr/bin/google-chrome-stable",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+].find((candidate): candidate is string => Boolean(candidate) && existsSync(candidate));
+
+/** The panel's top chrome and range control, as `panel.tsx` renders them. */
+function panelShell(name: string, width: number, markup: string): string {
+  const items = ["Current", "24h", "7d", "30d", "Lifetime"]
+    .map(
+      (label) =>
+        `<button type="button" role="radio" aria-checked="${
+          label === "7d" ? "true" : "false"
+        }" tabindex="${label === "7d" ? 0 : -1}" data-slot="segmented-control-v2-item" class="qg-segmented__item"${
+          label === "7d" ? " data-selected" : ""
+        }>${label}</button>`,
+    )
+    .join("");
+  return `<div class="probe-copy" style="width:${width}px">
+    <div class="qg-native qg-panel-root" data-probe="${name}">
+      <div class="qg-app">
+        <header class="qg-chrome">
+          <nav class="qg-topbar__brand" aria-label="Views">
+            <button type="button" class="qg-topbar__link qg-nav-icon" aria-label="Quota">Quota</button>
+            <button type="button" class="qg-topbar__link qg-nav-icon" aria-label="Analytics">Analytics</button>
+          </nav>
+          <div class="qg-topbar__actions">
+            <div class="qg-stale-group"><span class="qg-stale">Display settings may be stale</span><button type="button" class="qg-stale__retry">Retry</button></div>
+            <button type="button" class="qg-topbar__link" aria-label="Settings">Settings</button>
+          </div>
+        </header>
+        <div class="qg-frame">
+          <header class="qg-topbar">
+            <div class="qg-topbar__left">
+              <nav class="qg-frame-tab qg-analytics-tabs" aria-label="Quota views">
+                <a href="#quota">Quota</a>
+                <a href="#usage" aria-current="page">Usage</a>
+              </nav>
+            </div>
+            <div class="qg-topbar__actions">
+              <div role="radiogroup" aria-label="Usage range" class="qg-segmented qg-range qg-usage-range" data-slot="segmented-control-v2">${items}</div>
+            </div>
+          </header>
+          <main class="qg-main">${markup}</main>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+/**
+ * One page, one viewport, every width stacked. The probe reads the two
+ * stylesheets the product ships, so the rules it measures are the shipped ones.
+ */
+function layoutHarness(copies: readonly { name: string; width: number; markup: string }[]): string {
+  const measure = `
+const round = (value) => Math.round(value * 100) / 100;
+const padRight = (element) => parseFloat(getComputedStyle(element).paddingRight) || 0;
+const contentRight = (element) => round(element.getBoundingClientRect().right - padRight(element));
+const panels = {};
+for (const panel of document.querySelectorAll("[data-probe]")) {
+  const chrome = panel.querySelector(".qg-chrome");
+  const topbar = panel.querySelector(".qg-frame > .qg-topbar");
+  const range = panel.querySelector(".qg-range");
+  panels[panel.getAttribute("data-probe")] = {
+    innerWidth: window.innerWidth,
+    documentOverflow: document.documentElement.scrollWidth - window.innerWidth,
+    railOverflow: round(
+      panel.querySelector(".qg-chrome .qg-topbar__actions").getBoundingClientRect().right -
+        contentRight(chrome),
+    ),
+    rangeOverflow: round(range.getBoundingClientRect().right - contentRight(topbar)),
+    statsOverflow: [...panel.querySelectorAll(".qg-usage-window__stats")].map((stats) =>
+      round(stats.getBoundingClientRect().right - contentRight(stats.parentElement)),
+    ),
+    cardOverflow: [...panel.querySelectorAll(".qg-card")].map(
+      (card) => card.scrollWidth - card.clientWidth,
+    ),
+    headHeights: [...panel.querySelectorAll(".qg-usage-window__head")].map((head) =>
+      round(head.getBoundingClientRect().height),
+    ),
+  };
+}
+const output = document.getElementById("layout-result");
+if (output) output.textContent = JSON.stringify({ innerWidth: window.innerWidth, panels });
+`;
+  return `<!doctype html>
+<html lang="en" data-color-scheme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Usage panel layout probe</title>
+<style>
+${PRODUCT_STYLES}
+${NATIVE_STYLES}
+/* The pane height belongs to the host; the widths under test are the copies'. */
+.qg-panel-root { height: 560px; }
+html, body { margin: 0; }
+#layout-result { position: fixed; left: -10000px; top: 0; }
+</style>
+</head>
+<body>
+${copies.map((copy) => panelShell(copy.name, copy.width, copy.markup)).join("\n")}
+<pre id="layout-result"></pre>
+<script>${measure}</script>
+</body>
+</html>`;
+}
+
+interface PanelLayout {
+  innerWidth: number;
+  documentOverflow: number;
+  railOverflow: number;
+  rangeOverflow: number;
+  statsOverflow: number[];
+  cardOverflow: number[];
+  headHeights: number[];
+}
+
+function runLayoutProbe(html: string): { innerWidth: number; panels: Record<string, PanelLayout> } {
+  if (layoutBrowser === undefined) throw new Error("no local Chromium is available");
+  const scratch = mkdtempSync(path.join(os.tmpdir(), "qg-usage-layout-"));
+  const page = path.join(scratch, "layout.html");
+  writeFileSync(page, html, "utf8");
+  try {
+    const dom = execFileSync(
+      layoutBrowser,
+      [
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--disable-background-networking",
+        "--disable-sync",
+        `--user-data-dir=${path.join(scratch, "profile")}`,
+        // Wider than the product's 720px breakpoint, so every copy below is
+        // measured with the narrow-panel padding the media query does not give
+        // it: the strict case for a line that has to fit.
+        "--window-size=900,900",
+        "--dump-dom",
+        pathToFileURL(page).href,
+      ],
+      { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+    );
+    const captured = /<pre id="layout-result">([\s\S]*?)<\/pre>/.exec(dom);
+    if (captured?.[1] === undefined || captured[1] === "") {
+      throw new Error(`layout probe produced no result; output tail: ${dom.slice(-2000)}`);
+    }
+    const decoded = captured[1]
+      .replaceAll("&quot;", '"')
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&amp;", "&");
+    return JSON.parse(decoded) as { innerWidth: number; panels: Record<string, PanelLayout> };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  }
+}
+
+describe.skipIf(layoutBrowser === undefined)("Usage panel rendered layout", () => {
+  it("keeps the rails and every header number inside the pane", () => {
+    const recorded = mount("remaining");
+    const loading = mount("remaining", { activity: "none" });
+    const widths = [620, 360, 300, 260] as const;
+    const probe = runLayoutProbe(
+      layoutHarness(
+        widths.flatMap((width) => [
+          { name: `${width}-recorded`, width, markup: recorded.target.outerHTML },
+          { name: `${width}-loading`, width, markup: loading.target.outerHTML },
+        ]),
+      ),
+    );
+    recorded.dispose();
+    loading.dispose();
+
+    expect(probe.innerWidth).toBeGreaterThan(720);
+    for (const width of widths) {
+      for (const state of ["recorded", "loading"] as const) {
+        const panel = probe.panels[`${width}-${state}`];
+        if (panel === undefined) throw new Error(`the probe measured no ${width}-${state} panel`);
+        const where = `${width}px ${state}`;
+        // Nothing leaves the pane: no horizontal scroll, no rail past the edge,
+        // and every header number ends inside the card that prints it.
+        expect(panel.documentOverflow, where).toBeLessThanOrEqual(0);
+        expect(panel.railOverflow, where).toBeLessThanOrEqual(0.5);
+        expect(panel.rangeOverflow, where).toBeLessThanOrEqual(0.5);
+        for (const overflow of panel.statsOverflow) {
+          expect(overflow, where).toBeLessThanOrEqual(0.5);
+        }
+        for (const overflow of panel.cardOverflow) expect(overflow, where).toBe(0);
+        expect(panel.headHeights, where).toHaveLength(6);
+      }
+    }
+  });
+
+  it("gives a window header the same height before and after the numbers land", () => {
+    const recorded = mount("remaining");
+    const loading = mount("remaining", { activity: "none" });
+    const probe = runLayoutProbe(
+      layoutHarness([
+        { name: "620-recorded", width: 620, markup: recorded.target.outerHTML },
+        { name: "620-loading", width: 620, markup: loading.target.outerHTML },
+        { name: "360-recorded", width: 360, markup: recorded.target.outerHTML },
+        { name: "360-loading", width: 360, markup: loading.target.outerHTML },
+      ]),
+    );
+    recorded.dispose();
+    loading.dispose();
+
+    for (const width of [620, 360] as const) {
+      const loaded = probe.panels[`${width}-recorded`]?.headHeights;
+      const pending = probe.panels[`${width}-loading`]?.headHeights;
+      if (loaded === undefined || pending === undefined) {
+        throw new Error(`the probe measured no ${width}px header`);
+      }
+      // The monitored figure prints in both states, so a card measured while the
+      // enrichment was open cannot gain a row when the enrichment answers.
+      expect(loaded, `${width}px`).toEqual(pending);
+      expect(new Set(loaded).size, `${width}px`).toBe(1);
+    }
   });
 });

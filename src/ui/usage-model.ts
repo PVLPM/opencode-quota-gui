@@ -133,3 +133,67 @@ export function activityCostText(tokens: CostedTokens, incomplete: boolean): str
 export function activityIntervalTokens(totals: UsageActivityIntervalTotals): string {
   return tokenText(activityTokenTotal(totals.tokens, totals.unidentifiedTokens));
 }
+
+/**
+ * The compact cost one window header prints beside its token total: `≈ $3.92`
+ * for a complete price, `≥ $1.10` when part of it is unpriced, `Unpriced` when
+ * the recorded tokens carry no price at all, `Free` for a priced zero and `—`
+ * when nothing was recorded. Shorter than `activityCostText` on purpose: the
+ * header has one line, and the reason for a lower bound is never hidden.
+ */
+export function compactActivityCost(input: {
+  tokens: number;
+  apiEquivalentCostUsd: number | undefined;
+  incomplete: boolean;
+}): string {
+  if (!(input.tokens > 0)) return "—";
+  const usd = input.apiEquivalentCostUsd;
+  if (usd === undefined || !Number.isFinite(usd)) return "Unpriced";
+  if (usd === 0) return "Free";
+  return `${input.incomplete ? "≥" : "≈"} $${usd.toFixed(2)}`;
+}
+
+/** Recorded tokens and cost for one window, or `undefined` while its read is open. */
+export interface WindowRecordedTotals {
+  tokens: number;
+  unidentified: number;
+  cost?: number;
+  incomplete: boolean;
+}
+
+/**
+ * The compact header's right side, one entry per number: the monitored burn
+ * from the quota history, then the recorded tokens and their API-equivalent
+ * cost. The two sources are independent, so an absent enrichment never hides
+ * an available measurement, and an enrichment that answered adds its numbers
+ * whether or not this window has a measured burn.
+ *
+ * Each entry is an atom the view keeps whole, which is how a narrow card wraps
+ * the line instead of cutting the last number off.
+ */
+export function windowHeaderStats(input: {
+  observedBurnPercentPoints: number | null;
+  recorded: WindowRecordedTotals | undefined;
+}): string[] | undefined {
+  const parts: string[] = [];
+  const points = input.observedBurnPercentPoints;
+  if (points !== null) {
+    const rounded = Math.round(points);
+    parts.push(`Monitored ${rounded === 0 && points > 0 ? "<1" : String(rounded)}%* usage`);
+  }
+  const recorded = input.recorded;
+  if (recorded !== undefined) {
+    const total = recorded.tokens + recorded.unidentified;
+    // A recorded zero is a measurement, so it says "0 tokens"; only an absent
+    // read omits the number. `formatTokenCount` prints a dash for zero.
+    parts.push(total === 0 ? "0 tokens" : `${formatTokenCount(total)} tokens`);
+    parts.push(
+      compactActivityCost({
+        tokens: total,
+        apiEquivalentCostUsd: recorded.cost,
+        incomplete: recorded.incomplete,
+      }),
+    );
+  }
+  return parts.length === 0 ? undefined : parts;
+}

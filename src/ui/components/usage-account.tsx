@@ -1,7 +1,13 @@
 import type { JSX } from "solid-js";
 import { For, Show } from "solid-js";
-import type { UsageAccount, UsageAccountActivity, UsageRangeKey } from "../../contracts/usage";
+import type {
+  UsageAccount,
+  UsageAccountActivity,
+  UsageImportedActivity,
+  UsageRangeKey,
+} from "../../contracts/usage";
 import {
+  harnessLabel,
   type QuotaPercentMode,
   type UsageActivityCardState,
   usageActivityCardState,
@@ -9,17 +15,21 @@ import {
 import { type UsageRunwayHint, usageRunwayKey } from "../usage-runway";
 import { CardAccountMeta } from "./card-account";
 import { ProviderLogo } from "./provider-logo";
+import { UsageImportedSection } from "./usage-imported";
 import { UsageWindowChart } from "./usage-window-chart";
 
 /**
  * One Usage card per account, using the Quota card's compact identity header.
  * Every quota window stacks full-width. Each window plots the stored quota
- * history only: the view claims no model attribution at all, so the card
- * carries neither a breakdown nor an estimate row.
+ * history only and reports its own recorded tokens and API-equivalent cost in
+ * its own header, over that window's own intervals (D13).
  *
- * Recorded tokens and their API-equivalent cost are reported per window, in
- * that window's own header, over that window's own intervals (D13). What the
- * numbers mean is explained once, in the view's shared legend, not per card.
+ * Imported harness activity that provably belongs to this account joins the
+ * card as one collapsed Usage breakdown: the harnesses keep their own marks,
+ * names, recorded tokens and model/effort rows, and stay recorded evidence that
+ * is never attributed to this card's quota. Harness activity no single card can
+ * own stays a standalone section of its own. What the numbers mean is explained
+ * once, in the view's shared legend, not per card.
  */
 export function UsageAccountCard(props: {
   account: UsageAccount;
@@ -33,6 +43,11 @@ export function UsageAccountCard(props: {
   activity?: UsageAccountActivity;
   /** The enrichment read failed, so absence is a state, not a loading frame. */
   activityFailed: boolean;
+  /**
+   * Imported harness sections this card provably owns, already placed by
+   * `partitionImportedActivity`; absent or empty when the card owns none.
+   */
+  importedActivity?: readonly UsageImportedActivity[];
 }): JSX.Element {
   const windows = () => props.account.windows;
   const titleId = () => `qg-usage-account-${props.index}`;
@@ -46,6 +61,9 @@ export function UsageAccountCard(props: {
   };
   const runwayFor = (rowId: string): UsageRunwayHint | undefined =>
     props.runwayIndex?.get(usageRunwayKey(props.account.accountKey, rowId));
+  /** The collapsed summary names what it holds, so the drawer is identifiable. */
+  const importedNames = (): string =>
+    (props.importedActivity ?? []).map((section) => harnessLabel(section.harness)).join(", ");
 
   return (
     <article class="qg-card qg-usage-account" aria-labelledby={titleId()}>
@@ -89,6 +107,22 @@ export function UsageAccountCard(props: {
             )}
           </For>
         </div>
+      </Show>
+
+      <Show when={(props.importedActivity?.length ?? 0) > 0}>
+        <details class="qg-details qg-usage-breakdown">
+          <summary>
+            Usage breakdown
+            <span class="qg-usage-breakdown__meta">{importedNames()}</span>
+          </summary>
+          <div class="qg-usage-breakdown__harnesses">
+            <For each={props.importedActivity}>
+              {(section) => (
+                <UsageImportedSection activity={section} timeZone={props.timeZone} nested />
+              )}
+            </For>
+          </div>
+        </details>
       </Show>
     </article>
   );

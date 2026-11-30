@@ -17,7 +17,6 @@ import {
   formatExactCount,
   formatPercent,
   formatPercentExact,
-  formatTokenCount,
 } from "../format";
 import { plotRect } from "../plot-rect";
 import { quotaSeverity } from "../quota-semantics";
@@ -34,6 +33,7 @@ import {
   USAGE_MONITORED_LEGEND_ID,
   type UsageActivityCardState,
   usageActivityStateText,
+  windowHeaderStats,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
 
@@ -187,44 +187,59 @@ export function UsageWindowChart(props: {
   /**
    * This window only: recorded tokens and their API-equivalent cost summed over
    * the window's own elementary intervals, which never overlap. A card-wide
-   * total would be wrong here, and an absent read adds no number at all.
+   * total would be wrong here. `undefined` means the enrichment read has not
+   * answered for this window at all, which is not the same as a recorded zero.
    */
-  const windowStats = createMemo(() => {
+  const recordedTotals = createMemo(() => {
     const window = props.activityWindow;
     if (window === undefined) return undefined;
     // Only an interval that still describes the plotted one contributes: a
     // payload whose list shifted since the chart read is not this window's
-    // numbers. That is the rule the per-interval tooltip already applies.
-    const intervals = window.intervals.filter((entry) => {
-      const plotted = props.window.intervals[entry.index];
-      return (
-        plotted === undefined ||
-        (plotted.startMs === entry.startMs && plotted.endMs === entry.endMs)
-      );
-    });
+    // numbers. That is the rule the per-interval tooltip already applies, and a
+    // dropped interval makes the total a lower bound rather than a complete sum.
+    let matched = 0;
     let tokens = 0;
     let unidentified = 0;
     let cost = 0;
     let priced = false;
     let incomplete = false;
-    for (const interval of intervals) {
-      tokens += interval.tokens.total;
-      unidentified += interval.unidentifiedTokens ?? 0;
-      incomplete ||= interval.incomplete;
-      const usd = interval.tokens.apiEquivalentCostUsd;
+    for (const entry of window.intervals) {
+      const plotted = props.window.intervals[entry.index];
+      if (plotted !== undefined) {
+        if (plotted.startMs !== entry.startMs || plotted.endMs !== entry.endMs) continue;
+        matched += 1;
+      }
+      tokens += entry.tokens.total;
+      unidentified += entry.unidentifiedTokens ?? 0;
+      incomplete ||= entry.incomplete;
+      const usd = entry.tokens.apiEquivalentCostUsd;
       if (typeof usd === "number" && Number.isFinite(usd)) {
         cost += usd;
         priced = true;
       }
     }
-    const parts: string[] = [];
-    const points = props.window.totals.observedBurnPercentPoints;
-    if (points !== null && points > 0) parts.push(`Monitored ${Math.round(points)}%* usage`);
-    const total = tokens + unidentified;
-    if (total > 0) parts.push(`${formatTokenCount(total)} tokens`);
-    if (priced) parts.push(`${incomplete ? "≥" : "≈"} $${cost.toFixed(2)}`);
-    return parts.length === 0 ? undefined : parts.join(" · ");
+    // A payload whose intervals match none of the plotted ones describes another
+    // read, not a recorded zero, so it contributes no number at all.
+    if (window.intervals.length > 0 && matched === 0) return undefined;
+    return {
+      tokens,
+      unidentified,
+      incomplete: incomplete || matched < props.window.intervals.length,
+      ...(priced ? { cost } : {}),
+    };
   });
+  /**
+   * The header's right side, one number per entry. Monitored usage comes from
+   * the quota history and never waits for enrichment; tokens and cost are
+   * appended only once that read has answered for this window, and an absent
+   * answer adds no number at all instead of a zero.
+   */
+  const windowStats = createMemo(() =>
+    windowHeaderStats({
+      observedBurnPercentPoints: props.window.totals.observedBurnPercentPoints,
+      recorded: recordedTotals(),
+    }),
+  );
   const activeUnit = () => {
     const index = active();
     return index === undefined ? undefined : geometry().units[index];
@@ -415,7 +430,14 @@ export function UsageWindowChart(props: {
         <Show when={windowStats()}>
           {(stats) => (
             <span class="qg-usage-window__stats" aria-describedby={USAGE_MONITORED_LEGEND_ID}>
-              {stats()}
+              <For each={stats()}>
+                {(part, index) => (
+                  <>
+                    <Show when={index() > 0}>{" · "}</Show>
+                    <span class="qg-usage-window__stat">{part}</span>
+                  </>
+                )}
+              </For>
             </span>
           )}
         </Show>

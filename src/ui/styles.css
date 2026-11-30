@@ -122,7 +122,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* The row keeps its 48px while both groups fit, and grows when a narrow
+     panel cannot hold them side by side. Without the wrap the status rail ran
+     past the pane's right edge; here it moves under the navigation instead. */
+  flex-wrap: wrap;
   flex: 0 0 48px;
+  gap: 2px 16px;
   padding-inline: 16px;
   background: var(--qg-bg);
   color: var(--qg-text-muted);
@@ -408,39 +413,67 @@
 
 /* ---------- controls ---------- */
 
-/* Keep full range labels readable within the public control's compact geometry. */
+/* A range control is sized by its own labels, never by a fixed width the
+   pending-ring slot and the longer Analytics labels overrun. It never scrolls:
+   an x-scroller clips the last label and shows a scrollbar in the Native panel. */
 .qg-range[data-slot="segmented-control-v2"] {
-  width: 256px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
 }
 .qg-range [data-slot="segmented-control-v2-item"] {
-  padding-inline: 8px;
-}
-
-/* Usage adds a long label ("Lifetime"), so its segments keep their content
-   width instead of sharing the range equally. The control caps itself to its
-   own row — never the viewport, which in the Native side panel is much wider
-   than the panel — and scrolls internally only when that row cannot fit it. */
-.qg-usage-range[data-slot="segmented-control-v2"] {
-  flex: 0 1 auto;
-  width: fit-content;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.qg-usage-range[data-slot="segmented-control-v2"]::-webkit-scrollbar {
-  display: none;
-}
-
-.qg-usage-range [data-slot="segmented-control-v2-item"] {
   flex: 0 0 auto;
-  min-width: max-content;
+  padding-inline: 8px;
+  white-space: nowrap;
 }
 
-/* An x-scroller clips both axes, so keep the focus ring inside the item. */
-.qg-usage-range [data-slot="segmented-control-v2-item"]:focus-visible {
+/* Usage adds a fifth, longer label ("Lifetime"), so its segments keep their
+   content width instead of sharing the range equally. */
+.qg-usage-range[data-slot="segmented-control-v2"] {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+}
+
+/* An x-scroller clipped both axes; the control no longer scrolls, so the ring
+   can sit outside the item without being cut. */
+.qg-range [data-slot="segmented-control-v2-item"]:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--qg-accent-border);
+}
+
+/* The topbar is the container, not the actions row: an inline-size container's
+   own width stops depending on its content, and on the actions row that
+   collapsed the range controls into a vertical stack of icons. The topbar takes
+   its width from the frame, so containment is safe there and the query answers
+   with the width the panel actually gives the controls. */
+.qg-topbar {
+  container-type: inline-size;
+}
+
+/* Every segment keeps its label's content width, so the control's width is the
+   sum of its labels plus their furniture: type, inline padding and the
+   pending-ring slot. Two fixed steps left every width between them too wide for
+   the row — the sum outgrew the control, "Lifetime" was drawn outside it and the
+   frame cut it off. The scale is continuous instead and answers to the width the
+   topbar is given: 13px/8px on a wide panel, down to 9.5px/2px at the bottom of
+   its range. The ring's slot is part of that sum in both states, which is what
+   keeps a pending read from resizing the control. */
+@container (max-width: 360px) {
+  .qg-topbar .qg-range [data-slot="segmented-control-v2-item"] {
+    padding-inline: clamp(2px, 2.2cqi, 8px);
+    font-size: clamp(9.5px, 5.4cqi, 13px);
+  }
+  .qg-topbar .qg-range .qg-range__label {
+    gap: clamp(1px, 1.1cqi, 4px);
+  }
+  .qg-topbar .qg-range .qg-range__spinner {
+    width: clamp(5px, 2.8cqi, 10px);
+    height: clamp(5px, 2.8cqi, 10px);
+  }
 }
 
 /* A range still being prefetched: the same thin spinning ring as the native
@@ -3779,6 +3812,9 @@
   border: 1px solid var(--qg-border);
   border-radius: 6px;
   background: var(--qg-frame);
+  /* The header below answers with the width this section gives it, not the
+     window's: the same card is 280px in the side panel and 900px on the web. */
+  container-type: inline-size;
 }
 
 .qg-usage-window__head {
@@ -3822,15 +3858,39 @@
   padding: 0;
 }
 
+/* The right side of the header, one atom per number. An atom is never broken,
+   so a count or a price stays whole; the line itself wraps between atoms, which
+   is how a recorded total survives a narrow card instead of being cut off. */
 .qg-usage-window__stats {
-  display: flex;
-  align-items: baseline;
-  gap: 4px 10px;
-  flex-wrap: wrap;
+  display: block;
+  min-width: 0;
   color: var(--qg-text-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+
+.qg-usage-window__stat {
   white-space: nowrap;
+}
+
+/* Below this width the ident and the numbers cannot share a line, so the header
+   always uses two: the numbers arrive from a second read, and a row that
+   appeared only once they landed would move the plot under the pointer. */
+@container (max-width: 400px) {
+  .qg-usage-window__head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* Narrower than this, the already-widest complete header needs that second row
+   for its own atoms. Reserving it keeps the card the same height while the
+   recorded read is open, so the plot below never jumps when it answers. */
+@container (max-width: 240px) {
+  .qg-usage-window__stats {
+    min-height: 2lh;
+  }
 }
 
 .qg-usage-chart {
@@ -3975,6 +4035,53 @@
 .qg-usage-imported > .qg-usage-breakdown__model,
 .qg-usage-imported > .qg-usage-account__empty {
   margin-inline: 16px;
+}
+
+/* A provider card's own recorded activity: one collapsed disclosure below the
+   approved window headers, so the harness that belongs to this account stops
+   standing beside it as a second large card. */
+.qg-usage-breakdown > summary .qg-usage-breakdown__meta {
+  margin-left: 8px;
+  color: var(--qg-text-secondary);
+}
+
+.qg-usage-breakdown__harnesses {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-top: 8px;
+}
+
+/* One harness row: its own mark and name, its recorded line, then the model and
+   effort rows. It draws no card surface of its own, so the provider card stays
+   the only card the view shows. */
+.qg-usage-breakdown__harness {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.qg-usage-breakdown__harness-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+}
+
+.qg-usage-breakdown__harness-name {
+  margin: 0;
+  color: var(--qg-text);
+  font: inherit;
+  font-weight: var(--font-weight-medium);
+  overflow-wrap: anywhere;
+}
+
+/* Inside a card the model rows step one surface down, exactly as the quota
+   window rows do, instead of repeating the card's own surface. */
+.qg-usage-breakdown .qg-usage-breakdown__model {
+  background: var(--qg-frame);
 }
 
 .qg-usage-view__note {
