@@ -18,6 +18,7 @@ import type {
 import { QUOTA_FORCE_REFRESH } from "../lib/entries.js";
 import { isAnyProviderIdAvailable } from "../lib/provider-availability.js";
 import { resolveQuotaProviderSessionModelIdentity } from "../lib/quota-providers.js";
+import { markClaudeAgentSavedResetsRead } from "../lib/quota-state.js";
 import { anthropicQuotaEntries } from "./anthropic.js";
 import {
   attemptedErrorResult,
@@ -300,6 +301,10 @@ export const claudeAgentProvider: QuotaProvider = {
         (credit) => credit.expiresAtIso == null || Date.parse(credit.expiresAtIso) > Date.now(),
       );
       const savedResets = credits?.length ? { availableCount: credits.length, credits } : undefined;
+      // A skipped read reports the login's earlier measurement, so the row keeps the time it was
+      // observed instead of claiming an observation this cycle did not make.
+      const resetsObservedAtMs =
+        diagnostics.savedResetsMeasuredAtMs ?? diagnostics.quotaMeasuredAtMs;
       const result = attemptedResult([
         ...anthropicQuotaEntries(diagnostics.quota, {
           group: CLAUDE_AGENT_GROUP,
@@ -309,15 +314,20 @@ export const claudeAgentProvider: QuotaProvider = {
             : {}),
         }),
         ...(savedResets && savedResets.availableCount > 0
-          ? [claudeAgentResetsEntry(savedResets, diagnostics.quotaMeasuredAtMs)]
+          ? [claudeAgentResetsEntry(savedResets, resetsObservedAtMs)]
           : []),
       ]);
-      return withStatusDetails(
+      const completed = withStatusDetails(
         diagnostics.planLabel === undefined
           ? result
           : { ...result, planLabel: diagnostics.planLabel },
         statusDetails,
       );
+      // The row's absence only speaks for the account when a request measured it, so the read's
+      // outcome travels with the result: the cache decides whether an earlier row may be carried.
+      return diagnostics.savedResetsRead === undefined
+        ? completed
+        : markClaudeAgentSavedResetsRead(completed, diagnostics.savedResetsRead);
     }
 
     // A refused attempt still carries this login's last measurement. It is reported beside the
