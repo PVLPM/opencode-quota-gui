@@ -1630,6 +1630,12 @@ for (const panel of document.querySelectorAll("[data-probe]")) {
     headHeights: [...panel.querySelectorAll(".qg-usage-window__head")].map((head) =>
       round(head.getBoundingClientRect().height),
     ),
+    // The numbers' own row, apart from the title beside it: it is the part a
+    // host's font can re-wrap, so its height is what the header's stability
+    // rests on, not the title's length.
+    statsHeights: [...panel.querySelectorAll(".qg-usage-window__stats")].map((stats) =>
+      round(stats.getBoundingClientRect().height),
+    ),
   };
 }
 const output = document.getElementById("layout-result");
@@ -1665,6 +1671,7 @@ interface PanelLayout {
   statsOverflow: number[];
   cardOverflow: number[];
   headHeights: number[];
+  statsHeights: number[];
 }
 
 function runLayoutProbe(html: string): { innerWidth: number; panels: Record<string, PanelLayout> } {
@@ -1761,13 +1768,37 @@ describe.skipIf(layoutBrowser === undefined)("Usage panel rendered layout", () =
     for (const width of [620, 360] as const) {
       const loaded = probe.panels[`${width}-recorded`]?.headHeights;
       const pending = probe.panels[`${width}-loading`]?.headHeights;
-      if (loaded === undefined || pending === undefined) {
+      const numbersLoaded = probe.panels[`${width}-recorded`]?.statsHeights;
+      const numbersPending = probe.panels[`${width}-loading`]?.statsHeights;
+      if (
+        loaded === undefined ||
+        pending === undefined ||
+        numbersLoaded === undefined ||
+        numbersPending === undefined
+      ) {
         throw new Error(`the probe measured no ${width}px header`);
       }
       // The monitored figure prints in both states, so a card measured while the
-      // enrichment was open cannot gain a row when the enrichment answers.
+      // enrichment was open cannot gain a row when the enrichment answers. Each
+      // header is compared with its own other state, never with a height in
+      // pixels: the row the numbers need is reserved by the stylesheet, so a host
+      // whose font is a few percent wider moves the text inside that row instead
+      // of growing the card.
       expect(loaded, `${width}px`).toEqual(pending);
-      expect(new Set(loaded).size, `${width}px`).toBe(1);
+      // The numbers' row is that reservation. It measures the same on every
+      // window and in both states, which is what a row that answered to its own
+      // content — one atom before the read, three after it — cannot do.
+      expect(numbersLoaded, `${width}px numbers`).toHaveLength(6);
+      expect(numbersLoaded, `${width}px numbers`).toEqual(numbersPending);
+      expect(new Set(numbersLoaded).size, `${width}px numbers`).toBe(1);
     }
+
+    // Wide enough for the header's single row, the title does not decide the
+    // height either: every window's header is the same height, in both states.
+    // The stacked layout above does not promise this — there the title has a row
+    // of its own and a longer one wraps — so it is claimed only here.
+    const wide = probe.panels["620-recorded"]?.headHeights ?? [];
+    expect(wide).toHaveLength(6);
+    expect(new Set(wide).size, "620px").toBe(1);
   });
 });

@@ -296,7 +296,7 @@ const textWidth = (element) => {
   if (!node) return null;
   const range = document.createRange();
   range.selectNodeContents(node);
-  return round(range.getBoundingClientRect().width);
+  return range.getBoundingClientRect().width;
 };
 const panels = {};
 for (const panel of document.querySelectorAll("[data-probe]")) {
@@ -340,7 +340,12 @@ for (const panel of document.querySelectorAll("[data-probe]")) {
         left: round(itemRect.left),
         right: round(itemRect.right),
         width: round(itemRect.width),
-        padding: round(pad(item, "paddingLeft")),
+        // The box the label has to fit in, taken from the same border box its
+        // text was measured in. clientWidth is a rounded integer and the padding
+        // is printed to two decimals, so subtracting those two here reported the
+        // content box up to half a pixel narrow — enough to fail a label that
+        // really fits.
+        contentWidth: itemRect.width - pad(item, "paddingLeft") - pad(item, "paddingRight"),
         clientWidth: item.clientWidth,
         scrollWidth: item.scrollWidth,
         textWidth: textWidth(range ?? label ?? item),
@@ -390,7 +395,7 @@ interface MeasuredItem {
   left: number;
   right: number;
   width: number;
-  padding: number;
+  contentWidth: number;
   clientWidth: number;
   scrollWidth: number;
   textWidth: number | null;
@@ -477,6 +482,22 @@ function measured(probe: LayoutProbe, name: string): MeasuredPanel {
   return panel;
 }
 
+/**
+ * A binary-float margin, not layout slack.
+ *
+ * The box a label has to fit is `contentWidth + 0.5`: half a pixel of layout
+ * unit rounding, which the contract grants. Both numbers in that comparison come
+ * from border boxes of the same rendering, so the only error left is the float
+ * representation of a subtraction, ~1e-13 relative. At 1e-6 relative — 2e-5px on
+ * a 20px label — the margin is more than four orders of magnitude below the
+ * 0.5px the contract allows, and below one layout unit (1/64px), so it cannot
+ * pass a label that overflows its content box; it only stops the comparison from
+ * failing on the last bit of a double.
+ */
+function floatSlack(magnitude: number): number {
+  return Math.abs(magnitude) * 1e-6;
+}
+
 describe.skipIf(layoutBrowser === undefined)("Range control rendered layout", () => {
   const copies = VARIANTS.flatMap((variant) =>
     variant === "browser" && LIBRARY_STYLES === undefined
@@ -524,8 +545,12 @@ describe.skipIf(layoutBrowser === undefined)("Range control rendered layout", ()
               expect(item.labelScrollWidth, at).toBeLessThanOrEqual(item.labelClientWidth + 0.5);
             }
             if (item.textWidth !== null) {
+              // The label's own text, against the box its segment gives it. Both
+              // sides are read from the same border box and neither is rounded
+              // before the comparison, so the 0.5px is the whole allowance and
+              // only float noise is waived on top of it.
               expect(item.textWidth, at).toBeLessThanOrEqual(
-                item.clientWidth - 2 * item.padding + 0.5,
+                item.contentWidth + 0.5 + floatSlack(item.contentWidth),
               );
             }
           }

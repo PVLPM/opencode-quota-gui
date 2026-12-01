@@ -3817,12 +3817,16 @@
   container-type: inline-size;
 }
 
+/* One row, never two. The ident and the numbers share the header's single line
+   and the numbers answer with their own line box when the row is tight; a
+   wrapping header instead moved a whole row on a host whose font is a few
+   percent wider than the one it was measured on. */
 .qg-usage-window__head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 2px 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   padding-bottom: 4px;
 }
 
@@ -3842,12 +3846,17 @@
   font-weight: 400;
 }
 
+/* The left side is what it is in both states: it keeps its own content width
+   instead of trading it with the numbers, so a recorded total arriving beside
+   the title cannot re-wrap the title and change the header's height. */
 .qg-usage-window__ident {
   display: flex;
   align-items: baseline;
   gap: 2px 8px;
   flex-wrap: wrap;
+  flex-shrink: 0;
   min-width: 0;
+  max-width: 100%;
 }
 
 /* The Quota card chip keeps its own colours and metrics: this container only
@@ -3864,6 +3873,12 @@
 .qg-usage-window__stats {
   display: block;
   min-width: 0;
+  /* The numbers arrive from a second read, and the row they need is reserved
+     rather than discovered: `lh` is this block's own line box, so two of them
+     hold the widest recorded header before it lands. A header that grew only
+     once the read answered moved the plot under the pointer, and which widths
+     needed the second row depended on the host's font. */
+  min-height: 2lh;
   color: var(--qg-text-muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -3884,12 +3899,27 @@
   }
 }
 
-/* Narrower than this, the already-widest complete header needs that second row
-   for its own atoms. Reserving it keeps the card the same height while the
-   recorded read is open, so the plot below never jumps when it answers. */
+/* Narrower than this, the numbers scale down with the card, so the longest atom
+   still fits across it and a comparator never separates from its amount. The
+   atom may break at its own spaces only as the last resort, on a card narrower
+   than that scale's floor — no number contains a space, so the count or the
+   price still stays whole. */
 @container (max-width: 240px) {
   .qg-usage-window__stats {
-    min-height: 2lh;
+    font-size: clamp(9.5px, 8.2cqi, 11px);
+  }
+  .qg-usage-window__stat {
+    white-space: normal;
+  }
+}
+
+/* Below this the widest recorded header no longer fits two rows of numbers, so
+   the row it needs is reserved at three. Reserving it keeps the card the same
+   height while the second read is open, so the plot below never jumps when it
+   answers. */
+@container (max-width: 160px) {
+  .qg-usage-window__stats {
+    min-height: 3lh;
   }
 }
 
