@@ -1007,33 +1007,69 @@ describe("analytics SQLite store", () => {
     writer.close();
 
     const store = createAnalyticsStore({ snapshotPath });
-    let loadSettled = false;
-    const load = store.loadSnapshot().finally(() => {
-      loadSettled = true;
+    // The scan hands the event loop back only once its slice clock reports the
+    // 50 ms slice spent, so a fast machine reads the whole index in one turn and
+    // never suspends: the longest stall then is the load itself, and its ratio
+    // to the load's duration moves with the CPU and with machine load. A clock
+    // that passes the deadline on every reading ends each 1024-row chunk
+    // instead, so the load suspends at a real slice boundary at any speed, and
+    // the turns it grants can be counted rather than timed.
+    let sliceClock = 0;
+    let clockReads = 0;
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+      clockReads += 1;
+      sliceClock += 60;
+      return sliceClock;
     });
-    // Issued mid-load: it waits for the read transaction instead of failing.
-    builder.state.presentation = {
-      home: { "24h": { projects: [], usage: {} } as unknown as HomeSnapshot },
-      project: [],
-    };
-    const save = store.savePresentation(builder.state, NOW + 1);
-    // The longest event-loop stall while the load is pending, relative to its
-    // whole duration: one synchronous scan would be nearly all of it.
-    const startedAt = performance.now();
-    let lastTurn = startedAt;
-    let longestStall = 0;
-    await new Promise<void>((resolve) => {
-      const tick = () => {
-        const at = performance.now();
-        longestStall = Math.max(longestStall, at - lastTurn);
-        lastTurn = at;
-        if (loadSettled) return resolve();
-        setImmediate(tick);
+    let loaded: AnalyticsState | undefined;
+    let save: Promise<boolean> | undefined;
+    let pendingTurns = 0;
+    let readsAtFirstScanTurn = -1;
+    let savePendingMidLoad = false;
+    try {
+      let loadSettled = false;
+      let saveSettled = false;
+      const load = store.loadSnapshot().finally(() => {
+        loadSettled = true;
+      });
+      // Issued mid-load: it waits for the read transaction instead of failing.
+      builder.state.presentation = {
+        home: { "24h": { projects: [], usage: {} } as unknown as HomeSnapshot },
+        project: [],
       };
-      setImmediate(tick);
-    });
-    const loaded = await load;
-    expect(longestStall).toBeLessThan((performance.now() - startedAt) / 2);
+      save = store.savePresentation(builder.state, NOW + 1).finally(() => {
+        saveSettled = true;
+      });
+      // Count the turns that run while the load is pending, and record how far
+      // the scan had got at the first turn that found it working: the clock is
+      // read once at a chunk's start and once at its 1024-row boundary, so a
+      // count above zero but below the scan's whole count is a turn between two
+      // slices. A scan that never suspends reads every row - and the clock -
+      // before the first turn, so there is no such reading.
+      pendingTurns = await new Promise<number>((resolve) => {
+        let turns = 0;
+        const tick = () => {
+          if (loadSettled) return resolve(turns);
+          turns += 1;
+          if (readsAtFirstScanTurn < 0 && clockReads > 0) {
+            readsAtFirstScanTurn = clockReads;
+            savePendingMidLoad = !saveSettled;
+          }
+          setImmediate(tick);
+        };
+        setImmediate(tick);
+      });
+      loaded = await load;
+    } finally {
+      clock.mockRestore();
+    }
+    // The loop got turns while the load was pending, and the first of them saw
+    // the scan partway through: an unfinished scan means it had yielded.
+    expect(pendingTurns).toBeGreaterThan(0);
+    expect(readsAtFirstScanTurn).toBeGreaterThan(0);
+    expect(readsAtFirstScanTurn).toBeLessThan(clockReads);
+    // That turn came while the save was still queued behind the read.
+    expect(savePendingMidLoad).toBe(true);
     expect(await save).toBe(true);
     expect(loaded?.occurrences.size).toBe(40_000);
     expect([...(loaded?.occurrences.keys() ?? [])].slice(0, 2)).toEqual(["bulk_0", "bulk_1"]);
