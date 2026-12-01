@@ -11,7 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { HomeSnapshot, SessionSnapshot } from "../src/contracts/dashboard.js";
 import {
@@ -1053,10 +1053,40 @@ describe("analytics SQLite store", () => {
     writer.close();
 
     const store = createAnalyticsStore({ snapshotPath });
-    const load = store.loadSnapshot();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    store.close();
-    expect(await load).toBeUndefined();
+    // The scan hands the event loop back only once its slice clock reports the
+    // 50 ms slice spent, so a fast runner reads every row in one turn and never
+    // suspends: close() would land after the load resolved, with the snapshot.
+    // A clock that passes the deadline on every reading ends each 1024-row
+    // chunk, so the load is suspended at a real yield with its read transaction
+    // still open - the only point a caller can close it mid-load.
+    let clockReads = 0;
+    let sliceClock = 0;
+    let atScanStart: () => void = () => undefined;
+    const scanStarted = new Promise<void>((resolve) => {
+      atScanStart = resolve;
+    });
+    const clock = vi.spyOn(performance, "now").mockImplementation(() => {
+      clockReads += 1;
+      sliceClock += 60;
+      if (clockReads === 1) atScanStart();
+      return sliceClock;
+    });
+    let settled = false;
+    const load = store.loadSnapshot().finally(() => {
+      settled = true;
+    });
+    try {
+      await scanStarted;
+      // A chunk is read and the load is between slices: it has not settled, so
+      // the close lands while the scan is in flight.
+      expect(settled).toBe(false);
+      // The chunk's deadline and its 1024-row boundary.
+      expect(clockReads).toBeGreaterThanOrEqual(2);
+      store.close();
+      expect(await load).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
     expect(await store.saveSnapshot(builder.state, NOW + 1, undefined)).toBe(false);
     rmSync(join(root, "analytics.sqlite"));
     expect(existsSync(join(root, "analytics.sqlite"))).toBe(false);
