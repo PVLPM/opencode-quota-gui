@@ -2842,7 +2842,15 @@ describe("analytics engine: warm presentation and scheduler behavior", () => {
     expect(warmHome.usage.totals.input).toBe(711);
     secondNow = NOW + 2 * HOUR;
     await second.refresh();
-    await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0));
+    // Wait for the sidecar write the advanced-clock refresh produced, not for
+    // "a write": every commit that still holds a useful presentation queues one,
+    // and a queued payload is read when the drain reaches it, so a write that
+    // carries an older save stamp can be drained before the invalidation and is
+    // not the sidecar a restart reads back. Only the write stamped with the
+    // advanced clock observed the expiry, so bind the assertion to that one.
+    await vi.waitFor(() => {
+      expect(writes[writes.length - 1]?.savedAtMs).toBe(NOW + 2 * HOUR);
+    });
     const invalidated = writes[writes.length - 1];
     expect(invalidated?.home["24h"]).toBeUndefined();
 
