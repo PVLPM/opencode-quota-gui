@@ -461,11 +461,33 @@
    frame cut it off. The scale is continuous instead and answers to the width the
    topbar is given: 13px/8px on a wide panel, down to 9.5px/2px at the bottom of
    its range. The ring's slot is part of that sum in both states, which is what
-   keeps a pending read from resizing the control. */
+   keeps a pending read from resizing the control.
+
+   The slopes answer to the widest face this row meets, not to the one on the
+   machine they were tuned on: the four labels plus their ring slots overran a
+   320px panel by six pixels once the type was a fifth wider than the default.
+   The type carries that fit, because its slope is already at the 13px ceiling
+   everywhere the block ends: 4.7cqi passes 13px at a 343px panel, and 13px is
+   what the wide rules give the same label, so lowering it cannot open a step.
+   At 4.7cqi the type is 11.9px at a 320px panel, the row keeps 7.8px of room at
+   280px and 8.9px at 320px with that wider face, and still fits a quarter wider.
+
+   Padding and the ring's gap cannot carry it: each slope has to end on the base
+   rule's own value at this block's edge — 7.92 of 8px and 3.96 of 4px at a
+   360px container — or crossing that edge hands the control a step (at 1.85cqi
+   it stood a dozen pixels narrower inside the edge than outside it). So they
+   close their last 0.1px each and the whole control closes 0.9px across the
+   boundary, every ceiling stays the base value (8px/4px/13px/10px), and the
+   ring keeps its 2.8cqi slot so a pending read still cannot resize anything.
+
+   A 260px panel is where that budget runs out: the type already sits on its
+   9.5px floor there, so the row keeps about 2px at a fifth wider whatever the
+   slopes are set to. Five would need the padding near 2cqi, which puts a 6.7px
+   snap back at the edge. */
 @container (max-width: 360px) {
   .qg-topbar .qg-range [data-slot="segmented-control-v2-item"] {
     padding-inline: clamp(2px, 2.2cqi, 8px);
-    font-size: clamp(9.5px, 5.4cqi, 13px);
+    font-size: clamp(9.5px, 4.7cqi, 13px);
   }
   .qg-topbar .qg-range .qg-range__label {
     gap: clamp(1px, 1.1cqi, 4px);
