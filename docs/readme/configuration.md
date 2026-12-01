@@ -72,6 +72,8 @@ For absolute price rules, status compares each rule with the base rates captured
 
 ### Web dashboard
 
+**Deprecated.** The browser dashboard is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes v1.4.0 and earlier.
+
 The browser dashboard default follows the OpenCode host version. On supported hosts below 2.2.1, including 2.2.0, it is on by default, including after an upgrade from `1.2.0` or earlier, because the full Native panel requires 2.2.1 or newer. At 2.2.1 and newer it is off by default. A valid explicit `dashboard.enabled: true` or `false` always wins. If the host version is missing or unparseable and the switch is absent, web access fails closed. A malformed canonical file or invalid `dashboard.enabled` also fails closed. When on, it starts the optional HTTP/SSE/static transport; when off, none starts.
 
 To force it on (or off), edit the canonical file and restart OpenCode:

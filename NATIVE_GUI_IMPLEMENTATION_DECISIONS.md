@@ -4,6 +4,56 @@ This log records material implementation decisions against the owner-approved
 `docs/research/native-gui-migration-architecture.md` baseline. The research
 report is intentionally ignored and remains unchanged.
 
+## D17 — Drop the Web surface in v1.5.0
+
+Stage: 1.5.0 release
+Status: accepted, not implemented; v1.4.0 ships the surface unchanged
+Problem: The browser dashboard is carried alongside the Native panel. What does
+that second surface cost to hold at the same standard as the first?
+Evidence: The UI is not duplicated. `src/native` imports `src/ui` 41 times,
+including `productCss from "../ui/styles.css?inline"`, so one component or
+stylesheet change serves both surfaces. The cost is everything around it: a
+second transport (`src/gui/server.ts`, `src/gui/dashboard-errors.ts`, SSE
+routes); a second build target (`vite.ui.config.mjs` beside
+`vite.native.config.mjs`); a versioned two-surface contract
+(`DASHBOARD_CONTRACT_VERSION` in `src/contracts/dashboard.ts`) plus the
+stale-page warning in `src/ui/components/build-info.tsx`, a class of bug the
+Native surface cannot have because a browser bundle can outlive the server that
+served it; a configuration policy of its own (`dashboard.enabled` with D14's
+host-version default, the fixed `dashboard.port`, loopback only) covered by
+`tests/lib.dashboard-web-policy.test.ts`; dedicated suites
+(`gui.server.privacy`, `gui.server.routes`, `gui.server.security`, `gui.sse`);
+a divergent CSP, where `font-src 'self'` blocks the KaTeX inline font and
+produces a console error in the browser only; and doubled geometry probing,
+because the Chromium probes run `variants = ["native", "browser"]` - the range
+control alone renders 2 variants x 2 kinds x 23 widths = 92 panels per run.
+Options considered: Keep both surfaces (status quo); keep the surface but stop
+asserting the browser variant (cheaper, but then nothing holds it to the
+contract); drop the surface in v1.5.0 (chosen).
+Decision: v1.5.0 removes the browser dashboard. Until then v1.4.0 ships it
+unchanged: D04's opt-in transport and D14's version-gated default stay in force
+for 1.4.0, and nothing in 1.4.0 changes because of this entry.
+Why: The surface is cheap to code and expensive to hold to the same standard.
+Most of the v1.4.0 gate failures were layout assertions that had to hold on a
+host font we cannot measure, and every one of them was asserted twice.
+Trade-offs: The browser dashboard is the only UI on hosts that cannot open the
+Native panel - precisely the range D14's default exists to serve - so dropping
+it raises the minimum host to the Desktop version that ships the Native panel.
+D14 states 2.2.0 and the README states 2.2.1; that inconsistency must be settled
+before a release note names a floor. It also removes the only way to look at the
+product in an ordinary browser.
+Product impact: After v1.5.0 there is no browser surface. The README fallback
+section, the web-dashboard configuration chapter, the installer and Settings
+copy for `dashboard.enabled`, and the browser troubleshooting paths retire with
+it.
+Compatibility impact: Supersedes D04 and D14 from v1.5.0.
+Test evidence: Not implemented yet. The 1.4.0 surface stays as shipped and its
+existing suites continue to cover it.
+Reversible: No at the release boundary - a host that loses its only UI cannot
+recover by configuration. Reintroducing a browser surface in a later release
+remains possible.
+Owner review: approved by owner, 2026-12-01
+
 ## D16 — Ring order follows the effective Quota row order
 
 Stage: 6
@@ -105,6 +155,8 @@ Reversible: Yes.
 Owner review: accepted for manual UI acceptance
 
 ## D14 — Version-gated Web dashboard default
+
+Superseded from v1.5.0 — see D17.
 
 Stage: 1.3.0 release
 Status: implemented
@@ -481,6 +533,8 @@ Reversible: Yes.
 Owner review: review recommended
 
 ## D04 — Canonical opt-in Web transport
+
+Superseded from v1.5.0 — see D17.
 
 Stage: 2
 Status: accepted
