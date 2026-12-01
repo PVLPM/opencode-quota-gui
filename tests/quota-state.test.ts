@@ -2120,7 +2120,13 @@ describe("quota-state shared cache", () => {
       }),
     } as any;
     const ctx = createTestContext();
+    // The restart outlasts the 1 ms reuse window the second call asks for. Two reads inside
+    // one millisecond would instead take the copy the first call just wrote as still fresh
+    // and never reach the expiry path this test is about.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    now += 1_000;
     // A restart: the in-memory stores are gone, the persisted cache is not, and the
     // cooldown it must not replace is still running.
     __resetQuotaStateForTests();
@@ -2162,9 +2168,14 @@ describe("quota-state shared cache", () => {
       }),
     } as any;
     const ctx = createTestContext();
+    // The restarts outlast the 1 ms reuse window each later call asks for; two reads inside
+    // one millisecond would take the copy the first call just wrote as still fresh.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     const measured = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
     const measuredAtMs = quotaResultMeasuredAtMs(measured);
     expect(measuredAtMs).toBeDefined();
+    now += 1_000;
 
     // Two restarts inside the same cooldown: a process-local store would be gone
     // twice over, so only the persisted entry can still answer the second one.
@@ -2210,7 +2221,12 @@ describe("quota-state shared cache", () => {
       }),
     } as any;
     const ctx = createTestContext();
+    // The restart outlasts the 1 ms reuse window the second call asks for; two reads inside
+    // one millisecond would take the copy the first call just wrote as still fresh.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
     await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    now += 1_000;
     __resetQuotaStateForTests();
 
     const rejected = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
