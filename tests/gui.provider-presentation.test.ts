@@ -260,6 +260,7 @@ describe("provider presentation catalog", () => {
     ["glm", "Z.ai", "/assets/providers/zai.svg"],
     ["zhipu", "Zhipu", "/assets/providers/zhipuai.svg"],
     ["opencode-go-subscription", "OpenCode Go", "/assets/providers/opencode-go-g.svg"],
+    ["vibe-agent", "vibe-agent", "/assets/providers/mistral.svg"],
   ])("resolves the explicit internal alias %s", (rawId, label, logoSrc) => {
     const presentation = resolveProviderPresentation(rawId);
     expect(presentation.providerId).toBe(rawId);
@@ -276,6 +277,23 @@ describe("provider presentation catalog", () => {
     expect(anthropic.logoSrc).toBe("/assets/providers/anthropic.svg");
     expect(anthropic.hasSpecificLogo).toBe(true);
     expect(agent.logoSrc).not.toBe(anthropic.logoSrc);
+  });
+
+  it("gives the vibe-agent provider Mistral's mark without taking its name", () => {
+    // `vibe-agent` is the ACP plugin that runs Mistral Vibe: its own provider id
+    // and label, the subscription's mark. The Mistral billing identity keeps its
+    // own product label on the same artwork.
+    const agent = resolveProviderPresentation("vibe-agent");
+    expect(agent.providerId).toBe("vibe-agent");
+    expect(agent.label).toBe("vibe-agent");
+    expect(agent.logoKey).toBe("mistral");
+    expect(agent.logoSrc).toBe("/assets/providers/mistral.svg");
+    expect(agent.hasSpecificLogo).toBe(true);
+
+    const vendor = resolveProviderPresentation("mistral-vibe");
+    expect(vendor.label).toBe("Mistral Vibe");
+    expect(vendor.logoSrc).toBe(agent.logoSrc);
+    expect(vendor.label).not.toBe(agent.label);
   });
 
   it("pins the Claude Agent sprite extraction", () => {

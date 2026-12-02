@@ -122,6 +122,9 @@ const PROVIDER_ALIASES: Readonly<Record<string, ProviderAlias>> = {
   // The quota card's product name lives in provider registration; this alias only
   // names the extra ids a Mistral Vibe source can be recorded under.
   "mistral-vibe": { label: "Mistral Vibe", logoKey: "mistral" },
+  // The ACP plugin that runs Mistral Vibe keeps its own id and label; only the
+  // mark is Mistral's, because that is the subscription it bills.
+  "vibe-agent": { label: "vibe-agent", logoKey: "mistral" },
   "antigravity-cli": { label: "Antigravity CLI", logoKey: "google" },
   agy: { label: "Antigravity CLI", logoKey: "google" },
   antigravity: { label: "Antigravity CLI", logoKey: "google" },
