@@ -28,6 +28,11 @@ import {
   rowKey,
   type WarmAnalyticsPresentation,
 } from "../src/gui/analytics-state.js";
+import {
+  type AnalyticsPersistDelta,
+  type AnalyticsStore,
+  createAnalyticsStore,
+} from "../src/gui/analytics-store.js";
 import { resolveHostTimeZone } from "../src/gui/time-zone.js";
 import {
   __resetTemporalSnapshotForTests,
@@ -5249,6 +5254,20 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
     } while (inFlight.size > 0);
   }
+  /** Stores this describe created for the SQLite mode; closed with their engine. */
+  const openStores: AnalyticsStore[] = [];
+  /**
+   * Close one engine and let every write it queued land before anything reads
+   * the persisted files again. `close()` bounds its drain at two seconds, so on
+   * a loaded machine the final sidecar/index writes could still be in flight
+   * here — and a restart that read the files then saw an epoch one clock step
+   * older, which is the off-by-a-minute window the full run once reported.
+   */
+  async function closeEngine(engine: ReturnType<typeof createAnalyticsEngine>): Promise<void> {
+    await engine.close();
+    await settle();
+    for (const store of openStores.splice(0)) store.close();
+  }
 
   function engineFor(
     mode: Mode,
@@ -5258,7 +5277,17 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
     calls: ReaderCall[] = [],
     indexOnly = false,
   ) {
-    const persistence =
+    const persistence: {
+      loadSnapshot?: (path: string) => Promise<AnalyticsState | undefined>;
+      saveSnapshot?: (path: string, state: AnalyticsState, savedAtMs: number) => Promise<boolean>;
+      loadPresentation?: (path: string) => Promise<WarmAnalyticsPresentation | undefined>;
+      savePresentation?: (
+        path: string,
+        state: AnalyticsState,
+        savedAtMs: number,
+      ) => Promise<boolean>;
+      store?: AnalyticsStore;
+    } =
       mode === "json"
         ? {
             loadSnapshot: loadAnalyticsSnapshot,
@@ -5269,6 +5298,21 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
               trackWrite(writeLegacyAnalyticsPresentation(path, state, savedAtMs)),
           }
         : {};
+    if (mode !== "json") {
+      // The store's own writes must join the tracked set too: a restart below
+      // may only read the database once every queued write has landed, in
+      // either backend. `close()` bounds its own drain, so under a loaded
+      // machine the last writes can still be in flight when it returns.
+      const store = createAnalyticsStore({ snapshotPath: join(root, "analytics-v3.json") });
+      openStores.push(store);
+      persistence.store = {
+        ...store,
+        saveSnapshot: (state: AnalyticsState, savedAtMs: number, delta?: AnalyticsPersistDelta) =>
+          trackWrite(store.saveSnapshot(state, savedAtMs, delta)),
+        savePresentation: (state: AnalyticsState, savedAtMs: number) =>
+          trackWrite(store.savePresentation(state, savedAtMs)),
+      };
+    }
     return createAnalyticsEngine({
       // Index-only restarts see an unreadable source, so every DTO, including
       // detail-only metadata such as reasoning effort, comes from the persisted
@@ -5341,7 +5385,7 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
     clock.value = NOW + INTERVAL + 10 * 60_000;
     await first.refresh();
     observed.push(await views(first));
-    await first.close();
+    await closeEngine(first);
 
     // Restart on the persisted index.
     clock.value += 60_000;
@@ -5350,10 +5394,10 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
     await settle();
     await second.refresh();
     observed.push(await views(second));
-    await second.close();
+    await closeEngine(second);
     const indexOnly = engineFor(mode, db, root, clock, [], true);
     observed.push(await views(indexOnly));
-    await indexOnly.close();
+    await closeEngine(indexOnly);
 
     // Source database replacement: a different file with different history.
     db.identity = identity({ inode: "999" });
@@ -5362,14 +5406,14 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
     const third = engineFor(mode, db, root, clock);
     await third.refresh();
     observed.push(await views(third));
-    await third.close();
+    await closeEngine(third);
     clock.value += 60_000;
     const fourth = engineFor(mode, db, root, clock);
     observed.push(await views(fourth));
-    await fourth.close();
+    await closeEngine(fourth);
     const fifth = engineFor(mode, db, root, clock, [], true);
     observed.push(await views(fifth));
-    await fifth.close();
+    await closeEngine(fifth);
     return observed;
   }
 
@@ -5397,7 +5441,7 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
         const clock = { value: NOW };
         const engine = engineFor("json", parityDb(), root, clock);
         await views(engine);
-        await engine.close();
+        await closeEngine(engine);
       };
       await prime(legacyRoot);
       await prime(referenceRoot);
@@ -5406,10 +5450,10 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
       const calls: ReaderCall[] = [];
       const migrated = engineFor("sqlite", parityDb(), legacyRoot, { value: NOW + 60_000 }, calls);
       const after = await views(migrated);
-      await migrated.close();
+      await closeEngine(migrated);
       const reference = engineFor("json", parityDb(), referenceRoot, { value: NOW + 60_000 });
       const expected = await views(reference);
-      await reference.close();
+      await closeEngine(reference);
 
       expect(after).toEqual(expected);
       expect(fullReads(calls)).toEqual([]);
