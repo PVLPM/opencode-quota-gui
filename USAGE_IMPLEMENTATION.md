@@ -533,8 +533,15 @@ labelled as this account's. `UsageActivityScope` keeps its `account` member in
 the contract, but the host never emits it; presence spans (D8) say only that no
 rival was observed, which is not account identity, so they no longer decide a
 label. Imported harness activity has no verified account identity either: it
-stays in its own harness-scoped sections and is never merged into OpenCode
-totals.
+keeps its own harness-scoped section, and it also joins the interval totals of
+the card whose provider that harness bills (Claude Code into the Claude Agent
+card, Codex into the OpenAI card, `USAGE_HARNESS_QUOTA_PROVIDER`), so one
+interval holds the local steps and the transcript steps of that same span, each
+counted once. That read uses the same elementary segments as the worker read and
+the same ownership exclusion, so an OpenCode Agent step that also appears in a
+Claude transcript is not counted twice. The card total stays the local
+recorder's own activity, because the Usage breakdown names that row OpenCode;
+the harness's section keeps its own totals unchanged.
 
 Per-row eligibility, reused from the attribution map. Interval totals are not
 the card's totals copied onto every row: each window row is narrowed by
@@ -577,10 +584,19 @@ window the enrichment lists no totals for says nothing at all. Only an
 enrichment that certified the span and returned the matching interval may say an
 interval recorded nothing.
 
+The interval tooltip lists what the interval recorded per model: its token
+count and that model's API-equivalent cost in the window header's notation
+(`claude-opus-5-5 · 1.2M tokens · ≈ $0.40`, `Unpriced`, `Free`, `≥` once part of
+it is unpriced), and the `+N more` line carries the same two numbers for the
+models the limit left out. Never a share of the observed change, never an effort
+breakdown: that allocation stays deferred (D7.2).
+
 Totals only: no model breakdown rows, no per-model burn estimate. Tests pin
 `tests/gui.usage-activity-service.test.ts` (isolation, provider-only scope,
 per-row eligibility, dedupe, partial pricing, unavailable states, the read-time
-clamp on a future-ended window), the D13 DOM cases in `tests/gui.usage-dom.test.ts`
+clamp on a future-ended window, the harness activity each interval carries),
+`tests/ui.compact-activity-cost.test.ts` (the per-model line notation), the D13
+DOM cases in `tests/gui.usage-dom.test.ts`
 (per-window header totals summed from that window's intervals, an uncertified
 card printing none, the shared legend and the absent per-card trigger, tooltip
 rows, charts paint while enrichment loads, enrichment failure leaves charts
@@ -669,34 +685,38 @@ Import limitations:
   by key, and repeated Codex rate-limit points are idempotent under the
   stored-sample policy: an exact `(series, measuredAtMs, value)` replay is a
   no-op, never a second point.
-- Imported activity is shown only as separate recorded activity in
-  `UsageSnapshot.importedActivity`; it is never merged into OpenCode
-  attribution weights or estimated burn, and Codex activity is included.
+- Imported activity is shown as separate recorded activity in
+  `UsageSnapshot.importedActivity` and in the interval totals of the card its
+  harness bills; it is never merged into OpenCode attribution weights or
+  estimated burn, and Codex activity is included.
 
 ### Imported Codex history in the OpenAI card
 
 The OpenAI card the view shows is the account's, not the importer's. Imported
 Codex rate limits are OpenAI readings of that account, so the host snapshot
-builder presents them inside it (`src/gui/usage-service.ts`, `buildAccounts`)
-while the account is provable:
+builder presents them inside it (`src/gui/usage-service.ts`, `buildAccounts`).
+Owner decision: *merge all usage into one for now*, so every import scope lands
+in that one card:
 
-- Exactly one imported scope and one live OpenAI account: the imported series
-  join that card. A window both sources describe by the same semantic row key
-  (`window:five_hour`, `window:week`) is **one** chart over both, ordered by
-  time; windows only the import recorded (`named:` Codex limits) stay additional
-  charts in the same card.
-- Exactly one imported scope and no live OpenAI account: the imported history
-  *is* the OpenAI card. It takes the provider's normal label and mark
-  (`getQuotaProviderDisplayLabel`), its card id and stored rows unchanged, and
-  the neutral hash account label, because no live card names the account.
-- More live OpenAI accounts, or more than one imported scope: nothing proves
-  which account the readings belong to, so the separate cards stay exactly as
-  before, with the importer's label.
+- The first live OpenAI account in the existing order is the card. A window
+  both sources describe by the same semantic **metric** — never by row-key text,
+  because the poll appends the row's result discriminator
+  (`window:five_hour|rate_limit:percent`) and the importer stores the bare key
+  (`window:five_hour`) — is **one** chart over both, ordered by time, and the
+  live row keeps the window's identity (row id, label, metric). Windows only the
+  import recorded (`named:` Codex limits) stay additional charts in the same
+  card, and an identical named window from another scope is one chart too.
+- With no live OpenAI account, the first import scope *is* the OpenAI card. It
+  takes the provider's normal label and mark (`getQuotaProviderDisplayLabel`),
+  its card id and stored rows unchanged, and the neutral hash account label,
+  because no live card names the account.
+- With more than one live OpenAI account the merged card still claims no
+  account: its recorded activity stays provider-scoped, exactly as OpenCode's
+  own provider-wide activity already is.
 
 This is presentation only: rows, run ids, conflicts and the store schema do not
-change, nothing is migrated or deleted, and the merge reverses itself the moment
-a rival account appears. Each point keeps the source that recorded it
-(`UsagePoint.source`). An imported reading whose value contradicts the account's
+change, and nothing is migrated or deleted. Each point keeps the source that
+recorded it (`UsagePoint.source`). An imported reading whose value contradicts the account's
 own run over the same span becomes `UsageConflictPoint` evidence at the start of
 the overlap, so the derivation marks the span uncertain instead of measuring
 consumption across the disagreement. An imported reading the account's own run
@@ -706,7 +726,11 @@ two observers hash different inputs for the same plan.
 
 The card's collapsed **Usage breakdown** then names both harnesses: the local
 recorder's recorded totals for the card (`openai`, `chatgpt`, `codex` per
-`ATTRIBUTION_RUNTIME_IDS`) and each imported harness section beside it.
+`ATTRIBUTION_RUNTIME_IDS`) and each imported harness section beside it, and the
+interval tooltips and window headers carry the Codex tokens of the span they
+cover (`USAGE_HARNESS_QUOTA_PROVIDER`, see D13 above). A window only the import
+recorded resolves its billing scope under the card's own provider, so the
+importer's `codex-import` id never becomes a provider identity of its own.
 
 Usage history for the new providers: Mistral Vibe budget rows are recorded
 when the platform reports `reset_at` (D11 budget rule); Antigravity CLI quota
