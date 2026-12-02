@@ -19,7 +19,7 @@ import type {
 import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
-import { USAGE_MONITORED_LEGEND_ID } from "../src/ui/usage-model";
+import { USAGE_MONITORED_LEGEND_ID, USAGE_MONITORED_LEGEND_TEXT } from "../src/ui/usage-model";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 import { findLayoutBrowser, renderLayoutDom } from "./helpers/resident-layout-browser.js";
@@ -131,14 +131,20 @@ describe("Usage view DOM", () => {
     expect(legend).toContain("monitoring gap");
     expect(legend).toContain("runway");
 
-    // The asterisk carries its meaning to a screen reader too, without a
-    // second copy of the sentence inside a card.
-    const described = target
-      .querySelector(".qg-usage-window__stats")
-      ?.getAttribute("aria-describedby");
+    // No marker glyph anywhere: the header names the figure and repeats the
+    // legend's own sentence as its title, which is what carries the meaning to
+    // a screen reader too.
+    expect(legend).not.toContain("*");
+    const stats = target.querySelector(".qg-usage-window__stats");
+    expect(stats?.textContent ?? "").not.toContain("*");
+    expect(stats?.querySelector(".qg-usage-window__stat")?.getAttribute("title")).toBe(
+      USAGE_MONITORED_LEGEND_TEXT,
+    );
+    expect(stats?.textContent).toContain("Monitored");
+    const described = stats?.getAttribute("aria-describedby");
     expect(described).toBe(USAGE_MONITORED_LEGEND_ID);
-    expect(target.querySelector(`#${USAGE_MONITORED_LEGEND_ID}`)?.textContent).toContain(
-      "Monitored usage",
+    expect(target.querySelector(`#${USAGE_MONITORED_LEGEND_ID}`)?.textContent).toBe(
+      USAGE_MONITORED_LEGEND_TEXT,
     );
 
     dispose();
@@ -806,7 +812,7 @@ describe("Usage recorded activity (D13)", () => {
         expect(charts.length).toBeGreaterThan(0);
         for (const chart of charts) {
           const stats = chart.querySelector(".qg-usage-window__stats")?.textContent ?? "";
-          expect(stats).toMatch(/Monitored \d+%?\* usage/);
+          expect(stats).toMatch(/Monitored \d+%? usage/);
           expect(stats).not.toContain("tokens");
           expect(stats).not.toContain("$");
         }
@@ -819,7 +825,7 @@ describe("Usage recorded activity (D13)", () => {
         expect(stats).toBeDefined();
         expect(stats).toContain(`${formatTokenCount(totals.tokens)} tokens`);
         expect(stats).toContain(`${totals.incomplete ? "≥" : "≈"} $${totals.cost.toFixed(2)}`);
-        if (stats?.includes("Monitored")) expect(stats).toMatch(/Monitored \d+%\* usage/);
+        if (stats?.includes("Monitored")) expect(stats).toMatch(/Monitored \d+% usage/);
         counted += 1;
       });
     });
@@ -956,7 +962,7 @@ describe("Usage recorded activity (D13)", () => {
     const loadingStats = loading.target.querySelectorAll(".qg-usage-window__stats");
     expect(loadingStats.length).toBeGreaterThan(0);
     for (const stats of loadingStats) {
-      expect(stats.textContent).toMatch(/Monitored \d+%?\* usage/);
+      expect(stats.textContent).toMatch(/Monitored \d+%? usage/);
       expect(stats.textContent).not.toContain("tokens");
       expect(stats.textContent).not.toContain("$");
     }
@@ -968,7 +974,7 @@ describe("Usage recorded activity (D13)", () => {
     const failedStats = failed.target.querySelectorAll(".qg-usage-window__stats");
     expect(failedStats.length).toBe(loadingStats.length);
     for (const stats of failedStats) {
-      expect(stats.textContent).toMatch(/Monitored \d+%?\* usage/);
+      expect(stats.textContent).toMatch(/Monitored \d+%? usage/);
       expect(stats.textContent).not.toContain("tokens");
     }
     expect(failed.target.textContent).not.toContain("Recorded activity unavailable");
@@ -1002,7 +1008,7 @@ describe("Usage recorded activity (D13)", () => {
       (atom) => atom.textContent ?? "",
     );
     expect(atoms).toHaveLength(3);
-    expect(atoms[0]).toMatch(/^Monitored [\d<]+%\* usage$/);
+    expect(atoms[0]).toMatch(/^Monitored [\d<]+% usage$/);
     expect(atoms[1]).toMatch(/^(0|[\d.]+\w?) tokens$/);
     expect(atoms[2]).toMatch(/^(≈|≥) \$\d+\.\d{2}$/);
     expect(headers[0]?.textContent).toBe(atoms.join(" · "));

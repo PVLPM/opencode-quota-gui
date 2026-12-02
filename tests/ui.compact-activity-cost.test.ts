@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   activityModelLines,
   compactActivityCost,
+  USAGE_MONITORED_LEGEND_TEXT,
   USAGE_TOOLTIP_MODEL_LIMIT,
   windowHeaderStats,
 } from "../src/ui/usage-model";
@@ -59,7 +60,7 @@ describe("compact window cost notation", () => {
 describe("window header stats", () => {
   it("prints the monitored figure with no enrichment at all", () => {
     expect(windowHeaderStats({ observedBurnPercentPoints: 38.4, recorded: undefined })).toEqual([
-      "Monitored 38%* usage",
+      "Monitored 38% usage",
     ]);
   });
 
@@ -69,7 +70,7 @@ describe("window header stats", () => {
         observedBurnPercentPoints: 62,
         recorded: { tokens: 12_900_000, unidentified: 0, cost: 3.92, incomplete: false },
       }),
-    ).toEqual(["Monitored 62%* usage", "12.9M tokens", "≈ $3.92"]);
+    ).toEqual(["Monitored 62% usage", "12.9M tokens", "≈ $3.92"]);
   });
 
   it("keeps a recorded zero distinguishable from an absent answer", () => {
@@ -79,20 +80,30 @@ describe("window header stats", () => {
         observedBurnPercentPoints: 12,
         recorded: { tokens: 0, unidentified: 0, incomplete: false },
       }),
-    ).toEqual(["Monitored 12%* usage", "0 tokens", "—"]);
+    ).toEqual(["Monitored 12% usage", "0 tokens", "—"]);
     // No answer at all adds no number, so nothing reads as a zero.
     expect(windowHeaderStats({ observedBurnPercentPoints: 12, recorded: undefined })).toEqual([
-      "Monitored 12%* usage",
+      "Monitored 12% usage",
     ]);
   });
 
   it("never rounds an unproven burn down to zero", () => {
     expect(windowHeaderStats({ observedBurnPercentPoints: 0.2, recorded: undefined })).toEqual([
-      "Monitored <1%* usage",
+      "Monitored <1% usage",
     ]);
     expect(windowHeaderStats({ observedBurnPercentPoints: 0, recorded: undefined })).toEqual([
-      "Monitored 0%* usage",
+      "Monitored 0% usage",
     ]);
+  });
+
+  it("names the monitored figure without a marker glyph", () => {
+    // The shared legend defines the figure and the header repeats that sentence
+    // as its title, so no asterisk has to stand in for the definition.
+    const stats = windowHeaderStats({ observedBurnPercentPoints: 16, recorded: undefined }) ?? [];
+    expect(stats).toEqual(["Monitored 16% usage"]);
+    for (const part of stats) expect(part).not.toContain("*");
+    expect(USAGE_MONITORED_LEGEND_TEXT).not.toContain("*");
+    expect(USAGE_MONITORED_LEGEND_TEXT).toContain("consumption observed");
   });
 
   it("reads a partial total as a lower bound", () => {

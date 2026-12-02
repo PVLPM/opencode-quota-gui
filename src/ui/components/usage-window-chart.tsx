@@ -32,6 +32,7 @@ import {
   percentModeLabel,
   type QuotaPercentMode,
   USAGE_MONITORED_LEGEND_ID,
+  USAGE_MONITORED_LEGEND_TEXT,
   type UsageActivityCardState,
   usageActivityStateText,
   windowHeaderStats,
@@ -442,7 +443,15 @@ export function UsageWindowChart(props: {
                 {(part, index) => (
                   <>
                     <Show when={index() > 0}>{" · "}</Show>
-                    <span class="qg-usage-window__stat">{part}</span>
+                    {/* The first atom is the monitored burn by contract, so the
+                        legend's own sentence is its tooltip; no marker glyph is
+                        needed to carry a definition the header already names. */}
+                    <span
+                      class="qg-usage-window__stat"
+                      title={index() === 0 ? USAGE_MONITORED_LEGEND_TEXT : undefined}
+                    >
+                      {part}
+                    </span>
                   </>
                 )}
               </For>

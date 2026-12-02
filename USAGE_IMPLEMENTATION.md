@@ -451,7 +451,7 @@ of a change.
 
 Each window header reads `5h [38% remaining]` on the left, using the Quota card's
 own percentage chip (same classes, same severity colours, same
-Remaining/Used preference), and `Monitored 62%* usage · 12.9M tokens · $3.92` on
+Remaining/Used preference), and `Monitored 62% usage · 12.9M tokens · $3.92` on
 the right. The monitored value is the window's own `observedBurnPercentPoints`,
 so it is consumption inside the displayed period rather than `100 - remaining`,
 and it is never capped at 100% when a range spans several quota windows. The
@@ -464,12 +464,15 @@ nobody drew. A window whose read has not certified, or whose row has no
 verified billing link, prints no numbers at all.
 
 There is no account-level recorded-activity line any more, and no per-card `[i]`
-trigger. One shared legend below all provider cards explains the asterisk (the
-monitored value), that tokens and cost are recorded provider activity whose
-API-equivalent cost is not the subscription charge, and what the measurement
-dots, amber runway dashes and green reset mark mean. Each header's `*`
-references that legend line programmatically, so the marker carries the same meaning to a screen
-reader without a second copy of the sentence inside every card.
+trigger. One shared legend below all provider cards explains the monitored
+figure — that it is the consumption observed within the displayed period — that
+tokens and cost are recorded provider activity whose API-equivalent cost is not
+the subscription charge, and what the measurement dots, amber runway dashes and
+green reset mark mean. No marker glyph stands in for that definition: each
+header's monitored atom carries the legend's own sentence as its title and
+points at the legend line with `aria-describedby`, so the meaning reaches both a
+pointer and a screen reader without a second copy of the sentence inside every
+card.
 
 Two reads, two speeds. `usage()` stays the chart read: stored quota history
 only, no analytics seam, no importer, immediately paint-able (6–17 ms on a copy

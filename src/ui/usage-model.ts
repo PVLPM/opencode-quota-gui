@@ -80,11 +80,14 @@ export function usageActivityCardState(
 }
 
 /**
- * The legend line that defines the `*` in a window header's monitored figure.
- * Window headers point at it, so the asterisk carries the same meaning to a
- * screen reader as it does on screen without repeating the sentence per chart.
+ * The legend line that explains a window header's monitored figure, and the
+ * sentence it holds. A header points at the element and repeats the sentence
+ * as its title, so the definition reaches both a screen reader and a pointer
+ * without a marker glyph and without repeating the sentence per chart.
  */
 export const USAGE_MONITORED_LEGEND_ID = "qg-usage-legend-monitored";
+export const USAGE_MONITORED_LEGEND_TEXT =
+  "Monitored usage is the consumption observed within the displayed period.";
 
 /** The one muted line a chart tooltip or card shows when there are no numbers. */
 export function usageActivityStateText(state: UsageActivityCardState): string {
@@ -269,7 +272,7 @@ export function windowHeaderStats(input: {
   const points = input.observedBurnPercentPoints;
   if (points !== null) {
     const rounded = Math.round(points);
-    parts.push(`Monitored ${rounded === 0 && points > 0 ? "<1" : String(rounded)}%* usage`);
+    parts.push(`Monitored ${rounded === 0 && points > 0 ? "<1" : String(rounded)}% usage`);
   }
   const recorded = input.recorded;
   if (recorded !== undefined) {

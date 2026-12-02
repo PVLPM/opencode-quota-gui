@@ -3770,10 +3770,6 @@
   margin: 0;
 }
 
-.qg-usage-legend__mark {
-  color: var(--qg-text-secondary);
-}
-
 .qg-usage-view__notice {
   margin: 0;
   padding: 8px 12px;
