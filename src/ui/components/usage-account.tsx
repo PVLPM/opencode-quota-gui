@@ -3,9 +3,11 @@ import { For, Show } from "solid-js";
 import type {
   UsageAccount,
   UsageAccountActivity,
+  UsageAccountActivityRecorded,
   UsageImportedActivity,
   UsageRangeKey,
 } from "../../contracts/usage";
+import { formatExactCount, formatTokenCount } from "../format";
 import {
   harnessLabel,
   type QuotaPercentMode,
@@ -14,6 +16,7 @@ import {
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayKey } from "../usage-runway";
 import { CardAccountMeta } from "./card-account";
+import { CostValue } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
 import { UsageImportedSection } from "./usage-imported";
 import { UsageWindowChart } from "./usage-window-chart";
@@ -61,9 +64,23 @@ export function UsageAccountCard(props: {
   };
   const runwayFor = (rowId: string): UsageRunwayHint | undefined =>
     props.runwayIndex?.get(usageRunwayKey(props.account.accountKey, rowId));
-  /** The collapsed summary names what it holds, so the drawer is identifiable. */
-  const importedNames = (): string =>
-    (props.importedActivity ?? []).map((section) => harnessLabel(section.harness)).join(", ");
+  /**
+   * The card's own recorded activity, when the enrichment answered for it.
+   * Every state other than `recorded` is an absence, never a recorded zero.
+   */
+  const recorded = (): UsageAccountActivityRecorded | undefined => {
+    const activity = props.activity;
+    return activity !== undefined && activity.state === "recorded" ? activity : undefined;
+  };
+  /**
+   * The collapsed summary names what it holds, so the drawer is identifiable:
+   * the local recorder first when it recorded anything, then the harnesses.
+   */
+  const breakdownNames = (): string =>
+    [
+      ...(recorded() === undefined ? [] : ["OpenCode"]),
+      ...(props.importedActivity ?? []).map((section) => harnessLabel(section.harness)),
+    ].join(", ");
 
   return (
     <article class="qg-card qg-usage-account" aria-labelledby={titleId()}>
@@ -113,9 +130,12 @@ export function UsageAccountCard(props: {
         <details class="qg-details qg-usage-breakdown">
           <summary>
             Usage breakdown
-            <span class="qg-usage-breakdown__meta">{importedNames()}</span>
+            <span class="qg-usage-breakdown__meta">{breakdownNames()}</span>
           </summary>
           <div class="qg-usage-breakdown__harnesses">
+            <Show when={recorded()}>
+              {(activity) => <UsageOpenCodeRecorded activity={activity()} />}
+            </Show>
             <For each={props.importedActivity}>
               {(section) => (
                 <UsageImportedSection activity={section} timeZone={props.timeZone} nested />
@@ -125,5 +145,43 @@ export function UsageAccountCard(props: {
         </details>
       </Show>
     </article>
+  );
+}
+
+/**
+ * The card's own recorded activity: the tokens OpenCode logged through the
+ * runtime provider ids that bill this account (`ATTRIBUTION_RUNTIME_IDS`), with
+ * their API-equivalent cost. It is the local recorder's side of the breakdown,
+ * beside the imported harnesses, and it carries no model rows because model
+ * attribution is deferred — the totals are the whole claim.
+ */
+function UsageOpenCodeRecorded(props: { activity: UsageAccountActivityRecorded }): JSX.Element {
+  const tokens = () => props.activity.tokens;
+  const total = () => tokens().total + (props.activity.unidentifiedTokens ?? 0);
+
+  return (
+    // biome-ignore lint/a11y/useSemanticElements: a harness row of the breakdown is a labelled group inside the card's own disclosure; a fieldset would add a form frame and a legend the drawer already states.
+    <div
+      class="qg-usage-breakdown__harness"
+      data-usage-recorded="opencode"
+      role="group"
+      aria-label="Recorded by OpenCode — tokens and API-equivalent cost, not attributed to quota"
+    >
+      <header class="qg-usage-breakdown__harness-head">
+        <div class="qg-card__identity">
+          <ProviderLogo providerId="opencode" class="qg-card__logo" />
+          <h3 class="qg-usage-breakdown__harness-name">OpenCode</h3>
+          <span class="qg-usage-breakdown__meta">recorded</span>
+        </div>
+      </header>
+
+      <p class="qg-usage-view__note">
+        {formatExactCount(props.activity.stepCount)} steps · {formatTokenCount(total())} tokens ·" "
+        <CostValue tokens={tokens()} /> API-equivalent
+        <Show when={props.activity.incomplete}>
+          <span title="Some tokens are unpriced or have no model identity"> · partial</span>
+        </Show>
+      </p>
+    </div>
   );
 }

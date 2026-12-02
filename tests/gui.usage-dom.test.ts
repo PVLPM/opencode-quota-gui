@@ -12,7 +12,12 @@ import {
 } from "../scripts/fixtures/synthetic-usage.mjs";
 import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
 import type { RowId } from "../src/contracts/identity";
-import type { UsageAccount, UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
+import type {
+  UsageAccount,
+  UsageActivitySnapshot,
+  UsageRangeKey,
+  UsageSnapshot,
+} from "../src/contracts/usage";
 import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
@@ -502,6 +507,59 @@ describe("Usage view DOM", () => {
     // Represented inside the card, it is not repeated as a large card surface.
     expect(claudeAgent?.querySelector(".qg-usage-imported")).toBeNull();
     expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+
+    dispose();
+  });
+
+  it("lists the OpenCode and Codex harnesses inside the merged OpenAI card", () => {
+    const work = SNAPSHOT.accounts.find((account) => account.providerId === "openai");
+    if (work === undefined) throw new Error("the usage fixture has no OpenAI account");
+    const codex = ACTIVITY.importedActivity.find((section) => section.harness === "codex");
+    if (codex === undefined) throw new Error("the usage activity fixture has no Codex section");
+    // One OpenAI account: the imported Codex history is that account's own quota
+    // history, so the harness that produced the recorded tokens belongs in the
+    // same card's breakdown instead of a second card beside it.
+    const activity: UsageActivitySnapshot = {
+      ...ACTIVITY,
+      accounts: [
+        {
+          accountKey: work.accountKey,
+          providerId: "openai",
+          state: "recorded",
+          scope: "provider",
+          tokens: codex.totals,
+          stepCount: 6,
+          incomplete: false,
+          windows: [],
+        },
+      ],
+      importedActivity: [codex],
+    };
+    const { target, dispose } = mount("remaining", {
+      snapshot: { ...SNAPSHOT, accounts: [work] },
+      activity,
+    });
+
+    expect(target.querySelectorAll("article.qg-usage-account")).toHaveLength(1);
+    const breakdown = target.querySelector<HTMLDetailsElement>("details.qg-usage-breakdown");
+    expect(breakdown).not.toBeNull();
+    // The collapsed drawer names both harnesses it holds.
+    expect(breakdown?.querySelector("summary")?.textContent).toContain("OpenCode, Codex");
+
+    const opencode = breakdown?.querySelector<HTMLElement>('[data-usage-recorded="opencode"]');
+    expect(opencode?.getAttribute("role")).toBe("group");
+    expect(opencode?.textContent).toContain("6 steps");
+    expect(opencode?.textContent).toContain("tokens");
+    expect(opencode?.textContent).toContain("API-equivalent");
+    expect(opencode?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
+      "opencode",
+    );
+
+    const harness = breakdown?.querySelector<HTMLElement>('[data-usage-harness="codex"]');
+    expect(harness).not.toBeNull();
+    expect(harness?.textContent).toContain("gpt-5.2-codex");
+    // Represented inside the card, neither is repeated as a standalone section.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
 
     dispose();
   });

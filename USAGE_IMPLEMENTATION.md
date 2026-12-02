@@ -224,10 +224,11 @@ Unchanged: burn, points, links, resets, conflicts, monitoring gaps, the
 `importedActivity` sections read from the plugin's own SQLite store, and the
 quota-history store schema. Each section is now shown inside its provider card
 when that provider has exactly one account, and stays a standalone section when
-ownership is ambiguous. `usage-attribution.ts` and the worker `activity`
-command stay in place as reusable implementation for v1.5.0. The D8.1
-presence-span rival eligibility left the snapshot builder with the deferral
-(it only ever fed attribution); the store still computes the spans.
+ownership is ambiguous; imported Codex quota history joins the same card by the
+same rule ("Imported Codex history in the OpenAI card"). `usage-attribution.ts`
+and the worker `activity` command stay in place as reusable implementation for
+v1.5.0. The D8.1 presence-span rival eligibility left the snapshot builder with
+the deferral (it only ever fed attribution); the store still computes the spans.
 
 ### D8 Account eligibility
 OpenCode serves a provider through one credential at a time and records no
@@ -311,7 +312,9 @@ D10.2 integration (part 2):
 - Imported Codex rate limits become `codex-import` series whose `cardId` is
   `codex-import:<accountHash>` with row keys `window:five_hour` /
   `window:week` for exact 300 / 10080 minute windows, otherwise
-  `named:<limitId>|<window>|<minutes>`. They are not merged into OpenAI cards.
+  `named:<limitId>|<window>|<minutes>`. Stored identity and ids never change;
+  the *presentation* joins them to the OpenAI account card while that account
+  is provable (see "Imported Codex history in the OpenAI card" below).
 - A rollout without `creator_account_id` carries no account identity, so those
   readings are scoped to the session (rollout thread) they came from:
   `codex-import:unknown:<threadHash>`. An unknown account is never merged with
@@ -669,6 +672,41 @@ Import limitations:
 - Imported activity is shown only as separate recorded activity in
   `UsageSnapshot.importedActivity`; it is never merged into OpenCode
   attribution weights or estimated burn, and Codex activity is included.
+
+### Imported Codex history in the OpenAI card
+
+The OpenAI card the view shows is the account's, not the importer's. Imported
+Codex rate limits are OpenAI readings of that account, so the host snapshot
+builder presents them inside it (`src/gui/usage-service.ts`, `buildAccounts`)
+while the account is provable:
+
+- Exactly one imported scope and one live OpenAI account: the imported series
+  join that card. A window both sources describe by the same semantic row key
+  (`window:five_hour`, `window:week`) is **one** chart over both, ordered by
+  time; windows only the import recorded (`named:` Codex limits) stay additional
+  charts in the same card.
+- Exactly one imported scope and no live OpenAI account: the imported history
+  *is* the OpenAI card. It takes the provider's normal label and mark
+  (`getQuotaProviderDisplayLabel`), its card id and stored rows unchanged, and
+  the neutral hash account label, because no live card names the account.
+- More live OpenAI accounts, or more than one imported scope: nothing proves
+  which account the readings belong to, so the separate cards stay exactly as
+  before, with the importer's label.
+
+This is presentation only: rows, run ids, conflicts and the store schema do not
+change, nothing is migrated or deleted, and the merge reverses itself the moment
+a rival account appears. Each point keeps the source that recorded it
+(`UsagePoint.source`). An imported reading whose value contradicts the account's
+own run over the same span becomes `UsageConflictPoint` evidence at the start of
+the overlap, so the derivation marks the span uncertain instead of measuring
+consumption across the disagreement. An imported reading the account's own run
+already covers with the same value is dropped: it is the same measurement, not a
+second step. Capacity/plan keys are compared only within one observer, because
+two observers hash different inputs for the same plan.
+
+The card's collapsed **Usage breakdown** then names both harnesses: the local
+recorder's recorded totals for the card (`openai`, `chatgpt`, `codex` per
+`ATTRIBUTION_RUNTIME_IDS`) and each imported harness section beside it.
 
 Usage history for the new providers: Mistral Vibe budget rows are recorded
 when the platform reports `reset_at` (D11 budget rule); Antigravity CLI quota

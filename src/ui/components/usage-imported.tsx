@@ -47,8 +47,14 @@ export interface UsageImportedPlacement {
  * activity. Two OpenAI cards (Work, Personal) make that ownership unknowable,
  * and a card of another vendor (Mistral charging for Claude Code) is never a
  * candidate: its section stays standalone instead of inheriting a billing
- * association nothing recorded. Imported quota series keep their own
- * `codex-import` provider id, so they are not candidates either.
+ * association nothing recorded.
+ *
+ * Imported Codex quota history is not a rival account here. The host snapshot
+ * builder (`src/gui/usage-service.ts`) presents it inside the OpenAI card, or as
+ * the OpenAI card itself when there is no live login, so the card is the
+ * provider's and the imported tokens it was recorded with belong with it. The
+ * importer's own `codex-import` provider id stays only where the readings could
+ * not be proven to be the account's, and is then not a candidate either.
  */
 export function partitionImportedActivity(
   sections: readonly UsageImportedActivity[],

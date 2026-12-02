@@ -64,7 +64,10 @@ import type {
   UsageActivityResult,
 } from "../contracts/usage-activity.js";
 import { getGuiPrivateStatePath } from "../lib/private-state-paths.js";
-import { hasUnconfirmedUsageAccountContinuity } from "../lib/provider-metadata.js";
+import {
+  getQuotaProviderDisplayLabel,
+  hasUnconfirmedUsageAccountContinuity,
+} from "../lib/provider-metadata.js";
 import {
   openUsageStoreReadOnly,
   USAGE_IMPORT_PROVIDER_IDS,
@@ -85,6 +88,7 @@ import {
   buildUsageWindowSeries,
   type UsageAxisInput,
   type UsageConflictPoint,
+  type UsageSamplePoint,
   usagePointsFromRuns,
 } from "./usage-intervals.js";
 import { USAGE_HISTORY_FILE } from "./usage-recorder.js";
@@ -100,6 +104,15 @@ const IMPORTED_HARNESS_BY_PROVIDER: Readonly<Record<string, "claude-code" | "cod
   [USAGE_IMPORT_PROVIDER_IDS["claude-code"]]: "claude-code",
   [USAGE_IMPORT_PROVIDER_IDS.codex]: "codex",
 };
+
+/**
+ * The provider a Codex import reads the quota window of. The store already
+ * states that a Codex reading is billed as OpenAI (`USAGE_IMPORT_PROVIDER_IDS`),
+ * so the card it belongs to is that provider's; `codex-import` is the importer's
+ * own id and never a display identity of its own.
+ */
+const OPENAI_PROVIDER_ID = USAGE_IMPORT_PROVIDER_IDS.codex;
+const OPENAI_PROVIDER_LABEL = getQuotaProviderDisplayLabel(OPENAI_PROVIDER_ID);
 
 const ZERO_TOKENS: CostedTokens = {
   input: 0,
@@ -165,6 +178,22 @@ interface SeriesGroup {
   runsBySeries: ReadonlyMap<string, UsageStoredRun[]>;
 }
 
+/** One stored series of one account, or of an imported scope it absorbs. */
+interface PlannedSeries {
+  group: SeriesGroup;
+  plan: WindowPlan;
+}
+
+/**
+ * One chart: the account's own series of a semantic window and, when the
+ * importer recorded the same window, the imported series that describes it.
+ * `primary` owns the window's identity (row id, label, metric).
+ */
+interface PlannedWindow {
+  primary: PlannedSeries;
+  secondary: PlannedSeries[];
+}
+
 interface WorkingAccount {
   cardId: string;
   providerId: string;
@@ -184,6 +213,73 @@ interface ProviderActivity {
   providerIds: string[];
   segments: { startMs: number; endMs: number }[];
   result?: UsageActivityResult;
+}
+
+/** First point whose observed span can reach `atMs`. Runs of a series are ordered. */
+function firstSpanAtOrAfter(points: readonly UsageSamplePoint[], atMs: number): number {
+  let low = 0;
+  let high = points.length;
+  while (low < high) {
+    const middle = (low + high) >>> 1;
+    if ((points[middle] as UsageSamplePoint).lastAtMs < atMs) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
+/**
+ * Add the imported readings of one window to the account's own readings of it.
+ *
+ * Both are provider observations of the same window, so a reading the account
+ * already observed is not a second step: it is dropped, and the observed span
+ * keeps one point and one sample count. A reading whose value contradicts the
+ * account's run covering that instant is evidence, never a plotted step either,
+ * so it is recorded as a conflict over that span (`UsageConflictPoint`) — the
+ * same uncertain-boundary evidence the store writes for a contradictory sample —
+ * and the derivation then measures no consumption across it.
+ */
+function mergeImportedPoints(
+  primary: readonly UsageSamplePoint[],
+  secondary: readonly UsageSamplePoint[],
+  conflicts: UsageConflictPoint[],
+): UsageSamplePoint[] {
+  const ordered = [...primary].sort((left, right) => left.firstAtMs - right.firstAtMs);
+  const merged = [...primary];
+  for (const point of secondary) {
+    const overlapping: UsageSamplePoint[] = [];
+    for (
+      let index = firstSpanAtOrAfter(ordered, point.firstAtMs);
+      index < ordered.length;
+      index += 1
+    ) {
+      const candidate = ordered[index] as UsageSamplePoint;
+      if (candidate.firstAtMs > point.lastAtMs) break;
+      overlapping.push(candidate);
+    }
+    const disagreeing = overlapping.find(
+      (candidate) => candidate.remainingPercent !== point.remainingPercent,
+    );
+    if (disagreeing !== undefined) {
+      conflicts.push({
+        atMs: Math.max(disagreeing.firstAtMs, point.firstAtMs),
+        remainingPercent: point.remainingPercent,
+      });
+    }
+    const covered = overlapping.some(
+      (candidate) => candidate.firstAtMs <= point.firstAtMs && candidate.lastAtMs >= point.lastAtMs,
+    );
+    if (!covered) merged.push(point);
+  }
+  return merged;
+}
+
+/** Conflict evidence at one instant, however many series reported it. */
+function uniqueConflicts(conflicts: readonly UsageConflictPoint[]): UsageConflictPoint[] {
+  const byTime = new Map<number, UsageConflictPoint>();
+  for (const conflict of conflicts) {
+    if (!byTime.has(conflict.atMs)) byTime.set(conflict.atMs, conflict);
+  }
+  return [...byTime.values()].sort((left, right) => left.atMs - right.atMs);
 }
 
 function finiteDuration(range: UsageRangeKey): number | undefined {
@@ -669,19 +765,110 @@ export function createUsageSnapshotBuilder(
     };
 
     const accounts: WorkingAccount[] = [];
-    for (const group of groups) {
+    // A card that another card stands in for belongs to the same billing
+    // account, so this list names that account once. Its rows stay recorded
+    // under its own id and return the moment the provider stops marking it.
+    const visible = groups.filter((group) => {
       const card = cardById.get(group.cardId);
-      // A card that another card stands in for belongs to the same billing
-      // account, so this list names that account once. Its rows stay recorded
-      // under its own id and return the moment the provider stops marking it.
-      if (card !== undefined && isPresentationDuplicate(card)) continue;
-      const providerLabel = card?.providerLabel ?? group.providerLabel;
+      return card === undefined || !isPresentationDuplicate(card);
+    });
+    // Imported Codex rate limits are the OpenAI account's own readings. They are
+    // presented inside that account's card while the account is provable: one
+    // imported scope and at most one live OpenAI account. With two live accounts
+    // (Work, Personal) nothing proves which one the readings came from, so they
+    // keep their own card exactly as before. Selection is presentation only —
+    // every series, row id and stored run keeps its own identity.
+    const importedGroups = visible.filter((group) => group.source === "codex-import");
+    const soleImport = importedGroups.length === 1 ? importedGroups[0] : undefined;
+    const liveOpenAI = visible.filter(
+      (group) => group.source !== "codex-import" && group.providerId === OPENAI_PROVIDER_ID,
+    );
+    // No live account at all: the imported history *is* the OpenAI card, so it
+    // takes that provider's name and mark instead of the importer's.
+    const importIsTheOpenAICard = soleImport !== undefined && liveOpenAI.length === 0;
+    const absorbedInto =
+      soleImport !== undefined && liveOpenAI.length === 1 ? liveOpenAI[0] : undefined;
+
+    /**
+     * The card's windows in presentation order: its own rows first, then any
+     * window only the import recorded. A window both sources describe is one
+     * chart, never two.
+     */
+    const plannedWindows = (
+      group: SeriesGroup,
+      absorbed: SeriesGroup | undefined,
+    ): PlannedWindow[] => {
+      const planned = new Map<string, PlannedWindow>();
+      const collect = (source: SeriesGroup): void => {
+        for (const plan of orderPlans(source.plans, cardById.get(source.cardId))) {
+          const key = plan.series.rowKey;
+          const window = planned.get(key);
+          if (window === undefined) {
+            planned.set(key, { primary: { group: source, plan }, secondary: [] });
+          } else {
+            window.secondary.push({ group: source, plan });
+          }
+        }
+      };
+      collect(group);
+      if (absorbed !== undefined) collect(absorbed);
+      return [...planned.values()];
+    };
+
+    /** One chart over every series that observed this semantic window. */
+    const buildWindow = (planned: PlannedWindow): UsageWindowSeries => {
+      const { primary } = planned;
+      const conflicts: UsageConflictPoint[] = [];
+      let points: UsageSamplePoint[] = [];
+      for (const entry of [primary, ...planned.secondary]) {
+        const rowId = entry.plan.series.rowId;
+        const stored = entry.group.runsBySeries.get(rowId) ?? [];
+        const recorded = conflictsBySeries.get(rowId) ?? [];
+        conflicts.push(...recorded);
+        // `current` also receives the run that opened the latest epoch: the
+        // derivation slices it off again, and keeps it only as evidence for a
+        // proven exact window start.
+        const preceding = range === "current" ? precedingBySeries.get(rowId) : undefined;
+        const entryPoints = usagePointsFromRuns(
+          preceding === undefined ? stored : [preceding, ...stored],
+          entry.group.source,
+        );
+        points =
+          points.length === 0 ? entryPoints : mergeImportedPoints(points, entryPoints, conflicts);
+      }
+      const merged = uniqueConflicts(conflicts);
+      return buildUsageWindowSeries(
+        {
+          rowId: primary.plan.series.rowId as RowId,
+          label: primary.plan.cardRow?.label ?? primary.plan.series.label,
+          ...(primary.plan.metric !== undefined ? { metric: primary.plan.metric } : {}),
+          measurement: primary.plan.series.measurement,
+          source: primary.group.source,
+          points,
+          ...(merged.length > 0 ? { conflicts: merged } : {}),
+          ...(hasUnconfirmedUsageAccountContinuity(primary.group.providerId)
+            ? { accountContinuity: "unconfirmed" as const }
+            : {}),
+        },
+        axis,
+      );
+    };
+
+    for (const group of visible) {
+      // Rendered inside the OpenAI account card this list is walking.
+      if (absorbedInto !== undefined && group === soleImport) continue;
+      const card = cardById.get(group.cardId);
+      const asOpenAICard = importIsTheOpenAICard && group === soleImport;
+      const providerId = asOpenAICard ? OPENAI_PROVIDER_ID : group.providerId;
+      const providerLabel = asOpenAICard
+        ? OPENAI_PROVIDER_LABEL
+        : (card?.providerLabel ?? group.providerLabel);
       // Imported quota history is not an OpenCode account: it has no OpenCode
       // activity, even when a legacy row carries a live provider id.
       const imported = group.source === "codex-import";
       const account: WorkingAccount = {
         cardId: group.cardId,
-        providerId: group.providerId,
+        providerId,
         providerLabel,
         // Live cards are the only source of identity-bearing labels. Stored
         // account/plan labels are never displayed (they may contain emails).
@@ -697,43 +884,25 @@ export function createUsageSnapshotBuilder(
         rowScopes: new Map(),
       };
 
-      for (const plan of orderPlans(group.plans, card)) {
-        const conflicts = conflictsBySeries.get(plan.series.rowId);
-        const stored = group.runsBySeries.get(plan.series.rowId) ?? [];
-        // `current` also receives the run that opened the latest epoch: the
-        // derivation slices it off again, and keeps it only as evidence for a
-        // proven exact window start.
-        const preceding =
-          range === "current" ? precedingBySeries.get(plan.series.rowId) : undefined;
-        account.windows.push(
-          buildUsageWindowSeries(
-            {
-              rowId: plan.series.rowId as RowId,
-              label: plan.cardRow?.label ?? plan.series.label,
-              ...(plan.metric !== undefined ? { metric: plan.metric } : {}),
-              measurement: plan.series.measurement,
-              source: plan.series.source,
-              points: usagePointsFromRuns(
-                preceding === undefined ? stored : [preceding, ...stored],
-              ),
-              ...(conflicts !== undefined ? { conflicts } : {}),
-              ...(hasUnconfirmedUsageAccountContinuity(group.providerId)
-                ? { accountContinuity: "unconfirmed" as const }
-                : {}),
-            },
-            axis,
-          ),
-        );
+      for (const planned of plannedWindows(
+        group,
+        group === absorbedInto ? soleImport : undefined,
+      )) {
+        account.windows.push(buildWindow(planned));
         if (imported) continue;
         // Billing scope per row, reused from the reviewed attribution map: a
         // row no OpenCode runtime provider bills contributes no ids, so its card
         // reports "not recorded" instead of a guessed activity scope, and that
         // row shows no interval totals either.
-        const rowScope = attributionScopeForRow(group.providerId, plan.series.rowKey);
-        account.rowScopes.set(plan.series.rowId as RowId, rowScope);
-        for (const providerId of rowScope.providerIds) {
-          if (!account.activityProviderIds.includes(providerId)) {
-            account.activityProviderIds.push(providerId);
+        const primary = planned.primary;
+        const rowScope = attributionScopeForRow(
+          primary.group.providerId,
+          primary.plan.series.rowKey,
+        );
+        account.rowScopes.set(primary.plan.series.rowId as RowId, rowScope);
+        for (const runtimeId of rowScope.providerIds) {
+          if (!account.activityProviderIds.includes(runtimeId)) {
+            account.activityProviderIds.push(runtimeId);
           }
         }
       }
