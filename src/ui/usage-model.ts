@@ -138,24 +138,68 @@ export function activityIntervalTokens(totals: UsageActivityIntervalTotals): str
 export const USAGE_TOOLTIP_MODEL_LIMIT = 5;
 
 /**
- * What a tooltip adds below an interval's own totals: one recorded-tokens line
- * per model, heaviest first, and a single muted line for the models that did
- * not fit. Recorded quantities only — no share of the observed change is named
- * or implied, because attribution stays deferred (D7.2).
+ * What a tooltip adds below an interval's own totals: one recorded-tokens and
+ * API-equivalent-cost line per model, heaviest first, and a single muted line
+ * for the models that did not fit. Recorded quantities only — no share of the
+ * observed change is named or implied, because attribution stays deferred
+ * (D7.2).
  */
 export interface IntervalActivityModelLines {
-  /** `claude-x · 1.2M tokens` per model, heaviest first. */
+  /** `claude-opus-5-5 · 1.2M tokens · ≈ $0.40` per model, heaviest first. */
   models: string[];
-  /** `+2 more · 1.4M tokens` for the models the limit left out. */
+  /** `+2 more · 1.4M tokens · ≥ $1.20` for the models the limit left out. */
   more?: string;
   /** `unidentified · 120k tokens` when no model id was recorded for some tokens. */
   unidentified?: string;
 }
 
 /**
+ * One recorded total's API-equivalent cost in the header's own notation. A
+ * partial price is never printed as a complete one: unpriced or unknown tokens
+ * make it a lower bound, and tokens with no model identity have no price at all.
+ */
+function recordedCostText(tokens: CostedTokens): string {
+  return compactActivityCost({
+    tokens: tokens.total,
+    apiEquivalentCostUsd: tokens.apiEquivalentCostUsd ?? undefined,
+    incomplete:
+      tokens.apiEquivalentCostUsd === null || tokens.unpricedTokens > 0 || tokens.unknownTokens > 0,
+  });
+}
+
+/**
+ * The tokens and cost of several recorded totals as one figure, for the summary
+ * line. Any priced row contributes its cost; a single unpriced or unknown row
+ * keeps the sum a lower bound instead of silently dropping what it cannot price.
+ */
+function summarisedCost(rows: readonly { tokens: CostedTokens }[]): string {
+  let tokens = 0;
+  let cost = 0;
+  let priced = false;
+  let incomplete = false;
+  for (const row of rows) {
+    tokens += row.tokens.total;
+    const usd = row.tokens.apiEquivalentCostUsd;
+    if (usd === null) incomplete = true;
+    else {
+      cost += usd;
+      priced = true;
+    }
+    if (row.tokens.unpricedTokens > 0 || row.tokens.unknownTokens > 0) incomplete = true;
+  }
+  return compactActivityCost({
+    tokens,
+    apiEquivalentCostUsd: priced ? cost : undefined,
+    incomplete,
+  });
+}
+
+/**
  * The tooltip's per-model lines for one interval. The payload arrives heaviest
  * first, so the limit keeps the heaviest models; the summary line accounts for
- * the rest instead of hiding them.
+ * the rest instead of hiding them. Each line is the recorded quantity and its
+ * API-equivalent cost — the two numbers the owner reads — never a share of the
+ * observed change and never an effort breakdown.
  */
 export function activityModelLines(
   totals: UsageActivityIntervalTotals,
@@ -166,13 +210,15 @@ export function activityModelLines(
   const rest = rows.slice(limit);
   const unidentified = totals.unidentifiedTokens ?? 0;
   return {
-    models: shown.map((row) => `${row.modelId} · ${tokenText(row.tokens.total)}`),
+    models: shown.map(
+      (row) => `${row.modelId} · ${tokenText(row.tokens.total)} · ${recordedCostText(row.tokens)}`,
+    ),
     ...(rest.length === 0
       ? {}
       : {
           more: `+${rest.length} more · ${tokenText(
             rest.reduce((sum, row) => sum + row.tokens.total, 0),
-          )}`,
+          )} · ${summarisedCost(rest)}`,
         }),
     ...(unidentified > 0 ? { unidentified: `unidentified · ${tokenText(unidentified)}` } : {}),
   };

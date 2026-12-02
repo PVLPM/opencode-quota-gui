@@ -112,20 +112,21 @@ describe("window header stats", () => {
 });
 
 /**
- * The interval tooltip lists what the interval recorded per model. The rows are
- * counts from one read, never a share of the observed change (attribution stays
- * deferred, D7.2), and a long tail is summarised instead of pushing the tooltip
- * past the chart it belongs to.
+ * The interval tooltip lists what the interval recorded per model: its token
+ * count and that model's API-equivalent cost, in the same notation the window
+ * header uses. The rows are counts from one read, never a share of the observed
+ * change (attribution stays deferred, D7.2), and a long tail is summarised
+ * instead of pushing the tooltip past the chart it belongs to.
  */
 describe("interval per-model lines", () => {
-  const tokens = (total: number) => ({
+  const tokens = (total: number, apiEquivalentCostUsd: number | null = total / 1_000_000) => ({
     input: total,
     output: 0,
     reasoning: 0,
     cacheRead: 0,
     cacheWrite: 0,
     total,
-    apiEquivalentCostUsd: total / 1_000_000,
+    apiEquivalentCostUsd,
     unpricedTokens: 0,
     unknownTokens: 0,
   });
@@ -136,14 +137,17 @@ describe("interval per-model lines", () => {
     index: 0,
     startMs: 0,
     endMs: 1,
-    tokens: tokens(models.reduce((sum, model) => sum + model.tokens.total, 0)),
+    tokens: tokens(
+      models.reduce((sum, model) => sum + model.tokens.total, 0),
+      models.reduce((sum, model) => sum + (model.tokens.apiEquivalentCostUsd ?? 0), 0),
+    ),
     stepCount: models.reduce((sum, model) => sum + model.stepCount, 0),
     incomplete: false,
     ...(unidentifiedTokens === undefined ? {} : { unidentifiedTokens }),
     models,
   });
 
-  it("prints one compact line per model, heaviest first", () => {
+  it("prints one compact line per model with its tokens and cost, heaviest first", () => {
     expect(
       activityModelLines(
         interval([
@@ -152,8 +156,27 @@ describe("interval per-model lines", () => {
         ]),
       ),
     ).toEqual({
-      models: ["gpt-5.2-codex · 21.0M tokens", "gpt-5.2 · 8.2M tokens"],
+      models: ["gpt-5.2-codex · 21.0M tokens · ≈ $21.00", "gpt-5.2 · 8.2M tokens · ≈ $8.20"],
     });
+  });
+
+  it("keeps a model's own partial price a lower bound instead of a total", () => {
+    const unpriced = { ...tokens(4_000, 0.4), unpricedTokens: 1_000 };
+    expect(
+      activityModelLines(interval([{ modelId: "claude-opus-5-5", tokens: unpriced, stepCount: 2 }]))
+        .models,
+    ).toEqual(["claude-opus-5-5 · 4.0k tokens · ≥ $0.40"]);
+  });
+
+  it("says a model recorded no price instead of printing a number", () => {
+    expect(
+      activityModelLines(
+        interval([
+          { modelId: "local-model", tokens: tokens(9_000, null), stepCount: 1 },
+          { modelId: "free-model", tokens: tokens(1_000, 0), stepCount: 1 },
+        ]),
+      ).models,
+    ).toEqual(["local-model · 9.0k tokens · Unpriced", "free-model · 1.0k tokens · Free"]);
   });
 
   it("summarises the models the limit leaves out instead of hiding them", () => {
@@ -162,9 +185,27 @@ describe("interval per-model lines", () => {
     );
     const lines = activityModelLines(interval(models));
     expect(lines.models).toHaveLength(USAGE_TOOLTIP_MODEL_LIMIT);
-    expect(lines.models.at(-1)).toBe("model-3 · 300k tokens");
-    // The five visible rows plus the summary are the interval's own total.
-    expect(lines.more).toBe("+2 more · 300k tokens");
+    expect(lines.models.at(-1)).toBe("model-3 · 300k tokens · ≈ $0.30");
+    // The summary carries the same two numbers for the models it stands in for.
+    expect(lines.more).toBe("+2 more · 300k tokens · ≈ $0.30");
+  });
+
+  it("keeps a summarised tail a lower bound when one of its rows is unpriced", () => {
+    const models = [700_000, 600_000, 500_000, 400_000, 300_000].map((total, index) => ({
+      modelId: `model-${6 - index}`,
+      tokens: tokens(total),
+      stepCount: 1,
+    }));
+    models.push(
+      { modelId: "unpriced-model", tokens: tokens(200_000, null), stepCount: 1 },
+      {
+        modelId: "partly-priced",
+        tokens: { ...tokens(100_000, 0.05), unpricedTokens: 500 },
+        stepCount: 1,
+      },
+    );
+    // The priced part of the tail still shows; the missing price makes it `>=`.
+    expect(activityModelLines(interval(models)).more).toBe("+2 more · 300k tokens · ≥ $0.05");
   });
 
   it("prints no summary line when every model fits", () => {
@@ -185,8 +226,9 @@ describe("interval per-model lines", () => {
         120_000,
       ),
     );
-    // The unnamed tokens stay beside the rows: a model row never claims them.
-    expect(lines.models).toEqual(["claude-sonnet-4-5 · 1.5M tokens"]);
+    // The unnamed tokens stay beside the rows: a model row never claims them,
+    // and they carry no price because no model identity could price them.
+    expect(lines.models).toEqual(["claude-sonnet-4-5 · 1.5M tokens · ≈ $1.50"]);
     expect(lines.unidentified).toBe("unidentified · 120k tokens");
   });
 

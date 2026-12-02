@@ -1038,9 +1038,9 @@ describe("Usage recorded activity (D13)", () => {
     );
     // Heaviest first, one line per model, below the interval's own totals.
     expect(lines).toEqual([
-      "gpt-5.2-codex · 21.0M tokens",
-      "gpt-5.2 · 8.2M tokens",
-      "gpt-5.1-codex-mini · 2.0M tokens",
+      "gpt-5.2-codex · 21.0M tokens · ≈ $12.50",
+      "gpt-5.2 · 8.2M tokens · ≈ $4.80",
+      "gpt-5.1-codex-mini · 2.0M tokens · ≈ $1.30",
     ]);
     const text = tooltip?.textContent ?? "";
     expect(text.indexOf("Recorded tokens")).toBeLessThan(text.indexOf("gpt-5.2-codex"));
@@ -1099,15 +1099,15 @@ describe("Usage recorded activity (D13)", () => {
       (line) => line.textContent ?? "",
     );
     expect(lines).toEqual([
-      "model-7 · 700k tokens",
-      "model-6 · 600k tokens",
-      "model-5 · 500k tokens",
-      "model-4 · 400k tokens",
-      "model-3 · 300k tokens",
+      "model-7 · 700k tokens · ≈ $0.70",
+      "model-6 · 600k tokens · ≈ $0.60",
+      "model-5 · 500k tokens · ≈ $0.50",
+      "model-4 · 400k tokens · ≈ $0.40",
+      "model-3 · 300k tokens · ≈ $0.30",
     ]);
     // The two models the limit left out are still accounted for, and the five
     // visible rows plus that summary are the interval's own total.
-    expect(tooltip?.textContent).toContain("+2 more · 300k tokens");
+    expect(tooltip?.textContent).toContain("+2 more · 300k tokens · ≈ $0.30");
     expect(tooltip?.textContent).not.toContain("model-2");
     dispose();
   });
