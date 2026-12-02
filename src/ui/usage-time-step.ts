@@ -40,10 +40,10 @@
  * length in the step's label instead of pretending the day is 24 hours.
  *
  * The Usage plot uses this ladder up to a day of axis. A longer window steps by
- * the five-hour quota session instead (`./usage-session`), so the rungs above a
- * day are what a plot falls back on when it must still be read by the clock —
- * a five-hour window shown over a long requested range, whose own quarter hours
- * are the detail it exists to show.
+ * the five-hour quota session, a week or a month instead (`./usage-step-grid`), so
+ * the rungs above a day are what a plot falls back on when it must still be read by
+ * the clock — a five-hour window shown over a long requested range, whose own
+ * quarter hours are the detail it exists to show.
  *
  * Nothing here reads the clock: every value is derived from the axis the caller
  * passes, so the same axis always yields the same grid.

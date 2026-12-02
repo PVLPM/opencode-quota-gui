@@ -634,24 +634,36 @@ zone (sub-day steps from that zone's local midnight, a day step at local midnigh
 and a step's label prints its own length, so a DST-shortened day reads `23 h`
 instead of pretending to be 24.
 
-A longer window — weekly, monthly, or any 30-day budget — steps by the five-hour
-quota window instead, because that is the unit the owner works in. Where the card
-reports a five-hour window of its own, its recorded sessions are the step edges
-(`src/ui/usage-session.ts`): an epoch opens on the first reading of the run or on a
-proven reset instant and closes at the provider's reset, five hours after it opened,
-or where the next epoch starts, whichever comes first. The weekly plot's marks
-therefore line up with the sessions the card's own 5h plot shows, and a stretch
-with no session (the app was not running) produces no step and no mark. A card with
-no five-hour window (a Vibe budget, a named monthly allowance) falls back to fixed
-five-hour steps counted from local midnight, so it still reads as one session per
-mark.
+A longer window steps by the five-hour quota window — the unit the owner works in —
+while a session still gets room to paint a mark, and climbs one rung further when it
+does not (`src/ui/usage-step-grid.ts` holds the ladder and its table):
+
+| visible span | step | step edges |
+|---|---|---|
+| 5 h | 15 min on the clock | the chart's own zone |
+| 24 h | 1 h on the clock | the chart's own zone |
+| 7 d | one 5h session | the card's own 5h window |
+| 30 d to about a month of plot | one 5h session | the card's own 5h window, else fixed 5h from local midnight |
+| longer | one week | the card's own weekly window, else Monday 00:00 local |
+| a year or more | one calendar month | local month starts |
+
+"Room" is twice the painted mark, so two dots never touch: at the shipped 850-unit
+plot a week of axis gives a session 25 units, a month gives it 5.7 (so the plot
+steps by week, 192 units), a year gives a week 16 units, and two years give a week
+8 (so the plot steps by month, 35 units). The choice is a pure function of the axis
+span, the plot width and the windows the card reports — the same payload always
+yields the same grid. Where a recorded window supplies the edges, an epoch opens on
+the first reading of the run or on a proven reset instant and closes at the
+provider's reset, at its own length, or where the next epoch starts, whichever
+comes first; a stretch with no session (the app was not running) produces no step
+and no mark, and a card that reports no such window falls back to the calendar.
 
 Each step that holds a reading carries exactly one mark, on the reading that closes
 it, so marks are evenly spaced however irregular the polling was; a step with no
-reading keeps no mark and the line still crosses it. A month of continuous polling
-makes one session narrower than the marks' own spacing at the shipped chart width,
-so marks are kept only where there is room for them; the newest mark is never the
-one dropped.
+reading keeps no mark and the line still crosses it. Because the ladder only picks a
+step that is at least twice a painted mark wide, two marks of a grid can never
+crowd; marks are thinned only where a forced one would touch its neighbour, and the
+newest mark is never the one dropped.
 
 The newest reading always keeps its mark (it carries the balance the header
 prints), as do either side of a break or a conflict, where the mark is the only
@@ -670,12 +682,13 @@ step names a reset and the step after it a monitoring gap. Because the idle stre
 between two sessions belongs to no step, a reset inside it is named by the session
 it followed and by the one it opened — the first still reports the change it
 measured before the reset, the second has no comparable reading to measure from.
-The tooltip names a session step as one, with its exact clocks (`5h session · 1 Dec
-09:00–14:00`), then the step's recorded tokens and API-equivalent cost, summed over
-the intervals that closed inside it and merged per model; a percentage change is
-never allocated to a model (D7.2). Keyboard stepping moves one step at a time, and
-the screen-reader sentence names the step's span and its length (`1 Dec, 6 hours,
-Remaining 58.00%, …`, or `5h session, 1 Dec 09:00–14:00, …`) before the numbers.
+The tooltip names the step's kind and span — `5h session · 1 Dec 09:00–14:00`,
+`Week · 1–7 Dec`, `Month · Dec 2026` — then the step's recorded tokens and
+API-equivalent cost, summed over the intervals that closed inside it and merged per
+model; a percentage change is never allocated to a model (D7.2). Keyboard stepping
+moves one step at a time, and the screen-reader sentence names the span and its
+length (`1 Dec, 6 hours, Remaining 58.00%, …`, `5h session, 1 Dec 09:00–14:00, …`,
+`Week, 1–7 Dec, …`, `Month, Dec 2026, …`) before the numbers.
 
 ### D14 Analytics storage: `analytics.sqlite` (recoverable)
 The Analytics worker's compact index and warm presentation cache move from

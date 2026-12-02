@@ -229,6 +229,60 @@ function sessionedSnapshot(): UsageSnapshot {
 }
 
 /**
+ * A two-year history on one budget row, polled once a month. Sessions and weeks
+ * are far too dense at that span, so its plot reads in calendar months.
+ */
+function lifetimeSnapshot(): UsageSnapshot {
+  const start = Date.UTC(2026, 11, 1);
+  const day = 24 * HOUR_MS;
+  const at = (ms: number): number => start + ms;
+  const readings = 25;
+  const points = Array.from({ length: readings }, (_, index) => ({
+    startMs: at(index * 30 * day + 3 * day),
+    endMs: at(index * 30 * day + 3 * day),
+    remainingPercent: 100 - index * 2,
+    sampleCount: 1,
+    source: "opencode-poll" as const,
+  }));
+  return {
+    generatedAtMs: at(730 * day),
+    range: "lifetime",
+    timeZone: "UTC",
+    span: { startMs: at(0), endMs: at(730 * day) },
+    accounts: [
+      {
+        accountKey: "synthetic-mistral",
+        providerId: "mistral",
+        providerLabel: "Mistral Vibe",
+        planLabel: "Pro",
+        source: "opencode-poll",
+        windows: [
+          {
+            rowId: "named:Vibe budget" as RowId,
+            label: "Vibe",
+            metric: { kind: "named" as const, name: "Vibe budget" },
+            measurement: "provider-observed" as const,
+            axis: { startMs: at(0), endMs: at(730 * day) },
+            coverage: { observedMs: 730 * day, sampleCount: readings },
+            points,
+            links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+            intervals: [],
+            totals: {
+              observedBurnPercentPoints: 48,
+              attributedBurnPercentPoints: 0,
+              unattributedBurnPercentPoints: 48,
+            },
+            breakdown: [],
+          },
+        ],
+      },
+    ],
+    models: [],
+    imports: [],
+  };
+}
+
+/**
  * The Mistral billing card as the provider registers it: one vendor identity
  * (`mistral`, `Mistral Vibe`) whose Vibe allowance and Studio API budget are two
  * separate budget rows. Its window series are the fixture's own, re-keyed to the
@@ -316,17 +370,16 @@ describe("Usage view DOM", () => {
     // One continuous path for the whole run, never a broken or doubled line.
     expect(window?.querySelectorAll("path.qg-usage-chart__line")).toHaveLength(1);
 
-    // This card reports no five-hour window, so the thirty-day axis steps by the
-    // fixed five-hour session: the day and a half of dense polling is eight
-    // sessions, never forty-eight marks.
+    // Thirty days of axis give a session less room than a painted mark, so this
+    // card steps by the calendar week: the day and a half of dense polling is one
+    // week, never forty-eight marks and never a bead chain of sessions.
     const chart = window?.querySelector(".qg-chart");
-    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(5 * HOUR_MS);
-    expect(chart?.getAttribute("data-usage-step-kind")).toBe("session");
+    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(7 * 24 * HOUR_MS);
+    expect(chart?.getAttribute("data-usage-step-kind")).toBe("week");
     const dots = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])];
-    expect(dots.length).toBeGreaterThan(1);
-    expect(dots.length).toBeLessThanOrEqual(9);
-    // A session is narrower than the marks' spacing on a month, so a mark is
-    // kept only where there is room; the newest reading is never dropped.
+    expect(dots.length).toBeGreaterThanOrEqual(1);
+    expect(dots.length).toBeLessThanOrEqual(5);
+    // A step is at least twice the painted mark wide, so no two marks can touch.
     const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
     const spaced = dots.slice(0, -1);
     for (let index = 1; index < spaced.length; index += 1) {
@@ -345,6 +398,42 @@ describe("Usage view DOM", () => {
       Number(chart?.getAttribute("data-usage-latest-x")),
     );
 
+    dispose();
+  });
+
+  it("reads a two-year lifetime in calendar months", async () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: lifetimeSnapshot(),
+      activity: "none",
+    });
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const chart = window?.querySelector(".qg-chart");
+    // Two years of axis leave a week eight units wide, less than twice a mark, so
+    // the plot steps by the calendar month instead of crowding the dots.
+    expect(chart?.getAttribute("data-usage-step-kind")).toBe("month");
+    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(30 * 24 * HOUR_MS);
+
+    const dots = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])];
+    expect(dots.length).toBeLessThanOrEqual(25);
+    expect(dots.length).toBeGreaterThan(20);
+    // The newest reading keeps its mark, and the first month is named as a month.
+    expect(Number(dots.at(-1)?.getAttribute("cx"))).toBeCloseTo(
+      Number(chart?.getAttribute("data-usage-latest-x")),
+    );
+
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    await Promise.resolve();
+    expect(window?.querySelector(".qg-usage-tooltip__time")?.textContent).toBe("Month · Dec 2026");
+    expect(surface?.getAttribute("aria-valuetext") ?? "").toContain("Month, Dec 2026");
+    // The change of allowance is the long window's own, measured month to month.
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await Promise.resolve();
+    expect(window?.querySelector(".qg-usage-tooltip__time")?.textContent).toBe("Month · Jan 2027");
+    expect(window?.querySelector(".qg-usage-chart__tooltip")?.textContent).toContain("−2%");
+    expect(
+      window?.querySelector(".qg-usage-chart__plot")?.getAttribute("aria-label") ?? "",
+    ).toContain("One dot per month");
     dispose();
   });
 

@@ -203,6 +203,15 @@ export function formatDay(ms: number, timeZone: string): string {
   });
 }
 
+/** `Dec 2026`: the calendar month one step of a long history plot stands for. */
+export function formatMonth(ms: number, timeZone: string): string {
+  return new Date(ms).toLocaleDateString("en-GB", {
+    timeZone,
+    month: "short",
+    year: "numeric",
+  });
+}
+
 /** Bucket ticks follow the bucket unit the server reported (R28–R30). */
 export function formatBucketTick(ms: number, unit: "hour" | "day", timeZone: string): string {
   return unit === "hour" ? formatClock(ms, timeZone) : formatDay(ms, timeZone);

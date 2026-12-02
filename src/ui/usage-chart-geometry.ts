@@ -1,8 +1,11 @@
 import type { UsageBoundaryKind, UsageInterval, UsageLink, UsagePoint } from "../contracts/usage";
 import type { PlotRect } from "./chart-geometry";
 import { toMonotoneLinePath } from "./chart-geometry";
-import { buildUsageChartGrid, type UsageTimeStepGrid } from "./usage-session";
+import { USAGE_MEASUREMENT_DOT_RADIUS } from "./usage-mark";
+import { buildUsageChartGrid, type UsageTimeStepGrid } from "./usage-step-grid";
 import { USAGE_TIME_STEP_MIN_WIDTH, type UsageTimeStepSpan } from "./usage-time-step";
+
+export { USAGE_MEASUREMENT_DOT_RADIUS };
 
 /**
  * Path geometry for one quota window.
@@ -21,10 +24,10 @@ import { USAGE_TIME_STEP_MIN_WIDTH, type UsageTimeStepSpan } from "./usage-time-
  * nothing is added between them.
  *
  * Marks and inspection are counted in *steps*, not in readings. The axis is
- * divided into steps (`./usage-session`): clock steps chosen from the span and
- * the plot's width on a window of a day or less, and one five-hour session per
- * step on a longer one, where the sessions are copied from the card's own 5h
- * window whenever it reports one. Each step that holds at least one reading carries
+ * divided into steps (`./usage-step-grid`): clock steps chosen from the span and
+ * the plot's width on a window of a day or less, then one five-hour session, one
+ * week or one calendar month per step on a longer one, whichever is the finest
+ * that still gets room for a mark. Each step that holds at least one reading carries
  * one mark, on the reading that closes it. Readings arrive whenever the app was
  * polled, so a mark per reading says nothing about how much time it stands for
  * and crowds into a bead chain as soon as the axis compresses; a mark per step
@@ -150,14 +153,6 @@ function clamp(value: number, minimum: number, maximum: number): number {
 function coordinate(value: number): string {
   return (Number.isFinite(value) ? value : 0).toFixed(2);
 }
-
-/**
- * A stored reading's mark, in the same chart units as the plot. The inspected
- * point stays clearly larger (r 3.4) so the crosshair never reads as a reading.
- * The mark is painted with a one-unit ring around that radius, so it spans
- * `2 * radius + 1` chart units, which is what the step width has to clear.
- */
-export const USAGE_MEASUREMENT_DOT_RADIUS = 2.2;
 
 /**
  * A dot closer than this to the previous kept dot would touch it. The value is

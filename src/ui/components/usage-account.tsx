@@ -15,7 +15,7 @@ import {
   usageActivityCardState,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayKey } from "../usage-runway";
-import { isFiveHourSessionRow } from "../usage-session";
+import { isFiveHourSessionRow, isWeeklyWindowRow } from "../usage-step-grid";
 import { CardAccountMeta } from "./card-account";
 import { CostValue } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
@@ -84,11 +84,13 @@ export function UsageAccountCard(props: {
     return activity.windows.find((window) => window.rowId === rowId);
   };
   /**
-   * The card's five-hour window, whose recorded sessions are the steps a longer
-   * plot is read in. A row key is the provider's own identity
-   * (`window:five_hour`, or a named `… five_hour` bucket), never a label.
+   * The card's five-hour and weekly windows, whose recorded epochs are the steps a
+   * longer plot is read in. A row key is the provider's own identity
+   * (`window:five_hour`, `window:week`, or a named bucket that ends the same way),
+   * never a label.
    */
   const sessionSource = () => windows().find((window) => isFiveHourSessionRow(window.rowId));
+  const weekSource = () => windows().find((window) => isWeeklyWindowRow(window.rowId));
   const runwayFor = (rowId: string): UsageRunwayHint | undefined =>
     props.runwayIndex?.get(usageRunwayKey(props.account.accountKey, rowId));
   /**
@@ -165,6 +167,7 @@ export function UsageAccountCard(props: {
                 activityWindow={windowActivity(window.rowId)}
                 activityState={activityState()}
                 sessionSource={sessionSource()}
+                weekSource={weekSource()}
               />
             )}
           </For>

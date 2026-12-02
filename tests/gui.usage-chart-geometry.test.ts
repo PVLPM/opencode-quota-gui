@@ -281,10 +281,11 @@ describe("usage chart geometry", () => {
     expect(new Set(assigned).size).toBe(assigned.length);
   });
 
-  it("keeps a densely polled 30-day axis at fixed five-hour sessions", () => {
+  it("keeps a densely polled 30-day axis to one mark per week", () => {
     // The owner's Vibe window: a 30-day axis and a day and a half of polling —
     // every reading its own value — compressed into the first forty units. A
-    // mark per reading painted a band over the line; a mark per day does not.
+    // mark per reading painted a band over the line; a mark per session would
+    // still touch at this width, so the plot steps by week.
     const start = Date.UTC(2026, 11, 1);
     const readings = 48;
     const at = (index: number): number => start + (0.2 + (index / (readings - 1)) * 1.3) * DAY_MS;
@@ -301,33 +302,57 @@ describe("usage chart geometry", () => {
       intervals: [],
     });
 
-    // No five-hour sibling exists for this row, so the plot steps by the fixed
-    // five-hour clock: the day and a half of polling is eight sessions, not
-    // forty-eight readings.
-    expect(geometry.timeStepMs).toBe(5 * HOUR_MS);
-    expect(geometry.stepKind).toBe("session");
+    // A month of axis gives one session less room than a painted mark, so the
+    // ladder steps up to the calendar week: the day and a half of polling is one
+    // week, not forty-eight readings and not a bead chain of sessions.
+    expect(geometry.timeStepMs).toBe(7 * DAY_MS);
+    expect(geometry.stepKind).toBe("week");
     // One path, drawn from the first reading and never cut.
     expect(geometry.linePaths).toHaveLength(1);
     expect(geometry.linePaths[0]?.startsWith("M 39.48 ")).toBe(true);
 
     const dots = geometry.measurementDots;
-    expect(dots.length).toBeLessThanOrEqual(9);
-    // A month-long axis makes one session narrower than the marks' own spacing,
-    // so a mark is kept only where there is room for it: the newest reading is
-    // the one mark that is never dropped, and every other mark keeps clear of
-    // its neighbour.
+    // Every reading falls inside the first calendar week, so the plot marks that
+    // one week once: the 48 readings below it are carried by the line.
+    expect(dots).toHaveLength(1);
+    expect(geometry.timeSteps).toHaveLength(1);
+    expect(dots[0]).toEqual(geometry.latest);
+    // A step is wider than twice the painted mark, so no two marks can crowd.
     const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
-    const spaced = dots.slice(0, -1);
-    for (let index = 1; index < spaced.length; index += 1) {
-      const previous = spaced[index - 1] as { x: number; y: number };
-      const dot = spaced[index] as { x: number; y: number };
-      expect(Math.hypot(dot.x - previous.x, dot.y - previous.y)).toBeGreaterThanOrEqual(
-        paintedDiameter,
-      );
+    expect((CHART_PLOT.width * 7 * DAY_MS) / (31 * DAY_MS)).toBeGreaterThan(paintedDiameter * 2);
+  });
+
+  it("reads a two-year history in months, one mark per month that recorded a value", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const at = (days: number): number => start + days * DAY_MS;
+    // One reading a month for two years: the axis is far too long for sessions or
+    // weeks to paint a mark each, so the ladder stops at the calendar month.
+    const points = Array.from({ length: 24 }, (_, index) =>
+      point(at(index * 30 + 3), at(index * 30 + 3), 100 - index),
+    );
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: start, endMs: at(730) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points,
+      links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+    });
+
+    expect(geometry.stepKind).toBe("month");
+    expect(geometry.timeStepMs).toBe(30 * DAY_MS);
+    // One mark per month that a reading falls in — a 30-day stride sometimes puts
+    // two readings in one calendar month — and none of them crowd: a month is 35
+    // units wide here.
+    expect(geometry.timeSteps.length).toBeLessThanOrEqual(24);
+    expect(geometry.measurementDots).toHaveLength(geometry.timeSteps.length);
+    const dots = geometry.measurementDots;
+    for (let index = 1; index < dots.length; index += 1) {
+      const previous = dots[index - 1] as { x: number; y: number };
+      const dot = dots[index] as { x: number; y: number };
+      expect(dot.x - previous.x).toBeGreaterThanOrEqual(USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1);
     }
-    // The newest reading keeps its mark: it carries the balance the header
-    // prints.
-    expect(dots.at(-1)).toEqual(geometry.latest);
   });
 
   it("marks only the five-hour sessions that happened, never the idle stretch", () => {

@@ -20,11 +20,8 @@ import { plotRect } from "../plot-rect";
 import { quotaSeverity } from "../quota-semantics";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
 import { mergeUsageIntervalActivity } from "../usage-chart-activity";
-import {
-  buildUsageStepGeometry,
-  USAGE_MEASUREMENT_DOT_RADIUS,
-  type UsageTimeStep,
-} from "../usage-chart-geometry";
+import { buildUsageStepGeometry, type UsageTimeStep } from "../usage-chart-geometry";
+import { USAGE_MEASUREMENT_DOT_RADIUS } from "../usage-mark";
 import {
   activityCostText,
   activityIntervalTokens,
@@ -44,10 +41,9 @@ import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
 import {
   buildUsageChartGrid,
   isFiveHourSessionRow,
-  usageSessionLabel,
-  usageSessionSpanText,
-} from "../usage-session";
-import { usageTimeStepLengthText, usageTimeStepSpanText } from "../usage-time-step";
+  usageStepNoun,
+  usageStepText,
+} from "../usage-step-grid";
 
 /**
  * One compact quota-window plot. The header carries the few numbers the view
@@ -104,10 +100,15 @@ export function UsageWindowChart(props: {
   activityState: UsageActivityCardState;
   /**
    * The card's own five-hour window, when it reports one. Its recorded sessions
-   * are the steps of this longer plot, so every mark here is one session that
-   * happened there; absent means the fixed five-hour clock steps.
+   * are the steps of a longer plot, so a mark there is one session that happened;
+   * absent means the fixed five-hour clock steps.
    */
   sessionSource?: UsageWindowSeries;
+  /**
+   * The card's own weekly window, when it reports one: a history too long for
+   * session steps reads in its recorded weeks, else in calendar weeks.
+   */
+  weekSource?: UsageWindowSeries;
 }): JSX.Element {
   const inspection = createChartInspection();
   const active = inspection.active;
@@ -141,8 +142,9 @@ export function UsageWindowChart(props: {
 
   /**
    * The steps this plot is read in: clock steps up to a day of axis — and always
-   * for a five-hour window itself — then one session per step, taken from the
-   * card's own 5h window so the long plot and the 5h plot line up.
+   * for a five-hour window itself — then one session, week or month per step,
+   * whichever still leaves room for a mark, taken from the card's own 5h and
+   * weekly windows so the long plots line up with the short one.
    */
   const grid = createMemo(() =>
     buildUsageChartGrid({
@@ -151,6 +153,7 @@ export function UsageWindowChart(props: {
       timeZone: props.timeZone,
       clockOnly: isFiveHourSessionRow(props.window.rowId),
       ...(props.sessionSource === undefined ? {} : { sessions: props.sessionSource }),
+      ...(props.weekSource === undefined ? {} : { weeks: props.weekSource }),
     }),
   );
   const geometry = createMemo(() =>
@@ -329,13 +332,11 @@ export function UsageWindowChart(props: {
     return step === undefined ? undefined : stepStateText(step);
   };
 
-  /** A session step names the session and prints its exact clocks. */
-  const sessionStep = (): boolean => geometry().stepKind === "session";
+  /** A session, week or month step names what it stands for, then its span. */
   const stepTime = (): string => {
     const step = activeStep();
     if (step === undefined) return "";
-    if (!sessionStep()) return usageTimeStepSpanText(step, props.timeZone);
-    return `${usageSessionLabel(geometry().timeStepMs)} · ${usageSessionSpanText(step, props.timeZone)}`;
+    return usageStepText(geometry().stepKind, step, props.timeZone, geometry().timeStepMs);
   };
 
   const ariaText = (): string => {
@@ -343,9 +344,7 @@ export function UsageWindowChart(props: {
     if (step === undefined) return "No usage measurements in this range";
     const parts = [
       props.window.label,
-      sessionStep()
-        ? `${usageSessionLabel(geometry().timeStepMs)}, ${usageSessionSpanText(step, props.timeZone)}`
-        : usageTimeStepSpanText(step, props.timeZone, "long"),
+      usageStepText(geometry().stepKind, step, props.timeZone, geometry().timeStepMs, "long"),
       `${percentModeLabel(props.mode)} ${formatPercentExact(
         displayPercent(step.remainingPercent, props.mode),
       )}`,
@@ -364,9 +363,9 @@ export function UsageWindowChart(props: {
     const axis = renderAxis();
     const estimate = projection() === undefined ? "" : " An amber dashed line projects runway.";
     const stepping =
-      geometry().stepKind === "session"
-        ? `One dot per ${usageSessionLabel(geometry().timeStepMs)} marks that session's latest stored measurement`
-        : `The axis steps by ${usageTimeStepLengthText(geometry().timeStepMs, "long")}; one dot marks each step's latest stored measurement`;
+      geometry().stepKind === "time"
+        ? `The axis steps by ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)}; one dot marks each step's latest stored measurement`
+        : `One dot per ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)} marks that step's latest stored measurement`;
     return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. ${stepping}, and time outside the stored history stays empty.${estimate}`;
   };
 
