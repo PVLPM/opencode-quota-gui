@@ -327,6 +327,21 @@ function openSse(port: number): Promise<SseClient> {
 const leases: DashboardLease[] = [];
 const workspaces: GuiConfigWorkspace[] = [];
 
+interface TransportRecord {
+  readonly port: number;
+  live: boolean;
+}
+
+/**
+ * Every web transport this test's lifecycle created, in creation order, and
+ * whether its listener is still bound. The transport factory resolves only
+ * after `listen` succeeded and its `close` resolves only after the socket was
+ * released, so these entries state the bind result of our own server. A probe
+ * of the OS port space cannot: any other process may take a fixed test port
+ * first and make a correct lifecycle look like it bound one.
+ */
+const transports: TransportRecord[] = [];
+
 function makeWorkspace(): GuiConfigWorkspace {
   const workspace = createGuiConfigWorkspace("gui-p4b-lifecycle-");
   workspaces.push(workspace);
@@ -334,11 +349,27 @@ function makeWorkspace(): GuiConfigWorkspace {
 }
 
 async function open(options: StartDashboardOptions): Promise<DashboardLease> {
+  // The transport factory is the lifecycle's only bind path, so every listener
+  // it starts passes through here and gets recorded.
+  const createTransport = options.createServer ?? createDashboardServer;
   const lease = await startDashboard({
     // Existing lifecycle tests never spawn the real `opencode --version` probe;
     // version-sensitive tests pass `hostVersion` or their own detector.
     detectHostVersion: async () => undefined,
     ...options,
+    createServer: async (serverOptions) => {
+      const handle = await createTransport(serverOptions);
+      const record: TransportRecord = { port: handle.port, live: true };
+      transports.push(record);
+      return {
+        port: handle.port,
+        url: handle.url,
+        close: async () => {
+          await handle.close();
+          record.live = false;
+        },
+      };
+    },
   });
   leases.push(lease);
   return lease;
@@ -487,6 +518,7 @@ afterEach(async () => {
   for (const workspace of workspaces.splice(0)) {
     workspace.cleanup();
   }
+  transports.length = 0;
 });
 
 describe("dashboard production lifecycle", () => {
@@ -527,7 +559,8 @@ describe("dashboard production lifecycle", () => {
     expect(lease.port).toBe(port);
     expect(lease.url).toBeUndefined();
     expect(serverStarts).toBe(0);
-    expect(await tryBind(port)).toBe(true);
+    // The lifecycle never asked for a transport, so nothing of ours bound the port.
+    expect(transports).toEqual([]);
 
     await waitFor(() => owner.calls.quota === 1, "host quota monitor initialization");
     // The host retains one quota-only viewer even while Web is off; analytics
@@ -670,7 +703,8 @@ describe("dashboard production lifecycle", () => {
     expect(snapshots.viewers).toBe(0);
     expect(snapshots.scopedViewers).toBe(1);
     expect(snapshots.scopedScopes).toEqual(["quota"]);
-    expect(await tryBind(port)).toBe(true);
+    // Web stays off for both leases, so no transport of ours bound the port.
+    expect(transports).toEqual([]);
     // Only the first active owner's source is eagerly created.
     expect(createdSources).toBe(1);
 
@@ -687,13 +721,14 @@ describe("dashboard production lifecycle", () => {
     await fixtureAt(snapshots.created, 0).home({ range: "7d" });
     expect(createdSources).toBe(2);
     expect(fixtureAt(owners, 1).calls.home).toBe(1);
-    expect(await tryBind(port)).toBe(true);
+    // The handoff kept the runtime alive without ever starting a transport.
+    expect(transports).toEqual([]);
 
     await second.dispose();
     expect(snapshots.closes).toBe(1);
     expect(snapshots.scopedViewers).toBe(0);
     expect(fixtureAt(owners, 1).closes).toBe(1);
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([]);
   });
 
   it("applies dashboard.enabled only when the dashboard lifecycle restarts", async () => {
@@ -725,7 +760,8 @@ describe("dashboard production lifecycle", () => {
     // stays web-less and binds nothing.
     writeGuiCanonicalConfig(workspace, { dashboard: { enabled: true, port } });
     expect(serverStarts).toBe(0);
-    expect(await tryBind(port)).toBe(true);
+    // Still no transport of ours on the port, so the edit stayed inert.
+    expect(transports).toEqual([]);
     await disabled.dispose();
     expect(snapshots.closes).toBe(1);
 
@@ -739,7 +775,8 @@ describe("dashboard production lifecycle", () => {
     expect((await fetch(`${enabled.url}/api/v1/health`)).status).toBe(200);
     await enabled.dispose();
     expect(snapshots.closes).toBe(2);
-    expect(await tryBind(port)).toBe(true);
+    // The one transport this test started released its listener again.
+    expect(transports).toEqual([{ port, live: false }]);
   });
 
   it("binds the configured port and computes analytics snapshots only on request", async () => {
@@ -780,7 +817,7 @@ describe("dashboard production lifecycle", () => {
     expect(await rawStatus(port, "/api/v1/health", "evil.example")).toBe(403);
 
     await lease.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
   });
 
   it("shares one host across concurrent setups and closes it only with the last lease", async () => {
@@ -811,13 +848,14 @@ describe("dashboard production lifecycle", () => {
     expect(second.port).toBe(port);
 
     await first.dispose();
-    // The surviving lease keeps the host bound; the non-final dispose never closes it.
-    expect(await tryBind(port)).toBe(false);
+    // The surviving lease keeps the host bound; the non-final dispose never
+    // closed the listener this test's own transport factory reported as bound.
+    expect(transports).toEqual([{ port, live: true }]);
     const health = await fetch(`http://127.0.0.1:${port}/api/v1/health`);
     expect(health.status).toBe(200);
 
     await second.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
     expect(calls).toEqual({ home: 0, project: 0, session: 0, groups: 0 });
   });
 
