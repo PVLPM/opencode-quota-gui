@@ -1,13 +1,19 @@
 /**
- * Adaptive time steps for one usage plot's axis.
+ * Adaptive clock steps for a usage plot's axis.
  *
- * A quota window is polled irregularly: a few minutes apart while the owner is
- * working, days apart when nothing runs. A dot on every stored reading
- * therefore says nothing about how much time a mark stands for, and on a
- * compressed axis it paints a bead over the line. The plot instead divides its
- * axis into equally long steps and marks one reading per step — the step's last
- * one — so the marks are evenly spaced however irregular the polling was, and
- * the crosshair inspects one step at a time.
+ * A range that has no unit of its own — an aggregate, a component, a named
+ * budget, a tabulated history — is read by the clock. A quota window is not: it
+ * is read per stored reading, per five-hour session or per week, whatever the
+ * plot's width (`./usage-step-grid`), and this ladder is only what a free range
+ * climbing past a day leaves behind.
+ *
+ * Such a range is polled irregularly: a few minutes apart while the owner is
+ * working, days apart when nothing runs. A dot on every stored reading therefore
+ * says nothing about how much time a mark stands for, and on a compressed axis it
+ * paints a bead over the line. The plot instead divides its axis into equally
+ * long steps and marks one reading per step — the step's last one — so the marks
+ * are evenly spaced however irregular the polling was, and the crosshair inspects
+ * one step at a time.
  *
  * The step is chosen from the visible span and the plot's own width, so it
  * stays legible when the card narrows (the layout's chart width is the rendered
@@ -39,11 +45,10 @@
  * boundary, keeps the stated length for every full step, and shows its real
  * length in the step's label instead of pretending the day is 24 hours.
  *
- * The Usage plot uses this ladder up to a day of axis. A longer window steps by
- * the five-hour quota session, a week or a month instead (`./usage-step-grid`), so
- * the rungs above a day are what a plot falls back on when it must still be read by
- * the clock — a five-hour window shown over a long requested range, whose own
- * quarter hours are the detail it exists to show.
+ * The Usage plot uses this ladder for up to a day of a free range's axis. Past
+ * that the range climbs to the five-hour session, the week or the month of
+ * `./usage-step-grid`, and a quota window never comes here at all: its own kind
+ * decides its step.
  *
  * Nothing here reads the clock: every value is derived from the axis the caller
  * passes, so the same axis always yields the same grid.

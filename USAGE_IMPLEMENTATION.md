@@ -622,56 +622,64 @@ the generation re-derivation), and `tests/gui.usage-read-isolation.test.ts`
 (enrichment is the only read that creates analytics).
 
 ### Chart marks and inspection on the quota plot
-Marks are counted in time steps, not in readings. Readings arrive whenever the app
-was polled — minutes apart while the owner works, days apart when nothing runs —
-so a mark per reading says nothing about how much time it stands for, and on a
-compressed axis those marks touched and their rings painted a band over the line.
+Marks are counted in steps, and what one step is comes from the window the plot
+belongs to. `src/ui/usage-step-grid.ts` decides it from the window's own typed
+metric (`AccountingMetric`) and, where a payload carries none, from its
+provider-owned row key; a display label never decides it, and neither does the
+array order.
 
-A window of a day or less steps by the clock: `src/ui/usage-time-step.ts` holds the
-ladder and its table, chosen from the visible span and the plot's own width — 15
-minutes on a 5-hour window, an hour on a day. Steps are aligned to the chart's time
-zone (sub-day steps from that zone's local midnight, a day step at local midnight)
-and a step's label prints its own length, so a DST-shortened day reads `23 h`
-instead of pretending to be 24.
-
-A longer window steps by the five-hour quota window — the unit the owner works in —
-while a session still gets room to paint a mark, and climbs one rung further when it
-does not (`src/ui/usage-step-grid.ts` holds the ladder and its table):
-
-| visible span | step | step edges |
+| the window | one step | step edges |
 |---|---|---|
-| 5 h | 15 min on the clock | the chart's own zone |
-| 24 h | 1 h on the clock | the chart's own zone |
-| 7 d | one 5h session | the card's own 5h window |
-| 30 d to about a month of plot | one 5h session | the card's own 5h window, else fixed 5h from local midnight |
-| longer | one week | the card's own weekly window, else Monday 00:00 local |
-| a year or more | one calendar month | local month starts |
+| a window of a day or less — `five_hour`, `hour`, `day` | one stored reading | the readings themselves |
+| a weekly window — `week`, `weekly` | one five-hour session | the card's own 5h window, else fixed 5h steps from local midnight |
+| a monthly window — `month` | one week | the card's own weekly window, else Monday 00:00 local |
+| any other row — aggregate, component, named, `year` | the width ladder | clock steps, sessions, weeks or months, whichever still gets its room |
 
-"Room" is twice the painted mark, so two dots never touch: at the shipped 850-unit
-plot a week of axis gives a session 25 units, a month gives it 5.7 (so the plot
-steps by week, 192 units), a year gives a week 16 units, and two years give a week
-8 (so the plot steps by month, 35 units). The choice is a pure function of the axis
-span, the plot width and the windows the card reports — the same payload always
-yields the same grid. Where a recorded window supplies the edges, an epoch opens on
-the first reading of the run or on a proven reset instant and closes at the
-provider's reset, at its own length, or where the next epoch starts, whichever
-comes first; a stretch with no session (the app was not running) produces no step
-and no mark, and a card that reports no such window falls back to the calendar.
+A window of a day or less is read per poll. Every stored reading is its own line
+vertex, its own hover stop, its own keyboard stop and its own tooltip: its value and
+its change since the reading before it, with the recorded tokens, cost and models of
+the interval that closed there. Nothing is averaged, merged or smoothed out — the
+polls are the detail that plot exists to show.
 
-Each step that holds a reading carries exactly one mark, on the reading that closes
-it, so marks are evenly spaced however irregular the polling was; a step with no
-reading keeps no mark and the line still crosses it. Because the ladder only picks a
-step that is at least twice a painted mark wide, two marks of a grid can never
-crowd; marks are thinned only where a forced one would touch its neighbour, and the
-newest mark is never the one dropped.
+A weekly plot is read in the five-hour sessions the card's own 5h window recorded,
+and a monthly one in its weeks, so a long plot marks the sessions that actually ran.
+An epoch opens on the first reading of the run or on a proven reset instant and
+closes at the provider's reset, at its own length, or where the next epoch starts,
+whichever comes first; a stretch with no session (the app was not running) produces
+no step and no mark. A card that reports no such window falls back to the calendar:
+five hours counted from local midnight, weeks opening Monday 00:00, months on their
+first day — all in the chart's own zone, so a DST change never moves a boundary off
+local midnight.
 
-The newest reading always keeps its mark (it carries the balance the header
-prints), as do either side of a break or a conflict, where the mark is the only
-evidence left; the first reading of a run is the line's own start and needs no mark
-of its own. A mark is never invented: it sits on a stored instant, and where a value
-was held across several steps the plateau keeps one mark. A mark's ring is drawn in
-the plot's own surface colour — one `--qg-usage-stage` value shared by the plot and
-its rings — so it knocks out the line under the dot instead of adding a halo lighter
+None of those three steps escalates with the plot's width: a narrower card paints
+fewer dots, never coarser steps.
+
+Only a row that is no quota window at all — an aggregate, a component, a named
+budget, a year — keeps the width-driven ladder of `src/ui/usage-step-grid.ts` and
+the clock table of `src/ui/usage-time-step.ts`, because such a row has no unit of
+its own to be read in. There the step is the finest of one five-hour session, one
+week and one calendar month that still leaves room to paint a mark; up to a day of
+axis it steps by the clock instead — 15 minutes on a 5-hour axis, an hour on a day.
+"Room" is twice the painted mark: at the shipped 850-unit plot a week of axis gives
+a session 25 units, a month gives it 5.7 (so the plot steps by week, 192 units), a
+year gives a week 16 units, and two years give a week 8 (so the plot steps by
+month, 35 units). Clock steps are aligned to the chart's own zone and a clock
+step's label prints its own length, so a DST-shortened day reads `23 h` instead of
+pretending to be 24. The ladder is a pure function of the axis span, the plot width
+and the windows the card reports, so the same payload always yields the same grid.
+
+On a stepped grid each step that holds a reading carries exactly one mark, on the
+reading that closes it; a step with no reading keeps no mark and the line still
+crosses it. A reading grid gives every reading a mark of its own. Either way a dot
+is skipped only where it would come closer than `USAGE_TIME_STEP_MIN_WIDTH` to the
+one before it, and never for the newest reading or either side of a break or a
+conflict, where the mark is the only evidence left; the first reading of a run is
+the line's own start and needs no mark of its own. Skipping a dot never skips a
+step: that reading stays a hover stop, a keyboard stop and a tooltip of its own. A
+mark is never invented — it sits on a stored instant, and where a value was held
+across several steps the plateau keeps one mark. A mark's ring is drawn in the
+plot's own surface colour — one `--qg-usage-stage` value shared by the plot and its
+rings — so it knocks out the line under the dot instead of adding a halo lighter
 than the plot.
 
 Hover and the keyboard inspect steps, not intervals. A step's change of allowance
@@ -682,13 +690,18 @@ step names a reset and the step after it a monitoring gap. Because the idle stre
 between two sessions belongs to no step, a reset inside it is named by the session
 it followed and by the one it opened — the first still reports the change it
 measured before the reset, the second has no comparable reading to measure from.
+A relation that follows a reading is the next reading's incoming one and is named
+there; only the newest reading, which has no step to hand it to, keeps the reset or
+gap that follows it.
+
 The tooltip names the step's kind and span — `5h session · 1 Dec 09:00–14:00`,
-`Week · 1–7 Dec`, `Month · Dec 2026` — then the step's recorded tokens and
-API-equivalent cost, summed over the intervals that closed inside it and merged per
-model; a percentage change is never allocated to a model (D7.2). Keyboard stepping
-moves one step at a time, and the screen-reader sentence names the span and its
-length (`1 Dec, 6 hours, Remaining 58.00%, …`, `5h session, 1 Dec 09:00–14:00, …`,
-`Week, 1–7 Dec, …`, `Month, Dec 2026, …`) before the numbers.
+`Week · 1–7 Dec`, `Month · Dec 2026`, or a single reading's own `1 Dec 10:00` —
+then the step's recorded tokens and API-equivalent cost, summed over the intervals
+that closed inside it and merged per model; a percentage change is never allocated
+to a model (D7.2). Keyboard stepping moves one step at a time, and the
+screen-reader sentence names the span and its length (`1 Dec, 6 hours, Remaining
+58.00%, …`, `5h session, 1 Dec 09:00–14:00, …`, `Week, 1–7 Dec, …`, `Month, Dec
+2026, …`, `1 Dec 10:00, Remaining 64.00%, …`) before the numbers.
 
 ### D14 Analytics storage: `analytics.sqlite` (recoverable)
 The Analytics worker's compact index and warm presentation cache move from

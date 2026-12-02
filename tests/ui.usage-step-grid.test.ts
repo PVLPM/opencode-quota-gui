@@ -1,24 +1,25 @@
 import { describe, expect, it } from "vitest";
-import type { UsageLink, UsagePoint } from "../src/contracts/usage.js";
+import type { AccountingMetric } from "../src/contracts/dashboard.js";
+import type { UsageLink, UsagePoint, UsageWindowSeries } from "../src/contracts/usage.js";
 import {
   buildUsageChartGrid,
-  isFiveHourSessionRow,
-  isWeeklyWindowRow,
+  usageClockSpanText,
   usageMonthSpanText,
   usageSessionLabel,
   usageSessionSpans,
-  usageSessionSpanText,
   usageStepNoun,
   usageStepText,
   usageWeekSpans,
   usageWeekSpanText,
+  usageWindowKind,
+  usageWindowStepRule,
 } from "../src/ui/usage-step-grid.js";
 
 /**
- * Step grids: a clock step on a window of a day or less, then one five-hour
- * session, one week or one calendar month — the finest step that still leaves
- * room to paint a mark at this plot's width. Sibling windows supply the recorded
- * epochs; without one, the calendar does.
+ * Step grids: the window decides the step. A window of a day or less is read per
+ * stored reading, a weekly window in the card's own five-hour sessions, a monthly
+ * one in its weeks — at every width. Only a row that is no quota window at all
+ * keeps the width-driven ladder.
  */
 
 const HOUR_MS = 60 * 60 * 1_000;
@@ -38,6 +39,13 @@ function point(startMs: number, endMs: number, resetAtMs?: number): UsagePoint {
     source: "opencode-poll",
     ...(resetAtMs === undefined ? {} : { resetAtMs }),
   };
+}
+
+function series(
+  rowId: string,
+  metric?: AccountingMetric,
+): Pick<UsageWindowSeries, "rowId" | "metric"> {
+  return { rowId, ...(metric === undefined ? {} : { metric }) };
 }
 
 /** Three sessions on two days, with an idle day between the second and third. */
@@ -72,22 +80,77 @@ const WEEKLY_SIBLING = {
   links: [{ kind: "boundary", boundary: "reset", atMs: START + 7 * DAY_MS }] as UsageLink[],
 };
 
-describe("window row keys", () => {
-  it("recognises the provider's own five-hour and weekly row keys, never a label", () => {
-    expect(isFiveHourSessionRow("five_hour")).toBe(true);
-    expect(isFiveHourSessionRow("window:five_hour")).toBe(true);
-    expect(isFiveHourSessionRow("named:Gemini Models five_hour")).toBe(true);
-    expect(isFiveHourSessionRow("window:weekly")).toBe(false);
-    expect(isFiveHourSessionRow("named:Vibe budget")).toBe(false);
-    // A window that merely starts the same way is not the five-hour window.
-    expect(isFiveHourSessionRow("window:five_hourly")).toBe(false);
+describe("window kind", () => {
+  it("reads the window's own metric, never its label", () => {
+    // The label a card prints says nothing about the window's length.
+    const fiveHour = series("anthropic#window:five_hour|rate_limit:percent", {
+      kind: "window",
+      window: "five_hour",
+    });
+    expect(usageWindowKind(fiveHour)).toBe("five_hour");
+    expect(usageWindowStepRule(fiveHour)).toBe("reading");
 
-    expect(isWeeklyWindowRow("week")).toBe(true);
-    expect(isWeeklyWindowRow("window:week")).toBe(true);
-    expect(isWeeklyWindowRow("window:weekly")).toBe(true);
-    expect(isWeeklyWindowRow("named:Fable weekly")).toBe(true);
-    expect(isWeeklyWindowRow("window:five_hour")).toBe(false);
-    expect(isWeeklyWindowRow("named:Vibe month")).toBe(false);
+    // Every other window of a day or less is read per reading too.
+    for (const window of ["hour", "day"] as const) {
+      const metric = { kind: "window", window } as const satisfies AccountingMetric;
+      expect(usageWindowKind(series("card#whatever|quota:percent", metric))).toBe("short");
+      expect(usageWindowStepRule(series("card#whatever|quota:percent", metric))).toBe("reading");
+    }
+
+    const weekly = series("anthropic#window:week|rate_limit:percent", {
+      kind: "window",
+      window: "week",
+    });
+    expect(usageWindowKind(weekly)).toBe("week");
+    expect(usageWindowStepRule(weekly)).toBe("session");
+
+    const monthly = series("alibaba#window:month|quota:percent", {
+      kind: "window",
+      window: "month",
+    });
+    expect(usageWindowKind(monthly)).toBe("month");
+    expect(usageWindowStepRule(monthly)).toBe("week");
+  });
+
+  it("keeps the width ladder for a row that is no quota window", () => {
+    // An aggregate, a component, a named budget and a year all have no length a
+    // plot could be read in, so nothing but the plot's own width decides.
+    for (const metric of [
+      { kind: "aggregate" },
+      { kind: "component", component: "remaining_credits" },
+      { kind: "named", name: "Vibe budget" },
+      { kind: "window", window: "year" },
+      { kind: "window", window: "rpm" },
+    ] as const satisfies readonly AccountingMetric[]) {
+      expect(usageWindowKind(series("card#row|spend:value", metric))).toBe("open");
+      expect(usageWindowStepRule(series("card#row|spend:value", metric))).toBe("adaptive");
+    }
+  });
+
+  it("falls back to the row key a series carries, never a label", () => {
+    // A stored series may arrive without its parsed metric; its provider-owned
+    // row key still names the window.
+    const kind = (rowKey: string): string => usageWindowKind(series(`card#${rowKey}`));
+
+    expect(kind("five_hour")).toBe("five_hour");
+    expect(kind("window:five_hour|rate_limit:percent")).toBe("five_hour");
+    expect(kind("named:Gemini Models five_hour")).toBe("five_hour");
+    // A window that merely starts the same way is not the five-hour window.
+    expect(kind("window:five_hourly")).toBe("open");
+
+    expect(kind("week")).toBe("week");
+    expect(kind("window:week")).toBe("week");
+    expect(kind("window:weekly")).toBe("week");
+    expect(kind("named:Fable weekly")).toBe("week");
+    expect(kind("named:gemini-weekly")).toBe("open");
+
+    expect(kind("window:month")).toBe("month");
+    expect(kind("named:Vibe month")).toBe("month");
+
+    expect(kind("window:day")).toBe("short");
+    expect(kind("window:hour")).toBe("short");
+    expect(kind("named:additional_usage")).toBe("open");
+    expect(kind("window:code_review")).toBe("open");
   });
 });
 
@@ -164,8 +227,123 @@ describe("recorded epochs", () => {
   });
 });
 
-describe("step grid ladder", () => {
-  it("keeps clock steps on a window of a day or less", () => {
+describe("the window's own step", () => {
+  it("gives a window of a day or less one step per reading, at any width", () => {
+    // The readings are the steps, and the geometry holds them: a grid of buckets
+    // cannot name a single-sample reading, so a reading rule carries no spans.
+    const wide = buildUsageChartGrid({
+      axis: WEEK_AXIS,
+      plotWidth: PLOT_WIDTH,
+      timeZone: "UTC",
+      rule: "reading",
+    });
+    const narrow = buildUsageChartGrid({
+      axis: WEEK_AXIS,
+      plotWidth: 120,
+      timeZone: "UTC",
+      rule: "reading",
+    });
+
+    expect(wide.kind).toBe("reading");
+    expect(wide.lengthMs).toBe(0);
+    expect(wide.spans).toEqual([]);
+    // No width escalates a reading into a bucket: nothing is smoothed out.
+    expect(narrow).toEqual(wide);
+  });
+
+  it("keeps a weekly window on its card's sessions however narrow the plot is", () => {
+    const wide = buildUsageChartGrid({
+      axis: WEEK_AXIS,
+      plotWidth: PLOT_WIDTH,
+      timeZone: "UTC",
+      rule: "session",
+      sessions: SIBLING,
+    });
+    // At this width a session would paint 3.6 units — narrower than a mark — and
+    // the step still stays a session: the plot skips dots, never sessions.
+    const narrow = buildUsageChartGrid({
+      axis: WEEK_AXIS,
+      plotWidth: 120,
+      timeZone: "UTC",
+      rule: "session",
+      sessions: SIBLING,
+    });
+
+    expect(wide.kind).toBe("session");
+    expect(wide.lengthMs).toBe(5 * HOUR_MS);
+    expect(wide.spans.map((span) => span.startMs)).toEqual([
+      START + 5 * 60_000,
+      START + 5 * HOUR_MS,
+      START + 3 * DAY_MS,
+    ]);
+    expect(narrow).toEqual(wide);
+  });
+
+  it("falls back to fixed five-hour steps from local midnight without a sibling", () => {
+    const grid = buildUsageChartGrid({
+      axis: WEEK_AXIS,
+      plotWidth: PLOT_WIDTH,
+      timeZone: "UTC",
+      rule: "session",
+      sessions: { points: [], links: [] },
+    });
+
+    expect(grid.kind).toBe("session");
+    expect(grid.spans[0]).toEqual({ startMs: START, endMs: START + 5 * HOUR_MS });
+    // Five hours does not divide a day, so the day ends with the shorter step
+    // the clock allows instead of a step that runs past midnight.
+    const firstDay = grid.spans.filter((span) => span.startMs < START + DAY_MS);
+    expect(firstDay.map((span) => (span.endMs - span.startMs) / HOUR_MS)).toEqual([5, 5, 5, 5, 4]);
+    expect(firstDay.at(-1)?.endMs).toBe(START + DAY_MS);
+  });
+
+  it("steps a monthly window by its weeks, from the calendar or the card", () => {
+    const calendar = buildUsageChartGrid({
+      axis: MONTH_AXIS,
+      plotWidth: PLOT_WIDTH,
+      timeZone: "UTC",
+      rule: "week",
+    });
+
+    expect(calendar.kind).toBe("week");
+    expect(calendar.lengthMs).toBe(7 * DAY_MS);
+    // Weeks open on Monday 00:00 in the chart's own zone; the first is clipped to
+    // the axis, and the last ends where the axis does.
+    expect(calendar.spans[0]).toEqual({
+      startMs: START,
+      endMs: Date.UTC(2026, 11, 7),
+    });
+    expect(calendar.spans.at(-1)?.endMs).toBe(MONTH_AXIS.endMs);
+    expect(calendar.spans).toHaveLength(5);
+
+    // A plot too narrow to paint weekly marks still keeps weeks.
+    expect(
+      buildUsageChartGrid({
+        axis: MONTH_AXIS,
+        plotWidth: 120,
+        timeZone: "UTC",
+        rule: "week",
+      }),
+    ).toEqual(calendar);
+
+    // The card's own weekly epochs win over the calendar where it has them.
+    const recorded = buildUsageChartGrid({
+      axis: MONTH_AXIS,
+      plotWidth: PLOT_WIDTH,
+      timeZone: "UTC",
+      rule: "week",
+      weeks: WEEKLY_SIBLING,
+    });
+    expect(recorded.kind).toBe("week");
+    expect(recorded.spans).toEqual([
+      { startMs: START + 9 * HOUR_MS, endMs: START + 7 * DAY_MS },
+      { startMs: START + 7 * DAY_MS, endMs: START + 14 * DAY_MS },
+    ]);
+  });
+});
+
+describe("the width ladder of a free range", () => {
+  it("keeps clock steps on an axis of a day or less", () => {
     const fiveHours = buildUsageChartGrid({
       axis: { startMs: START, endMs: START + 5 * HOUR_MS },
       plotWidth: PLOT_WIDTH,
@@ -184,20 +362,6 @@ describe("step grid ladder", () => {
     // A day of axis is read in hours even where the card reports sessions.
     expect(day.kind).toBe("time");
     expect(day.lengthMs).toBe(HOUR_MS);
-  });
-
-  it("keeps clock steps on a five-hour window even over a long range", () => {
-    const grid = buildUsageChartGrid({
-      axis: WEEK_AXIS,
-      plotWidth: PLOT_WIDTH,
-      timeZone: "UTC",
-      clockOnly: true,
-      sessions: SIBLING,
-      weeks: WEEKLY_SIBLING,
-    });
-
-    expect(grid.kind).toBe("time");
-    expect(grid.lengthMs).toBe(6 * HOUR_MS);
   });
 
   it("steps a week by the sibling's sessions, where a session gets its room", () => {
@@ -229,13 +393,6 @@ describe("step grid ladder", () => {
     // would touch, weeks do not, so the plot steps by week.
     expect(grid.kind).toBe("week");
     expect(grid.lengthMs).toBe(7 * DAY_MS);
-    // Weeks open on Monday 00:00 in the chart's own zone; the first is clipped to
-    // the axis, and the last ends where the axis does.
-    expect(grid.spans[0]).toEqual({
-      startMs: START,
-      endMs: Date.UTC(2026, 11, 7),
-    });
-    expect(grid.spans.at(-1)?.endMs).toBe(MONTH_AXIS.endMs);
     expect(grid.spans).toHaveLength(5);
   });
 
@@ -276,7 +433,7 @@ describe("step grid ladder", () => {
     expect(twoYears.spans.at(-1)?.endMs).toBe(START + 730 * DAY_MS);
   });
 
-  it("steps a week by weeks on a card too narrow to paint a session mark", () => {
+  it("steps a free week by weeks on a card too narrow to paint a session mark", () => {
     // The same week, half the width: a session would paint 4.4 units, so the
     // ladder takes the next rung instead of drawing marks that touch.
     const grid = buildUsageChartGrid({
@@ -304,23 +461,6 @@ describe("step grid ladder", () => {
     expect(unmeasured.kind).toBe(measured.kind);
     expect(unmeasured.spans).toEqual(measured.spans);
   });
-
-  it("falls back to fixed five-hour steps from local midnight without a sibling", () => {
-    const grid = buildUsageChartGrid({
-      axis: WEEK_AXIS,
-      plotWidth: PLOT_WIDTH,
-      timeZone: "UTC",
-      sessions: { points: [], links: [] },
-    });
-
-    expect(grid.kind).toBe("session");
-    expect(grid.spans[0]).toEqual({ startMs: START, endMs: START + 5 * HOUR_MS });
-    // Five hours does not divide a day, so the day ends with the shorter step
-    // the clock allows instead of a step that runs past midnight.
-    const firstDay = grid.spans.filter((span) => span.startMs < START + DAY_MS);
-    expect(firstDay.map((span) => (span.endMs - span.startMs) / HOUR_MS)).toEqual([5, 5, 5, 5, 4]);
-    expect(firstDay.at(-1)?.endMs).toBe(START + DAY_MS);
-  });
 });
 
 describe("step labels", () => {
@@ -328,13 +468,13 @@ describe("step labels", () => {
     expect(usageSessionLabel(5 * HOUR_MS)).toBe("5h session");
   });
 
-  it("prints a session's own span, with its real clocks", () => {
+  it("prints a span with its real clocks, and one instant when it never moved", () => {
     expect(
-      usageSessionSpanText({ startMs: START + 9 * HOUR_MS, endMs: START + 14 * HOUR_MS }, "UTC"),
+      usageClockSpanText({ startMs: START + 9 * HOUR_MS, endMs: START + 14 * HOUR_MS }, "UTC"),
     ).toBe("1 Dec 09:00–14:00");
     // A session that ran past midnight names the day it ended on.
     expect(
-      usageSessionSpanText(
+      usageClockSpanText(
         { startMs: START + 22 * HOUR_MS, endMs: START + DAY_MS + 3 * HOUR_MS },
         "UTC",
       ),
@@ -354,6 +494,36 @@ describe("step labels", () => {
     expect(usageMonthSpanText({ startMs: START, endMs: Date.UTC(2027, 0, 1) }, "UTC")).toBe(
       "Dec 2026",
     );
+  });
+
+  it("prints a single reading's own time, and its run when it held one value", () => {
+    // A reading is a poll, not a bucket: it names the moment it was recorded.
+    expect(
+      usageStepText(
+        "reading",
+        { startMs: START + 9 * HOUR_MS, endMs: START + 9 * HOUR_MS },
+        "UTC",
+        0,
+      ),
+    ).toBe("1 Dec 09:00");
+    // A stored run that held one value across samples names the whole run.
+    expect(
+      usageStepText(
+        "reading",
+        { startMs: START + 9 * HOUR_MS, endMs: START + 9 * HOUR_MS + 30 * 60_000 },
+        "UTC",
+        0,
+      ),
+    ).toBe("1 Dec 09:00–09:30");
+    expect(
+      usageStepText(
+        "reading",
+        { startMs: START + 23 * HOUR_MS, endMs: START + 25 * HOUR_MS },
+        "UTC",
+        0,
+        "long",
+      ),
+    ).toBe("1 Dec 23:00–2 Dec 01:00");
   });
 
   it("names a step in one line, short for the tooltip and long for a reader", () => {
@@ -379,6 +549,7 @@ describe("step labels", () => {
   });
 
   it("names what one dot stands for", () => {
+    expect(usageStepNoun("reading", 0)).toBe("reading");
     expect(usageStepNoun("session", 5 * HOUR_MS)).toBe("5h session");
     expect(usageStepNoun("week", 7 * DAY_MS)).toBe("week");
     expect(usageStepNoun("month", 30 * DAY_MS)).toBe("month");

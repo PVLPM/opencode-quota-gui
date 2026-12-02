@@ -40,9 +40,9 @@ import {
 import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
 import {
   buildUsageChartGrid,
-  isFiveHourSessionRow,
   usageStepNoun,
   usageStepText,
+  usageWindowStepRule,
 } from "../usage-step-grid";
 
 /**
@@ -141,17 +141,19 @@ export function UsageWindowChart(props: {
   const axisSpanMs = () => renderAxis().endMs - renderAxis().startMs;
 
   /**
-   * The steps this plot is read in: clock steps up to a day of axis — and always
-   * for a five-hour window itself — then one session, week or month per step,
-   * whichever still leaves room for a mark, taken from the card's own 5h and
-   * weekly windows so the long plots line up with the short one.
+   * The steps this plot is read in, decided by the window itself: per stored
+   * reading on a window of a day or less — the polls are the detail that plot
+   * exists to show — then one five-hour session per step on a weekly window and
+   * one week on a monthly one, taken from the card's own 5h and weekly windows so
+   * the plots line up. Only a row that is not one quota window falls back on the
+   * width-driven ladder.
    */
   const grid = createMemo(() =>
     buildUsageChartGrid({
       axis: renderAxis(),
       plotWidth: plotRect(size).width,
       timeZone: props.timeZone,
-      clockOnly: isFiveHourSessionRow(props.window.rowId),
+      rule: usageWindowStepRule(props.window),
       ...(props.sessionSource === undefined ? {} : { sessions: props.sessionSource }),
       ...(props.weekSource === undefined ? {} : { weeks: props.weekSource }),
     }),
@@ -362,10 +364,13 @@ export function UsageWindowChart(props: {
   const chartAriaLabel = (): string => {
     const axis = renderAxis();
     const estimate = projection() === undefined ? "" : " An amber dashed line projects runway.";
+    const readings = geometry().timeSteps.length;
     const stepping =
-      geometry().stepKind === "time"
-        ? `The axis steps by ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)}; one dot marks each step's latest stored measurement`
-        : `One dot per ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)} marks that step's latest stored measurement`;
+      geometry().stepKind === "reading"
+        ? `Each of its ${readings} stored ${readings === 1 ? "reading" : "readings"} is its own mark and its own inspection stop`
+        : geometry().stepKind === "time"
+          ? `The axis steps by ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)}; one dot marks each step's latest stored measurement`
+          : `One dot per ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)} marks that step's latest stored measurement`;
     return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. ${stepping}, and time outside the stored history stays empty.${estimate}`;
   };
 
@@ -442,7 +447,7 @@ export function UsageWindowChart(props: {
         }}
         class="qg-chart qg-usage-chart"
         data-usage-latest-x={geometry().latest?.x}
-        data-usage-step-ms={geometry().timeStepMs}
+        data-usage-step-ms={geometry().timeStepMs > 0 ? geometry().timeStepMs : undefined}
         data-usage-step-kind={geometry().stepKind}
       >
         <svg
@@ -528,9 +533,11 @@ export function UsageWindowChart(props: {
           </For>
 
           {/* Every time step that holds a reading keeps one dot, so a mark says
-              how much time it stands for; a break keeps its marks even where the
-              two would touch. Drawn above the line and the projection, below the
-              crosshair. */}
+              how much time it stands for — one reading's own instant on a short
+              window, one session or one week on a long one. A reading whose dot
+              would touch its neighbour loses only the dot: it stays a hover and
+              keyboard stop, and a break keeps its marks even where they crowd.
+              Drawn above the line and the projection, below the crosshair. */}
           <For each={geometry().measurementDots}>
             {(dot) => (
               <circle

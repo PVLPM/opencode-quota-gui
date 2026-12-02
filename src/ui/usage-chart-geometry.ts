@@ -23,20 +23,21 @@ export { USAGE_MEASUREMENT_DOT_RADIUS };
  * Smoothing is presentation only; the knots are the stored observations and
  * nothing is added between them.
  *
- * Marks and inspection are counted in *steps*, not in readings. The axis is
- * divided into steps (`./usage-step-grid`): clock steps chosen from the span and
- * the plot's width on a window of a day or less, then one five-hour session, one
- * week or one calendar month per step on a longer one, whichever is the finest
- * that still gets room for a mark. Each step that holds at least one reading carries
- * one mark, on the reading that closes it. Readings arrive whenever the app was
- * polled, so a mark per reading says nothing about how much time it stands for
- * and crowds into a bead chain as soon as the axis compresses; a mark per step
- * is evenly spaced however irregular the polling was, and the step between two
- * marks carries the line that crosses it. A step with no reading keeps no mark:
- * the line still crosses the empty span, and the gap stays named by the
+ * Marks and inspection are counted in *steps*, and what one step is comes from
+ * the window the plot belongs to (`./usage-step-grid`). A window of a day or less
+ * is read per reading: every stored reading is its own step, its own mark, its own
+ * hover and keyboard stop, and its own tooltip — the polls are the detail that
+ * plot exists to show, and nothing is averaged out. A weekly window steps by the
+ * five-hour sessions the card actually ran, a monthly one by its weeks, and a row
+ * that is not a single quota window by the width ladder (clock step, session, week
+ * or month). Each step that holds at least one reading carries one mark, on the
+ * reading that closes it: a session that saw forty polls still draws one mark, not
+ * forty, and its one mark names the whole session. A step with no reading keeps no
+ * mark — the line still crosses the empty span, and the gap stays named by the
  * inspection instead of being drawn. Marks are thinned only where a neighbour
- * would touch them and never at an edge or a break, so a mark is only dropped
- * where another one already stands for the same stretch.
+ * would come closer than `MIN_DOT_SEPARATION` and never at an edge or a break, so
+ * a reading whose mark is skipped is still a step, still inspected, and still
+ * carried by the line.
  *
  * Inspection snaps to the steps that hold readings. A step's change of
  * allowance is what its closing reading measured against the reading before the
@@ -72,7 +73,8 @@ export interface UsageBoundaryMarker {
 /**
  * One time step of the axis that holds at least one stored reading. It is what
  * a mark stands for, what the pointer and the keyboard inspect, and where the
- * chart's recorded activity is summed.
+ * chart's recorded activity is summed. On a window of a day or less it is one
+ * reading; on a longer one it is one session, week or month of the grid.
  */
 export interface UsageTimeStep extends UsageTimeStepSpan {
   /** Indexes into `points` of the readings inside this step, ascending. */
@@ -118,19 +120,25 @@ export interface UsageStepGeometry {
   /**
    * One dot per step that holds a reading, on the reading that closes it, plus
    * the readings a caller may never lose a mark for: the newest, and either side
-   * of a break or a conflict. A reading inside a step that is not that step's
-   * closing reading carries no mark of its own — the line passes through it, and
-   * the step's mark names the step it belongs to — so a session that saw forty
-   * polls still draws one mark, not forty.
+   * of a break or a conflict. On a window of a day or less each step is one
+   * reading, so every reading owns a dot until two of them would crowd, and a
+   * skipped dot's reading stays a step and an inspection stop. On a longer window
+   * a reading inside a step that is not that step's closing reading carries no
+   * mark of its own — the line passes through it, and the step's mark names the
+   * step it belongs to — so a session that saw forty polls still draws one mark,
+   * not forty.
    */
   measurementDots: { x: number; y: number }[];
   /** Spans whose trajectory was not observed; reported for inspection, never drawn. */
   gapBands: { startMs: number; endMs: number }[];
   markers: UsageBoundaryMarker[];
   unavailable: { startMs: number; endMs: number }[];
-  /** The step length this axis is drawn with, in milliseconds. */
+  /** The step length this axis is drawn with; `0` when each step is a reading. */
   timeStepMs: number;
-  /** Whether a step is a clock interval or one five-hour quota session. */
+  /**
+   * Whether a step is one stored reading, a clock interval, one five-hour quota
+   * session, one week or one month.
+   */
   stepKind: UsageTimeStepGrid["kind"];
   /** Steps holding at least one reading, chronological: the inspectable units. */
   timeSteps: UsageTimeStep[];
@@ -156,9 +164,12 @@ function coordinate(value: number): string {
 
 /**
  * A dot closer than this to the previous kept dot would touch it. The value is
- * the narrowest step the plot may draw (`USAGE_TIME_STEP_MIN_WIDTH`), so the
- * marks a legible grid produces always keep the line visible between them, and
- * only the forced marks of a break can ever crowd one.
+ * the narrowest step the width ladder may draw (`USAGE_TIME_STEP_MIN_WIDTH`), so
+ * a stepped grid's marks always keep the line visible between them and only the
+ * forced marks of a break can crowd one. A reading grid has no such floor —
+ * polls arrive minutes apart — so there the rule is what it says: a reading's
+ * mark is skipped only where it would touch its neighbour, and that reading keeps
+ * its step, its hover stop and its keyboard stop.
  */
 const MIN_DOT_SEPARATION = USAGE_TIME_STEP_MIN_WIDTH;
 
@@ -169,9 +180,10 @@ const MIN_DOT_SEPARATION = USAGE_TIME_STEP_MIN_WIDTH;
  * side of a break or a conflict, where the dot is the only thing a measurement
  * has left.
  *
- * The curve still passes through every stored reading — a reading inside the
- * step that another mark already names is carried by the line, never dropped —
- * so thinning the marks never hides a change.
+ * Dropping a dot never drops a reading: the step list is untouched (so the
+ * reading stays a hover and keyboard stop with its own tooltip), the curve still
+ * passes through every stored reading, and a reading inside the step that
+ * another mark already names is carried by the line.
  */
 function addMeasurementDot(
   dots: { x: number; y: number }[],
@@ -308,32 +320,50 @@ export function buildUsageStepGeometry(input: {
   closeRun();
 
   const grid = input.grid ?? buildUsageChartGrid({ axis, plotWidth: plot.width, timeZone });
-  const spans = grid.spans;
+  // A grid names its buckets, except a reading grid: its steps are the stored
+  // readings themselves, so the plot's own list is the step list and the bounds
+  // are each reading's own stored span.
+  const spans: UsageTimeStepSpan[] =
+    grid.kind === "reading"
+      ? points.map((point) => ({ startMs: point.startMs, endMs: point.endMs }))
+      : grid.spans;
   const timeStepMs = grid.lengthMs;
 
   // A step is `[startMs, endMs)`. A reading belongs to the first step it
   // overlaps, so a step names the evidence it actually holds: a plateau that
   // began just before a session still counts inside it, and a reading that
-  // overlaps no step — an idle stretch the plot has no session for — carries no
-  // mark at all. One reading never feeds two steps.
+  // overlaps no step — an idle stretch the plot has no session for, a reading
+  // outside the axis — carries no mark at all. One reading never feeds two steps.
   const readingsBySpan: number[][] = spans.map(() => []);
   const stepIndexByPoint: number[] = points.map(() => -1);
-  let readingCursor = 0;
-  for (let index = 0; index < points.length; index += 1) {
-    const point = points[index] as UsagePoint;
-    while (
-      readingCursor < spans.length &&
-      (spans[readingCursor] as UsageTimeStepSpan).endMs <= point.startMs
-    ) {
-      readingCursor += 1;
-    }
-    for (let probe = readingCursor; probe < spans.length; probe += 1) {
-      const candidate = spans[probe] as UsageTimeStepSpan;
-      if (candidate.startMs >= point.endMs) break;
-      if (point.endMs > candidate.startMs && point.startMs < candidate.endMs) {
-        readingsBySpan[probe]?.push(index);
-        stepIndexByPoint[index] = probe;
-        break;
+  if (grid.kind === "reading") {
+    // One span per reading, in the same order, so the mapping is the identity. A
+    // single-sample reading is zero milliseconds wide and could never satisfy the
+    // overlap test below, and searching for its bucket would drop the newest poll
+    // of a quiet window; identity keeps every reading its own step.
+    points.forEach((point, index) => {
+      if (point.endMs < axis.startMs || point.startMs > axis.endMs) return;
+      readingsBySpan[index] = [index];
+      stepIndexByPoint[index] = index;
+    });
+  } else {
+    let readingCursor = 0;
+    for (let index = 0; index < points.length; index += 1) {
+      const point = points[index] as UsagePoint;
+      while (
+        readingCursor < spans.length &&
+        (spans[readingCursor] as UsageTimeStepSpan).endMs <= point.startMs
+      ) {
+        readingCursor += 1;
+      }
+      for (let probe = readingCursor; probe < spans.length; probe += 1) {
+        const candidate = spans[probe] as UsageTimeStepSpan;
+        if (candidate.startMs >= point.endMs) break;
+        if (point.endMs > candidate.startMs && point.startMs < candidate.endMs) {
+          readingsBySpan[probe]?.push(index);
+          stepIndexByPoint[index] = probe;
+          break;
+        }
       }
     }
   }
@@ -399,7 +429,13 @@ export function buildUsageStepGeometry(input: {
         : outgoing.kind === "boundary"
           ? (outgoing.atMs ?? anchorPoint.endMs)
           : anchorPoint.endMs;
-    const outgoingInside = outgoingAtMs !== undefined && outgoingAtMs < nextStepStartMs;
+    // A reading's own step ends at the next reading, so the relation that follows
+    // it is the next reading's incoming one and is named there; only the newest
+    // reading has no step to hand it to, and keeps it.
+    const outgoingInside =
+      outgoingAtMs !== undefined &&
+      outgoingAtMs < nextStepStartMs &&
+      (grid.kind !== "reading" || spanIndex === spans.length - 1);
     const relations: (UsageLink | undefined)[] = [];
     if (first > 0) relations.push(links[first - 1]);
     for (let index = first; index < last; index += 1) relations.push(links[index]);

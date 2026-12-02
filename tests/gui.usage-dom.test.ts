@@ -11,7 +11,7 @@ import {
 import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
 import type { RowId } from "../src/contracts/identity";
 import type { UsageAccount, UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
-import { formatPercentExact, formatTokenCount } from "../src/ui/format";
+import { formatClock, formatDay, formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
 import { USAGE_MEASUREMENT_DOT_RADIUS } from "../src/ui/usage-chart-geometry";
@@ -217,6 +217,61 @@ function sessionedSnapshot(): UsageSnapshot {
               observedBurnPercentPoints: 20,
               attributedBurnPercentPoints: 0,
               unattributedBurnPercentPoints: 20,
+            },
+            breakdown: [],
+          },
+        ],
+      },
+    ],
+    models: [],
+    imports: [],
+  };
+}
+
+/**
+ * A five-hour window polled a minute apart: twelve readings land inside the
+ * first twelve minutes of a five-hour axis, 2.8 chart units apart — closer than
+ * a painted dot — so their marks must thin while every reading stays its own
+ * step and its own inspection stop.
+ */
+function denseFiveHourSnapshot(): UsageSnapshot {
+  const start = Date.UTC(2026, 11, 1);
+  const minute = 60_000;
+  const readings = 12;
+  const points = Array.from({ length: readings }, (_, index) => ({
+    startMs: start + index * minute,
+    endMs: start + index * minute,
+    remainingPercent: 100 - index * 2,
+    sampleCount: 1,
+    source: "opencode-poll" as const,
+  }));
+  return {
+    generatedAtMs: start + 5 * HOUR_MS,
+    range: "current",
+    timeZone: "UTC",
+    span: { startMs: start, endMs: start + 5 * HOUR_MS },
+    accounts: [
+      {
+        accountKey: "synthetic-openai-work",
+        providerId: "openai",
+        providerLabel: "OpenAI",
+        planLabel: "Plus",
+        source: "opencode-poll",
+        windows: [
+          {
+            rowId: "window:five_hour" as RowId,
+            label: "5h limit",
+            metric: { kind: "window", window: "five_hour" },
+            measurement: "provider-observed",
+            axis: { startMs: start, endMs: start + 5 * HOUR_MS },
+            coverage: { observedMs: readings * minute, sampleCount: readings },
+            points,
+            links: points.slice(1).map(() => ({ kind: "observed" as const })),
+            intervals: [],
+            totals: {
+              observedBurnPercentPoints: 22,
+              attributedBurnPercentPoints: 0,
+              unattributedBurnPercentPoints: 22,
             },
             breakdown: [],
           },
@@ -532,6 +587,75 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
+  it("keeps every reading of a five-hour window its own stop, dots or no dots", async () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: denseFiveHourSnapshot(),
+      activity: "none",
+    });
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const chart = window?.querySelector(".qg-chart");
+
+    // A five-hour window is read per poll: no bucket of time stands in for the
+    // readings, and no width sends it up a ladder.
+    expect(chart?.getAttribute("data-usage-step-kind")).toBe("reading");
+    expect(chart?.getAttribute("data-usage-step-ms")).toBeNull();
+    expect(
+      window?.querySelector(".qg-usage-chart__plot")?.getAttribute("aria-label") ?? "",
+    ).toContain("Each of its 12 stored readings is its own mark and its own inspection stop");
+
+    // Twelve polls a minute apart paint 2.8 units apart, closer than a mark, so
+    // the dots thin instead of painting a bead over the line...
+    const dots = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])];
+    expect(dots.length).toBeGreaterThan(0);
+    expect(dots.length).toBeLessThan(12);
+
+    // ...and no reading is merged: the keyboard walks all twelve of them.
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
+    expect(surface?.getAttribute("aria-valuemax")).toBe("12");
+    const stops = (): string | null | undefined =>
+      window?.querySelector(".qg-usage-tooltip__time")?.textContent;
+    surface?.focus();
+    await Promise.resolve();
+    const seen = new Set<string | null | undefined>([stops()]);
+    for (let index = 1; index < 12; index += 1) {
+      surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+      await Promise.resolve();
+      seen.add(stops());
+    }
+    // Each stop names its own reading's instants: twelve readings, twelve stops,
+    // and a change measured against the reading before it.
+    expect(seen.size).toBe(12);
+    expect([...seen].every((time) => time?.startsWith("1 Dec 00:"))).toBe(true);
+    expect(window?.querySelector(".qg-usage-chart__tooltip")?.textContent).toContain("−2%");
+    expect(surface?.getAttribute("aria-valuenow")).toBe("12");
+
+    // A pointer reaches a reading whose dot was skipped, on its own instant.
+    const grid = window?.querySelector(".qg-chart__grid-line");
+    const plotLeft = Number(grid?.getAttribute("x1"));
+    const plotWidth = Number(grid?.getAttribute("x2")) - plotLeft;
+    const skippedX = plotLeft + (5 / 300) * plotWidth;
+    expect(dots.map((dot) => Number(dot.getAttribute("cx")))).not.toContain(skippedX);
+    if (surface) {
+      surface.getBoundingClientRect = () => ({
+        left: 0,
+        top: 0,
+        right: plotWidth,
+        bottom: 100,
+        width: plotWidth,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+      surface.dispatchEvent(
+        new PointerEvent("pointermove", { clientX: skippedX - plotLeft, bubbles: true }),
+      );
+    }
+    await Promise.resolve();
+    expect(stops()).toBe("1 Dec 00:05");
+    dispose();
+  });
+
   it("explains the plots once, in one shared legend below every card", () => {
     const { target, dispose } = mount("remaining");
 
@@ -611,10 +735,10 @@ describe("Usage view DOM", () => {
     expect(target.querySelectorAll(".qg-usage-chart__gap-band")).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
 
-    // The fixture's first window stores four readings with one monitoring gap
-    // in the middle, each in its own six-hour step. One epoch, one path, one
-    // mark per step: the gap no longer cuts the line into a blue run, a grey
-    // dash and a second blue run.
+    // The fixture's first window is a five-hour window, so it stores four
+    // readings with one monitoring gap in the middle and each reading is its own
+    // step: one epoch, one path, one mark per reading. The gap no longer cuts the
+    // line into a blue run, a grey dash and a second blue run.
     const firstWindow = target.querySelector<HTMLElement>(".qg-usage-window");
     expect(firstWindow?.querySelectorAll(".qg-usage-chart__line")).toHaveLength(1);
     expect(firstWindow?.querySelectorAll(".qg-usage-chart__dot")).toHaveLength(4);
@@ -629,11 +753,11 @@ describe("Usage view DOM", () => {
     expect(active).not.toBeNull();
     expect(Number(active?.getAttribute("r"))).toBeGreaterThan(2.2);
 
-    // The plot says what a dot means and how much time it stands for, and no
-    // longer claims a dashed connector.
+    // The plot says how it is read — one stored reading per mark, nothing
+    // averaged — and no longer claims a dashed connector.
     const label = target.querySelector(".qg-usage-chart__plot")?.getAttribute("aria-label") ?? "";
     expect(label).toContain(
-      "The axis steps by 6 hours; one dot marks each step's latest stored measurement",
+      "Each of its 4 stored readings is its own mark and its own inspection stop",
     );
     expect(label).not.toContain("Dashed connectors");
     expect(target.textContent).not.toContain("Dashed grey");
@@ -673,9 +797,15 @@ describe("Usage view DOM", () => {
 
     const cursorX = () => Number(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1"));
     const initial = surface?.getAttribute("aria-valuetext");
-    // The screen-reader sentence describes the step, not only the number: its
-    // span, how long it lasts and what was observed in it.
-    expect(initial).toContain("6 hours");
+    // The screen-reader sentence describes the step, not only the number: a
+    // five-hour window is read per poll, so the step is one reading's own
+    // instants — never a span of time it would stand for.
+    const firstReading = SNAPSHOT.accounts[0]?.windows[0]?.points[0];
+    if (firstReading === undefined) throw new Error("the fixture has no first reading");
+    expect(initial).toContain(
+      `${formatDay(firstReading.startMs, "UTC")} ${formatClock(firstReading.startMs, "UTC")}`,
+    );
+    expect(initial).not.toContain("hour");
     expect(initial).toContain("Observed");
     expect(cursorX()).toBe(marks[0]);
     const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
@@ -795,7 +925,10 @@ describe("Usage view DOM", () => {
     const marks = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])].map((dot) =>
       Number(dot.getAttribute("cx")),
     );
-    expect(marks.length).toBeGreaterThan(3);
+    // A five-hour plot is read per poll: every one of the four stored readings
+    // keeps its own mark, and the marks are far enough apart to all paint.
+    const readings = SNAPSHOT.accounts[0]?.windows[0]?.points ?? [];
+    expect(marks.length).toBe(readings.length);
 
     const readouts: { x: number; cx: number; tooltip: string | undefined }[] = [];
     for (const markX of marks) {
@@ -807,13 +940,18 @@ describe("Usage view DOM", () => {
     }
 
     // The crosshair lands on the mark, every step has its own readout, and each
-    // one names the step's span and how long it lasts.
+    // one names its own reading's instants — no span of time a poll would stand
+    // for, and nothing averaged across polls.
     for (const [index, readout] of readouts.entries()) {
       expect(readout.x).toBe(marks[index]);
       expect(readout.cx).toBe(readout.x);
       expect(readout.tooltip).toContain("Remaining");
       expect(readout.tooltip).toContain("%");
-      expect(readout.tooltip).toContain("· 6 h");
+      const reading = readings[index];
+      if (reading === undefined) throw new Error("the fixture has no reading for this mark");
+      expect(readout.tooltip).toContain(
+        `${formatDay(reading.startMs, "UTC")} ${formatClock(reading.startMs, "UTC")}`,
+      );
     }
     expect(new Set(readouts.map((readout) => readout.tooltip)).size).toBe(readouts.length);
     // Left to right, the selected step moves right: the mapping is not stuck.

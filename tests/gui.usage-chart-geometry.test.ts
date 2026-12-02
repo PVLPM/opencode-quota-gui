@@ -10,12 +10,15 @@ import {
  * flat width, one line crosses observed and unobserved spans alike, and a
  * boundary disconnects it at a marker instead of joining incomparable
  * endpoints. Marks and inspection are counted in time steps: one mark per step
- * that holds a reading, on the reading that closes it.
+ * that holds a reading, on the reading that closes it. A reading grid makes each
+ * stored reading its own step, so nothing is merged or averaged away.
  */
 
 const PLOT = { left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 };
 const AXIS = { startMs: 0, endMs: 1_000 };
 const UTC = "UTC";
+/** The grid a window of a day or less carries: its steps are the readings. */
+const READING_GRID = { kind: "reading" as const, lengthMs: 0, spans: [] };
 
 const MINUTE_MS = 60_000;
 const HOUR_MS = 60 * MINUTE_MS;
@@ -146,6 +149,50 @@ describe("usage chart geometry", () => {
     expect(xs[0]).toBeCloseTo(34 + (20 / 60) * 170, 6);
     expect(xs[1]).toBeCloseTo(34 + (50 / 60) * 170, 6);
     expect(xs[2]).toBeCloseTo(34 + (130 / 60) * 170, 6);
+  });
+
+  it("gives every reading its own step, however close two of them land", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const readings = 8;
+    // Eight polls a minute apart on a five-hour axis: they land 2.8 units apart,
+    // closer than a dot is wide, so their marks have to thin — but no reading may
+    // be merged, averaged or dropped.
+    const points = Array.from({ length: readings }, (_, index) =>
+      point(at(index), at(index), 90 - index),
+    );
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points,
+      links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+      grid: READING_GRID,
+    });
+
+    // One step per stored reading, in the readings' own order: the newest poll is
+    // never merged into an earlier one, and none is invented between them.
+    expect(geometry.stepKind).toBe("reading");
+    expect(geometry.timeSteps).toHaveLength(readings);
+    expect(geometry.timeSteps.map((step) => step.readings)).toEqual(
+      points.map((_, index) => [index]),
+    );
+    expect(geometry.timeSteps.map((step) => step.startMs)).toEqual(
+      points.map((entry) => entry.startMs),
+    );
+    expect(geometry.timeSteps.at(-1)?.anchorMs).toBe(at(readings - 1));
+    // Each step reports the change since the reading before it.
+    expect(geometry.timeSteps.map((step) => step.burnPercentPoints)).toEqual([
+      0, 1, 1, 1, 1, 1, 1, 1,
+    ]);
+
+    // The dots thin where they would touch; the steps and the inspection stops do
+    // not, so every reading stays reachable by pointer and by keyboard.
+    expect(geometry.measurementDots.length).toBeLessThan(readings);
+    for (let index = 0; index < readings; index += 1) {
+      expect(geometry.stepAtX(geometry.xForMs(at(index)))).toBe(index);
+    }
   });
 
   it("carries each step's change from the reading before it, partitioning the burn", () => {
