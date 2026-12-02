@@ -221,6 +221,13 @@ const guiUniversalTestOptions = () => ({
 
 export default defineConfig({
   test: {
+    // The layout probes render pages in a real Chromium. A cold browser start
+    // next to `availableParallelism - 1` busy workers measured 20-40 s — past
+    // the 30 s test timeout — so the browser is started once here, while the
+    // machine is still idle, and every probe renders into it over CDP
+    // (tests/helpers/resident-layout-browser.ts). When no browser exists, or
+    // the start fails, the probes keep their own cold-start path.
+    globalSetup: ["./tests/helpers/resident-layout-browser.ts"],
     projects: [
       {
         extends: true,

@@ -1,8 +1,6 @@
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import os from "node:os";
+import { readFileSync } from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { createComponent, createSignal } from "solid-js";
 import { render } from "solid-js/web";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -24,6 +22,7 @@ import { UsageRoute } from "../src/ui/routes";
 import { USAGE_MONITORED_LEGEND_ID } from "../src/ui/usage-model";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
+import { findLayoutBrowser, renderLayoutDom } from "./helpers/resident-layout-browser.js";
 
 /**
  * Usage is a Quota-area view: one card per account, every quota window stacked
@@ -1712,20 +1711,11 @@ describe("Usage header layout contract", () => {
  * The two defects the owner could see are layout, not markup: the right-hand
  * rail ran past the pane edge and the header took an extra row once the
  * recorded numbers landed. A local Chromium makes both measurable; CI may not
- * have one, so the check skips there.
+ * have one, so the check skips there. The browser itself is the run's resident
+ * one (vitest.config.ts), so a probe never pays a cold start beside the rest
+ * of the suite.
  */
-const layoutBrowser = [
-  process.env.QG_LAYOUT_BROWSER,
-  "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe",
-  "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
-  "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
-  "/usr/bin/google-chrome",
-  "/usr/bin/google-chrome-stable",
-  "/usr/bin/chromium",
-  "/usr/bin/chromium-browser",
-  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-].find((candidate): candidate is string => Boolean(candidate) && existsSync(candidate));
+const layoutBrowser = findLayoutBrowser();
 
 /** The panel's top chrome and range control, as `panel.tsx` renders them. */
 function panelShell(name: string, width: number, markup: string): string {
@@ -1846,53 +1836,32 @@ interface PanelLayout {
   statsHeights: number[];
 }
 
-function runLayoutProbe(html: string): { innerWidth: number; panels: Record<string, PanelLayout> } {
+async function runLayoutProbe(
+  html: string,
+): Promise<{ innerWidth: number; panels: Record<string, PanelLayout> }> {
   if (layoutBrowser === undefined) throw new Error("no local Chromium is available");
-  const scratch = mkdtempSync(path.join(os.tmpdir(), "qg-usage-layout-"));
-  const page = path.join(scratch, "layout.html");
-  writeFileSync(page, html, "utf8");
-  try {
-    const dom = execFileSync(
-      layoutBrowser,
-      [
-        "--headless=new",
-        "--disable-gpu",
-        "--no-first-run",
-        "--no-default-browser-check",
-        "--disable-extensions",
-        "--disable-background-networking",
-        "--disable-sync",
-        `--user-data-dir=${path.join(scratch, "profile")}`,
-        // Wider than the product's 720px breakpoint, so every copy below is
-        // measured with the narrow-panel padding the media query does not give
-        // it: the strict case for a line that has to fit.
-        "--window-size=900,900",
-        "--dump-dom",
-        pathToFileURL(page).href,
-      ],
-      { encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
-    );
-    const captured = /<pre id="layout-result">([\s\S]*?)<\/pre>/.exec(dom);
-    if (captured?.[1] === undefined || captured[1] === "") {
-      throw new Error(`layout probe produced no result; output tail: ${dom.slice(-2000)}`);
-    }
-    const decoded = captured[1]
-      .replaceAll("&quot;", '"')
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&amp;", "&");
-    return JSON.parse(decoded) as { innerWidth: number; panels: Record<string, PanelLayout> };
-  } finally {
-    rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
+  // Wider than the product's 720px breakpoint, so every copy below is
+  // measured with the narrow-panel padding the media query does not give
+  // it: the strict case for a line that has to fit.
+  const dom = await renderLayoutDom(html, { width: 900, height: 900 });
+  const captured = /<pre id="layout-result">([\s\S]*?)<\/pre>/.exec(dom);
+  if (captured?.[1] === undefined || captured[1] === "") {
+    throw new Error(`layout probe produced no result; output tail: ${dom.slice(-2000)}`);
   }
+  const decoded = captured[1]
+    .replaceAll("&quot;", '"')
+    .replaceAll("&lt;", "<")
+    .replaceAll("&gt;", ">")
+    .replaceAll("&amp;", "&");
+  return JSON.parse(decoded) as { innerWidth: number; panels: Record<string, PanelLayout> };
 }
 
 describe.skipIf(layoutBrowser === undefined)("Usage panel rendered layout", () => {
-  it("keeps the rails and every header number inside the pane", () => {
+  it("keeps the rails and every header number inside the pane", async () => {
     const recorded = mount("remaining");
     const loading = mount("remaining", { activity: "none" });
     const widths = [620, 360, 300, 260] as const;
-    const probe = runLayoutProbe(
+    const probe = await runLayoutProbe(
       layoutHarness(
         widths.flatMap((width) => [
           { name: `${width}-recorded`, width, markup: recorded.target.outerHTML },
@@ -1923,10 +1892,10 @@ describe.skipIf(layoutBrowser === undefined)("Usage panel rendered layout", () =
     }
   });
 
-  it("gives a window header the same height before and after the numbers land", () => {
+  it("gives a window header the same height before and after the numbers land", async () => {
     const recorded = mount("remaining");
     const loading = mount("remaining", { activity: "none" });
-    const probe = runLayoutProbe(
+    const probe = await runLayoutProbe(
       layoutHarness([
         { name: "620-recorded", width: 620, markup: recorded.target.outerHTML },
         { name: "620-loading", width: 620, markup: loading.target.outerHTML },
