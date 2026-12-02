@@ -19,6 +19,7 @@ import type {
 import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
+import { USAGE_MEASUREMENT_DOT_RADIUS } from "../src/ui/usage-chart-geometry";
 import { USAGE_MONITORED_LEGEND_ID, USAGE_MONITORED_LEGEND_TEXT } from "../src/ui/usage-model";
 import { UsageView } from "../src/ui/views/usage";
 import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
@@ -35,6 +36,76 @@ const SNAPSHOT = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
 // Recorded activity comes from its own read (D13) and is never part of the
 // chart payload.
 const ACTIVITY = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+
+/**
+ * The owner's Vibe window as it is stored: a 30-day axis and a day and a half of
+ * polling at the start of it. Forty-eight readings — every one its own value —
+ * land inside the first forty chart units, so their marks sit on top of each
+ * other and their rings once painted a band over the line: the plot read as a
+ * thick dark stroke from the axis edge while its dots were blue.
+ */
+function denseVibeSnapshot(): UsageSnapshot {
+  const day = 24 * HOUR_MS;
+  const start = Date.UTC(2026, 11, 1);
+  const readings = 48;
+  const at = (index: number): number => start + (0.2 + (index / (readings - 1)) * 1.3) * day;
+  const points = Array.from({ length: readings }, (_, index) => ({
+    startMs: at(index),
+    endMs: at(index),
+    remainingPercent: 100 - (index / (readings - 1)) * 17,
+    sampleCount: 1,
+    source: "opencode-poll" as const,
+  }));
+  const intervals = points.slice(1).map((point, index) => ({
+    fromPoint: index,
+    toPoint: index + 1,
+    startMs: points[index]?.endMs ?? start,
+    endMs: point.startMs,
+    previousRemainingPercent: points[index]?.remainingPercent ?? 100,
+    currentRemainingPercent: point.remainingPercent,
+    link: "observed" as const,
+    burnPercentPoints: (points[index]?.remainingPercent ?? 100) - point.remainingPercent,
+    attributedBurnPercentPoints: 0,
+    unattributedBurnPercentPoints: 0,
+    activity: [],
+  }));
+  return {
+    generatedAtMs: start + 31 * day,
+    range: "30d",
+    timeZone: "UTC",
+    span: { startMs: start, endMs: start + 31 * day },
+    accounts: [
+      {
+        accountKey: "synthetic-mistral",
+        providerId: "mistral",
+        providerLabel: "Mistral Vibe",
+        planLabel: "Pro",
+        source: "opencode-poll",
+        windows: [
+          {
+            rowId: "named:Vibe budget" as RowId,
+            label: "Vibe",
+            metric: { kind: "named", name: "Vibe budget" },
+            measurement: "provider-observed",
+            axis: { startMs: start, endMs: start + 31 * day },
+            coverage: { observedMs: 0, sampleCount: readings },
+            points,
+            links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+            intervals,
+            totals: {
+              observedBurnPercentPoints: 17,
+              attributedBurnPercentPoints: 0,
+              unattributedBurnPercentPoints: 17,
+            },
+            breakdown: [],
+          },
+        ],
+      },
+    ],
+    models: [],
+    imports: [],
+  };
+}
 
 /**
  * The Mistral billing card as the provider registers it: one vendor identity
@@ -107,6 +178,43 @@ describe("Usage view DOM", () => {
     expect(target.textContent).toContain("Weekly");
     expect(target.textContent).toContain("Fable weekly");
     expect(target.textContent).toContain("Unknown effort");
+
+    dispose();
+  });
+
+  it("keeps a compressed run one blue line with dots that never touch", () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: denseVibeSnapshot(),
+      activity: "none",
+    });
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+
+    // One continuous path for the whole run, never a broken or doubled line.
+    expect(window?.querySelectorAll("path.qg-usage-chart__line")).toHaveLength(1);
+
+    // The marks are thinned to where there is room for one, so no two dots touch
+    // and the line they mark stays visible between them instead of being
+    // covered by a chain of rings.
+    const dots = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])];
+    expect(dots.length).toBeGreaterThan(1);
+    expect(dots.length).toBeLessThan(48 / 3);
+    const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
+    for (let index = 1; index < dots.length; index += 1) {
+      const previous = dots[index - 1] as SVGCircleElement;
+      const dot = dots[index] as SVGCircleElement;
+      expect(
+        Math.hypot(
+          Number(dot.getAttribute("cx")) - Number(previous.getAttribute("cx")),
+          Number(dot.getAttribute("cy")) - Number(previous.getAttribute("cy")),
+        ),
+      ).toBeGreaterThanOrEqual(paintedDiameter);
+    }
+    // The newest reading still carries the balance the header prints.
+    const chart = window?.querySelector(".qg-chart");
+    const latest = dots.at(-1);
+    expect(Number(latest?.getAttribute("cx"))).toBeCloseTo(
+      Number(chart?.getAttribute("data-usage-latest-x")),
+    );
 
     dispose();
   });

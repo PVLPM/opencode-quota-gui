@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { UsageInterval, UsageLink, UsagePoint } from "../src/contracts/usage.js";
-import { buildUsageStepGeometry } from "../src/ui/usage-chart-geometry.js";
+import {
+  buildUsageStepGeometry,
+  USAGE_MEASUREMENT_DOT_RADIUS,
+} from "../src/ui/usage-chart-geometry.js";
 
 /**
  * Usage step geometry: the requested axis is always full, stored runs keep
@@ -154,9 +157,10 @@ describe("usage chart geometry", () => {
       intervals: [],
     });
 
-    // x 0, 1, 2, 5, 10, 11, 20 all at y 20: a dot within six units of the last
-    // kept one is the same reading seen again, so only the edge and the ones
-    // past the spacing survive — never the last reading, which is an edge too.
+    // x 0, 1, 2, 5, 10, 11, 20 all at y 20: a dot inside the mark spacing of
+    // the last kept one is the same reading seen again, so only the edge and the
+    // ones past the spacing survive — never the last reading, which is an edge
+    // too.
     expect(geometry.measurementDots).toEqual([
       { x: 0, y: 20 },
       { x: 10, y: 20 },
@@ -164,10 +168,56 @@ describe("usage chart geometry", () => {
     ]);
   });
 
+  it("keeps a densely polled run as one continuous line with separated dots", () => {
+    // The shape the owner's Vibe window has: a 30-day axis, and a day and a half
+    // of readings — every one its own value — compressed into the first forty
+    // chart units. Each reading used to keep a dot of its own, so the dots
+    // touched and their rings painted a band over the line instead of showing
+    // it: the header said "16% usage" while the plot looked like a thick dark
+    // stroke from the axis edge.
+    const chart = { left: 34, top: 8, width: 850, height: 104, right: 884, bottom: 112 };
+    const day = 86_400_000;
+    const start = Date.UTC(2026, 11, 1);
+    const readings = 48;
+    const at = (index: number): number => start + (0.2 + (index / (readings - 1)) * 1.3) * day;
+    const points = Array.from({ length: readings }, (_, index) =>
+      point(at(index), at(index), 100 - (index / (readings - 1)) * 17),
+    );
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: start, endMs: start + 31 * day },
+      plot: chart,
+      mode: "remaining",
+      points,
+      links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+    });
+
+    // One path, drawn from the first reading and never cut.
+    expect(geometry.linePaths).toHaveLength(1);
+    expect(geometry.linePaths[0]?.startsWith("M 39.48 ")).toBe(true);
+
+    // A mark only where there is room for one: no two dots touch, so the line
+    // stays visible between them instead of becoming a bead chain.
+    const dots = geometry.measurementDots;
+    const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
+    expect(dots.length).toBeGreaterThan(1);
+    expect(dots.length).toBeLessThan(readings / 3);
+    for (let index = 1; index < dots.length; index += 1) {
+      const previous = dots[index - 1] as { x: number; y: number };
+      const dot = dots[index] as { x: number; y: number };
+      expect(Math.hypot(dot.x - previous.x, dot.y - previous.y)).toBeGreaterThanOrEqual(
+        paintedDiameter,
+      );
+    }
+    // The newest reading keeps its mark: it carries the balance the header
+    // prints, so thinning may never drop it.
+    expect(dots.at(-1)).toEqual(geometry.latest);
+  });
+
   it("keeps a value change and both sides of a boundary even when they are close", () => {
     const dense = [0, 10, 20, 30, 40, 50].map((ms) => point(ms, ms, 80));
     const observed = dense.slice(0, -1).map(() => ({ kind: "observed" as const }));
-    // A boundary between x 2 and x 3, inside the six-unit dot spacing.
+    // A boundary between x 2 and x 3, inside the dot spacing.
     const boundary: UsageLink[] = [...observed];
     boundary[2] = { kind: "boundary", boundary: "reset", atMs: 25 };
 

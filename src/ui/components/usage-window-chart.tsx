@@ -21,7 +21,7 @@ import {
 import { plotRect } from "../plot-rect";
 import { quotaSeverity } from "../quota-semantics";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
-import { buildUsageStepGeometry } from "../usage-chart-geometry";
+import { buildUsageStepGeometry, USAGE_MEASUREMENT_DOT_RADIUS } from "../usage-chart-geometry";
 import {
   activityCostText,
   activityIntervalTokens,
@@ -54,12 +54,6 @@ const WINDOW_CHART_SIZE: ChartSize = {
 const PERCENT_TICKS = [100, 50, 0] as const;
 const AXIS_FRACTIONS = [0, 0.5, 1] as const;
 const TIME_ONLY_SPAN_MS = 36 * 60 * 60 * 1_000;
-
-/**
- * A stored reading's mark, in the same chart units as the plot. The inspected
- * point stays clearly larger (r 3.4) so the crosshair never reads as a reading.
- */
-const MEASUREMENT_DOT_RADIUS = 2.2;
 
 function axisTickLabel(ms: number, span: number, timeZone: string): string {
   return span <= TIME_ONLY_SPAN_MS ? formatClock(ms, timeZone) : formatDay(ms, timeZone);
@@ -559,7 +553,7 @@ export function UsageWindowChart(props: {
                 class="qg-usage-chart__dot"
                 cx={dot.x}
                 cy={dot.y}
-                r={MEASUREMENT_DOT_RADIUS}
+                r={USAGE_MEASUREMENT_DOT_RADIUS}
               />
             )}
           </For>

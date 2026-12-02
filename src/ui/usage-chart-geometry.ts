@@ -20,8 +20,9 @@ import { toMonotoneLinePath } from "./chart-geometry";
  *
  * Every stored reading also carries a dot, and the dots are what make a reading
  * legible: without them the curve alone would imply a measurement wherever it
- * bends. They are only thinned where a neighbour at the same height sits within
- * a few units, never at an edge, a change or a break.
+ * bends. They are only thinned where a neighbour would touch them, never at an
+ * edge or a break: a dense stretch of readings is one reading seen many times,
+ * and a chain of dots would paint a band over the line the owner reads instead.
  *
  * A break is never smoothed. An `unobserved` link is crossed by the line — both
  * endpoints are stored readings of the same epoch, and one continuous line is
@@ -78,14 +79,15 @@ export interface UsageStepGeometry {
    */
   linePaths: string[];
   /**
-   * One dot per stored reading, at that reading's first measured instant.
+   * One dot per stored reading that has room for one, at its first measured
+   * instant.
    *
    * A held reading (`startMs < endMs`) is one value confirmed at its first
    * sample and then held until its last, so it carries a single dot at the
    * instant the value was taken; the flat plateau that follows is the same
-   * reading, never a second value. A dense stretch of equal readings keeps its
-   * first dot, its last and any change, and drops the unchanged neighbours
-   * between them (see `addMeasurementDot`).
+   * reading, never a second value. A reading whose dot would touch the previous
+   * kept dot is the same stretch of time seen again, so it is dropped; the
+   * edges and either side of a break are always kept (see `addMeasurementDot`).
    */
   measurementDots: { x: number; y: number }[];
   /** Spans whose trajectory was not observed; reported for inspection, never drawn. */
@@ -115,19 +117,34 @@ function coordinate(value: number): string {
 }
 
 /**
- * A dot closer than this to the previous one, at the same height, is the same
- * reading seen twice: dense polling would otherwise paint a bead over the line.
- * Chart units of the 900-unit design width, like the usage segment gap.
+ * A stored reading's mark, in the same chart units as the plot. The inspected
+ * point stays clearly larger (r 3.4) so the crosshair never reads as a reading.
+ * The mark is painted with a one-unit ring around that radius, so it spans
+ * `2 * radius + 1` chart units, which is what the dot spacing has to clear.
  */
-const MIN_DOT_SPACING = 6;
-/** Heights inside this many chart units are the same stored reading. */
-const SAME_READING_TOLERANCE = 0.5;
+export const USAGE_MEASUREMENT_DOT_RADIUS = 2.2;
 
 /**
- * Keeps a dot unless the previous kept dot sits within `MIN_DOT_SPACING` at the
- * same height. `forced` names the readings a caller may never lose: the first
- * and last, a change of value, and either side of a break, where the dot is the
- * only thing a measurement has left.
+ * A dot closer than this to the previous kept dot is the same reading seen
+ * twice: dense polling would otherwise paint a bead over the line. Chart units
+ * of the 900-unit design width, like the usage segment gap, and a little more
+ * than the painted dot's own diameter, so two marks always leave the line
+ * visible between them.
+ */
+const MIN_DOT_SEPARATION = 8;
+
+/**
+ * Keeps a dot unless the previous kept dot is close enough that the two marks
+ * would touch, whichever way the curve runs between them: a dense stretch of
+ * readings on a compressed axis is one reading seen many times, and a chain of
+ * them paints a band over the line instead of showing it. `forced` names the
+ * readings a caller may never lose: the first and last of a run, and either
+ * side of a break or a conflict, where the dot is the only thing a measurement
+ * has left.
+ *
+ * The curve still passes through every stored reading — a change too small to
+ * leave room for its own mark is carried by the line, never dropped — so
+ * thinning the marks never hides a change.
  */
 function addMeasurementDot(
   dots: { x: number; y: number }[],
@@ -135,13 +152,10 @@ function addMeasurementDot(
   forced: boolean,
 ): void {
   const previous = dots.at(-1);
-  if (
-    previous !== undefined &&
-    !forced &&
-    Math.abs(dot.y - previous.y) <= SAME_READING_TOLERANCE &&
-    Math.abs(dot.x - previous.x) < MIN_DOT_SPACING
-  ) {
-    return;
+  if (previous !== undefined && !forced) {
+    const dx = dot.x - previous.x;
+    const dy = dot.y - previous.y;
+    if (dx * dx + dy * dy < MIN_DOT_SEPARATION * MIN_DOT_SEPARATION) return;
   }
   dots.push(dot);
 }
@@ -234,12 +248,12 @@ export function buildUsageStepGeometry(input: {
       }
     }
 
-    // A reading is never lost where it is the whole evidence: an edge, the
-    // first reading of a new value, or either side of a break.
+    // A reading is never lost where it is the whole evidence: an edge, or
+    // either side of a break. Every other reading keeps a dot only where there
+    // is room for one, so a densely polled run stays a line instead of a bead.
     const forced =
       index === 0 ||
       index === points.length - 1 ||
-      point.remainingPercent !== points[index - 1]?.remainingPercent ||
       conflictTimes !== undefined ||
       conflictsByPoint.has(index - 1) ||
       links[index - 1]?.kind === "boundary" ||

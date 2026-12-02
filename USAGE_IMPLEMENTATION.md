@@ -609,6 +609,22 @@ superseded enrichment, an analytics generation rerunning only the enrichment),
 the generation re-derivation), and `tests/gui.usage-read-isolation.test.ts`
 (enrichment is the only read that creates analytics).
 
+### Chart marks on the quota plot
+Every stored reading carries a dot, and the dots are what make a reading legible:
+without them the smoothed curve would imply a measurement wherever it bends. A
+mark is kept only where there is room for it, measured in chart units against the
+painted dot's own diameter, so two dots never touch and the line stays visible
+between them. A densely polled run therefore reads as one continuous line with a
+few marks, not as a chain of rings over it — which is what a compressed axis used
+to draw, and what made a 16% usage window look like a thick dark stroke from the
+axis edge while its dots were blue. The newest reading always keeps its mark (it
+carries the balance the header prints), as does the first one and either side of a
+break or a conflict, where the dot is the only evidence left. Thinning marks never
+hides a change: the curve still passes through every stored reading. A mark's ring
+is drawn in the plot's own surface colour — one `--qg-usage-stage` value shared by
+the plot and its rings — so it knocks out the line under the dot instead of
+adding a halo lighter than the plot.
+
 ### D14 Analytics storage: `analytics.sqlite` (recoverable)
 The Analytics worker's compact index and warm presentation cache move from
 `analytics-v3.json` and its `.presentation.json` sidecar into

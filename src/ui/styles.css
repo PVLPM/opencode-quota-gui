@@ -3830,6 +3830,11 @@
   border: 1px solid var(--qg-border);
   border-radius: 6px;
   background: var(--qg-frame);
+  /* The plotting area's one surface, opaque so a mark can knock it out. Every
+     reading ring below is drawn in this colour: a ring in the section's own
+     surface instead reads as a lighter halo around each dot, and a dense run of
+     readings then becomes a band that covers the line. */
+  --qg-usage-stage: color-mix(in srgb, var(--qg-bg) 62%, var(--qg-frame));
   /* The header below answers with the width this section gives it, not the
      window's: the same card is 280px in the side panel and 900px on the web. */
   container-type: inline-size;
@@ -3952,7 +3957,7 @@
 
 /* The plotting area is its own quieter surface inside the window section. */
 .qg-usage-chart__stage {
-  fill: color-mix(in srgb, var(--qg-bg) 62%, transparent);
+  fill: var(--qg-usage-stage);
 }
 
 .qg-usage-window .qg-chart__grid-line {
@@ -3977,11 +3982,12 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* A stored reading: the line colour, ringed by the card surface so a dot stays
-   legible where it sits on the stroke. Smaller than the inspected point. */
+/* A stored reading: the line colour, ringed by the plot's own surface so the
+   ring never reads as a halo and the line stays visible between two marks.
+   Smaller than the inspected point. */
 .qg-usage-chart__dot {
   fill: var(--qg-chart-context);
-  stroke: var(--qg-frame);
+  stroke: var(--qg-usage-stage);
   stroke-width: 1;
 }
 
@@ -4020,7 +4026,7 @@
 
 .qg-usage-chart__active-point {
   fill: var(--qg-text);
-  stroke: var(--qg-frame);
+  stroke: var(--qg-usage-stage);
   stroke-width: 1.5;
 }
 
