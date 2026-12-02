@@ -41,7 +41,7 @@ import type {
   ProviderCard,
   QuotaCardRow,
 } from "../contracts/dashboard.js";
-import type { CardId, RowId } from "../contracts/identity.js";
+import { buildRowKey, type CardId, type RowId } from "../contracts/identity.js";
 import type {
   UsageAccount,
   UsageAccountActivity,
@@ -329,6 +329,35 @@ function storedMetric(series: UsageSeriesInfo): AccountingMetric | undefined {
     // fall through to card metadata
   }
   return undefined;
+}
+
+/** A stored row key's trailing `<resultType>:<kind>` discriminator, not a named window. */
+const ROW_KEY_DISCRIMINATOR = /^[a-z-]+:[a-z]+$/u;
+
+/**
+ * The stored row key without its `|<resultType>:<kind>` discriminator.
+ *
+ * A named window's own name may contain bars (`named:codex-…|primary|43200`),
+ * so only a segment that really is a discriminator is removed; anything else
+ * stays part of the name instead of merging two windows that only share a
+ * prefix.
+ */
+function bareRowKey(rowKey: string): string {
+  const discriminator = rowKey.lastIndexOf("|");
+  if (discriminator < 0) return rowKey;
+  const suffix = rowKey.slice(discriminator + 1);
+  return ROW_KEY_DISCRIMINATOR.test(suffix) ? rowKey.slice(0, discriminator) : rowKey;
+}
+
+/**
+ * The semantic window a stored series describes: `window:five_hour`,
+ * `named:Fable weekly`. Two observers of one window use different row keys —
+ * the poll appends the row's result discriminator (`window:five_hour|rate_limit:percent`),
+ * the importer stores the bare key (`window:five_hour`) — so the same window is
+ * the same chart only when it is compared by metric, never by row-key text.
+ */
+function windowKeyOf(plan: WindowPlan): string {
+  return plan.metric !== undefined ? buildRowKey(plan.metric) : bareRowKey(plan.series.rowKey);
 }
 
 function neutralAccountLabel(providerLabel: string, cardId: string): string {
@@ -792,27 +821,37 @@ export function createUsageSnapshotBuilder(
     /**
      * The card's windows in presentation order: its own rows first, then any
      * window only the import recorded. A window both sources describe is one
-     * chart, never two.
+     * chart, never two — matched by semantic metric, because the two observers
+     * store different row-key text for it. The card's own row is preferred for
+     * a window it describes, so it keeps its identity (row id, label, metric)
+     * and the imported readings join it as evidence.
      */
     const plannedWindows = (
       group: SeriesGroup,
       absorbed: SeriesGroup | undefined,
     ): PlannedWindow[] => {
-      const planned = new Map<string, PlannedWindow>();
+      const planned: PlannedWindow[] = orderPlans(group.plans, cardById.get(group.cardId)).map(
+        (plan) => ({ primary: { group, plan }, secondary: [] }),
+      );
       const collect = (source: SeriesGroup): void => {
         for (const plan of orderPlans(source.plans, cardById.get(source.cardId))) {
-          const key = plan.series.rowKey;
-          const window = planned.get(key);
+          const key = windowKeyOf(plan);
+          const exact = planned.find(
+            (window) =>
+              window.primary.plan.series.rowKey === plan.series.rowKey &&
+              windowKeyOf(window.primary.plan) === key,
+          );
+          const window =
+            exact ?? planned.find((candidate) => windowKeyOf(candidate.primary.plan) === key);
           if (window === undefined) {
-            planned.set(key, { primary: { group: source, plan }, secondary: [] });
+            planned.push({ primary: { group: source, plan }, secondary: [] });
           } else {
             window.secondary.push({ group: source, plan });
           }
         }
       };
-      collect(group);
       if (absorbed !== undefined) collect(absorbed);
-      return [...planned.values()];
+      return planned;
     };
 
     /** One chart over every series that observed this semantic window. */

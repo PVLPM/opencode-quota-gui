@@ -661,6 +661,78 @@ describe("usage snapshot: imported Codex history in the OpenAI card", () => {
     expect(isUsageSnapshot(snapshot)).toBe(true);
   });
 
+  /**
+   * The owner's own stored rows, verbatim. The poll appends the row's result
+   * discriminator to the row key (`window:five_hour|rate_limit:percent`) and the
+   * importer stores the bare key (`window:five_hour`), so matching by row-key
+   * text drew the same window twice: two "5h" charts plus "Weekly" and "Week".
+   * One semantic window is one chart whatever either observer calls the row.
+   */
+  it("joins two observers' rows of one window by metric, not by row-key text", async () => {
+    const db = await store();
+    const liveFiveHour = series("openai:aaaaaa", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const liveWeek = series("openai:aaaaaa", "window:week|rate_limit:percent", {
+      ...OPENAI,
+      label: "Weekly",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const importFiveHour = imported("codex-import:90eb33", "window:five_hour", { label: "5h" });
+    const importWeek = imported("codex-import:90eb33", "window:week", {
+      label: "Week",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const codexWindow = imported(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|primary|43200",
+      {
+        label: "Codex limit 152eb0 (primary 43200m)",
+        metricJson: JSON.stringify({ kind: "named", name: "codex-152eb009ed2505d4|primary|43200" }),
+      },
+    );
+
+    // The import covers the hours before the live poll ever observed the account.
+    record(db, at(0), [
+      { series: importFiveHour, remaining: 95 },
+      { series: importWeek, remaining: 60 },
+      { series: codexWindow, remaining: 40 },
+    ]);
+    record(db, at(10), [
+      { series: liveFiveHour, remaining: 85 },
+      { series: liveWeek, remaining: 55 },
+      { series: codexWindow, remaining: 30 },
+    ]);
+    record(db, at(12), [{ series: liveFiveHour, remaining: 80 }]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    expect(snapshot.accounts).toHaveLength(1);
+    const [account] = snapshot.accounts;
+    // Three charts, not five: one per semantic window. The live row keeps the
+    // window's identity, the label the provider gave it and its metric.
+    expect(account?.windows.map((window) => [window.rowId, window.label])).toEqual([
+      [liveFiveHour.rowId, "5h"],
+      [liveWeek.rowId, "Weekly"],
+      [codexWindow.rowId, "Codex limit 152eb0 (primary 43200m)"],
+    ]);
+    const [fiveHour, week] = account?.windows ?? [];
+    expect(fiveHour?.metric).toEqual({ kind: "window", window: "five_hour" });
+    expect(fiveHour?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 95],
+      ["opencode-poll", 85],
+      ["opencode-poll", 80],
+    ]);
+    expect(fiveHour?.totals.observedBurnPercentPoints).toBe(15);
+    expect(week?.metric).toEqual({ kind: "window", window: "week" });
+    expect(week?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 60],
+      ["opencode-poll", 55],
+    ]);
+    expect(isUsageSnapshot(snapshot)).toBe(true);
+  });
+
   it("presents the imported history as the OpenAI card when no live account exists", async () => {
     const db = await store();
     const fiveHour = imported("codex-import:90eb33", "window:five_hour|quota:percent", {
