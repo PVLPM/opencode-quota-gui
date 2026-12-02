@@ -721,7 +721,9 @@ export const QUOTA_PROVIDER_REGISTRATION_SOURCE = [
   {
     id: "mistral",
     label: "Mistral Vibe",
-    runtimeIds: ["mistral"],
+    // Vibe through ACP (`vibe-agent`) bills the same allowance, so it is a
+    // discovery alias; it keeps its own id everywhere it is displayed.
+    runtimeIds: ["mistral", "vibe-agent"],
     synonyms: ["mistral-vibe", "vibe"],
     shape: {
       autoSetup: "usually",

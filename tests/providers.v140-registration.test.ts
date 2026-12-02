@@ -48,6 +48,11 @@ describe("v1.4.0 provider registration", () => {
 
   it("claims only its own runtime ids", () => {
     expect(getQuotaProviderIdsForRuntimeId("mistral")).toEqual(["mistral"]);
+    // Vibe through ACP (`vibe-agent`) bills the same allowance, so the card
+    // discovers that runtime while the id keeps its own display label.
+    expect(getQuotaProviderRuntimeIds("mistral")).toEqual(["mistral", "vibe-agent"]);
+    expect(getQuotaProviderIdsForRuntimeId("vibe-agent")).toEqual(["mistral"]);
+    expect(getQuotaProviderDisplayLabel("vibe-agent")).toBe("vibe-agent");
     // The two runtime providers that spawn the installed `agy`: the bridge's
     // `agy` and the CLI-backed provider's `agy-cli`. Neither is claimed by
     // another card, and the CLI's own canonical id routes nowhere.

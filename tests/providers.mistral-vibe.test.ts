@@ -55,7 +55,7 @@ const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
 const OBSERVED_AT_ISO = "2026-12-02T12:00:00.000Z";
 const RESET_AT_ISO = "2027-01-01T00:00:00.000Z";
 
-function context(): QuotaProviderContext {
+function context(runtimeProviderIds: string[] = []): QuotaProviderContext {
   return {
     workspaceRoot: "/workspace",
     client: {
@@ -64,7 +64,7 @@ function context(): QuotaProviderContext {
         get: async () => ({ data: {} }),
       },
     },
-    resolveRuntimeProviderIds: async () => new Set<string>(),
+    resolveRuntimeProviderIds: async () => new Set<string>(runtimeProviderIds),
     config: { enabledProviders: "auto", cursorPlan: "pro" },
   } as QuotaProviderContext;
 }
@@ -129,8 +129,19 @@ describe("Mistral Vibe provider availability", () => {
     expect(await mistralVibeProvider.isAvailable(context())).toBe(true);
   });
 
-  it("matches only Mistral models", () => {
+  it("counts a configured vibe-agent runtime as available without a readable credential", async () => {
+    credentialMock.hasMistralVibeCredential.mockResolvedValue(false);
+    expect(await mistralVibeProvider.isAvailable(context(["vibe-agent"]))).toBe(true);
+  });
+
+  it("counts a configured mistral runtime as available", async () => {
+    credentialMock.hasMistralVibeCredential.mockResolvedValue(false);
+    expect(await mistralVibeProvider.isAvailable(context(["mistral"]))).toBe(true);
+  });
+
+  it("matches the Mistral and Vibe ACP runtime models", () => {
     expect(mistralVibeProvider.matchesCurrentModel?.("mistral/mistral-large-latest")).toBe(true);
+    expect(mistralVibeProvider.matchesCurrentModel?.("vibe-agent/some-model")).toBe(true);
     expect(mistralVibeProvider.matchesCurrentModel?.("openai/gpt-5")).toBe(false);
   });
 });

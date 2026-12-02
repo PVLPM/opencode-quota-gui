@@ -338,6 +338,7 @@ describe("provider-metadata", () => {
     ]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.deepseek).toEqual(["deepseek"]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.opencode).toEqual(["opencode", "opencode-zen"]);
+    expect(QUOTA_PROVIDER_RUNTIME_IDS.mistral).toEqual(["mistral", "vibe-agent"]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.xai).toEqual(["xai"]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.xiaomi).toEqual([
       "xiaomi",
