@@ -8,6 +8,21 @@ const testState = vi.hoisted(() => ({
   failPluginId: null as null | string,
   latestByPluginId: new Map<string, any>(),
   repoRoot: "",
+  /**
+   * The committed reference files each stand-in tarball carries.
+   *
+   * The sync pipeline copies every snapshot file and then re-reads each one to
+   * scan it for credentials, so extracting the whole committed snapshot (254
+   * bundle and source-map files, 4.2 MB) spent seconds of disk I/O on files no
+   * assertion looks at. These are the paths an assertion or a snapshot
+   * sanitizer actually reads, so the content stays real and the work does not
+   * scale with the size of the published bundles.
+   */
+  tarballFixtureFiles: {
+    "cursor-opencode-provider": ["dist/pricing-data.js", "package.json"],
+    "opencode-agy-auth": ["dist/index.js", "dist/src/constants.d.ts", "package.json"],
+    "opencode-gemini-auth": ["dist/index.js", "package.json"],
+  } as Record<string, string[]>,
 }));
 
 vi.mock("node:child_process", async () => {
@@ -33,7 +48,16 @@ vi.mock("node:child_process", async () => {
           "upstream-plugins",
           pluginId,
         );
-        await fs.cp(fixtureRoot, destinationPath, { recursive: true });
+        const fixtureFiles = testState.tarballFixtureFiles[pluginId];
+        if (!fixtureFiles) {
+          throw new Error(`No tarball fixture files declared for ${pluginId}`);
+        }
+
+        for (const relativePath of fixtureFiles) {
+          const destinationFile = pathModule.join(destinationPath, relativePath);
+          await fs.mkdir(pathModule.dirname(destinationFile), { recursive: true });
+          await fs.copyFile(pathModule.join(fixtureRoot, relativePath), destinationFile);
+        }
         callback(null);
       })().catch((error) => callback(error as Error));
     }) as any,
