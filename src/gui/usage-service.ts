@@ -72,6 +72,7 @@ import {
   getQuotaProviderDisplayLabel,
   hasUnconfirmedUsageAccountContinuity,
 } from "../lib/provider-metadata.js";
+import { importedPricingSummary } from "../lib/usage-import.js";
 import {
   openUsageStoreReadOnly,
   USAGE_IMPORT_PROVIDER_IDS,
@@ -354,7 +355,7 @@ function storedMetric(series: UsageSeriesInfo): AccountingMetric | undefined {
 }
 
 /** A stored row key's trailing `<resultType>:<kind>` discriminator, not a named window. */
-const ROW_KEY_DISCRIMINATOR = /^[a-z-]+:[a-z]+$/u;
+const ROW_KEY_DISCRIMINATOR = /^[a-z_]+:(?:percent|value|quantity|boolean)$/u;
 
 /**
  * The stored row key without its `|<resultType>:<kind>` discriminator.
@@ -744,21 +745,7 @@ function keepHarness(
     intervals: result.intervals.map((interval) => {
       const entries = interval.entries.filter((entry) => entry.providerId === providerId);
       if (entries.length === interval.entries.length) return interval;
-      let incomplete = false;
-      let unpricedTokens = 0;
-      let unknownTokens = 0;
-      for (const entry of entries) {
-        unpricedTokens += entry.tokens.unpricedTokens;
-        unknownTokens += entry.tokens.unknownTokens;
-        if (
-          entry.tokens.apiEquivalentCostUsd === null ||
-          entry.tokens.unpricedTokens > 0 ||
-          entry.tokens.unknownTokens > 0
-        ) {
-          incomplete = true;
-        }
-      }
-      return { ...interval, entries, incomplete, unpricedTokens, unknownTokens };
+      return { ...interval, entries, ...importedPricingSummary(entries) };
     }),
   };
 }

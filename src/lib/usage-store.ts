@@ -45,6 +45,7 @@ import { type PricingResolution, priceTokenBuckets } from "./quota-stats.js";
 import { type TokenBuckets, totalTokenBuckets } from "./token-buckets.js";
 import {
   hashUsageImport,
+  importedPricingSummary,
   sanitizeUsageImportEffort,
   sanitizeUsageImportModelId,
   type UsageImportTokens,
@@ -1962,27 +1963,11 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
               left.modelId.localeCompare(right.modelId) ||
               (left.effort ?? "").localeCompare(right.effort ?? ""),
           );
-        let incomplete = false;
-        let unpricedTokens = 0;
-        let unknownTokens = 0;
-        for (const entry of entries) {
-          unpricedTokens += entry.tokens.unpricedTokens;
-          unknownTokens += entry.tokens.unknownTokens;
-          if (
-            entry.tokens.apiEquivalentCostUsd === null ||
-            entry.tokens.unpricedTokens > 0 ||
-            entry.tokens.unknownTokens > 0
-          ) {
-            incomplete = true;
-          }
-        }
         return {
           startMs: interval.startMs,
           endMs: interval.endMs,
           entries,
-          incomplete,
-          unpricedTokens,
-          unknownTokens,
+          ...importedPricingSummary(entries),
         };
       }),
     };

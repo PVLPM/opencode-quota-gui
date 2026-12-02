@@ -810,6 +810,59 @@ describe("usage snapshot: imported Codex history in the OpenAI card", () => {
     expect(isUsageSnapshot(snapshot)).toBe(true);
   });
 
+  /**
+   * A row stored before its provider declared a metric has nothing but its row
+   * key, so the join falls back to the key without its `<resultType>:<kind>`
+   * discriminator. A named window's own bars (`|primary|43200`) are part of its
+   * name, never a discriminator: two of them stay two charts.
+   */
+  it("falls back to the bare row key when neither observer stored a metric", async () => {
+    const db = await store();
+    const noMetric = { metricJson: undefined };
+    const liveFiveHour = series("openai:aaaaaa", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+      ...noMetric,
+    });
+    const importFiveHour = imported("codex-import:90eb33", "window:five_hour", {
+      label: "5h",
+      ...noMetric,
+    });
+    const firstNamed = imported(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|primary|43200",
+      { ...noMetric, label: "Codex limit primary" },
+    );
+    const secondNamed = imported(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|secondary|10080",
+      { ...noMetric, label: "Codex limit secondary" },
+    );
+    record(db, at(0), [
+      { series: importFiveHour, remaining: 90 },
+      { series: firstNamed, remaining: 40 },
+      { series: secondNamed, remaining: 80 },
+    ]);
+    record(db, at(10), [
+      { series: liveFiveHour, remaining: 80 },
+      { series: firstNamed, remaining: 30 },
+      { series: secondNamed, remaining: 70 },
+    ]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    const [account] = snapshot.accounts;
+    expect(account?.windows.map((window) => window.rowId)).toEqual([
+      liveFiveHour.rowId,
+      firstNamed.rowId,
+      secondNamed.rowId,
+    ]);
+    expect(account?.windows[0]?.points.map((point) => point.source)).toEqual([
+      "codex-import",
+      "opencode-poll",
+    ]);
+  });
+
   it("presents the imported history as the OpenAI card when no live account exists", async () => {
     const db = await store();
     const fiveHour = imported("codex-import:90eb33", "window:five_hour|quota:percent", {

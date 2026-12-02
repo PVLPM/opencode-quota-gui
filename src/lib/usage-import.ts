@@ -3,6 +3,7 @@ import { constants, type Dirent } from "node:fs";
 import { open, readdir, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
+import type { CostedTokens } from "../contracts/dashboard.js";
 import { listProvidersForModelId } from "./modelsdev-pricing.js";
 
 /** Token counters shared by imported harnesses; `input` is fresh (non-cached) input. */
@@ -138,6 +139,43 @@ async function collectJsonlFiles(
     }
   }
   return true;
+}
+
+/**
+ * What one interval's recorded entries can prove about its price. Any entry
+ * whose cost is absent, or that carries unpriced or unknown tokens, makes that
+ * interval's total a lower bound rather than a complete sum.
+ *
+ * The store reports it for a whole interval of imported activity, and the
+ * snapshot builder reports it again after narrowing a read down to the one
+ * harness a card bills; sharing the rule keeps the two answers identical.
+ */
+export interface UsageImportPricingSummary {
+  incomplete: boolean;
+  unpricedTokens: number;
+  unknownTokens: number;
+}
+
+export function importedPricingSummary(
+  entries: readonly {
+    tokens: Pick<CostedTokens, "apiEquivalentCostUsd" | "unpricedTokens" | "unknownTokens">;
+  }[],
+): UsageImportPricingSummary {
+  let incomplete = false;
+  let unpricedTokens = 0;
+  let unknownTokens = 0;
+  for (const entry of entries) {
+    unpricedTokens += entry.tokens.unpricedTokens;
+    unknownTokens += entry.tokens.unknownTokens;
+    if (
+      entry.tokens.apiEquivalentCostUsd === null ||
+      entry.tokens.unpricedTokens > 0 ||
+      entry.tokens.unknownTokens > 0
+    ) {
+      incomplete = true;
+    }
+  }
+  return { incomplete, unpricedTokens, unknownTokens };
 }
 
 const READ_CHUNK_BYTES = 64 * 1024;
