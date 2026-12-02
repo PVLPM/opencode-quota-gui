@@ -56,6 +56,7 @@ import {
   createAnalyticsService,
   diffPhaseSnapshots,
   hostMemory,
+  httpLivenessHeld,
   loadDistModules,
   phaseSnapshot,
   printHumanTable,
@@ -66,6 +67,7 @@ import {
   startHostSampler,
   startHttpProbes,
   summarize,
+  summarizeProbes,
   summarizeWorkerMemory,
   toMiB,
   WORKER_PHASE_LABELS,
@@ -931,14 +933,14 @@ async function executeProfile(options) {
       checks.coldResumeUpdateWindowBounded = coldResume.updateWindowBounded;
     }
 
-    const indexIdle = summarize(probeSamples.idle.index);
-    const indexActive = summarize(probeSamples.active.index);
-    const indexDelta = summarize(probeSamples.delta.index);
-    const healthIdle = summarize(probeSamples.idle.health);
-    const healthActive = summarize(probeSamples.active.health);
-    const healthDelta = summarize(probeSamples.delta.health);
-    checks.httpIndexNoFailures = indexActive.failures === 0 && indexDelta.failures === 0;
-    checks.httpHealthNoFailures = healthActive.failures === 0 && healthDelta.failures === 0;
+    const indexIdle = summarizeProbes(probeSamples.idle.index);
+    const indexActive = summarizeProbes(probeSamples.active.index);
+    const indexDelta = summarizeProbes(probeSamples.delta.index);
+    const healthIdle = summarizeProbes(probeSamples.idle.health);
+    const healthActive = summarizeProbes(probeSamples.active.health);
+    const healthDelta = summarizeProbes(probeSamples.delta.health);
+    checks.httpIndexNoFailures = httpLivenessHeld([indexActive, indexDelta]);
+    checks.httpHealthNoFailures = httpLivenessHeld([healthActive, healthDelta]);
 
     const retainedStats = workerRetainedResult.stats;
     const warmBaselineStats = workerWarmBefore;

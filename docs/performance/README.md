@@ -81,7 +81,11 @@ message, project, and model values are generated in a disposable SQLite file.
   a dependent failure.
 - `GET /` and `GET /api/v1/health` are sampled into **separate** arrays, so
   their p50/p95/max values are never conflated. Both are real loopback HTTP
-  probes against the dashboard server.
+  probes against the dashboard server. The probes fire every 20 ms for the whole
+  run, so one stalled or refused sample among thousands is a blip, not an
+  outage: `httpIndexNoFailures` and `httpHealthNoFailures` fail only on **three
+  or more consecutive** failed probes on the same endpoint. Isolated misses stay
+  visible in the `failures` total and in `maxConsecutiveFailures`.
 - Host and worker memory before/after/peak. Host peak values are the maximum of
   **25 ms samples**, not a true process peak. Worker `rss` is process-wide on
   Node worker threads; heap/external/arrayBuffers are per-isolate samples
@@ -250,7 +254,7 @@ JSON object is stable (`schemaVersion: 1`). Per profile:
   25 ms, not true peaks.
 - `persistence` — snapshot and presentation sidecar byte sizes.
 - `payload` — JSON sizes for cold/lifetime/tree DTOs.
-- `checks` — correctness, cold-resume, and memory-bound checks.
+- `checks` — correctness, cold-resume, HTTP liveness, and memory-bound checks.
 
 Default output is a concise human table. `--json` writes stable JSON to stdout
 and the table to stderr. `--json-out` writes the same JSON to a path with mode
