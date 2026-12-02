@@ -5,9 +5,9 @@ import { mkdtemp, rm as removeDirectory, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type Component, createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { describe, expect, it, vi } from "vitest";
 import {
   archiveContentDigest,
   inspectSvgSafety,
@@ -17,11 +17,12 @@ import {
 } from "../scripts/sync-provider-logos.mjs";
 import type { ProviderCard } from "../src/contracts/dashboard.js";
 import { QUOTA_PROVIDER_REGISTRATION_SOURCE } from "../src/lib/provider-registration.js";
+import { ProviderLogo } from "../src/ui/components/provider-logo.js";
 import type { DisplayPreferences } from "../src/ui/components/quota-card.js";
+import { QuotaCardView } from "../src/ui/components/quota-card.js";
 import { resolveProviderPresentation } from "../src/ui/provider-catalog.js";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
+import { QuotaView } from "../src/ui/views/home.js";
 import { NOW, percentRow, providerCard } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Provider presentation is a local, browser-safe catalog. It is shared by the
@@ -29,6 +30,13 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * resolve historical upstream identities without an active quota integration,
  * keep raw identities exact, and never turn an id into an asset path.
  */
+
+// The public tooltip imports Kobalte's client-only portal at module load. Quota
+// cards render no tooltip in these assertions, but the module graph still has
+// to load under SSR.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const logoDir = path.join(repoRoot, "src/ui/assets/provider-logos");
@@ -80,65 +88,10 @@ const providerLogoFiles = readdirSync(logoDir)
   .filter((file) => file.endsWith(".svg"))
   .sort();
 
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (path: string) => Promise<Record<string, unknown>>;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: path.join(repoRoot, "src/ui"),
-    plugins: [
-      // The public tooltip imports Kobalte's client-only portal at module load.
-      // Quota cards render no tooltip in these assertions, but the module graph
-      // still has to load under SSR.
-      {
-        name: "tooltip-ssr-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({ include: [...SOLID_JSX_SOURCES], ssr: true }),
-    ],
-    resolve: {
-      dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"],
-    },
-    ssr: { noExternal: ["@opencode/ui"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
-
-async function renderView(modulePath: string, exportName: string, props: unknown): Promise<string> {
-  const module = await graph.load(modulePath);
-  const component = module[exportName];
-  if (typeof component !== "function")
-    throw new Error(`${modulePath} does not export ${exportName}`);
-  return graph.renderToString(() => graph.createComponent(component, props));
+function renderView(component: unknown, props: unknown): string {
+  // SAFETY: every caller passes a shipped component and the props it reads; the
+  // helper only needs the markup, so the pair stays component-agnostic here.
+  return renderToString(() => createComponent(component as Component<never>, props as never));
 }
 
 const preferences: DisplayPreferences = {
@@ -688,7 +641,7 @@ describe("provider logo cleanup", () => {
 
 describe("quota card provider logos", () => {
   it("offers an accessible card-local copy action", async () => {
-    const html = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+    const html = renderView(QuotaCardView, {
       card: quotaCard(),
       preferences,
       hiddenRows: [],
@@ -702,7 +655,7 @@ describe("quota card provider logos", () => {
   });
 
   it("preserves provider, plan, account, row order and visibility", async () => {
-    const html = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+    const html = renderView(QuotaCardView, {
       card: quotaCard(),
       preferences,
       hiddenRows: [],
@@ -722,7 +675,7 @@ describe("quota card provider logos", () => {
     expect(html).not.toMatch(REMOTE_URL);
     expect(html.indexOf("Five hour window")).toBeLessThan(html.indexOf("Weekly window"));
 
-    const hidden = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+    const hidden = renderView(QuotaCardView, {
       card: quotaCard(),
       preferences,
       hiddenRows: ["weekly"],
@@ -734,7 +687,7 @@ describe("quota card provider logos", () => {
   });
 
   it("renders the shared ProviderLogo with the G mark for OpenCode Go and the O mark for OpenCode", async () => {
-    const go = await renderView("/components/provider-logo.tsx", "ProviderLogo", {
+    const go = renderView(ProviderLogo, {
       providerId: "opencode-go",
     });
     expect(go).toContain('data-provider-logo="opencode-go-g"');
@@ -742,7 +695,7 @@ describe("quota card provider logos", () => {
     expect(go).not.toContain('/assets/providers/opencode.svg"');
 
     for (const rawId of ["opencode", "opencode-zen"]) {
-      const open = await renderView("/components/provider-logo.tsx", "ProviderLogo", {
+      const open = renderView(ProviderLogo, {
         providerId: rawId,
       });
       expect(open).toContain('data-provider-logo="opencode"');
@@ -772,7 +725,7 @@ describe("quota card provider logos", () => {
       timeZone: "UTC",
       providers: { cards: [opencode, chutes], enabledProviders: "auto" as const, polledAtMs: NOW },
     };
-    const html = await renderView("/views/home.tsx", "QuotaView", {
+    const html = renderView(QuotaView, {
       snapshot,
       preferences,
       hiddenCards: [],
@@ -782,7 +735,7 @@ describe("quota card provider logos", () => {
     expect(html.match(/class="qg-card"/gu)).toHaveLength(2);
     expect(html.indexOf("OpenCode Zen")).toBeLessThan(html.indexOf("Chutes"));
 
-    const hidden = await renderView("/views/home.tsx", "QuotaView", {
+    const hidden = renderView(QuotaView, {
       snapshot,
       preferences,
       hiddenCards: [chutes.cardId],
@@ -795,7 +748,7 @@ describe("quota card provider logos", () => {
   });
 
   it("uses the generic fallback for a raw id that is not an asset name", async () => {
-    const html = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+    const html = renderView(QuotaCardView, {
       card: quotaCard({
         cardId: "odd#card" as never,
         providerId: "../../etc/passwd",

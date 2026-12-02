@@ -175,8 +175,12 @@ export const {
   use,
 } = renderer;
 
-/** Mounts `code` under `root`; the returned disposer tears the reactive tree down. */
-export const mountTestTree = renderer.render;
+/**
+ * Mounts `code` under `root`; the returned disposer tears the reactive tree
+ * down. Compiled JSX hands over a single node or a list of them, and the
+ * renderer inserts either.
+ */
+export const mountTestTree = renderer.render as (code: () => unknown, root: TestNode) => () => void;
 
 /** Everything a reader would see, in document order. */
 export function textOf(node: TestNode): string {

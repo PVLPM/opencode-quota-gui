@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { type Component, createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { orderCardsByPreference } from "../src/contracts/card-order.js";
 import type {
   PrimaryQuotaWindowRef,
@@ -19,6 +19,7 @@ import type {
   TemporalStatusSnapshot,
 } from "../src/contracts/temporal.js";
 import { revealDashboardPanel } from "../src/native/panel-open.js";
+import * as sessionHeader from "../src/native/session-header.js";
 import {
   buildSessionHeaderView,
   fitHeaderTokens,
@@ -35,7 +36,6 @@ import {
 } from "../src/native/session-header-preview.js";
 import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
 import { visibleCards } from "../src/ui/view-model.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Stage 6 `session.header` Slot.
@@ -58,65 +58,23 @@ const preferences: DisplayPreferences = {
   detailed: false,
 };
 
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (modulePath: string) => Promise<Record<string, unknown>>;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-let stripModule: Record<string, unknown>;
-let previewModule: Record<string, unknown>;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    plugins: [solid({ include: [/src\/native\//, /src\/ui\//], ssr: true })],
-    resolve: {
-      dedupe: ["solid-js", "solid-js/web", "solid-js/store"],
-      alias: [
-        {
-          find: /^\.\.?\/opencode-ui$/,
-          replacement: path.join(repoRoot, "src/native/ui.tsx"),
-        },
-        {
-          find: /^\.\/provider-logo$/,
-          replacement: path.join(repoRoot, "src/native/provider-logo.tsx"),
-        },
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-  stripModule = await graph.load(path.join(repoRoot, "src/native/session-header.tsx"));
-  previewModule = stripModule;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// The Desktop bundle fills the product's one replaceability seam with the
+// native primitives: `src/ui/opencode-ui.ts` becomes `src/native/ui.tsx`, and
+// the web provider mark (a served SVG path) becomes the inlined native one.
+vi.mock("../src/ui/opencode-ui.js", async () => await import("../src/native/ui.js"));
+vi.mock(
+  "../src/ui/components/provider-logo.js",
+  async () => await import("../src/native/provider-logo.js"),
+);
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
 function render(component: unknown, props: unknown): string {
-  return graph.renderToString(() => graph.createComponent(component, props));
+  // SAFETY: every caller passes a shipped component and the props it reads; the
+  // helper only needs the markup, so the pair stays component-agnostic here.
+  return renderToString(() => createComponent(component as Component<never>, props as never));
 }
 
 /* ---------------------------------------------------------------- fixtures */
@@ -1015,7 +973,7 @@ describe("session.header rendered tokens", () => {
     const view = viewFor([cardValue], {
       temporal: temporal([temporalProvider("synthetic", [model({ state: "peak" })])]),
     });
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 1,
       hiddenCount: 0,
@@ -1061,7 +1019,7 @@ describe("session.header rendered tokens", () => {
       }),
     );
     const view = viewFor(cards);
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 2,
       hiddenCount: 3,
@@ -1083,7 +1041,7 @@ describe("session.header rendered tokens", () => {
   });
 
   it("hides an empty strip while keeping its measurement anchor mounted", () => {
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: [],
       visibleCount: 0,
       hiddenCount: 0,
@@ -1117,7 +1075,7 @@ describe("session.header rendered tokens", () => {
       windows: [windowRef(weekly, 1)],
     });
     const renderStrip = (cardValue: ProviderCard): string =>
-      render(stripModule.SessionHeaderStrip, {
+      render(sessionHeader.SessionHeaderStrip, {
         cards: viewFor([cardValue]).cards,
         visibleCount: 1,
         hiddenCount: 0,
@@ -1156,7 +1114,7 @@ describe("session.header rendered tokens", () => {
       rows: [percent],
     });
     const view = viewFor([cardValue]);
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 1,
       hiddenCount: 0,
@@ -1193,7 +1151,7 @@ describe("session.header rendered tokens", () => {
       ],
     });
     const view = viewFor([cardValue]);
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 1,
       hiddenCount: 0,
@@ -1245,7 +1203,7 @@ describe("session.header combined preview", () => {
         ]),
       ]),
     });
-    const html = render(previewModule.SessionHeaderPreviewBody, {
+    const html = render(sessionHeader.SessionHeaderPreviewBody, {
       cards: view.cards,
       preferences,
       nowMs: NOW,
@@ -1296,7 +1254,7 @@ describe("session.header combined preview", () => {
     });
     const previewHtml = (cards: (typeof withDuplicate)[]) => {
       const view = viewFor(cards, { nowMs: NOW });
-      return render(previewModule.SessionHeaderPreviewBody, {
+      return render(sessionHeader.SessionHeaderPreviewBody, {
         cards: view.cards,
         preferences,
         nowMs: view.nowMs,
@@ -1334,7 +1292,7 @@ describe("session.header combined preview", () => {
       nowMs: NOW + 10 * 60_000,
     });
     const renderAt = (view: ReturnType<typeof viewFor>) =>
-      render(previewModule.SessionHeaderPreviewBody, {
+      render(sessionHeader.SessionHeaderPreviewBody, {
         cards: view.cards,
         preferences,
         nowMs: view.nowMs,

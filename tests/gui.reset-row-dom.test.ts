@@ -1,14 +1,11 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { describe, expect, it, vi } from "vitest";
 import type { ProviderCard } from "../src/contracts/dashboard.js";
 import type { BankedResetCredit } from "../src/contracts/openai-quota.js";
 import type { DisplayPreferences } from "../src/ui/components/quota-card.js";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
+import { QuotaCardView } from "../src/ui/components/quota-card.js";
 import { percentRow, providerCard } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * The shared saved-resets row is rendered only when the provider registration
@@ -18,55 +15,11 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * observable tooltip content.
  */
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (path: string) => Promise<Record<string, unknown>>;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: path.join(repoRoot, "src/ui"),
-    plugins: [
-      {
-        name: "tooltip-ssr-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({ include: [...SOLID_JSX_SOURCES], ssr: true }),
-    ],
-    resolve: { dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"] },
-    ssr: { noExternal: ["@opencode/ui"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// this file asserts only what the row renders underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 const preferences: DisplayPreferences = {
   percentMode: "remaining",
@@ -75,10 +28,7 @@ const preferences: DisplayPreferences = {
   detailed: false,
 };
 
-async function render(providerId: string, credits: BankedResetCredit[], count = credits.length) {
-  const module = await graph.load("/components/quota-card.tsx");
-  const component = module.QuotaCardView;
-  if (typeof component !== "function") throw new Error("QuotaCardView missing");
+function render(providerId: string, credits: BankedResetCredit[], count = credits.length) {
   const resetsRow = percentRow({
     label: "Resets",
     kind: "value",
@@ -95,8 +45,8 @@ async function render(providerId: string, credits: BankedResetCredit[], count = 
     rows: [resetsRow],
   });
   if (declared) card.visibilityRows = [{ rowId: resetsRow.rowId, label: "Resets" }];
-  const html = graph.renderToString(() =>
-    graph.createComponent(component, {
+  const html = renderToString(() =>
+    createComponent(QuotaCardView, {
       card,
       preferences,
       hiddenRows: [],

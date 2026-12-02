@@ -1,7 +1,5 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createRoot, createSignal } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   DashboardEvent,
   QuotaSnapshot,
@@ -14,8 +12,8 @@ import type {
   SettingsPageOptions,
   SettingsPageState,
 } from "../src/native/settings-page-state.js";
+import { createSettingsPageState } from "../src/native/settings-page-state.js";
 import { NOW, percentRow, providerCard, settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Native SettingsPage lifecycle (Stage 5).
@@ -26,57 +24,6 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * catalog retention. Drafting, validation, conflicts and writes remain the
  * shared view/model's tests.
  */
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-type CreateRoot = (callback: (dispose: () => void) => void) => () => void;
-type CreateSignal = <T>(value: T) => [() => T, (next: T) => T];
-
-let server: ViteDevServer | undefined;
-let createRoot: CreateRoot;
-let createSignal: CreateSignal;
-let createSettingsPageState: (
-  client: SettingsPageClient,
-  options?: SettingsPageOptions,
-) => SettingsPageState;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    resolve: {
-      alias: [
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules/solid-js/dist/solid.js"),
-        },
-      ],
-    },
-    ssr: { noExternal: ["solid-js"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  // SAFETY: the Vite alias above resolves `solid-js` to the client build, whose
-  // `CreateRoot` and `CreateSignal` shapes are the ones this file declares.
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createRoot: CreateRoot;
-    createSignal: CreateSignal;
-  };
-  createRoot = core.createRoot;
-  createSignal = core.createSignal;
-  // SAFETY: this is the module the assertions below drive; a missing export
-  // makes the cast undefined and every test fail immediately.
-  const stateModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/settings-page-state.ts"),
-  )) as { createSettingsPageState: typeof createSettingsPageState };
-  createSettingsPageState = stateModule.createSettingsPageState;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));

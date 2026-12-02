@@ -19,6 +19,48 @@ const DOM_TESTS = [
 ];
 
 /**
+ * GUI tests that render the shipped components to markup (`renderToString`).
+ *
+ * They used to start a private Vite dev server in `beforeAll` and load the
+ * modules with `ssrLoadModule`, which meant a full Solid compile of the UI tree
+ * per file and a setup timeout under the default worker count. They now import
+ * the modules directly and let this project compile them once.
+ */
+const GUI_SSR_TESTS = [
+  "tests/gui.native-session-header.test.ts",
+  "tests/gui.progress-loading.test.ts",
+  "tests/gui.provider-presentation.test.ts",
+  "tests/gui.reset-row-dom.test.ts",
+];
+
+/**
+ * GUI tests that mount the shipped components on the fixture renderer
+ * (`generate: "universal"`): the real reactive runtime, plain-object output, no
+ * DOM and no browser. They compile to `tests/fixtures/gui-test-renderer.ts`
+ * instead of `solid-js/web`, which is what the aliases below route.
+ */
+const GUI_UNIVERSAL_TESTS = [
+  "tests/gui.build-identity-ui.test.ts",
+  "tests/gui.chart-polish.test.ts",
+  "tests/gui.home-composition.test.ts",
+  "tests/gui.models-analytics.test.ts",
+  "tests/gui.quota-card-copy.test.ts",
+];
+
+/**
+ * GUI tests that drive a Native controller. Solid's Node export is the inert
+ * server build, so these controllers and the signals around them only run at
+ * all on the client build; they render no markup and need no DOM.
+ */
+const GUI_CLIENT_TESTS = [
+  "tests/gui.native-panel-state.test.ts",
+  "tests/gui.native-runtime.test.ts",
+  "tests/gui.native-session-header-source-temporal.test.ts",
+  "tests/gui.native-session-header-source.test.ts",
+  "tests/gui.native-settings-page-state.test.ts",
+];
+
+/**
  * The files that start a real headless Chromium and read its `--dump-dom`
  * output. Every one of them is a cold browser start against a fresh profile,
  * and the suite runs up to `availableParallelism - 1` test files at once.
@@ -35,6 +77,15 @@ const BROWSER_PROBE_TESTS = [
   "tests/gui.native-temporal-popover-layout.test.ts",
   "tests/gui.range-control-layout.test.ts",
   "tests/gui.session-model-strip.test.ts",
+];
+
+/**
+ * The probes that also render shipped components, so they need the server
+ * compiler as well as the browser. They keep `fileParallelism: false` for the
+ * same reason as the rest: a cold browser start beside another probe loses its
+ * timeout. The serialization is the project's, not the file's.
+ */
+const BROWSER_PROBE_SSR_TESTS = [
   "tests/gui.settings-row-layout.test.ts",
   "tests/gui.temporal-ui.test.ts",
 ];
@@ -48,6 +99,12 @@ const BROWSER_PROBE_DOM_TESTS = ["tests/gui.usage-dom.test.ts"];
 const SOLID_DEV = fileURLToPath(new URL("./node_modules/solid-js/dist/dev.js", import.meta.url));
 const SOLID_WEB_DEV = fileURLToPath(
   new URL("./node_modules/solid-js/web/dist/dev.js", import.meta.url),
+);
+const SOLID_CLIENT = fileURLToPath(
+  new URL("./node_modules/solid-js/dist/solid.js", import.meta.url),
+);
+const SOLID_STORE_CLIENT = fileURLToPath(
+  new URL("./node_modules/solid-js/store/dist/store.js", import.meta.url),
 );
 
 /**
@@ -88,6 +145,80 @@ const solidDomTestOptions = () => ({
   },
 });
 
+/**
+ * The markup project compiles the same sources the production build does, for
+ * the server: `renderToString` needs `generate: "ssr"`, and the compiled code
+ * imports `solid-js/web`'s server build, which the Node condition already
+ * selects once `solid-js` stays external. `@opencode/ui` ships TSX source, so it
+ * has to stay inside the compiler.
+ *
+ * The include mirrors `SOLID_JSX_SOURCES` from `vite.ui.config.mjs`. That module
+ * resolves the build identity from git when it loads, so the config keeps its
+ * own copy rather than making every run depend on a checkout.
+ */
+const solidSsrSources = [
+  /src\/ui\//,
+  /src\/native\//,
+  /@opencode\/ui\//,
+  /@kobalte\/core\//,
+  /@kitlangton\/solid-motion\//,
+];
+
+/**
+ * The Solid libraries the shipped components pull in. Vite inlines them in an
+ * SSR server because it can compile their JSX, but Vitest externalizes a
+ * package by default and Node cannot import `.jsx`. `solid-js` itself stays
+ * external: the Node condition then picks its server build, which is what
+ * `renderToString` needs.
+ */
+const solidFrameworkPackages = [/@opencode\/ui/, /@kobalte/, /@kitlangton/, /@solid-primitives/];
+
+const guiSsrTestOptions = () => ({
+  environment: "node",
+  setupFiles: ["tests/setup.ts"],
+  testTimeout: 30_000,
+  server: { deps: { inline: solidFrameworkPackages } },
+});
+
+const GUI_TEST_RENDERER = fileURLToPath(
+  new URL("./tests/fixtures/gui-test-renderer.ts", import.meta.url),
+);
+const GUI_SOLID_WEB_SHIM = fileURLToPath(
+  new URL("./tests/fixtures/gui-solid-web.ts", import.meta.url),
+);
+
+/**
+ * The universal rig needs the client build of the reactive core — the Node
+ * condition would hand the components the server's inert signals — and one
+ * `solid-js/web` whose `Dynamic` can write to the fixture renderer. Aliasing
+ * each entry point is what keeps a single copy of each.
+ */
+const solidUniversalAliases = [
+  { find: "@gui-test-renderer", replacement: GUI_TEST_RENDERER },
+  { find: /^solid-js$/u, replacement: SOLID_CLIENT },
+  { find: /^solid-js\/web$/u, replacement: GUI_SOLID_WEB_SHIM },
+  { find: /^solid-js\/store$/u, replacement: SOLID_STORE_CLIENT },
+];
+
+const guiClientTestOptions = () => ({
+  environment: "node",
+  setupFiles: ["tests/setup.ts"],
+  testTimeout: 30_000,
+  // The alias only reaches a module that goes through this pipeline, so the
+  // reactive core has to be inlined to land on the client build.
+  server: { deps: { inline: [/solid-js/], external: [/solid-js/] } },
+});
+
+const guiUniversalTestOptions = () => ({
+  environment: "node",
+  setupFiles: ["tests/setup.ts"],
+  testTimeout: 30_000,
+  // `inline` wins over `external` in Vitest. The external entry is present only
+  // so vite-plugin-solid does not replace this block with its own external-only
+  // default and leave the aliased core and the libraries on another copy.
+  server: { deps: { inline: [/solid-js/, ...solidFrameworkPackages], external: [/solid-js/] } },
+});
+
 export default defineConfig({
   test: {
     projects: [
@@ -97,7 +228,15 @@ export default defineConfig({
           name: "node",
           environment: "node",
           include: ["tests/**/*.test.ts"],
-          exclude: [...configDefaults.exclude, ...DOM_TESTS, ...BROWSER_PROBE_TESTS],
+          exclude: [
+            ...configDefaults.exclude,
+            ...DOM_TESTS,
+            ...BROWSER_PROBE_TESTS,
+            ...BROWSER_PROBE_SSR_TESTS,
+            ...GUI_SSR_TESTS,
+            ...GUI_UNIVERSAL_TESTS,
+            ...GUI_CLIENT_TESTS,
+          ],
           setupFiles: ["tests/setup.ts"],
           // Tests that run git, build, or open SQLite take 7-11 s on the Windows CI runner and on a
           // busy machine, past Vitest's 5 s default. A test that really hangs still fails.
@@ -123,6 +262,54 @@ export default defineConfig({
           name: "browser-probe-dom",
           include: BROWSER_PROBE_DOM_TESTS,
           fileParallelism: false,
+        },
+      },
+      {
+        extends: true,
+        plugins: [solid({ include: solidSsrSources, ssr: true })],
+        resolve: { dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"] },
+        test: {
+          ...guiSsrTestOptions(),
+          name: "gui-ssr",
+          include: GUI_SSR_TESTS,
+        },
+      },
+      {
+        extends: true,
+        plugins: [solid({ include: solidSsrSources, ssr: true })],
+        resolve: { dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"] },
+        test: {
+          ...guiSsrTestOptions(),
+          name: "browser-probe-ssr",
+          include: BROWSER_PROBE_SSR_TESTS,
+          fileParallelism: false,
+        },
+      },
+      {
+        extends: true,
+        plugins: [solid({ include: [/src\/native\//], ssr: true })],
+        resolve: { alias: [{ find: /^solid-js$/u, replacement: SOLID_CLIENT }] },
+        test: {
+          ...guiClientTestOptions(),
+          name: "gui-client",
+          include: GUI_CLIENT_TESTS,
+        },
+      },
+      {
+        extends: true,
+        plugins: [
+          solid({
+            include: solidSsrSources,
+            // `universal` writes the tree through the fixture renderer rather than
+            // the DOM; the components themselves are the shipped ones.
+            solid: { generate: "universal", moduleName: "@gui-test-renderer" },
+          }),
+        ],
+        resolve: { alias: solidUniversalAliases },
+        test: {
+          ...guiUniversalTestOptions(),
+          name: "gui-universal",
+          include: GUI_UNIVERSAL_TESTS,
         },
       },
       {
