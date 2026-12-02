@@ -40,8 +40,9 @@ import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
 
 /**
  * One compact quota-window plot. The header carries the few numbers the view
- * needs; the chart keeps only observed runs, gaps, boundaries and the runway
- * projection. Caveat prose lives in the view's single info popover.
+ * needs; the chart keeps one continuous line per epoch, a dot on every stored
+ * reading, the boundaries and the runway projection. Caveat prose lives in the
+ * view's single info popover.
  */
 const WINDOW_CHART_SIZE: ChartSize = {
   width: 900,
@@ -52,6 +53,12 @@ const WINDOW_CHART_SIZE: ChartSize = {
 const PERCENT_TICKS = [100, 50, 0] as const;
 const AXIS_FRACTIONS = [0, 0.5, 1] as const;
 const TIME_ONLY_SPAN_MS = 36 * 60 * 60 * 1_000;
+
+/**
+ * A stored reading's mark, in the same chart units as the plot. The inspected
+ * point stays clearly larger (r 3.4) so the crosshair never reads as a reading.
+ */
+const MEASUREMENT_DOT_RADIUS = 2.2;
 
 function axisTickLabel(ms: number, span: number, timeZone: string): string {
   return span <= TIME_ONLY_SPAN_MS ? formatClock(ms, timeZone) : formatDay(ms, timeZone);
@@ -383,7 +390,7 @@ export function UsageWindowChart(props: {
   const chartAriaLabel = (): string => {
     const axis = renderAxis();
     const estimate = projection() === undefined ? "" : " An amber dashed line projects runway.";
-    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. Dashed connectors mark monitoring gaps; time outside the stored history stays empty.${estimate}`;
+    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. Dots mark each stored measurement; time outside the stored history stays empty.${estimate}`;
   };
 
   const pointerAt = (event: PointerEvent): void => {
@@ -504,11 +511,8 @@ export function UsageWindowChart(props: {
             )}
           </For>
 
-          <For each={geometry().solidPaths}>
+          <For each={geometry().linePaths}>
             {(path) => <path class="qg-usage-chart__line" d={path} />}
-          </For>
-          <For each={geometry().unobservedPaths}>
-            {(path) => <path class="qg-usage-chart__gap" d={path} />}
           </For>
 
           <Show when={geometry().projectionPath}>
@@ -534,6 +538,20 @@ export function UsageWindowChart(props: {
                   transform={`rotate(45 ${marker.x} ${geometry().plot.top + 5})`}
                 />
               </g>
+            )}
+          </For>
+
+          {/* Every stored reading keeps a dot, so the curve never implies a
+              measurement it does not have. Drawn above the line and the
+              projection, below the crosshair. */}
+          <For each={geometry().measurementDots}>
+            {(dot) => (
+              <circle
+                class="qg-usage-chart__dot"
+                cx={dot.x}
+                cy={dot.y}
+                r={MEASUREMENT_DOT_RADIUS}
+              />
             )}
           </For>
 

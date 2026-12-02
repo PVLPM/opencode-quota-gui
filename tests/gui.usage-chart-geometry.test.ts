@@ -4,8 +4,9 @@ import { buildUsageStepGeometry } from "../src/ui/usage-chart-geometry.js";
 
 /**
  * Usage step geometry: the requested axis is always full, stored runs keep
- * their flat width, a monitoring gap is dashed, and a boundary disconnects the
- * line at a marker instead of joining incomparable endpoints.
+ * their flat width, one line crosses observed and unobserved spans alike, a
+ * boundary disconnects it at a marker instead of joining incomparable
+ * endpoints, and every stored reading carries a dot.
  */
 
 const PLOT = { left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 };
@@ -90,10 +91,10 @@ describe("usage chart geometry", () => {
       { startMs: 800, endMs: 1_000 },
     ]);
     // The first solid path starts at the first sample, never at the axis edge.
-    expect(geometry.solidPaths[0]).toMatch(/^M 10\.00 /);
+    expect(geometry.linePaths[0]).toMatch(/^M 10\.00 /);
   });
 
-  it("draws a dashed connector for an unobserved gap and disconnects a boundary", () => {
+  it("crosses a monitoring gap with the same line and breaks only at a boundary", () => {
     const geometry = buildUsageStepGeometry({
       axis: AXIS,
       plot: PLOT,
@@ -103,16 +104,103 @@ describe("usage chart geometry", () => {
       intervals: [],
     });
 
-    expect(geometry.solidPaths).toHaveLength(3);
-    expect(geometry.unobservedPaths).toHaveLength(1);
-    expect(geometry.unobservedPaths[0]).toBe("M 20.00 20.00 L 30.00 30.00");
-    // The unknown span is shaded between the same two stored endpoints.
+    // p0 [100,200] 80 and p1 [300,400] 70 are one epoch, so the unobserved link
+    // joins them instead of cutting the run into a dashed span.
+    expect(geometry.linePaths).toHaveLength(2);
+    const joined = geometry.linePaths[0] as string;
+    expect(joined.startsWith("M 10.00 20.00")).toBe(true);
+    expect(joined.endsWith("40.00 30.00")).toBe(true);
+    // Four plateau corners eased together: one continuous line, no dash.
+    expect(joined.match(/ C /g)).toHaveLength(3);
+    // The gap is still reported for inspection, never shaded or banded.
     expect(geometry.gapBands).toEqual([{ startMs: 200, endMs: 300 }]);
     expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "reset", between: false }]);
-    // A boundary ends the run instead of drawing across the incomparable jump.
-    expect(geometry.solidPaths[1]).not.toContain("L 60.00");
-    // A monitoring gap is a straight dash, never part of a smoothed run.
-    for (const path of geometry.solidPaths) expect(path).toContain("C ");
+    // A boundary starts a new path instead of drawing across the jump.
+    expect(geometry.linePaths[1]).toBe("M 60.00 60.00 C 66.67 60.00 73.33 60.00 80.00 60.00");
+    // Measurements either side of the gap stay marked.
+    expect(geometry.measurementDots).toEqual([
+      { x: 10, y: 20 },
+      { x: 30, y: 30 },
+      { x: 60, y: 60 },
+    ]);
+  });
+
+  it("puts one dot on each reading, at its first measured instant", () => {
+    const geometry = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      points: [point(100, 400, 80), point(600, 600, 60)],
+      links: [{ kind: "observed" }],
+      intervals: [],
+    });
+
+    // [100,400] is one value confirmed at 100 and held to 400: its dot sits
+    // where the reading was taken, not a second time at the end of the plateau.
+    expect(geometry.measurementDots).toEqual([
+      { x: 10, y: 20 },
+      { x: 60, y: 40 },
+    ]);
+  });
+
+  it("thins unchanged readings inside the dot spacing and keeps both edges", () => {
+    const flat = [0, 10, 20, 50, 100, 110, 200].map((ms) => point(ms, ms, 80));
+    const geometry = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      points: flat,
+      links: flat.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+    });
+
+    // x 0, 1, 2, 5, 10, 11, 20 all at y 20: a dot within six units of the last
+    // kept one is the same reading seen again, so only the edge and the ones
+    // past the spacing survive — never the last reading, which is an edge too.
+    expect(geometry.measurementDots).toEqual([
+      { x: 0, y: 20 },
+      { x: 10, y: 20 },
+      { x: 20, y: 20 },
+    ]);
+  });
+
+  it("keeps a value change and both sides of a boundary even when they are close", () => {
+    const dense = [0, 10, 20, 30, 40, 50].map((ms) => point(ms, ms, 80));
+    const observed = dense.slice(0, -1).map(() => ({ kind: "observed" as const }));
+    // A boundary between x 2 and x 3, inside the six-unit dot spacing.
+    const boundary: UsageLink[] = [...observed];
+    boundary[2] = { kind: "boundary", boundary: "reset", atMs: 25 };
+
+    const withBoundary = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      points: dense,
+      links: boundary,
+      intervals: [],
+    });
+    expect(withBoundary.measurementDots).toEqual([
+      { x: 0, y: 20 },
+      { x: 2, y: 20 },
+      { x: 3, y: 20 },
+      { x: 5, y: 20 },
+    ]);
+
+    // A changed reading is a new measurement, never a repeat of its neighbour.
+    const changed = [80, 80, 80, 80, 70, 70];
+    const withChange = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      points: changed.map((percent, index) => point(index * 10, index * 10, percent)),
+      links: observed,
+      intervals: [],
+    });
+    expect(withChange.measurementDots).toEqual([
+      { x: 0, y: 20 },
+      { x: 4, y: 30 },
+      { x: 5, y: 30 },
+    ]);
   });
 
   it("places an unknown reset marker between the observations", () => {
@@ -139,8 +227,8 @@ describe("usage chart geometry", () => {
       intervals: [],
     });
 
-    expect(geometry.solidPaths).toHaveLength(1);
-    const path = geometry.solidPaths[0] as string;
+    expect(geometry.linePaths).toHaveLength(1);
+    const path = geometry.linePaths[0] as string;
     // Two plateau corners per stored run, joined by one cubic each: no drop.
     expect(path.match(/M /g)).toHaveLength(1);
     expect(path.match(/ C /g)).toHaveLength(points.length * 2 - 1);
@@ -162,7 +250,7 @@ describe("usage chart geometry", () => {
       links: [{ kind: "observed" }, { kind: "observed" }],
       intervals: [],
     });
-    const path = geometry.solidPaths[0] as string;
+    const path = geometry.linePaths[0] as string;
     const stored = points.map((entry) => geometry.yForPercent(entry.remainingPercent));
     const lowest = Math.min(...stored);
     const highest = Math.max(...stored);
@@ -200,7 +288,7 @@ describe("usage chart geometry", () => {
     }
   });
 
-  it("breaks a conflicted flat run without drawing a solid span", () => {
+  it("breaks a conflicted flat run without drawing its uncertain span", () => {
     const points = [point(100, 300, 80)];
     const conflicted: UsageInterval = {
       ...interval(0, 0, 100, 300, "boundary", 80, 80),
@@ -216,13 +304,10 @@ describe("usage chart geometry", () => {
       intervals: [conflicted],
     });
 
-    expect(geometry.solidPaths).toEqual([]);
+    expect(geometry.linePaths).toEqual([]);
     expect(geometry.markers).toEqual([{ x: 20, atMs: 200, boundary: "uncertain", between: false }]);
-    // Measured endpoints remain visible as marks.
-    expect(geometry.isolated).toEqual([
-      { x: 10, y: 20 },
-      { x: 30, y: 20 },
-    ]);
+    // The reading is never lost: its dot marks it at the instant it was taken.
+    expect(geometry.measurementDots).toEqual([{ x: 10, y: 20 }]);
   });
 
   it("marks and inspects a zero-duration conflicted run from series evidence", () => {

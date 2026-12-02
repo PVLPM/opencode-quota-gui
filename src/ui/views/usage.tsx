@@ -18,7 +18,10 @@ function UsageLegend(): JSX.Element {
         within the displayed period.
       </p>
       <p>Tokens and cost are recorded provider activity; API-equivalent cost is not the charge.</p>
-      <p>Dashed grey is a monitoring gap, amber dashes project runway, green marks a reset.</p>
+      <p>
+        Dots mark measured readings, the tooltip names a monitoring gap, amber dashes project
+        runway, green marks a reset.
+      </p>
     </footer>
   );
 }

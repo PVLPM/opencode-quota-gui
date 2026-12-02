@@ -169,14 +169,38 @@ describe("Usage view DOM", () => {
     stale.dispose();
   });
 
-  it("marks unobserved gaps dashed and boundaries disconnected on a uniform background", () => {
+  it("draws one line per epoch with a dot per reading, and no dashed gap path", () => {
     const { target, dispose } = mount("remaining");
 
-    expect(target.querySelectorAll(".qg-usage-chart__gap").length).toBeGreaterThan(0);
+    // A monitoring gap stays part of the line and is named in the tooltip; it is
+    // no longer drawn as a grey dashed connector.
+    expect(target.querySelectorAll(".qg-usage-chart__gap")).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-chart__boundary").length).toBeGreaterThan(0);
     expect(target.querySelectorAll(".qg-usage-chart__unavailable")).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-chart__gap-band")).toHaveLength(0);
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
+
+    // The fixture's first window stores four readings with one monitoring gap
+    // in the middle. One epoch, one path, one dot per reading: the gap no longer
+    // cuts the line into a blue run, a grey dash and a second blue run.
+    const firstWindow = target.querySelector<HTMLElement>(".qg-usage-window");
+    expect(firstWindow?.querySelectorAll(".qg-usage-chart__line")).toHaveLength(1);
+    expect(firstWindow?.querySelectorAll(".qg-usage-chart__dot")).toHaveLength(4);
+
+    // Every stored reading keeps its dot, and the inspected point stays larger.
+    const dots = [...target.querySelectorAll("circle.qg-usage-chart__dot")];
+    expect(dots.length).toBeGreaterThan(0);
+    expect(dots.every((dot) => dot.getAttribute("r") === "2.2")).toBe(true);
+    firstWindow?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    const active = firstWindow?.querySelector(".qg-usage-chart__active-point");
+    expect(active).not.toBeNull();
+    expect(Number(active?.getAttribute("r"))).toBeGreaterThan(2.2);
+
+    // The plot says what a dot means, and no longer claims a dashed connector.
+    const label = target.querySelector(".qg-usage-chart__plot")?.getAttribute("aria-label") ?? "";
+    expect(label).toContain("Dots mark each stored measurement");
+    expect(label).not.toContain("Dashed connectors");
+    expect(target.textContent).not.toContain("Dashed grey");
 
     dispose();
   });

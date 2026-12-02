@@ -142,13 +142,14 @@ is at/after the earlier observation's `resetAt` and the new `resetAt` is later.
 Reset marker time: the earlier observation's `resetAt` when the provider
 supplied it as an absolute timestamp; otherwise "reset between observations".
 
-### D5 Continuity (solid vs dashed)
+### D5 Continuity (observed vs unobserved)
 Consecutive samples are a continuously observed interval when the same
 collector run recorded them as consecutive attempts for that card with no
 intervening failure/cooldown/retained cycle **and** the elapsed time is at most
 twice the collector's configured poll interval at that time (timer/sleep
-tolerance). Otherwise the interval is unobserved: dashed connector when both
-endpoints are in the same epoch, disconnected when a boundary intervenes.
+tolerance). Otherwise the interval is unobserved: the epoch's one line still
+crosses it, the interval is inspectable and its tooltip names a monitoring gap,
+and only a boundary disconnects the line.
 Explicit interruption evidence always wins over the elapsed-time tolerance: a
 recorded failed/cooldown/retained/missing attempt between the two samples, or a
 different collector session, breaks the link even when the elapsed time is
@@ -462,9 +463,9 @@ verified billing link, prints no numbers at all.
 There is no account-level recorded-activity line any more, and no per-card `[i]`
 trigger. One shared legend below all provider cards explains the asterisk (the
 monitored value), that tokens and cost are recorded provider activity whose
-API-equivalent cost is not the subscription charge, and what the dashed gap,
-amber runway dashes and green reset mark mean. Each header's `*` references that
-legend line programmatically, so the marker carries the same meaning to a screen
+API-equivalent cost is not the subscription charge, and what the measurement
+dots, amber runway dashes and green reset mark mean. Each header's `*`
+references that legend line programmatically, so the marker carries the same meaning to a screen
 reader without a second copy of the sentence inside every card.
 
 Two reads, two speeds. `usage()` stays the chart read: stored quota history

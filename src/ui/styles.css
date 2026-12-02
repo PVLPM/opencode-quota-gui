@@ -3969,8 +3969,9 @@
   opacity: 0.45;
 }
 
-/* One rounded continuous line through the measured plateaus: the stored
-   values stay exact, only the joins between them are eased. */
+/* One continuous rounded line per epoch, joined even across a monitoring gap:
+   every stored reading is the evidence, and the dots below say where it was
+   taken. The stored values stay exact, only the joins between them are eased. */
 .qg-usage-chart__line {
   fill: none;
   stroke: var(--qg-chart-context);
@@ -3980,14 +3981,12 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* Neutral dashes: a comparable endpoint pair whose trajectory was not seen. */
-.qg-usage-chart__gap {
-  fill: none;
-  stroke: var(--qg-text-muted);
-  stroke-width: 1.5;
-  stroke-dasharray: 3 4;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
+/* A stored reading: the line colour, ringed by the card surface so a dot stays
+   legible where it sits on the stroke. Smaller than the inspected point. */
+.qg-usage-chart__dot {
+  fill: var(--qg-chart-context);
+  stroke: var(--qg-frame);
+  stroke-width: 1;
 }
 
 /* A boundary is a break, never usage: neutral unless it is a reset, which

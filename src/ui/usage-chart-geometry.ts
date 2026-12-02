@@ -11,18 +11,24 @@ import { toMonotoneLinePath } from "./chart-geometry";
  * its last, and the untouched axis ends are reported as unavailable spans so
  * callers can name them; the plot area itself stays one uniform surface.
  *
- * A solid run is a sequence of `UsagePoint` plateaus joined by `observed`
- * links. It is drawn as one monotone cubic through every plateau corner, so the
- * line is continuous and rounded at each change while it never leaves the range
- * of the stored values: the curve is flat across a run and only eases between
- * runs. Smoothing is presentation only; the knots are the stored observations
- * and nothing is added between them.
+ * A line run is the sequence of `UsagePoint` plateaus between two boundaries.
+ * It is drawn as one monotone cubic through every plateau corner, so the line is
+ * continuous and rounded at each change while it never leaves the range of the
+ * stored values: the curve is flat across a run and only eases between values.
+ * Smoothing is presentation only; the knots are the stored observations and
+ * nothing is added between them.
  *
- * A break is never smoothed. An `unobserved` link is drawn as one dashed
- * straight connector because the trajectory in between is unknown; its span is
- * reported for inspection but never shaded or banded. A
- * `boundary` link ends the observed run, starts a new one and yields a marker at
- * the precise `atMs` when the provider fixed it, otherwise halfway between
+ * Every stored reading also carries a dot, and the dots are what make a reading
+ * legible: without them the curve alone would imply a measurement wherever it
+ * bends. They are only thinned where a neighbour at the same height sits within
+ * a few units, never at an edge, a change or a break.
+ *
+ * A break is never smoothed. An `unobserved` link is crossed by the line — both
+ * endpoints are stored readings of the same epoch, and one continuous line is
+ * what the owner asked for — while its span is reported for inspection so a
+ * caller can still name the monitoring gap; it is never shaded or banded. A
+ * `boundary` link ends the run, starts a new one and yields a marker at the
+ * precise `atMs` when the provider fixed it, otherwise halfway between
  * observations. No simplification drops a stored change, reset or gap.
  */
 
@@ -66,21 +72,29 @@ export interface UsageProjectionGeometry {
 
 export interface UsageStepGeometry {
   plot: PlotRect;
-  /** One monotone cubic per continuously observed run. */
-  solidPaths: string[];
-  unobservedPaths: string[];
-  /** Spans whose trajectory was not observed; drawn as a dashed connector. */
-  gapBands: { startMs: number; endMs: number }[];
   /**
-   * Zero-width single samples. Nothing marks them separately: the round line
-   * cap keeps one visible, and a persistent dot was removed by owner request.
+   * One monotone cubic per epoch. Observed and unobserved links are joined into
+   * the same path; only a boundary (or conflicting evidence) starts a new one.
    */
-  isolated: { x: number; y: number }[];
+  linePaths: string[];
+  /**
+   * One dot per stored reading, at that reading's first measured instant.
+   *
+   * A held reading (`startMs < endMs`) is one value confirmed at its first
+   * sample and then held until its last, so it carries a single dot at the
+   * instant the value was taken; the flat plateau that follows is the same
+   * reading, never a second value. A dense stretch of equal readings keeps its
+   * first dot, its last and any change, and drops the unchanged neighbours
+   * between them (see `addMeasurementDot`).
+   */
+  measurementDots: { x: number; y: number }[];
+  /** Spans whose trajectory was not observed; reported for inspection, never drawn. */
+  gapBands: { startMs: number; endMs: number }[];
   markers: UsageBoundaryMarker[];
   unavailable: { startMs: number; endMs: number }[];
   /** Chronological inspection units; server intervals when present. */
   units: UsageInspectionUnit[];
-  /** The latest measured sample: the inspection anchor, not a drawn dot. */
+  /** The latest measured sample at the last point's end; the inspection anchor. */
   latest?: { x: number; y: number };
   /** Dashed runway projection path, when one is available and inside this axis. */
   projectionPath?: string;
@@ -98,6 +112,38 @@ function clamp(value: number, minimum: number, maximum: number): number {
 
 function coordinate(value: number): string {
   return (Number.isFinite(value) ? value : 0).toFixed(2);
+}
+
+/**
+ * A dot closer than this to the previous one, at the same height, is the same
+ * reading seen twice: dense polling would otherwise paint a bead over the line.
+ * Chart units of the 900-unit design width, like the usage segment gap.
+ */
+const MIN_DOT_SPACING = 6;
+/** Heights inside this many chart units are the same stored reading. */
+const SAME_READING_TOLERANCE = 0.5;
+
+/**
+ * Keeps a dot unless the previous kept dot sits within `MIN_DOT_SPACING` at the
+ * same height. `forced` names the readings a caller may never lose: the first
+ * and last, a change of value, and either side of a break, where the dot is the
+ * only thing a measurement has left.
+ */
+function addMeasurementDot(
+  dots: { x: number; y: number }[],
+  dot: { x: number; y: number },
+  forced: boolean,
+): void {
+  const previous = dots.at(-1);
+  if (
+    previous !== undefined &&
+    !forced &&
+    Math.abs(dot.y - previous.y) <= SAME_READING_TOLERANCE &&
+    Math.abs(dot.x - previous.x) < MIN_DOT_SPACING
+  ) {
+    return;
+  }
+  dots.push(dot);
 }
 
 export function buildUsageStepGeometry(input: {
@@ -129,15 +175,14 @@ export function buildUsageStepGeometry(input: {
     return plot.bottom - (clamp(shown, 0, 100) / 100) * plot.height;
   };
 
-  const solidPaths: string[] = [];
-  const unobservedPaths: string[] = [];
+  const linePaths: string[] = [];
+  const measurementDots: { x: number; y: number }[] = [];
   const gapBands: { startMs: number; endMs: number }[] = [];
-  const isolated: { x: number; y: number }[] = [];
   const markers: UsageBoundaryMarker[] = [];
 
   // A conflict inside a flat run has no link of its own, so it is carried on
-  // that run's interval. The affected span is not drawn solid; the measured
-  // endpoints stay visible as marks and the conflict time gets a marker.
+  // that run's interval. The affected span is not drawn; its reading keeps a
+  // dot and the conflict time gets a marker.
   const conflictsByPoint = new Map<number, number[]>();
   for (const interval of intervals) {
     if (interval.fromPoint !== interval.toPoint || interval.conflictAtMs === undefined) continue;
@@ -166,7 +211,7 @@ export function buildUsageStepGeometry(input: {
     if (last === undefined || x > last.x + 0.005) knots.push({ x, y });
   };
   const closeRun = (): void => {
-    if (knots.length >= 2) solidPaths.push(toMonotoneLinePath(knots));
+    if (knots.length >= 2) linePaths.push(toMonotoneLinePath(knots));
     knots = [];
   };
 
@@ -180,17 +225,26 @@ export function buildUsageStepGeometry(input: {
     if (conflictTimes === undefined) {
       addKnot(startX, y);
       addKnot(endX, y);
-      if (endX - startX < 0.5) isolated.push({ x: endX, y });
     } else {
       // End the trustworthy run at the measured endpoint; do not draw the
-      // uncertain flat span. The measured corners stay as marks.
+      // uncertain flat span. Its reading still carries a dot.
       closeRun();
-      isolated.push({ x: startX, y });
-      if (endX > startX + 0.005) isolated.push({ x: endX, y });
       for (const atMs of conflictTimes) {
         markers.push({ x: xAt(atMs), atMs, boundary: "uncertain", between: false });
       }
     }
+
+    // A reading is never lost where it is the whole evidence: an edge, the
+    // first reading of a new value, or either side of a break.
+    const forced =
+      index === 0 ||
+      index === points.length - 1 ||
+      point.remainingPercent !== points[index - 1]?.remainingPercent ||
+      conflictTimes !== undefined ||
+      conflictsByPoint.has(index - 1) ||
+      links[index - 1]?.kind === "boundary" ||
+      links[index]?.kind === "boundary";
+    addMeasurementDot(measurementDots, { x: startX, y }, forced);
 
     const link = links[index];
     if (!link) {
@@ -198,21 +252,19 @@ export function buildUsageStepGeometry(input: {
       break;
     }
     if (link.kind === "observed") continue;
-
-    closeRun();
     const next = points[index + 1];
-    if (!next) continue;
-    const nextX = xAt(next.startMs);
     if (link.kind === "unobserved") {
-      // Unknown trajectory: shade the span and cross it with one straight dash.
-      unobservedPaths.push(
-        `M ${coordinate(endX)} ${coordinate(y)} L ${coordinate(nextX)} ${coordinate(yForPercent(next.remainingPercent))}`,
-      );
-      if (nextX > endX + 0.005) {
+      // Both endpoints are stored readings of one epoch, so the line crosses the
+      // gap; the unobserved span is reported for inspection, never shaded.
+      if (next !== undefined && xAt(next.startMs) > endX + 0.005) {
         gapBands.push({ startMs: point.endMs, endMs: next.startMs });
       }
       continue;
     }
+
+    closeRun();
+    if (!next) continue;
+    const nextX = xAt(next.startMs);
     markers.push({
       x: link.atMs === undefined ? (endX + nextX) / 2 : xAt(link.atMs),
       ...(link.atMs === undefined ? {} : { atMs: link.atMs }),
@@ -308,10 +360,9 @@ export function buildUsageStepGeometry(input: {
 
   return {
     plot,
-    solidPaths,
-    unobservedPaths,
+    linePaths,
+    measurementDots,
     gapBands,
-    isolated,
     markers,
     unavailable,
     units,
