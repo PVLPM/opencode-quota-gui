@@ -4,7 +4,7 @@ import type {
   UsageAccount,
   UsageAccountActivity,
   UsageAccountActivityRecorded,
-  UsageImportedActivity,
+  UsageActivitySource,
   UsageRangeKey,
 } from "../../contracts/usage";
 import { formatExactCount, formatTokenCount } from "../format";
@@ -18,8 +18,33 @@ import { type UsageRunwayHint, usageRunwayKey } from "../usage-runway";
 import { CardAccountMeta } from "./card-account";
 import { CostValue } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
-import { UsageImportedSection } from "./usage-imported";
 import { UsageWindowChart } from "./usage-window-chart";
+
+/** The display name of one recorded-activity source. */
+function activitySourceLabel(source: UsageActivitySource): string {
+  return source === "opencode" ? "OpenCode" : harnessLabel(source);
+}
+
+/**
+ * The muted provenance lines under the header: which recorders actually
+ * contributed to this card's merged total, and which harness's history could
+ * not be read. Only the sources that contributed are named, so a card the local
+ * recorder alone feeds says nothing, and the plugin's own recorder is named only
+ * when it contributed beside an imported harness.
+ */
+function usageSourceNotes(activity: UsageAccountActivityRecorded): string[] {
+  const notes: string[] = [];
+  if (activity.sources.some((source) => source !== "opencode")) {
+    const names = activity.sources.map(activitySourceLabel);
+    const last = names[names.length - 1] as string;
+    const list = names.length === 1 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
+    notes.push(`Includes ${list} history`);
+  }
+  for (const harness of activity.unavailableHarnesses ?? []) {
+    notes.push(`${harnessLabel(harness)} history could not be read`);
+  }
+  return notes;
+}
 
 /**
  * One Usage card per account, using the Quota card's compact identity header.
@@ -27,12 +52,12 @@ import { UsageWindowChart } from "./usage-window-chart";
  * history only and reports its own recorded tokens and API-equivalent cost in
  * its own header, over that window's own intervals (D13).
  *
- * Imported harness activity that provably belongs to this account joins the
- * card as one collapsed Usage breakdown: the harnesses keep their own marks,
- * names, recorded tokens and model/effort rows, and stay recorded evidence that
- * is never attributed to this card's quota. Harness activity no single card can
- * own stays a standalone section of its own. What the numbers mean is explained
- * once, in the view's shared legend, not per card.
+ * The card groups usage per provider, not per harness (owner decision): its
+ * recorded total and its one Usage breakdown list merge the local recorder's
+ * activity with the imported harness activity that bills the same provider,
+ * deduplicated by the store's ownership exclusion. A small muted note under the
+ * header names the sources that contributed, so the merge never hides where a
+ * number came from; no quota share is ever attributed to a model (D7.2).
  */
 export function UsageAccountCard(props: {
   account: UsageAccount;
@@ -46,11 +71,6 @@ export function UsageAccountCard(props: {
   activity?: UsageAccountActivity;
   /** The enrichment read failed, so absence is a state, not a loading frame. */
   activityFailed: boolean;
-  /**
-   * Imported harness sections this card provably owns, already placed by
-   * `partitionImportedActivity`; absent or empty when the card owns none.
-   */
-  importedActivity?: readonly UsageImportedActivity[];
 }): JSX.Element {
   const windows = () => props.account.windows;
   const titleId = () => `qg-usage-account-${props.index}`;
@@ -73,14 +93,25 @@ export function UsageAccountCard(props: {
     return activity !== undefined && activity.state === "recorded" ? activity : undefined;
   };
   /**
-   * The collapsed summary names what it holds, so the drawer is identifiable:
-   * the local recorder first when it recorded anything, then the harnesses.
+   * The provenance note exists only when the merged picture needs it: a harness
+   * contributed, or one that bills this card could not be read.
    */
-  const breakdownNames = (): string =>
-    [
-      ...(recorded() === undefined ? [] : ["OpenCode"]),
-      ...(props.importedActivity ?? []).map((section) => harnessLabel(section.harness)),
-    ].join(", ");
+  const sourceNotes = (): string[] => {
+    const activity = recorded();
+    return activity === undefined ? [] : usageSourceNotes(activity);
+  };
+  /**
+   * The breakdown is the provider's one model list, so it exists exactly when
+   * the card's span recorded something to list or total.
+   */
+  const breakdown = (): UsageAccountActivityRecorded | undefined => {
+    const activity = recorded();
+    if (activity === undefined) return undefined;
+    const tokens = activity.tokens.total + (activity.unidentifiedTokens ?? 0);
+    return (activity.models?.length ?? 0) > 0 || tokens > 0 || activity.stepCount > 0
+      ? activity
+      : undefined;
+  };
 
   return (
     <article class="qg-card qg-usage-account" aria-labelledby={titleId()}>
@@ -97,6 +128,12 @@ export function UsageAccountCard(props: {
           />
         </div>
       </header>
+
+      <Show when={sourceNotes().length > 0}>
+        <div class="qg-usage-account__sources">
+          <For each={sourceNotes()}>{(note) => <p class="qg-usage-view__note">{note}</p>}</For>
+        </div>
+      </Show>
 
       <Show
         when={windows().length > 0}
@@ -126,62 +163,51 @@ export function UsageAccountCard(props: {
         </div>
       </Show>
 
-      <Show when={(props.importedActivity?.length ?? 0) > 0}>
-        <details class="qg-details qg-usage-breakdown">
-          <summary>
-            Usage breakdown
-            <span class="qg-usage-breakdown__meta">{breakdownNames()}</span>
-          </summary>
-          <div class="qg-usage-breakdown__harnesses">
-            <Show when={recorded()}>
-              {(activity) => <UsageOpenCodeRecorded activity={activity()} />}
-            </Show>
-            <For each={props.importedActivity}>
-              {(section) => (
-                <UsageImportedSection activity={section} timeZone={props.timeZone} nested />
-              )}
-            </For>
-          </div>
-        </details>
+      <Show when={breakdown()}>
+        {(activity) => (
+          <details class="qg-details qg-usage-breakdown">
+            <summary>
+              Usage breakdown
+              <span class="qg-usage-breakdown__meta">
+                {formatExactCount(activity().stepCount)} steps ·{" "}
+                {formatTokenCount(activity().tokens.total + (activity().unidentifiedTokens ?? 0))}{" "}
+                tokens · <CostValue tokens={activity().tokens} /> API-equivalent
+                <Show when={activity().incomplete}>
+                  <span title="Some tokens are unpriced or have no model identity"> · partial</span>
+                </Show>
+              </span>
+            </summary>
+            <div class="qg-usage-breakdown__list">
+              <For each={activity().models ?? []}>
+                {(model) => (
+                  <div class="qg-usage-breakdown__row">
+                    <span class="qg-usage-breakdown__model-name">{model.modelId}</span>
+                    <span
+                      class="qg-usage-breakdown__tokens"
+                      title={formatExactCount(model.tokens.total)}
+                    >
+                      {formatTokenCount(model.tokens.total)} tokens
+                    </span>
+                    <CostValue tokens={model.tokens} class="qg-usage-breakdown__cost" />
+                    <span class="qg-usage-breakdown__meta">
+                      {formatExactCount(model.stepCount)} steps
+                    </span>
+                  </div>
+                )}
+              </For>
+              <Show when={(activity().models?.length ?? 0) === 0}>
+                <p class="qg-usage-account__empty">No modelled token activity in this range.</p>
+              </Show>
+              <Show when={(activity().unidentifiedTokens ?? 0) > 0}>
+                <p class="qg-usage-breakdown__meta">
+                  {formatExactCount(activity().unidentifiedTokens ?? 0)} tokens have no recorded
+                  model identity and cannot be priced.
+                </p>
+              </Show>
+            </div>
+          </details>
+        )}
       </Show>
     </article>
-  );
-}
-
-/**
- * The card's own recorded activity: the tokens OpenCode logged through the
- * runtime provider ids that bill this account (`ATTRIBUTION_RUNTIME_IDS`), with
- * their API-equivalent cost. It is the local recorder's side of the breakdown,
- * beside the imported harnesses, and it carries no model rows because model
- * attribution is deferred — the totals are the whole claim.
- */
-function UsageOpenCodeRecorded(props: { activity: UsageAccountActivityRecorded }): JSX.Element {
-  const tokens = () => props.activity.tokens;
-  const total = () => tokens().total + (props.activity.unidentifiedTokens ?? 0);
-
-  return (
-    // biome-ignore lint/a11y/useSemanticElements: a harness row of the breakdown is a labelled group inside the card's own disclosure; a fieldset would add a form frame and a legend the drawer already states.
-    <div
-      class="qg-usage-breakdown__harness"
-      data-usage-recorded="opencode"
-      role="group"
-      aria-label="Recorded by OpenCode — tokens and API-equivalent cost, not attributed to quota"
-    >
-      <header class="qg-usage-breakdown__harness-head">
-        <div class="qg-card__identity">
-          <ProviderLogo providerId="opencode" class="qg-card__logo" />
-          <h3 class="qg-usage-breakdown__harness-name">OpenCode</h3>
-          <span class="qg-usage-breakdown__meta">recorded</span>
-        </div>
-      </header>
-
-      <p class="qg-usage-view__note">
-        {formatExactCount(props.activity.stepCount)} steps · {formatTokenCount(total())} tokens ·" "
-        <CostValue tokens={tokens()} /> API-equivalent
-        <Show when={props.activity.incomplete}>
-          <span title="Some tokens are unpriced or have no model identity"> · partial</span>
-        </Show>
-      </p>
-    </div>
   );
 }

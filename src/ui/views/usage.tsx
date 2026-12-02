@@ -5,7 +5,7 @@ import type { UsageActivitySnapshot, UsageSnapshot } from "../../contracts/usage
 import type { DisplayPreferences } from "../components/quota-card";
 import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
-import { partitionImportedActivity, UsageImportedSection } from "../components/usage-imported";
+import { standaloneImportedActivity, UsageImportedSection } from "../components/usage-imported";
 import { USAGE_MONITORED_LEGEND_ID, USAGE_MONITORED_LEGEND_TEXT } from "../usage-model";
 import { usageRunwayIndex } from "../usage-runway";
 
@@ -30,11 +30,13 @@ function UsageLegend(): JSX.Element {
  * page keeps no heading and no counts. What the plots and their numbers mean is
  * explained once, in the shared legend below every card, never once per card.
  *
- * Imported harness activity is placed by evidence, not by tidiness: a harness
- * joins the card of its own provider only while that provider has exactly one
- * account, and otherwise keeps its own standalone section
- * (`partitionImportedActivity`). Nothing here names a billing association the
- * payload never recorded.
+ * Imported harness activity is grouped into the provider card that bills it:
+ * the host snapshot builder already merged each card's span of it into the
+ * card's own recorded total and its one Usage breakdown, so the view renders a
+ * section on its own only when no card of that harness's provider exists at
+ * all (`standaloneImportedActivity`) — the import stays visible instead of
+ * being dropped. Nothing here names a billing association the payload never
+ * recorded.
  */
 export function UsageView(props: {
   snapshot: UsageSnapshot;
@@ -59,9 +61,9 @@ export function UsageView(props: {
       : undefined;
   const activityFor = (accountKey: string) =>
     activity()?.accounts.find((entry) => entry.accountKey === accountKey);
-  /** Evidence decides placement; the card never guesses a billing association. */
-  const imported = createMemo(() =>
-    partitionImportedActivity(activity()?.importedActivity ?? [], props.snapshot.accounts),
+  /** A section stands alone only when no card of its provider exists for it. */
+  const standalone = createMemo(() =>
+    standaloneImportedActivity(activity()?.importedActivity ?? [], props.snapshot.accounts),
   );
 
   return (
@@ -92,7 +94,6 @@ export function UsageView(props: {
                 index={index()}
                 activity={activityFor(account.accountKey)}
                 activityFailed={props.activityFailed === true}
-                importedActivity={imported().attached.get(account.accountKey)}
               />
             )}
           </For>
@@ -100,7 +101,7 @@ export function UsageView(props: {
       </Show>
 
       <div class="qg-usage-imported-activity">
-        <For each={imported().standalone}>
+        <For each={standalone()}>
           {(section) => (
             <UsageImportedSection activity={section} timeZone={props.snapshot.timeZone} />
           )}

@@ -67,6 +67,7 @@ import {
   type UsageActivityIntervalTotals,
   type UsageActivityModelTotals,
   type UsageActivitySnapshot,
+  type UsageActivitySource,
   type UsageActivityWindowTotals,
   type UsageBreakdownRow,
   type UsageCoverage,
@@ -1747,6 +1748,43 @@ function readRecordedMeasures(
   };
 }
 
+/**
+ * The optional extras beside one recorded entry's measured totals: unidentified
+ * tokens and the per-model rows, shared by an interval's totals and a card's
+ * merged breakdown.
+ */
+function readRecordedExtras(
+  entry: JsonRecord,
+  endpoint: string,
+  detail: string,
+): Pick<UsageActivityIntervalTotals, "unidentifiedTokens" | "models"> {
+  const unidentifiedTokens = readOptionalNumber(
+    entry.unidentifiedTokens,
+    endpoint,
+    `${detail}.unidentifiedTokens`,
+  );
+  const models = readOptionalActivityModels(entry, endpoint, detail);
+  return {
+    ...(unidentifiedTokens !== undefined ? { unidentifiedTokens } : {}),
+    ...(models !== undefined ? { models } : {}),
+  };
+}
+
+/**
+ * The optional per-model rows an activity entry carries: the interval totals and
+ * a card's merged breakdown share the same shape and the same reader.
+ */
+function readOptionalActivityModels(
+  entry: JsonRecord,
+  endpoint: string,
+  detail: string,
+): UsageActivityModelTotals[] | undefined {
+  if (entry.models === undefined) return undefined;
+  return readArray(entry.models, endpoint, `${detail}.models`).map((model) =>
+    readUsageActivityModelTotals(model, endpoint, `${detail}.models[]`),
+  );
+}
+
 function readUsageActivityIntervalTotals(
   value: JsonValue,
   endpoint: string,
@@ -1761,18 +1799,8 @@ function readUsageActivityIntervalTotals(
     startMs,
     endMs,
     ...readRecordedMeasures(entry, endpoint, detail),
+    ...readRecordedExtras(entry, endpoint, detail),
   };
-  const unidentifiedTokens = readOptionalNumber(
-    entry.unidentifiedTokens,
-    endpoint,
-    `${detail}.unidentifiedTokens`,
-  );
-  if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
-  if (entry.models !== undefined) {
-    parsed.models = readArray(entry.models, endpoint, `${detail}.models`).map((model) =>
-      readUsageActivityModelTotals(model, endpoint, `${detail}.models[]`),
-    );
-  }
   return parsed;
 }
 
@@ -1811,6 +1839,12 @@ function readUsageActivityWindow(
   };
 }
 
+/** The recorders one card total counts: the local recorder plus the harnesses. */
+const USAGE_ACTIVITY_SOURCE_IDS = [
+  "opencode",
+  ...USAGE_IMPORT_HARNESSES,
+] as const satisfies readonly UsageActivitySource[];
+
 function readUsageAccountActivity(
   value: JsonValue,
   endpoint: string,
@@ -1830,17 +1864,24 @@ function readUsageAccountActivity(
     providerId,
     state: "recorded",
     scope,
+    sources: readArray(entry.sources, endpoint, `${detail}.sources`).map((source) =>
+      readEnum(source, USAGE_ACTIVITY_SOURCE_IDS, endpoint, `${detail}.sources[]`),
+    ),
     ...readRecordedMeasures(entry, endpoint, detail),
+    ...readRecordedExtras(entry, endpoint, detail),
     windows: readArray(entry.windows, endpoint, `${detail}.windows`).map((window) =>
       readUsageActivityWindow(window, endpoint, `${detail}.windows[]`),
     ),
   };
-  const unidentifiedTokens = readOptionalNumber(
-    entry.unidentifiedTokens,
-    endpoint,
-    `${detail}.unidentifiedTokens`,
-  );
-  if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
+  if (entry.unavailableHarnesses !== undefined) {
+    parsed.unavailableHarnesses = readArray(
+      entry.unavailableHarnesses,
+      endpoint,
+      `${detail}.unavailableHarnesses`,
+    ).map((harness) =>
+      readEnum(harness, USAGE_IMPORT_HARNESSES, endpoint, `${detail}.unavailableHarnesses[]`),
+    );
+  }
   return parsed;
 }
 

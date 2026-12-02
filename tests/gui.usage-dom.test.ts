@@ -10,12 +10,7 @@ import {
 } from "../scripts/fixtures/synthetic-usage.mjs";
 import type { DashboardDataSource, ProviderCard, QuotaSnapshot } from "../src/contracts/dashboard";
 import type { RowId } from "../src/contracts/identity";
-import type {
-  UsageAccount,
-  UsageActivitySnapshot,
-  UsageRangeKey,
-  UsageSnapshot,
-} from "../src/contracts/usage";
+import type { UsageAccount, UsageRangeKey, UsageSnapshot } from "../src/contracts/usage";
 import { formatPercentExact, formatTokenCount } from "../src/ui/format";
 import { createQuotaQuery } from "../src/ui/quota-query";
 import { UsageRoute } from "../src/ui/routes";
@@ -177,7 +172,10 @@ describe("Usage view DOM", () => {
     expect(target.textContent).toContain("5h limit");
     expect(target.textContent).toContain("Weekly");
     expect(target.textContent).toContain("Fable weekly");
-    expect(target.textContent).toContain("Unknown effort");
+    // The card breakdown is one merged model list: the imported sections'
+    // effort rows are gone with the sections themselves.
+    expect(target.textContent).not.toContain("Unknown effort");
+    expect(target.textContent).toContain("claude-sonnet-4-5");
 
     dispose();
   });
@@ -558,126 +556,108 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("renders a harness that no single card owns as its own labelled section", () => {
+  it("gives every OpenAI card the Codex tokens of its span, never a floating section", () => {
     const { target, dispose } = mount("remaining");
 
     // Two OpenAI cards (Work, Personal) share the provider the Codex harness
-    // bills, so no card may claim its activity: it keeps its own labelled
-    // section instead of being placed by a guess.
-    const sections = target.querySelectorAll(".qg-usage-imported");
-    expect(sections).toHaveLength(1);
-    expect(sections[0]?.getAttribute("aria-label")).toContain(
-      "Imported from Codex — recorded activity, not attributed to quota",
-    );
-    expect(target.textContent).toContain("Claude Code");
-    expect(target.textContent).toContain("Codex");
-    expect(target.textContent).toContain("imported");
-    expect(sections[0]?.textContent).toContain("gpt-5.2-codex");
-    expect(sections[0]?.textContent).toContain("high");
-    expect(sections[0]?.textContent).toContain("API-equivalent");
+    // bills. Owner decision: every OpenAI card shows the Codex tokens for its
+    // span, so no standalone Codex section floats outside the cards.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
+    const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
+    expect(cards).toHaveLength(3);
+    const [openaiWork, openaiPersonal, claudeAgent] = cards;
 
-    // A standalone section still sits outside every quota account card.
-    const cards = [...target.querySelectorAll(".qg-usage-account")];
-    expect(cards.some((card) => card.querySelector(".qg-usage-imported"))).toBe(false);
+    // The recorded Work card carries the merged picture: its note names both
+    // sources, and its breakdown lists the model the harness ran.
+    expect(openaiWork?.querySelector(".qg-usage-account__sources")?.textContent).toContain(
+      "Includes OpenCode and Codex history",
+    );
+    expect(openaiWork?.querySelector("details.qg-usage-breakdown")?.textContent).toContain(
+      "gpt-5.2-codex",
+    );
+
+    // The uncertified Personal card keeps its charts and shows no numbers.
+    expect(openaiPersonal?.querySelector(".qg-usage-account__sources")).toBeNull();
+    expect(openaiPersonal?.querySelector("details.qg-usage-breakdown")).toBeNull();
+
+    // Claude Code bills the Claude Agent provider, never an OpenAI card.
+    expect(openaiWork?.textContent).not.toContain("Claude Code");
+    expect(claudeAgent?.querySelector(".qg-usage-account__sources")?.textContent).toContain(
+      "Includes OpenCode and Claude Code history",
+    );
 
     dispose();
   });
 
-  it("renders a harness inside the one card that can own it", () => {
+  it("merges the harness a card's provider bills into its one breakdown", () => {
     const { target, dispose } = mount("remaining");
     const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
     expect(cards).toHaveLength(3);
-
-    // The Claude Agent card is the provider's only account, so the Claude Code
-    // harness joins it as its collapsed Usage breakdown instead of standing
-    // beside it as a second large card.
     const [openaiWork, openaiPersonal, claudeAgent] = cards;
-    expect(openaiWork?.querySelector(".qg-usage-breakdown")).toBeNull();
-    expect(openaiPersonal?.querySelector(".qg-usage-breakdown")).toBeNull();
-    const breakdown = claudeAgent?.querySelector<HTMLElement>(
-      "details.qg-usage-breakdown.qg-details",
-    );
-    expect(breakdown).not.toBeNull();
+    expect(openaiWork?.querySelector("details.qg-usage-breakdown")).not.toBeNull();
+    expect(openaiPersonal?.querySelector("details.qg-usage-breakdown")).toBeNull();
 
-    const harness = breakdown?.querySelector<HTMLElement>('[data-usage-harness="claude-code"]');
-    expect(harness).not.toBeNull();
-    // The harness keeps its own name, mark, recorded totals and model rows: the
-    // card's vendor identity is never restated inside its rows.
-    expect(harness?.querySelector(".qg-usage-breakdown__harness-name")?.textContent).toBe(
-      "Claude Code",
-    );
-    expect(harness?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
-      "claude-agent",
-    );
-    expect(harness?.getAttribute("role")).toBe("group");
-    expect(harness?.getAttribute("aria-label")).toContain(
-      "Imported from Claude Code — recorded activity, not attributed to quota",
-    );
-    expect(harness?.textContent).toContain("2 steps");
-    expect(harness?.textContent).toContain("tokens");
-    expect(harness?.textContent).toContain("API-equivalent");
-    expect(harness?.textContent).toContain("claude-sonnet-4-5");
-    // Represented inside the card, it is not repeated as a large card surface.
-    expect(claudeAgent?.querySelector(".qg-usage-imported")).toBeNull();
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+    const breakdown = claudeAgent?.querySelector<HTMLDetailsElement>("details.qg-usage-breakdown");
+    expect(breakdown).not.toBeNull();
+    // One merged model list for the provider: the harness keeps no section of
+    // its own inside the card, and no per-harness row repeats the card.
+    expect(breakdown?.querySelectorAll("[data-usage-harness]")).toHaveLength(0);
+    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__row")).toHaveLength(2);
+    // The collapsed summary carries the card's merged totals.
+    const summary = breakdown?.querySelector("summary")?.textContent ?? "";
+    expect(summary).toContain("Usage breakdown");
+    expect(summary).toContain("13 steps");
+    expect(summary).toContain("13.4M tokens");
+    expect(summary).toContain("≥ $9.30 API-equivalent");
+    // The note sits under the header, before the windows it qualifies.
+    const sources = claudeAgent?.querySelector<HTMLElement>(".qg-usage-account__sources");
+    expect(sources?.previousElementSibling?.classList.contains("qg-card__head")).toBe(true);
+    expect(sources?.textContent).toContain("Includes OpenCode and Claude Code history");
+    // A model both sources ran is one row; the harness's tokens are part of it.
+    const rows = [...(breakdown?.querySelectorAll<HTMLElement>(".qg-usage-breakdown__row") ?? [])];
+    expect(rows[0]?.textContent).toContain("claude-sonnet-4-5");
+    expect(rows[0]?.textContent).toContain("9.9M tokens");
+    expect(rows[0]?.textContent).toContain("9 steps");
+    expect(rows[1]?.textContent).toContain("claude-haiku-4-5");
+    // Never an effort sub-row and never a quota share for a model.
+    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__effort")).toHaveLength(0);
+    expect(breakdown?.textContent).not.toContain("%");
 
     dispose();
   });
 
-  it("lists the OpenCode and Codex harnesses inside the merged OpenAI card", () => {
+  it("names both sources of a merged OpenAI card and keeps only unmatched imports outside", () => {
     const work = SNAPSHOT.accounts.find((account) => account.providerId === "openai");
     if (work === undefined) throw new Error("the usage fixture has no OpenAI account");
-    const codex = ACTIVITY.importedActivity.find((section) => section.harness === "codex");
-    if (codex === undefined) throw new Error("the usage activity fixture has no Codex section");
-    // One OpenAI account: the imported Codex history is that account's own quota
-    // history, so the harness that produced the recorded tokens belongs in the
-    // same card's breakdown instead of a second card beside it.
-    const activity: UsageActivitySnapshot = {
-      ...ACTIVITY,
-      accounts: [
-        {
-          accountKey: work.accountKey,
-          providerId: "openai",
-          state: "recorded",
-          scope: "provider",
-          tokens: codex.totals,
-          stepCount: 6,
-          incomplete: false,
-          windows: [],
-        },
-      ],
-      importedActivity: [codex],
-    };
+    // One OpenAI account: its recorded entry already merges the Codex history
+    // of its span into one total and one model list.
     const { target, dispose } = mount("remaining", {
       snapshot: { ...SNAPSHOT, accounts: [work] },
-      activity,
     });
 
     expect(target.querySelectorAll("article.qg-usage-account")).toHaveLength(1);
+    const card = target.querySelector<HTMLElement>("article.qg-usage-account");
+    expect(card?.querySelector(".qg-usage-account__sources")?.textContent).toContain(
+      "Includes OpenCode and Codex history",
+    );
     const breakdown = target.querySelector<HTMLDetailsElement>("details.qg-usage-breakdown");
     expect(breakdown).not.toBeNull();
-    // The collapsed drawer names both harnesses it holds.
-    expect(breakdown?.querySelector("summary")?.textContent).toContain("OpenCode, Codex");
+    const summary = breakdown?.querySelector("summary")?.textContent ?? "";
+    expect(summary).toContain("45 steps");
+    expect(summary).toContain("31.3M tokens");
+    expect(summary).toContain("≈ $19.54 API-equivalent");
+    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__row")).toHaveLength(3);
 
-    const opencode = breakdown?.querySelector<HTMLElement>('[data-usage-recorded="opencode"]');
-    expect(opencode?.getAttribute("role")).toBe("group");
-    expect(opencode?.textContent).toContain("6 steps");
-    expect(opencode?.textContent).toContain("tokens");
-    expect(opencode?.textContent).toContain("API-equivalent");
-    expect(opencode?.querySelector<HTMLElement>(".qg-card__logo")?.dataset.providerLogo).toBe(
-      "opencode",
-    );
-
-    const harness = breakdown?.querySelector<HTMLElement>('[data-usage-harness="codex"]');
-    expect(harness).not.toBeNull();
-    expect(harness?.textContent).toContain("gpt-5.2-codex");
-    // Represented inside the card, neither is repeated as a standalone section.
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
+    // The Codex section is not repeated beside the card that counts it. The
+    // Claude Code section has no Claude Agent card in this mount, so it stays
+    // visible on its own instead of being dropped.
+    const sections = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    expect(sections.map((section) => section.dataset.usageHarness)).toEqual(["claude-code"]);
 
     dispose();
   });
 
-  it("keeps a harness standalone when its provider has more than one account", () => {
+  it("keeps an import on its own section only when no card of its provider exists", () => {
     const [agent] = SNAPSHOT.accounts.filter((account) => account.providerId === "claude-agent");
     if (agent === undefined) throw new Error("the usage fixture has no Claude Agent account");
     const second = { ...agent, accountKey: "synthetic-claude-agent-second" };
@@ -685,15 +665,20 @@ describe("Usage view DOM", () => {
       snapshot: { ...SNAPSHOT, accounts: [agent, second] },
     });
 
-    // Two Claude Agent accounts: which one the imported Claude Code history was
-    // billed to is unknowable, so nothing may put it inside either card. The
-    // section stays truthful on its own rather than inventing an association.
-    for (const card of target.querySelectorAll<HTMLElement>("article.qg-usage-account")) {
-      expect(card.querySelector(".qg-usage-breakdown")).toBeNull();
-      expect(card.querySelector("[data-usage-harness]")).toBeNull();
-    }
-    const harnesses = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
-    expect(harnesses.map((node) => node.dataset.usageHarness)).toEqual(["claude-code", "codex"]);
+    // No OpenAI card exists in this mount, so the Codex import stays visible
+    // on its own section; the Claude Code history belongs to the Claude Agent
+    // cards, and each card's own enrichment entry carries it.
+    const sections = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    expect(sections.map((section) => section.dataset.usageHarness)).toEqual(["codex"]);
+    const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.querySelector(".qg-usage-account__sources")?.textContent).toContain(
+      "Includes OpenCode and Claude Code history",
+    );
+    expect(cards[0]?.querySelector("details.qg-usage-breakdown")).not.toBeNull();
+    // The second card has no enrichment entry: loading, never a zero or a guess.
+    expect(cards[1]?.querySelector(".qg-usage-account__sources")).toBeNull();
+    expect(cards[1]?.querySelector("details.qg-usage-breakdown")).toBeNull();
 
     dispose();
   });
@@ -708,57 +693,55 @@ describe("Usage view DOM", () => {
     const windows = breakdown?.closest("article")?.querySelector(".qg-usage-account__windows");
     expect(windows?.nextElementSibling).toBe(breakdown);
     expect(breakdown?.querySelector("summary")?.textContent).toContain("Usage breakdown");
-    expect(breakdown?.querySelector("summary")?.textContent).toContain("Claude Code");
 
-    // The model rows keep their own disclosure, also collapsed, with the
-    // payload's effort children underneath each one.
-    const models = [
-      ...(breakdown?.querySelectorAll<HTMLDetailsElement>("details.qg-usage-breakdown__model") ??
-        []),
-    ];
-    expect(models).toHaveLength(1);
-    expect(models[0]?.open).toBe(false);
-    expect(models[0]?.querySelectorAll(".qg-usage-breakdown__effort")).toHaveLength(1);
+    // The model rows need no disclosure of their own: the one drawer lists the
+    // provider's models, with no effort children underneath.
+    expect(breakdown?.querySelectorAll("details")).toHaveLength(0);
+    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__row")).toHaveLength(3);
+    expect(breakdown?.querySelectorAll(".qg-usage-breakdown__effort")).toHaveLength(0);
 
     // Opening is the browser's own disclosure state; nothing here needs script.
     if (breakdown !== null) breakdown.open = true;
     expect(breakdown?.open).toBe(true);
-    expect(breakdown?.querySelector('[data-usage-harness="claude-code"]')).not.toBeNull();
+    expect(breakdown?.querySelector(".qg-usage-breakdown__row")?.textContent).toContain(
+      "gpt-5.2-codex",
+    );
 
     dispose();
   });
 
-  it("marks each imported harness from its own import source, not its vendor", () => {
-    const { target, dispose } = mount("remaining");
+  it("marks each standalone import from its own import source, not its vendor", () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: { ...SNAPSHOT, accounts: [mistralAccount()] },
+    });
 
     const markOf = (section: Element | null | undefined) =>
       section?.querySelector<HTMLElement>(".qg-card__identity > .qg-card__logo");
 
-    // The import source decides the mark, in either placement: `codex` resolves
-    // to the OpenAI artwork on its standalone section and `claude-code` to the
-    // Claude Agent artwork on the row inside its card. Neither falls back to the
-    // generic mark, and neither takes the mark of the provider that bills them.
-    const [standalone] = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
-    const nested = target.querySelector<HTMLElement>(
-      '.qg-usage-breakdown [data-usage-harness="claude-code"]',
-    );
-    expect(markOf(standalone)?.dataset.providerLogo).toBe("openai");
-    expect(markOf(nested)?.dataset.providerLogo).toBe("claude-agent");
-    expect(markOf(standalone)?.style.getPropertyValue("--qg-provider-logo")).toContain(
-      "/assets/providers/openai.svg",
-    );
-    expect(markOf(nested)?.style.getPropertyValue("--qg-provider-logo")).toContain(
+    // No Claude Agent or OpenAI card exists in this mount, so both imports stay
+    // standalone. The import source decides the mark, never the vendor that
+    // bills the same tokens: `codex` resolves to the OpenAI artwork and
+    // `claude-code` to the Claude Agent artwork.
+    const sections = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
+    expect(sections.map((section) => section.dataset.usageHarness)).toEqual([
+      "claude-code",
+      "codex",
+    ]);
+    const [claudeCode, codex] = sections;
+    expect(markOf(claudeCode)?.dataset.providerLogo).toBe("claude-agent");
+    expect(markOf(codex)?.dataset.providerLogo).toBe("openai");
+    expect(markOf(claudeCode)?.style.getPropertyValue("--qg-provider-logo")).toContain(
       "/assets/providers/claude-agent.svg",
+    );
+    expect(markOf(codex)?.style.getPropertyValue("--qg-provider-logo")).toContain(
+      "/assets/providers/openai.svg",
     );
 
     // The mark is decorative; the harness name beside it carries the identity,
     // and it is the harness name, never a vendor product name.
-    expect(markOf(standalone)?.getAttribute("aria-hidden")).toBe("true");
-    expect(markOf(nested)?.getAttribute("aria-hidden")).toBe("true");
-    expect(standalone?.querySelector(".qg-card__provider")?.textContent).toBe("Codex");
-    expect(nested?.querySelector(".qg-usage-breakdown__harness-name")?.textContent).toBe(
-      "Claude Code",
-    );
+    expect(markOf(claudeCode)?.getAttribute("aria-hidden")).toBe("true");
+    expect(claudeCode?.querySelector(".qg-card__provider")?.textContent).toBe("Claude Code");
+    expect(codex?.querySelector(".qg-card__provider")?.textContent).toBe("Codex");
     expect(target.querySelector('[data-usage-harness] [data-provider-logo="mistral"]')).toBeNull();
     expect(target.querySelector('[data-usage-harness] [data-provider-logo="generic"]')).toBeNull();
 
@@ -805,7 +788,7 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("keeps no model breakdown or attribution wording while accepting older payloads", () => {
+  it("renders only the enrichment's model list, never the snapshot's attribution rows", () => {
     // The fixture is the older payload shape: it still carries models,
     // per-interval activity, breakdown rows and attributed points.
     const window = SNAPSHOT.accounts[0]?.windows[0];
@@ -815,27 +798,32 @@ describe("Usage view DOM", () => {
 
     const { target, dispose } = mount("remaining");
 
-    // Nothing in a quota card claims, or fails to claim, an attribution.
-    const card = target.querySelector(".qg-usage-account");
-    expect(card).not.toBeNull();
-    expect(card?.querySelector(".qg-usage-breakdown")).toBeNull();
-    expect(card?.querySelector("details")).toBeNull();
+    // The card's breakdown is the enrichment's one merged model list; the
+    // snapshot's own per-window breakdown rows surface nowhere.
+    const card = target.querySelector<HTMLElement>(".qg-usage-account");
+    expect(card?.querySelector("details.qg-usage-breakdown")).not.toBeNull();
     const cardText = card?.textContent ?? "";
     expect(cardText).not.toContain("Model breakdown");
     expect(cardText).not.toContain("Unattributed");
     expect(cardText).not.toContain("unattributed");
     expect(cardText).not.toContain("est.");
-    expect(cardText).not.toContain("gpt-5.2-codex");
-    expect(cardText).not.toContain("steps");
+    // `claude-sonnet-4-5` is a legacy breakdown row of this card's snapshot
+    // window; its enrichment models are the OpenAI ones, so the name stays
+    // absent while a real enrichment model is present.
+    expect(cardText).not.toContain("claude-sonnet-4-5");
+    expect(cardText).toContain("gpt-5.1-codex-mini");
+    // No model is named as the cause of the change, and none carries a share.
+    expect(cardText).not.toMatch(/caused by|of the change/i);
+    expect(card?.querySelector("details.qg-usage-breakdown")?.textContent).not.toContain("%");
 
     // The charts still work: every window plots its history and stays inspectable.
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
     expect(target.querySelectorAll(".qg-chart__surface")).toHaveLength(6);
 
-    // The cards that no harness owns still carry no breakdown, and both
-    // harnesses are represented: one inside its card, one on its own section.
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
-    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(2);
+    // Both harnesses are counted inside the cards their providers bill, so no
+    // standalone section repeats them beside the view.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
+    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(0);
     dispose();
   });
 
@@ -1306,32 +1294,90 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
-  it("places a harness only in the card that owns it, never beside it twice", () => {
+  it("keeps every harness inside the cards its provider bills, never beside them twice", () => {
     const { target, dispose } = mount("remaining");
-    // Contract (owner requirement 5, "stop repeating a harness as a large
-    // standalone card where it is now represented inside a card"): a harness
-    // appears exactly once, and the placement follows the provider evidence -
-    // Claude Code inside the sole Claude Agent card, Codex on its own section
-    // because two OpenAI cards leave its account unknowable.
-    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(2);
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
+    // Owner requirement (stop repeating a harness as a large standalone card
+    // where it is now represented inside a card): both harnesses' providers
+    // have cards here (two OpenAI, one Claude Agent), so no harness section
+    // exists at all — the merged breakdown is the only place its numbers appear.
+    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(0);
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
     const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
-    const owned = cards.map((card) => [
-      ...card.querySelectorAll<HTMLElement>("[data-usage-harness]"),
+    // The recorded cards carry the merged picture, each from its own entry, and
+    // each note names exactly the sources that fed that card.
+    const notes = cards
+      .map((card) => card.querySelector(".qg-usage-account__sources")?.textContent ?? "")
+      .filter((text) => text.length > 0);
+    expect(notes).toEqual([
+      "Includes OpenCode and Codex history",
+      "Includes OpenCode and Claude Code history",
     ]);
-    expect(owned.map((rows) => rows.map((row) => row.dataset.usageHarness))).toEqual([
-      [],
-      [],
-      ["claude-code"],
-    ]);
-    // The harness inside a card draws no card surface of its own, and the one
-    // that stays standalone sits outside every card.
-    for (const card of cards) {
-      expect(card.querySelector(".qg-usage-imported")).toBeNull();
-    }
-    const [standalone] = [...target.querySelectorAll<HTMLElement>(".qg-usage-imported")];
-    expect(standalone?.closest("article.qg-usage-account")).toBeNull();
-    expect(standalone?.dataset.usageHarness).toBe("codex");
+    dispose();
+  });
+
+  it("falls back to OpenCode's numbers with an honest note when a harness read fails", () => {
+    const agent = SNAPSHOT.accounts.find((account) => account.providerId === "claude-agent");
+    if (agent === undefined) throw new Error("the usage fixture has no Claude Agent account");
+    const opencodeTokens = {
+      input: 100_000,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: 100_000,
+      apiEquivalentCostUsd: 1.5,
+      unpricedTokens: 0,
+      unknownTokens: 0,
+    };
+    // The Claude Code read failed for this card: its tokens are in no number,
+    // the sources note names only what contributed, and the harness's absence is
+    // a named state instead of a silent gap.
+    const activity = {
+      ...ACTIVITY,
+      accounts: ACTIVITY.accounts.map((entry) =>
+        entry.accountKey !== agent.accountKey
+          ? entry
+          : {
+              accountKey: entry.accountKey,
+              providerId: entry.providerId,
+              state: "recorded" as const,
+              scope: "provider" as const,
+              sources: ["opencode" as const],
+              tokens: opencodeTokens,
+              stepCount: 3,
+              incomplete: false,
+              models: [
+                {
+                  modelId: "claude-haiku-4-5",
+                  providerId: "anthropic",
+                  tokens: opencodeTokens,
+                  stepCount: 3,
+                },
+              ],
+              unavailableHarnesses: ["claude-code" as const],
+              windows: entry.state === "recorded" ? entry.windows : [],
+            },
+      ),
+    };
+    const { target, dispose } = mount("remaining", { activity });
+
+    const card = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")].find(
+      (node) => node.textContent?.includes("Claude Agent"),
+    );
+    expect(card).toBeDefined();
+    const notes = [
+      ...(card?.querySelectorAll<HTMLElement>(".qg-usage-account__sources p") ?? []),
+    ].map((note) => note.textContent);
+    expect(notes).toEqual(["Claude Code history could not be read"]);
+    // The card keeps the numbers that did answer, never a zero.
+    const summary = card?.querySelector("details.qg-usage-breakdown summary")?.textContent ?? "";
+    expect(summary).toContain("3 steps");
+    expect(summary).toContain("100k tokens");
+    expect(summary).toContain("≈ $1.50 API-equivalent");
+    expect(card?.querySelector("details.qg-usage-breakdown")?.textContent).toContain(
+      "claude-haiku-4-5",
+    );
+
     dispose();
   });
 });
@@ -1580,10 +1626,11 @@ describe("Usage route", () => {
 
     release();
     await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
-    // Both harnesses arrive late: one inside its card, one on its own section.
-    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(2);
-    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(1);
-    expect(target.querySelectorAll(".qg-usage-breakdown")).toHaveLength(1);
+    // Both recorded cards carry a merged breakdown, and no harness section
+    // stands alone because both harnesses' providers have cards.
+    expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
+    expect(target.querySelectorAll("[data-usage-harness]")).toHaveLength(0);
+    expect(target.querySelectorAll(".qg-usage-breakdown")).toHaveLength(2);
     document.body.replaceChildren();
   });
 

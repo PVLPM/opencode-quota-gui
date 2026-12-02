@@ -7,7 +7,9 @@
  *   `provider` scope otherwise;
  * - one recorded step is counted once even where quota windows overlap;
  * - an uncertified, failed or missing read is a state, never zero;
- * - imported harness activity is never added to a card total;
+ * - the harness activity that bills a card's provider merges into that card's
+ *   total and its one model list, while a harness no card of that provider
+ *   exists for keeps its own section;
  * - partial pricing stays partial.
  */
 import { existsSync } from "node:fs";
@@ -1154,7 +1156,7 @@ describe("usage activity enrichment: missing is not zero", () => {
     expect(reader.calls).toEqual([]);
   });
 
-  it("keeps imported harness activity out of every card total", async () => {
+  it("keeps a harness its own section when no card of its quota provider exists", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
     record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
@@ -1184,9 +1186,12 @@ describe("usage activity enrichment: missing is not zero", () => {
       importedActivity: importer.read,
     }).activity({ range: "24h" });
 
-    // The card total is the OpenCode activity only.
+    // The Claude Code harness bills the Claude Agent provider (`claude-agent`),
+    // and no card of that provider exists, so no card may claim its tokens: the
+    // local recorder's own total stays the card's, and the harness keeps the
+    // standalone section the view renders for exactly this case.
     expect(accountEntry(snapshot, "anthropic:aaaaaa")?.tokens?.total).toBe(1000);
-    // The imported read is its own harness section with its own totals.
+    expect(accountEntry(snapshot, "anthropic:aaaaaa")?.sources).toEqual(["opencode"]);
     expect(snapshot.importedActivity).toHaveLength(1);
     expect(snapshot.importedActivity[0]?.harness).toBe("claude-code");
     expect(snapshot.importedActivity[0]?.totals.total).toBe(9000);
@@ -1242,8 +1247,20 @@ describe("usage activity enrichment: imported harness activity in the intervals"
 
     const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
     expect(entry?.state).toBe("recorded");
-    // The card total stays OpenCode's own activity; the breakdown names it so.
-    expect(entry?.tokens?.total).toBe(1000);
+    // The card total is the provider's whole picture: the local recorder's
+    // 1,000 Haiku tokens and the harness's 1.2M Opus tokens are one number,
+    // and the sources note names both recorders.
+    expect(entry?.tokens?.total).toBe(1_201_000);
+    expect(entry?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.5);
+    expect(entry?.stepCount).toBe(2);
+    expect(entry?.sources).toEqual(["opencode", "claude-code"]);
+    expect(entry?.unavailableHarnesses).toBeUndefined();
+    // The breakdown is one model list for the provider: both sources' models,
+    // heaviest first, merged by model identity.
+    expect(entry?.models?.map((model) => [model.modelId, model.tokens.total])).toEqual([
+      ["claude-opus-5-5", 1_200_000],
+      ["claude-haiku-4-5", 1000],
+    ]);
     const [interval] = entry?.windows?.[0]?.intervals ?? [];
     expect(interval?.tokens.total).toBe(1_201_000);
     expect(interval?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.5);
@@ -1329,6 +1346,15 @@ describe("usage activity enrichment: imported harness activity in the intervals"
       fiveHour.rowId,
       codexWindow.rowId,
     ]);
+    // The card total merges the local recorder's 2,000 tokens with the harness's
+    // 500,000 into one number for the provider.
+    expect(entry?.tokens?.total).toBe(502_000);
+    expect(entry?.sources).toEqual(["opencode", "codex"]);
+    // One model recorded by both sources is one row that names no single
+    // provider, and the Claude Code rows this card does not bill are gone.
+    expect(
+      entry?.models?.map((model) => [model.modelId, model.tokens.total, model.providerId]),
+    ).toEqual([["gpt-5.2-codex", 502_000, undefined]]);
     for (const window of entry?.windows ?? []) {
       const [interval] = window.intervals;
       expect(interval?.tokens.total).toBe(502_000);
@@ -1371,7 +1397,10 @@ describe("usage activity enrichment: imported harness activity in the intervals"
       importedActivity: importer.read,
     }).activity({ range: "24h" });
 
-    const [interval] = accountEntry(snapshot, "claude-agent:aaaaaa")?.windows?.[0]?.intervals ?? [];
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    expect(entry?.tokens?.total).toBe(1000);
+    expect(entry?.sources).toEqual(["opencode"]);
+    const [interval] = entry?.windows?.[0]?.intervals ?? [];
     expect(interval?.tokens.total).toBe(1000);
     expect(importer.calls).toEqual([]);
   });
@@ -1401,8 +1430,15 @@ describe("usage activity enrichment: imported harness activity in the intervals"
 
     const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
     // Imported activity is additive: a failure never hides the local numbers,
-    // and it never becomes a zero that looks like a measurement either.
+    // and it never becomes a zero that looks like a measurement either. The
+    // card keeps OpenCode's totals and names the harness it could not read.
     expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(1000);
+    expect(entry?.sources).toEqual(["opencode"]);
+    expect(entry?.unavailableHarnesses).toEqual(["claude-code"]);
+    expect(entry?.models?.map((model) => [model.modelId, model.tokens.total])).toEqual([
+      ["claude-haiku-4-5", 1000],
+    ]);
     expect(entry?.windows?.[0]?.intervals[0]?.tokens.total).toBe(1000);
   });
 
@@ -1433,11 +1469,104 @@ describe("usage activity enrichment: imported harness activity in the intervals"
     const entry = accountEntry(snapshot, "codex-import:90eb33");
     expect(entry?.state).toBe("recorded");
     expect(entry?.providerId).toBe("openai");
-    // The card total is OpenCode's own recording, which is none of it; the
-    // harness's tokens are its own section and its interval totals.
-    expect(entry?.tokens?.total).toBe(0);
+    // The card has no OpenCode route, so its recorded total is the harness
+    // activity of its own span — the OpenAI picture the import is part of.
+    expect(entry?.tokens?.total).toBe(500_000);
+    expect(entry?.sources).toEqual(["codex"]);
+    expect(entry?.models?.map((model) => [model.modelId, model.tokens.total])).toEqual([
+      ["gpt-5.2-codex", 500_000],
+    ]);
     expect(entry?.windows?.[0]?.intervals[0]?.tokens.total).toBe(500_000);
     expect(entry?.scope).toBe("provider");
+  });
+
+  it("counts one harness step once across overlapping quota windows", async () => {
+    const db = await store();
+    // Two overlapping windows of one card: a step inside both must raise the
+    // card's merged total once, never once per window that covers it.
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", CLAUDE);
+    const weekly = series("claude-agent:aaaaaa", "window:week|quota:percent", CLAUDE);
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: weekly, remaining: 60 },
+    ]);
+    record(db, at(60), [
+      { series: fiveHour, remaining: 70 },
+      { series: weekly, remaining: 50 },
+    ]);
+    const worker = activityReader([]);
+    const importer = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-opus-5-5",
+        tokenCount: 1_200_000,
+        costUsd: 0.4,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: enabled("claude-code"),
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    expect(entry?.tokens?.total).toBe(1_200_000);
+    expect(entry?.stepCount).toBe(1);
+    expect(entry?.sources).toEqual(["claude-code"]);
+  });
+
+  it("gives every OpenAI card the Codex tokens of its own span", async () => {
+    const db = await store();
+    // Two OpenAI logins: neither card can prove the Codex history was its
+    // account's, and the owner accepted that both show it for their span.
+    const work = series("openai:aaaaaa", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const personal = series("openai:bbbbbb", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    record(db, at(0), [
+      { series: work, remaining: 80 },
+      { series: personal, remaining: 80 },
+    ]);
+    record(db, at(60), [
+      { series: work, remaining: 70 },
+      { series: personal, remaining: 70 },
+    ]);
+    const worker = activityReader([]);
+    const importer = activityReader([
+      {
+        atMs: at(30),
+        providerId: "openai",
+        modelId: "gpt-5.2-codex",
+        tokenCount: 500_000,
+        costUsd: 2,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: enabled("codex"),
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    // Both cards share one activity group, so one imported read answers their
+    // shared segment set; the snapshot's own harness-section read is the only
+    // other call, and each card's total counts the step once for its span.
+    expect(importer.calls.filter((call) => call.intervals.length > 1)).toHaveLength(1);
+    for (const key of ["openai:aaaaaa", "openai:bbbbbb"]) {
+      const entry = accountEntry(snapshot, key);
+      expect(entry?.state).toBe("recorded");
+      expect(entry?.tokens?.total).toBe(500_000);
+      expect(entry?.sources).toEqual(["codex"]);
+      expect(entry?.models?.map((model) => [model.modelId, model.tokens.total])).toEqual([
+        ["gpt-5.2-codex", 500_000],
+      ]);
+    }
   });
 });
 

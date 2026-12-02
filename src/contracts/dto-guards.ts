@@ -82,6 +82,7 @@ import {
   type UsageActivityIntervalTotals,
   type UsageActivityModelTotals,
   type UsageActivitySnapshot,
+  type UsageActivitySource,
   type UsageActivityWindowTotals,
   type UsageBoundaryKind,
   type UsageBreakdownRow,
@@ -643,6 +644,11 @@ const USAGE_ACTIVITY_SOURCES = [
   "codex-import",
   "claude-code-import",
 ] as const satisfies readonly UsageActivity["source"][];
+/** The recorders a card total can count: the local one plus the import harnesses. */
+const USAGE_ACTIVITY_SOURCE_IDS = [
+  "opencode",
+  ...USAGE_IMPORT_HARNESSES,
+] as const satisfies readonly UsageActivitySource[];
 const USAGE_MEASUREMENT_KINDS = [
   "provider-observed",
   "locally-estimated",
@@ -935,12 +941,15 @@ function isUsageAccountActivity(value: unknown): value is UsageAccountActivity {
   if (value.state === "recorded") {
     return (
       (value.scope === "account" || value.scope === "provider") &&
+      isArrayOf(value.sources, (entry) => isOneOf(entry, USAGE_ACTIVITY_SOURCE_IDS)) &&
       isCostedTokens(value.tokens) &&
       isOptional(value.unidentifiedTokens, (entry) =>
         isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER),
       ) &&
       isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
       isBoolean(value.incomplete) &&
+      isOptional(value.models, (entries) => isArrayOf(entries, isUsageActivityModelTotals)) &&
+      isOptional(value.unavailableHarnesses, (entry) => isOneOf(entry, USAGE_IMPORT_HARNESSES)) &&
       isArrayOf(value.windows, isUsageActivityWindowTotals)
     );
   }

@@ -4103,51 +4103,43 @@
   margin-inline: 16px;
 }
 
+/* The muted provenance note under the card header: which recorders the card's
+   merged total counts, and which harness history could not be read. */
+.qg-usage-account__sources {
+  display: grid;
+  gap: 2px;
+  padding: 10px 16px 0;
+}
+
 /* A provider card's own recorded activity: one collapsed disclosure below the
-   approved window headers, so the harness that belongs to this account stops
-   standing beside it as a second large card. */
+   approved window headers, so the provider's whole picture — local recorder and
+   the imported harness it bills — stays inside its one card. */
 .qg-usage-breakdown > summary .qg-usage-breakdown__meta {
   margin-left: 8px;
   color: var(--qg-text-secondary);
 }
 
-.qg-usage-breakdown__harnesses {
+.qg-usage-breakdown__list {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 6px;
   padding-top: 8px;
 }
 
-/* One harness row: its own mark and name, its recorded line, then the model and
-   effort rows. It draws no card surface of its own, so the provider card stays
-   the only card the view shows. */
-.qg-usage-breakdown__harness {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.qg-usage-breakdown__harness-head {
-  display: flex;
+/* One model row of the provider's merged list: the model's tokens,
+   API-equivalent cost and step count, never a nested disclosure and never an
+   effort breakdown. */
+.qg-usage-breakdown__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr);
+  gap: 4px 14px;
   align-items: baseline;
-  flex-wrap: wrap;
-  gap: 2px 6px;
-  min-width: 0;
-}
-
-.qg-usage-breakdown__harness-name {
-  margin: 0;
-  color: var(--qg-text);
-  font: inherit;
-  font-weight: var(--font-weight-medium);
-  overflow-wrap: anywhere;
-}
-
-/* Inside a card the model rows step one surface down, exactly as the quota
-   window rows do, instead of repeating the card's own surface. */
-.qg-usage-breakdown .qg-usage-breakdown__model {
+  padding: 8px 12px;
+  border: 1px solid var(--qg-border);
+  border-radius: var(--qg-radius);
   background: var(--qg-frame);
+  color: var(--qg-text-secondary);
+  font-size: var(--font-size-small);
 }
 
 .qg-usage-view__note {
@@ -4259,7 +4251,8 @@
 
 @media (max-width: 700px) {
   .qg-usage-breakdown__model > summary,
-  .qg-usage-breakdown__effort {
+  .qg-usage-breakdown__effort,
+  .qg-usage-breakdown__row {
     grid-template-columns: minmax(0, 1fr);
   }
 }

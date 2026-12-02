@@ -1,64 +1,33 @@
 import type { JSX } from "solid-js";
 import { For, Show } from "solid-js";
-import { Dynamic } from "solid-js/web";
 import type { UsageAccount, UsageImportedActivity } from "../../contracts/usage";
 import { USAGE_HARNESS_QUOTA_PROVIDER } from "../../contracts/usage";
-import {
-  formatExactCount,
-  formatModelIdentity,
-  formatTimestampMinutes,
-  formatTokenCount,
-} from "../format";
+import { formatExactCount, formatModelIdentity, formatTokenCount } from "../format";
 import { effortLabel, harnessLabel } from "../usage-model";
 import { CostValue } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
 
-export interface UsageImportedPlacement {
-  /** Harness activity the one card of its own provider owns, by account key. */
-  readonly attached: ReadonlyMap<string, UsageImportedActivity[]>;
-  /** Harness activity no single card can be proven to own. */
-  readonly standalone: UsageImportedActivity[];
-}
-
 /**
- * Splits imported harness activity between the provider card that can own it
- * and its own standalone presentation.
+ * The imported harness activity the view must still render as its own section:
+ * the sections no card of their harness's quota provider exists for.
  *
- * A harness records activity for a runtime provider id, so the sole card of that
- * provider is the only account it could have been billed to — the same
- * sole-account rule `usage-attribution.ts` already applies to OpenCode
- * activity. Two OpenAI cards (Work, Personal) make that ownership unknowable,
- * and a card of another vendor (Mistral charging for Claude Code) is never a
- * candidate: its section stays standalone instead of inheriting a billing
- * association nothing recorded.
- *
- * Imported Codex quota history is not a rival account here. The host snapshot
- * builder (`src/gui/usage-service.ts`) presents it inside the OpenAI card, or as
- * the OpenAI card itself when there is no live login, so the card is the
- * provider's and the imported tokens it was recorded with belong with it. The
- * importer's own `codex-import` provider id stays only where the readings could
- * not be proven to be the account's, and is then not a candidate either.
+ * A harness's recorded activity bills the card of `USAGE_HARNESS_QUOTA_PROVIDER`
+ * — the host snapshot builder has already merged that card's own span of it
+ * into its recorded total and its one Usage breakdown — so a card of that
+ * provider is where the harness's numbers live. No such card at all (no live
+ * login, no import-created card) means nobody shows them, and the section keeps
+ * its own surface instead of dropping recorded history. A card of another
+ * vendor (Mistral charging for a Claude Code session) is never a candidate:
+ * nothing recorded says its provider bills the harness.
  */
-export function partitionImportedActivity(
+export function standaloneImportedActivity(
   sections: readonly UsageImportedActivity[],
   accounts: readonly UsageAccount[],
-): UsageImportedPlacement {
-  const attached = new Map<string, UsageImportedActivity[]>();
-  const standalone: UsageImportedActivity[] = [];
-  for (const section of sections) {
-    const candidates = accounts.filter(
-      (account) => account.providerId === USAGE_HARNESS_QUOTA_PROVIDER[section.harness],
-    );
-    if (candidates.length !== 1) {
-      standalone.push(section);
-      continue;
-    }
-    const [sole] = candidates;
-    const placement = attached.get(sole.accountKey) ?? [];
-    placement.push(section);
-    attached.set(sole.accountKey, placement);
-  }
-  return { attached, standalone };
+): UsageImportedActivity[] {
+  const providers = new Set(accounts.map((account) => account.providerId));
+  return sections.filter(
+    (section) => !providers.has(USAGE_HARNESS_QUOTA_PROVIDER[section.harness]),
+  );
 }
 
 /**
@@ -71,41 +40,25 @@ export function partitionImportedActivity(
  * from the harness id and never from the quota provider that bills the same
  * tokens: a Claude Code row keeps the Claude Agent mark and the `Claude Code`
  * name even when the Mistral card is the vendor that charges for it.
- *
- * `nested` is the same content inside a provider card's Usage breakdown: it
- * drops the card surface and the card-level heading so the provider card stays
- * the only card on the view, and it keeps the same visible `imported` chip and
- * the same audible qualification, as a named group rather than a section.
  */
 export function UsageImportedSection(props: {
   activity: UsageImportedActivity;
   timeZone: string;
-  nested?: boolean;
 }): JSX.Element {
-  const nested = () => props.nested === true;
   const title = (): string =>
     `Imported from ${harnessLabel(props.activity.harness)} — recorded activity, not attributed to quota`;
 
   return (
-    <Dynamic
-      component={nested() ? "div" : "section"}
-      class={nested() ? "qg-usage-breakdown__harness" : "qg-card qg-usage-imported"}
+    <section
+      class="qg-card qg-usage-imported"
       data-usage-harness={props.activity.harness}
-      // A nested row is not a section of its own, so it states its
-      // qualification as a named group instead of relying on a heading outline.
-      role={nested() ? "group" : undefined}
       aria-label={title()}
     >
-      <header class={nested() ? "qg-usage-breakdown__harness-head" : "qg-card__head"}>
+      <header class="qg-card__head">
         <div class="qg-card__identity">
           <ProviderLogo providerId={props.activity.harness} class="qg-card__logo" />
-          <Dynamic
-            component={nested() ? "h3" : "h2"}
-            class={nested() ? "qg-usage-breakdown__harness-name" : "qg-card__provider"}
-          >
-            {harnessLabel(props.activity.harness)}
-          </Dynamic>
-          <span class={nested() ? "qg-usage-breakdown__meta" : "qg-card__account"}>imported</span>
+          <h2 class="qg-card__provider">{harnessLabel(props.activity.harness)}</h2>
+          <span class="qg-card__account">imported</span>
         </div>
       </header>
 
@@ -157,6 +110,6 @@ export function UsageImportedSection(props: {
       <Show when={props.activity.models.length === 0}>
         <p class="qg-usage-account__empty">No imported token activity in this range.</p>
       </Show>
-    </Dynamic>
+    </section>
   );
 }

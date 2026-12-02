@@ -222,10 +222,11 @@ derived from the observations themselves and is unaffected.
 
 Unchanged: burn, points, links, resets, conflicts, monitoring gaps, the
 `importedActivity` sections read from the plugin's own SQLite store, and the
-quota-history store schema. Each section is now shown inside its provider card
-when that provider has exactly one account, and stays a standalone section when
-ownership is ambiguous; imported Codex quota history joins the same card by the
-same rule ("Imported Codex history in the OpenAI card"). `usage-attribution.ts`
+quota-history store schema. Each section is now merged into the recorded totals
+and the one Usage breakdown of every card of the provider its harness bills, and
+stays a standalone section only when no card of that provider exists at all;
+imported Codex quota history joins the same card by the same rule ("Imported
+Codex history in the OpenAI card"). `usage-attribution.ts`
 and the worker `activity` command stay in place as reusable implementation for
 v1.5.0. The D8.1 presence-span rival eligibility left the snapshot builder with
 the deferral (it only ever fed attribution); the store still computes the spans.
@@ -326,7 +327,11 @@ D10.2 integration (part 2):
   `priceTokenBuckets`; provider ids are `anthropic` for Claude Code and
   `openai` for Codex. It is returned only as `UsageSnapshot.importedActivity`
   sections labelled per harness, read over the requested range and never
-  attached to a quota-window interval.
+  attached to a quota-window interval. The enrichment read additionally merges
+  each card's span of the harness that bills it into that card's own recorded
+  total (owner decision: usage groups per provider), so the sections remain
+  only as the standalone presentation for imports no card of their provider
+  exists for.
 - A harness section's identity is its import source, never the quota provider
   that bills the same tokens: the name comes from the harness id (`claude-code`
   → Claude Code, `codex` → Codex) and the mark is resolved from that same id
@@ -535,16 +540,20 @@ analytics data can be verified as this card's own account, so no number is
 labelled as this account's. `UsageActivityScope` keeps its `account` member in
 the contract, but the host never emits it; presence spans (D8) say only that no
 rival was observed, which is not account identity, so they no longer decide a
-label. Imported harness activity has no verified account identity either: it
-keeps its own harness-scoped section, and it also joins the interval totals of
-the card whose provider that harness bills (Claude Code into the Claude Agent
-card, Codex into the OpenAI card, `USAGE_HARNESS_QUOTA_PROVIDER`), so one
-interval holds the local steps and the transcript steps of that same span, each
-counted once. That read uses the same elementary segments as the worker read and
-the same ownership exclusion, so an OpenCode Agent step that also appears in a
-Claude transcript is not counted twice. The card total stays the local
-recorder's own activity, because the Usage breakdown names that row OpenCode;
-the harness's section keeps its own totals unchanged.
+label. Imported harness activity has no verified account identity either, and
+the owner's grouping decision is per provider, not per harness: the activity of
+the harness that bills a card's provider (Claude Code into the Claude Agent
+card, Codex into the OpenAI card, `USAGE_HARNESS_QUOTA_PROVIDER`) merges into
+that card's own recorded total and its one model list, over the same elementary
+segments the worker read answered and with the store's ownership exclusion, so
+an OpenCode Agent step that also appears in a Claude transcript is not counted
+twice. With several accounts of one provider, every card counts the harness
+tokens of its own span (an accepted edge case), and an import no card of its
+provider exists for keeps its own harness section. A small muted note under the
+card header names only the sources that actually contributed ("Includes OpenCode
+and Claude Code history"), so the merge never hides where a number came from; an
+enabled harness whose read failed leaves the card on the sources that answered
+and appends an honest "could not be read" note instead of a silent absence.
 
 Per-row eligibility, reused from the attribution map. Interval totals are not
 the card's totals copied onto every row: each window row is narrowed by
@@ -704,9 +713,10 @@ Import limitations:
   by key, and repeated Codex rate-limit points are idempotent under the
   stored-sample policy: an exact `(series, measuredAtMs, value)` replay is a
   no-op, never a second point.
-- Imported activity is shown as separate recorded activity in
-  `UsageSnapshot.importedActivity` and in the interval totals of the card its
-  harness bills; it is never merged into OpenCode attribution weights or
+- Imported activity is counted inside the recorded total, the one Usage
+  breakdown and the interval totals of the card its harness bills, while
+  `UsageSnapshot.importedActivity` still carries the sections for imports no
+  such card exists for; it is never merged into OpenCode attribution weights or
   estimated burn, and Codex activity is included.
 
 ### Imported Codex history in the OpenAI card
@@ -743,13 +753,15 @@ already covers with the same value is dropped: it is the same measurement, not a
 second step. Capacity/plan keys are compared only within one observer, because
 two observers hash different inputs for the same plan.
 
-The card's collapsed **Usage breakdown** then names both harnesses: the local
-recorder's recorded totals for the card (`openai`, `chatgpt`, `codex` per
-`ATTRIBUTION_RUNTIME_IDS`) and each imported harness section beside it, and the
-interval tooltips and window headers carry the Codex tokens of the span they
-cover (`USAGE_HARNESS_QUOTA_PROVIDER`, see D13 above). A window only the import
-recorded resolves its billing scope under the card's own provider, so the
-importer's `codex-import` id never becomes a provider identity of its own.
+The card's collapsed **Usage breakdown** is then one merged list for the
+provider: its summary carries the card's recorded total (the local recorder's
+steps plus the Codex history of its span, per `USAGE_HARNESS_QUOTA_PROVIDER`,
+see D13 above), and its rows are one per model — tokens, API-equivalent cost and
+step count — with models merged across harnesses by identity and no effort
+sub-rows or quota shares. The muted note under the header names the sources that
+contributed. A window only the import recorded resolves its billing scope under
+the card's own provider, so the importer's `codex-import` id never becomes a
+provider identity of its own.
 
 Usage history for the new providers: Mistral Vibe budget rows are recorded
 when the platform reports `reset_at` (D11 budget rule); Antigravity CLI quota
@@ -1031,3 +1043,18 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   change — attribution is still deferred to v1.5.0 (D7.2). The contract field is
   optional, so a payload without it still parses, and the synthetic fixture
   carries a split that adds up so the smoke dashboard shows the feature.
+- Usage card grouping per provider (owner decision: "In usage we group the usage
+  per provider, not the harness. We just merge the other harnesses usage to see
+  the full picture of the usage."): a card's recorded total now counts the
+  imported activity of the harness its provider bills, deduplicated by the
+  store's ownership exclusion, and its Usage breakdown is one model list for the
+  provider — models merged across harnesses by identity, each row tokens,
+  API-equivalent cost and step count, no effort sub-rows and no quota share. A
+  muted note under the header names only the sources that contributed ("Includes
+  OpenCode and Claude Code history"), and an enabled harness whose read failed
+  appends an honest "history could not be read" line while the card keeps the
+  numbers that did answer. With 2+ logins of one provider every card counts the
+  harness tokens of its own span (accepted edge case), and an import no card of
+  its provider exists for keeps its standalone section. The per-harness sections
+  inside cards and their placement rule (`partitionImportedActivity`) are gone;
+  `standaloneImportedActivity` decides the one remaining standalone case.

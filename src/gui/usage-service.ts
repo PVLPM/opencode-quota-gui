@@ -25,11 +25,11 @@
  * total is the sum of those segments once, and an interval total is the sum of
  * the segments inside that interval. It labels the totals `account` only when
  * the card was the provider's sole observed account for the whole span (D8
- * presence spans), and `provider` otherwise. Imported Claude Code / Codex
- * activity keeps its own harness section and its own card total, and it also
- * joins the interval totals of the card its harness bills — one card's
- * intervals then hold both the local steps and the transcript steps of that
- * span, each counted once.
+ * presence spans), and `provider` otherwise. Usage groups per provider, not per
+ * harness (owner decision), so the imported activity of the harness that bills
+ * a card's provider is part of that card's own total and its one model list,
+ * deduplicated by the store's ownership exclusion; an import no card of that
+ * provider exists for keeps its own harness section.
  *
  * Account/plan labels are identity-bearing and therefore come only from the
  * current live cards. A stored account without a live card gets a neutral label
@@ -51,6 +51,7 @@ import type {
   UsageActivityIntervalTotals,
   UsageActivityModelTotals,
   UsageActivitySnapshot,
+  UsageActivitySource,
   UsageActivityWindowTotals,
   UsageBreakdownRow,
   UsageImportedActivity,
@@ -716,6 +717,24 @@ function modelsOfActivity(activity: UsageActivityInterval): UsageActivityModelTo
     }));
 }
 
+/**
+ * True when the segments recorded any tokens or steps. A source that answered
+ * but recorded nothing inside this card's span contributed nothing to its
+ * total, so the card's source note never names it.
+ */
+function recordedAnything(parts: readonly UsageActivityInterval[]): boolean {
+  let tokens = 0;
+  let steps = 0;
+  for (const part of parts) {
+    for (const entry of part.entries) {
+      tokens += entry.tokens.total;
+      steps += entry.stepCount;
+    }
+    tokens += part.unidentifiedTokens ?? 0;
+  }
+  return tokens > 0 || steps > 0;
+}
+
 /** Union of every window axis, the span one card's totals are counted over. */
 function axisEnvelope(
   windows: readonly UsageWindowSeries[],
@@ -1378,10 +1397,29 @@ export function createUsageSnapshotBuilder(
     if (!needsWorker && (imported === undefined || imported.length === 0)) {
       return { ...base, state: "unavailable" };
     }
-    // The card total stays the local recorder's own activity: the breakdown names
-    // it OpenCode, and each harness's tokens are reported in that harness's own
-    // section and in the interval totals they were recorded in.
-    const totals = sumActivity(worker ?? []);
+    // The card total is the provider's whole picture over this card's own span:
+    // the local recorder's steps and the harness steps of that same span, each
+    // counted once. The imported read comes from the store's own query, so the
+    // ownership exclusion that drops OpenCode-owned Claude Agent steps from a
+    // Claude Code transcript has already been applied — nothing is double
+    // counted, and the segments the two reads answered are the same partition.
+    const parts = [...(worker ?? []), ...(imported ?? [])];
+    const totals = sumActivity(parts);
+    // One model list for the provider: models recorded by either source merge
+    // by model identity, so a model OpenCode and a harness both ran is one row.
+    const models = modelsOfActivity(combineActivity(clamped, parts));
+    // Only sources that recorded anything inside this card's span are named;
+    // the note is the provenance the merged numbers would otherwise lose.
+    const sources: UsageActivitySource[] = [];
+    if (recordedAnything(worker ?? [])) sources.push("opencode");
+    if (imported !== undefined && group.harness !== undefined && recordedAnything(imported)) {
+      sources.push(group.harness);
+    }
+    // An enabled harness that bills this card but whose read failed or did not
+    // align is a state of its own: the total counts what answered, and the card
+    // can say what is missing instead of falling silent.
+    const unavailableHarnesses =
+      group.harness !== undefined && group.imported === undefined ? [group.harness] : undefined;
     const windows: UsageActivityWindowTotals[] = [];
     for (const window of account.windows) {
       const scope = account.rowScopes.get(window.rowId);
@@ -1444,12 +1482,15 @@ export function createUsageSnapshotBuilder(
       // several accounts of the provider the merged Codex card claims none of
       // them either.
       scope: "provider",
+      sources,
       tokens: totals.tokens,
       ...(totals.unidentifiedTokens !== undefined
         ? { unidentifiedTokens: totals.unidentifiedTokens }
         : {}),
       stepCount: totals.stepCount,
       incomplete: totals.incomplete,
+      ...(models.length > 0 ? { models } : {}),
+      ...(unavailableHarnesses !== undefined ? { unavailableHarnesses } : {}),
       windows,
     };
   }
