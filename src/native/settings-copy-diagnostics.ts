@@ -32,6 +32,18 @@ interface NativeSettingsCopyProviderSummary {
 export interface NativeSettingsCopyDiagnosticsInput {
   readonly appVersion?: string | null;
   readonly hostVersion?: string | null;
+  /** Build stamp of this page's bundle; same charset the build runner stamps. */
+  readonly build?: string | null;
+  /** Contract revision embedded in this page (`DASHBOARD_CONTRACT_VERSION`). */
+  readonly dashboardContractVersion?: number | null;
+  /**
+   * Usage-import switches, only from settings values the page already holds.
+   * Both flags must be present; a partial record is not trustworthy.
+   */
+  readonly usageImports?: {
+    readonly claudeCode?: boolean;
+    readonly codex?: boolean;
+  } | null;
   readonly providerAvailability?: {
     readonly enabledCount?: number;
     readonly availableCount?: number;
@@ -71,6 +83,12 @@ export interface NativeSettingsCopyDiagnostics {
   readonly schemaVersion: 1;
   readonly appVersion?: string;
   readonly hostVersion?: string;
+  readonly build?: string;
+  readonly dashboardContractVersion?: number;
+  readonly usageImports?: {
+    readonly claudeCode: boolean;
+    readonly codex: boolean;
+  };
   readonly providers?: {
     readonly enabledCount?: number;
     readonly availableCount?: number;
@@ -106,6 +124,8 @@ export interface NativeSettingsCopyDiagnostics {
 const MAX_COUNT = 1_000_000;
 const MAX_TEMPORAL_PROVIDERS = 10_000;
 const VERSION_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+/** Matches `BUILD_PATTERN` in scripts/build-identity.mjs: hex sha, optional -dirty. */
+const BUILD_RE = /^[a-f0-9]{7,40}(?:-dirty)?$/;
 
 const PROBE_STATUSES: readonly NativeSettingsCopyProbeStatus[] = [
   "success",
@@ -135,6 +155,20 @@ const MAX_PROVIDER_STATUS_ENTRIES = 256;
 
 type UnknownRecord = Record<string, unknown>;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+/** Writable working copy of the closed DTO, built field-by-field. */
+type NativeSettingsCopyDiagnosticsDraft = {
+  schemaVersion: 1;
+  appVersion?: string;
+  hostVersion?: string;
+  build?: string;
+  dashboardContractVersion?: number;
+  usageImports?: NativeSettingsCopyDiagnostics["usageImports"];
+  providers?: NativeSettingsCopyDiagnostics["providers"];
+  quota?: NativeSettingsCopyDiagnostics["quota"];
+  configuration?: NativeSettingsCopyDiagnostics["configuration"];
+  pricing?: NativeSettingsCopyDiagnostics["pricing"];
+  temporal?: NativeSettingsCopyDiagnostics["temporal"];
+};
 
 function asRecord(value: unknown): UnknownRecord | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -154,6 +188,56 @@ function validCount(value: unknown): value is number {
 
 function validVersion(value: unknown): value is string {
   return typeof value === "string" && value.length <= 32 && VERSION_RE.test(value);
+}
+
+function validBuild(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 48 && BUILD_RE.test(value);
+}
+
+function validContractVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9999;
+}
+
+function projectUsageImports(value: unknown): NativeSettingsCopyDiagnostics["usageImports"] {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  const claudeCode = input.claudeCode;
+  const codex = input.codex;
+  // All-or-nothing: one switch without the other is not a state worth copying.
+  if (typeof claudeCode !== "boolean" || typeof codex !== "boolean") return undefined;
+  return { claudeCode, codex };
+}
+
+/**
+ * Identity facts validated identically at both DTO boundaries: projection from
+ * backend input and re-validation inside the formatter's sanitizer.
+ */
+function projectHeaderFacts(input: UnknownRecord): {
+  appVersion?: string;
+  hostVersion?: string;
+  build?: string;
+  dashboardContractVersion?: number;
+  usageImports?: NativeSettingsCopyDiagnostics["usageImports"];
+} {
+  const appVersion = input.appVersion;
+  const hostVersion = input.hostVersion;
+  const build = input.build;
+  const dashboardContractVersion = input.dashboardContractVersion;
+  const usageImports = projectUsageImports(input.usageImports);
+  const projected: {
+    appVersion?: string;
+    hostVersion?: string;
+    build?: string;
+    dashboardContractVersion?: number;
+    usageImports?: NativeSettingsCopyDiagnostics["usageImports"];
+  } = {};
+  if (validVersion(appVersion)) projected.appVersion = appVersion;
+  if (validVersion(hostVersion)) projected.hostVersion = hostVersion;
+  if (validBuild(build)) projected.build = build;
+  if (validContractVersion(dashboardContractVersion))
+    projected.dashboardContractVersion = dashboardContractVersion;
+  if (usageImports !== undefined) projected.usageImports = usageImports;
+  return projected;
 }
 
 function canonicalProviderId(value: unknown): CanonicalQuotaProviderId | undefined {
@@ -368,30 +452,18 @@ function projectTemporal(value: unknown): NativeSettingsCopyDiagnostics["tempora
 export function projectNativeSettingsCopyDiagnostics(
   source: NativeSettingsCopyDiagnosticsInput,
 ): NativeSettingsCopyDiagnostics {
-  const projected: {
-    schemaVersion: 1;
-    appVersion?: string;
-    hostVersion?: string;
-    providers?: NativeSettingsCopyDiagnostics["providers"];
-    quota?: NativeSettingsCopyDiagnostics["quota"];
-    configuration?: NativeSettingsCopyDiagnostics["configuration"];
-    pricing?: NativeSettingsCopyDiagnostics["pricing"];
-    temporal?: NativeSettingsCopyDiagnostics["temporal"];
-  } = { schemaVersion: 1 };
+  const projected: NativeSettingsCopyDiagnosticsDraft = { schemaVersion: 1 };
 
   try {
     const input = asRecord(source);
     if (!input) return projected;
-    const appVersion = input.appVersion;
-    const hostVersion = input.hostVersion;
+    Object.assign(projected, projectHeaderFacts(input));
     const providerAvailability = input.providerAvailability;
     const providerStatusesValue = input.providerStatuses;
     const quotaValue = input.quota;
     const configurationValue = input.configuration;
     const pricingValue = input.pricing;
     const temporalValue = input.temporal;
-    if (validVersion(appVersion)) projected.appVersion = appVersion;
-    if (validVersion(hostVersion)) projected.hostVersion = hostVersion;
     const providerAvailabilitySummary = projectProviders(providerAvailability);
     const providerStatuses = projectProviderStatuses(providerStatusesValue);
     const providers =
@@ -425,26 +497,14 @@ function sanitizeDto(value: unknown): NativeSettingsCopyDiagnostics {
     if (!input) return empty;
     const schemaVersion = input.schemaVersion;
     if (schemaVersion !== 1) return empty;
-    const appVersion = input.appVersion;
-    const hostVersion = input.hostVersion;
     const providersValue = input.providers;
     const quotaValue = input.quota;
     const configurationValue = input.configuration;
     const pricingValue = input.pricing;
     const temporalValue = input.temporal;
-    const safe: {
-      schemaVersion: 1;
-      appVersion?: string;
-      hostVersion?: string;
-      providers?: NativeSettingsCopyDiagnostics["providers"];
-      quota?: NativeSettingsCopyDiagnostics["quota"];
-      configuration?: NativeSettingsCopyDiagnostics["configuration"];
-      pricing?: NativeSettingsCopyDiagnostics["pricing"];
-      temporal?: NativeSettingsCopyDiagnostics["temporal"];
-    } = { schemaVersion: 1 };
+    const safe: NativeSettingsCopyDiagnosticsDraft = { schemaVersion: 1 };
 
-    if (validVersion(appVersion)) safe.appVersion = appVersion;
-    if (validVersion(hostVersion)) safe.hostVersion = hostVersion;
+    Object.assign(safe, projectHeaderFacts(input));
     const providers = projectProviders(providersValue);
     const quota = projectQuota(quotaValue);
     const configuration = projectConfiguration(configurationValue);
@@ -515,6 +575,15 @@ export function formatNativeSettingsCopyDiagnostics(
   const lines = ["Native Settings diagnostics"];
   if (safe.appVersion !== undefined) lines.push(`Application version: ${safe.appVersion}`);
   if (safe.hostVersion !== undefined) lines.push(`Host version: ${safe.hostVersion}`);
+  if (safe.build !== undefined) lines.push(`Build: ${safe.build}`);
+  if (safe.dashboardContractVersion !== undefined)
+    lines.push(`Dashboard contract: ${safe.dashboardContractVersion}`);
+  if (safe.usageImports !== undefined)
+    lines.push(
+      `Usage imports: Claude Code ${safe.usageImports.claudeCode ? "on" : "off"}, Codex ${
+        safe.usageImports.codex ? "on" : "off"
+      }`,
+    );
 
   const providers = safe.providers;
   if (providers) {

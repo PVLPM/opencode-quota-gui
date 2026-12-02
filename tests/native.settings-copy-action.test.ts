@@ -32,15 +32,21 @@ describe("Native Settings diagnostics action", () => {
       sources: { "dashboard.enabled": "C:\\SENTINEL\\config.json" },
       issues: [{ label: "SENTINEL_LABEL", key: "SENTINEL_KEY", message: "SENTINEL_ISSUE" }],
       pathLabel: "C:\\SENTINEL\\config.json",
+      values: { "usageImport.claudeCode": true, "usageImport.codex": false },
     } as SettingsSnapshot;
 
     const output = settingsDiagnosticsFromSnapshots(quota, settings, false, {
       appVersion: "1.3.1",
       hostVersion: "2.4.0",
+      build: "1a2b3c4d5e6f",
+      dashboardContractVersion: 2,
     });
 
     expect(output).toContain("Application version: 1.3.1");
     expect(output).toContain("Host version: 2.4.0");
+    expect(output).toContain("Build: 1a2b3c4d5e6f");
+    expect(output).toContain("Dashboard contract: 2");
+    expect(output).toContain("Usage imports: Claude Code on, Codex off");
     expect(output).toContain("Provider availability: partial (1/2 available); status partial");
     expect(output).toContain("Quota: partial; fresh; 2 providers; 3 cards; 1 error");
     expect(output).toContain("Configuration: files; issues (1 issue)");
@@ -50,6 +56,24 @@ describe("Native Settings diagnostics action", () => {
     );
     expect(output).not.toContain("SENTINEL");
     expect(output).not.toContain("config.json");
+  });
+
+  it("reports usage-import switches from loaded settings and omits the line without settings", () => {
+    const values = (raw: Record<string, unknown>) =>
+      ({ issues: [], values: raw }) as unknown as SettingsSnapshot;
+
+    const bothOn = settingsDiagnosticsFromSnapshots(
+      undefined,
+      values({ "usageImport.claudeCode": true, "usageImport.codex": true }),
+      false,
+    );
+    expect(bothOn).toContain("Usage imports: Claude Code on, Codex on");
+
+    const absent = settingsDiagnosticsFromSnapshots(undefined, values({}), false);
+    expect(absent).toContain("Usage imports: Claude Code off, Codex off");
+
+    const noSettings = settingsDiagnosticsFromSnapshots(undefined, undefined, false);
+    expect(noSettings).not.toContain("Usage imports:");
   });
 
   it("distinguishes known unavailable reads from snapshots that are merely missing", () => {

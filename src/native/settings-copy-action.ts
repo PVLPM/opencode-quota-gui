@@ -12,6 +12,8 @@ import {
 export interface SettingsCopyDiagnosticsOptions {
   readonly appVersion?: NativeSettingsCopyDiagnosticsInput["appVersion"];
   readonly hostVersion?: NativeSettingsCopyDiagnosticsInput["hostVersion"];
+  readonly build?: NativeSettingsCopyDiagnosticsInput["build"];
+  readonly dashboardContractVersion?: NativeSettingsCopyDiagnosticsInput["dashboardContractVersion"];
   readonly quotaUnavailable?: boolean;
   readonly settingsUnavailable?: boolean;
 }
@@ -176,6 +178,16 @@ export function settingsDiagnosticsFromSnapshots(
     const diagnostics: NativeSettingsCopyDiagnosticsInput = {
       appVersion: options.appVersion,
       hostVersion: options.hostVersion,
+      build: options.build,
+      dashboardContractVersion: options.dashboardContractVersion,
+      // Same effective-config read the usage recorder uses: absent means the
+      // default, which is off; only an explicit `true` enables a harness.
+      usageImports: settings
+        ? {
+            claudeCode: settings.values?.["usageImport.claudeCode"] === true,
+            codex: settings.values?.["usageImport.codex"] === true,
+          }
+        : undefined,
       quota:
         quotaProjection?.quota ??
         (options.quotaUnavailable ? { status: "unavailable", stale: true } : undefined),

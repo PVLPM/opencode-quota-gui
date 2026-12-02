@@ -9,6 +9,9 @@ describe("Native Settings Copy diagnostics projection", () => {
     const diagnostics = projectNativeSettingsCopyDiagnostics({
       appVersion: "1.3.0",
       hostVersion: "2.4.1",
+      build: "1a2b3c4d5e6f",
+      dashboardContractVersion: 2,
+      usageImports: { claudeCode: true, codex: false },
       providerAvailability: {
         enabledCount: 4,
         availableCount: 2,
@@ -37,6 +40,9 @@ describe("Native Settings Copy diagnostics projection", () => {
       schemaVersion: 1,
       appVersion: "1.3.0",
       hostVersion: "2.4.1",
+      build: "1a2b3c4d5e6f",
+      dashboardContractVersion: 2,
+      usageImports: { claudeCode: true, codex: false },
       providers: {
         enabledCount: 4,
         availableCount: 2,
@@ -66,6 +72,9 @@ describe("Native Settings Copy diagnostics projection", () => {
         "Native Settings diagnostics",
         "Application version: 1.3.0",
         "Host version: 2.4.1",
+        "Build: 1a2b3c4d5e6f",
+        "Dashboard contract: 2",
+        "Usage imports: Claude Code on, Codex off",
         "Provider availability: partial (2/4 available); status partial",
         "Quota: remote API; partial; stale; 3 providers; 4 cards; 1 error",
         "Configuration: files; issues (2 issues)",
@@ -108,6 +117,8 @@ describe("Native Settings Copy diagnostics projection", () => {
   it("drops raw status details, freeform strings, identities, paths, and unknown fields", () => {
     const diagnostics = projectNativeSettingsCopyDiagnostics({
       appVersion: "1.3.0",
+      build: "C:\\SENTINEL\\build.exe",
+      usageImports: { claudeCode: "SENTINEL_IMPORT_STATE", codex: "SENTINEL_IMPORT_STATE" },
       providerAvailability: {
         enabledCount: 1,
         availableCount: 1,
@@ -169,6 +180,9 @@ describe("Native Settings Copy diagnostics projection", () => {
     const forgedDto = {
       ...diagnostics,
       statusDetails: [{ key: "SENTINEL_FORMATTER_KEY", value: "SENTINEL_FORMATTER_VALUE" }],
+      build: "SENTINEL_FORMATTER_BUILD",
+      dashboardContractVersion: "SENTINEL_FORMATTER_CONTRACT",
+      usageImports: { claudeCode: "SENTINEL_FORMATTER_IMPORT", codex: false },
       quota: {
         ...diagnostics.quota,
         path: "SENTINEL_FORMATTER_PATH",
@@ -205,6 +219,10 @@ describe("Native Settings Copy diagnostics projection", () => {
       "SENTINEL_FORMATTER_VALUE",
       "SENTINEL_FORMATTER_PATH",
       "SENTINEL_FORMATTER_ENDPOINT",
+      "SENTINEL_FORMATTER_BUILD",
+      "SENTINEL_FORMATTER_CONTRACT",
+      "SENTINEL_FORMATTER_IMPORT",
+      "SENTINEL_IMPORT_STATE",
       "private.json",
     ]) {
       expect(serialized).not.toContain(sentinel);
@@ -215,6 +233,9 @@ describe("Native Settings Copy diagnostics projection", () => {
     const diagnostics = projectNativeSettingsCopyDiagnostics({
       appVersion: "01.3.0",
       hostVersion: "C:\\Users\\SENTINEL\\host\\2.4.1",
+      build: "C:\\SENTINEL\\build.exe",
+      dashboardContractVersion: "2",
+      usageImports: { claudeCode: "true", codex: true },
       providerAvailability: {
         enabledCount: 1_000_001,
         availableCount: 1,
@@ -242,6 +263,73 @@ describe("Native Settings Copy diagnostics projection", () => {
     } as never);
 
     expect(diagnostics).toEqual({ schemaVersion: 1 });
+  });
+
+  it("drops malformed build, contract, and usage-import facts instead of copying them", () => {
+    for (const build of [
+      "unknown",
+      "G123456",
+      "1a2b3c",
+      "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d3e4f5a6b",
+      "1a2b3c4d5e6f-dirty.exe",
+      " 1a2b3c4d5e6f",
+      { sha: "1a2b3c4d5e6f" },
+    ]) {
+      expect(projectNativeSettingsCopyDiagnostics({ build } as never).build).toBeUndefined();
+      expect(
+        formatNativeSettingsCopyDiagnostics({ schemaVersion: 1, build } as never),
+      ).not.toContain("Build:");
+    }
+
+    for (const dashboardContractVersion of [
+      0,
+      -1,
+      2.5,
+      10_000,
+      Number.MAX_SAFE_INTEGER,
+      "2",
+      null,
+    ]) {
+      const projected = projectNativeSettingsCopyDiagnostics({ dashboardContractVersion } as never);
+      expect(projected.dashboardContractVersion).toBeUndefined();
+    }
+
+    for (const usageImports of [
+      { claudeCode: true },
+      { codex: false },
+      { claudeCode: "on", codex: "off" },
+      { claudeCode: 1, codex: 0 },
+      [],
+      "SENTINEL_USAGE_IMPORTS",
+    ]) {
+      expect(
+        projectNativeSettingsCopyDiagnostics({ usageImports } as never).usageImports,
+      ).toBeUndefined();
+    }
+  });
+
+  it("keeps dirty builds and a valid contract version, and omits absent ones", () => {
+    const dirty = projectNativeSettingsCopyDiagnostics({
+      build: "1a2b3c4d5e6f-dirty",
+      dashboardContractVersion: 3,
+    });
+    expect(dirty.build).toBe("1a2b3c4d5e6f-dirty");
+    expect(dirty.dashboardContractVersion).toBe(3);
+    expect(formatNativeSettingsCopyDiagnostics(dirty)).toContain("Build: 1a2b3c4d5e6f-dirty");
+    expect(formatNativeSettingsCopyDiagnostics(dirty)).toContain("Dashboard contract: 3");
+
+    // The formatter re-validates a forged DTO: injected build/contract/import
+    // values never reach the clipboard.
+    const forged = formatNativeSettingsCopyDiagnostics({
+      schemaVersion: 1,
+      build: "SENTINEL_FORGED_BUILD",
+      dashboardContractVersion: "SENTINEL_FORGED_CONTRACT",
+      usageImports: { claudeCode: "SENTINEL_FORGED_IMPORT", codex: true },
+    } as never);
+    expect(forged).not.toContain("SENTINEL");
+    expect(forged).not.toContain("Build:");
+    expect(forged).not.toContain("Dashboard contract:");
+    expect(forged).not.toContain("Usage imports:");
   });
 
   it("never turns a thrown exception into copied diagnostics", () => {
