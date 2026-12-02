@@ -507,12 +507,49 @@ const ACTIVITY_TOTALS = {
 };
 
 /**
+ * The same intervals split per model, heaviest first. They add up to
+ * `ACTIVITY_TOTALS` exactly, because a model row is a recorded count and never
+ * a share of the observed change.
+ */
+const ACTIVITY_MODELS = {
+  provider: [
+    {
+      modelId: "gpt-5.2-codex",
+      providerId: "openai",
+      tokens: totals(21_000_000, 12.5),
+      stepCount: 26,
+    },
+    { modelId: "gpt-5.2", providerId: "openai", tokens: totals(8_200_000, 4.8), stepCount: 11 },
+    {
+      modelId: "gpt-5.1-codex-mini",
+      providerId: "openai",
+      tokens: totals(2_000_000, 1.3),
+      stepCount: 5,
+    },
+  ],
+  accountPartial: [
+    {
+      modelId: "claude-sonnet-4-5",
+      providerId: "anthropic",
+      tokens: totals(9_800_000, 6.2),
+      stepCount: 7,
+    },
+    {
+      modelId: "claude-haiku-4-5",
+      providerId: "anthropic",
+      tokens: totals(3_500_000, 2.22, 900_000),
+      stepCount: 4,
+    },
+  ],
+};
+
+/**
  * Interval totals for one synthetic window. Every third interval records
  * nothing, so "no recorded activity in this interval" has a reviewed shape
  * beside the intervals that do carry tokens. The reported boundaries are the
  * chart's own, so the tooltip can match them exactly.
  */
-function intervalTotals(window, totalsFor) {
+function intervalTotals(window, totalsFor, models = []) {
   return window.intervals.map((interval, index) => {
     const empty = index % 3 === 2;
     return {
@@ -522,6 +559,7 @@ function intervalTotals(window, totalsFor) {
       tokens: empty ? totals(0, null) : totalsFor,
       stepCount: empty ? 0 : index + 1,
       incomplete: !empty && totalsFor.unpricedTokens + totalsFor.unknownTokens > 0,
+      ...(empty ? {} : { models: models.map((model) => ({ ...model })) }),
     };
   });
 }
@@ -564,7 +602,7 @@ export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayL
         incomplete: false,
         windows: openaiWork.windows.map((window) => ({
           rowId: window.rowId,
-          intervals: intervalTotals(window, ACTIVITY_TOTALS.provider),
+          intervals: intervalTotals(window, ACTIVITY_TOTALS.provider, ACTIVITY_MODELS.provider),
         })),
       },
       {
@@ -582,7 +620,11 @@ export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayL
         incomplete: true,
         windows: claudeAgent.windows.map((window) => ({
           rowId: window.rowId,
-          intervals: intervalTotals(window, ACTIVITY_TOTALS.accountPartial),
+          intervals: intervalTotals(
+            window,
+            ACTIVITY_TOTALS.accountPartial,
+            ACTIVITY_MODELS.accountPartial,
+          ),
         })),
       },
     ],

@@ -930,3 +930,12 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
   pass. After a restart the first activity read refreshes at once; a failed
   attempt is retried on the normal interval. No new persisted data or schema
   change; A/B/C measurements in `docs/performance/storage.md`.
+- Usage tooltip · recorded tokens per model: the inspected interval now lists
+  the tokens each model recorded below its own totals (`claude-x · 1.2M
+  tokens`), heaviest first, at most five models plus a `+N more · X tokens`
+  line, and tokens whose model id was never recorded stay an `unidentified · X
+  tokens` line. The rows are the same recorded entries the interval total sums,
+  so they add up to it exactly once, and they claim no share of the observed
+  change — attribution is still deferred to v1.5.0 (D7.2). The contract field is
+  optional, so a payload without it still parses, and the synthetic fixture
+  carries a split that adds up so the smoke dashboard shows the feature.

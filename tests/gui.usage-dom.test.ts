@@ -945,6 +945,92 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
+  it("lists the inspected interval's recorded tokens per model", async () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
+    const lines = [...(tooltip?.querySelectorAll(".qg-usage-tooltip__model") ?? [])].map(
+      (line) => line.textContent ?? "",
+    );
+    // Heaviest first, one line per model, below the interval's own totals.
+    expect(lines).toEqual([
+      "gpt-5.2-codex · 21.0M tokens",
+      "gpt-5.2 · 8.2M tokens",
+      "gpt-5.1-codex-mini · 2.0M tokens",
+    ]);
+    const text = tooltip?.textContent ?? "";
+    expect(text.indexOf("Recorded tokens")).toBeLessThan(text.indexOf("gpt-5.2-codex"));
+    expect(text.indexOf("API equivalent")).toBeLessThan(text.indexOf("gpt-5.2-codex"));
+    // Recorded quantities only: no model is named as the cause of the change.
+    expect(text).not.toMatch(/caused by|of the change/i);
+    dispose();
+  });
+
+  it("caps the per-model lines at five and summarises the rest", async () => {
+    const total = (tokens: number) => ({
+      input: tokens,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: tokens,
+      apiEquivalentCostUsd: tokens / 1_000_000,
+      unpricedTokens: 0,
+      unknownTokens: 0,
+    });
+    // Seven models, heaviest first, adding up to the interval's own total.
+    const models = [700_000, 600_000, 500_000, 400_000, 300_000, 200_000, 100_000].map(
+      (tokens, index) => ({
+        modelId: `model-${7 - index}`,
+        providerId: "openai",
+        tokens: total(tokens),
+        stepCount: 1,
+      }),
+    );
+    const account = ACTIVITY.accounts[0];
+    const payload = {
+      ...ACTIVITY,
+      accounts: [
+        {
+          ...account,
+          windows: account.windows.map((window) => ({
+            ...window,
+            intervals: window.intervals.map((interval) => ({
+              ...interval,
+              tokens: total(2_800_000),
+              models,
+            })),
+          })),
+        },
+        ...ACTIVITY.accounts.slice(1),
+      ],
+    };
+    const { target, dispose } = mount("remaining", { activity: payload });
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
+    await Promise.resolve();
+
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
+    const lines = [...(tooltip?.querySelectorAll(".qg-usage-tooltip__model") ?? [])].map(
+      (line) => line.textContent ?? "",
+    );
+    expect(lines).toEqual([
+      "model-7 · 700k tokens",
+      "model-6 · 600k tokens",
+      "model-5 · 500k tokens",
+      "model-4 · 400k tokens",
+      "model-3 · 300k tokens",
+    ]);
+    // The two models the limit left out are still accounted for, and the five
+    // visible rows plus that summary are the interval's own total.
+    expect(tooltip?.textContent).toContain("+2 more · 300k tokens");
+    expect(tooltip?.textContent).not.toContain("model-2");
+    dispose();
+  });
+
   it("says an interval recorded nothing instead of printing zero", async () => {
     const { target, dispose } = mount("remaining");
     const window = target.querySelector<HTMLElement>(".qg-usage-window");
@@ -955,10 +1041,14 @@ describe("Usage recorded activity (D13)", () => {
     surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await Promise.resolve();
 
-    const text = window?.querySelector(".qg-usage-chart__tooltip")?.textContent ?? "";
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
+    const text = tooltip?.textContent ?? "";
     expect(text).toContain("No recorded activity");
     expect(text).not.toContain("0 tokens");
     expect(text).not.toContain("$0.00");
+    // An interval that recorded nothing names no model at all.
+    expect(tooltip?.querySelectorAll(".qg-usage-tooltip__model")).toHaveLength(0);
+    expect(text).not.toContain("more ·");
     dispose();
   });
 

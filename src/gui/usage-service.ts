@@ -46,6 +46,7 @@ import type {
   UsageAccount,
   UsageAccountActivity,
   UsageActivityIntervalTotals,
+  UsageActivityModelTotals,
   UsageActivitySnapshot,
   UsageActivityWindowTotals,
   UsageBreakdownRow,
@@ -514,6 +515,49 @@ function sumActivity(parts: readonly UsageActivityInterval[]): {
     incomplete,
     ...(unidentifiedTokens > 0 ? { unidentifiedTokens } : {}),
   };
+}
+
+/**
+ * The same recorded entries `tokensOfActivity` totals, split by model and
+ * heaviest first. A model that recorded no tokens is left out instead of being
+ * printed as a zero line; tokens whose model id was never recorded stay the
+ * interval's own `unidentifiedTokens`, so the rows and that field together add
+ * up to the interval total exactly once.
+ */
+function modelsOfActivity(activity: UsageActivityInterval): UsageActivityModelTotals[] {
+  const rows = new Map<
+    string,
+    { modelId: string; providers: Set<string>; tokens: CostedTokens; stepCount: number }
+  >();
+  for (const entry of activity.entries) {
+    const existing = rows.get(entry.modelId);
+    if (existing === undefined) {
+      rows.set(entry.modelId, {
+        modelId: entry.modelId,
+        providers: new Set([entry.providerId]),
+        tokens: { ...entry.tokens },
+        stepCount: entry.stepCount,
+      });
+    } else {
+      existing.providers.add(entry.providerId);
+      existing.tokens = combinedTokens(existing.tokens, entry.tokens);
+      existing.stepCount += entry.stepCount;
+    }
+  }
+  return [...rows.values()]
+    .filter((row) => row.tokens.total > 0)
+    .sort(
+      (left, right) =>
+        right.tokens.total - left.tokens.total || compareIds(left.modelId, right.modelId),
+    )
+    .map((row) => ({
+      modelId: row.modelId,
+      // One model recorded under several runtime routes names no single
+      // provider, so the row keeps the model and leaves the route out.
+      ...(row.providers.size === 1 ? { providerId: [...row.providers][0] as string } : {}),
+      tokens: row.tokens,
+      stepCount: row.stepCount,
+    }));
 }
 
 /** Union of every window axis, the span one card's totals are counted over. */
@@ -1003,6 +1047,7 @@ export function createUsageSnapshotBuilder(
             scope.isEligibleModel,
           );
           const part = sumActivity([narrowed]);
+          const models = modelsOfActivity(narrowed);
           const output: UsageActivityIntervalTotals = {
             index,
             startMs: interval.startMs,
@@ -1013,6 +1058,7 @@ export function createUsageSnapshotBuilder(
             ...(part.unidentifiedTokens !== undefined
               ? { unidentifiedTokens: part.unidentifiedTokens }
               : {}),
+            ...(models.length > 0 ? { models } : {}),
           };
           return output;
         }),

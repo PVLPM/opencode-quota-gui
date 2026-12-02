@@ -4078,6 +4078,19 @@
   overflow-wrap: anywhere;
 }
 
+/* The inspected interval's recorded tokens per model: one short muted line
+   each, below the interval's own totals and never beside them. */
+.qg-usage-tooltip__models {
+  margin-top: 2px;
+}
+
+.qg-usage-tooltip__model {
+  color: var(--qg-text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .qg-usage-imported {
   gap: 8px;
   padding-bottom: 10px;

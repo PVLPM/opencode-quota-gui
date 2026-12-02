@@ -70,6 +70,7 @@ import {
   type UsageAccountActivity,
   type UsageActivity,
   type UsageActivityIntervalTotals,
+  type UsageActivityModelTotals,
   type UsageActivitySnapshot,
   type UsageActivityWindowTotals,
   type UsageBoundaryKind,
@@ -828,6 +829,17 @@ export function isUsageSnapshot(value: unknown): value is UsageSnapshot {
   return isArrayOf(value.accounts, (entry) => isUsageAccount(entry, modelCount));
 }
 
+/** One model's recorded tokens inside an interval. */
+function isUsageActivityModelTotals(value: unknown): value is UsageActivityModelTotals {
+  return (
+    isRecord(value) &&
+    isText(value.modelId) &&
+    isOptional(value.providerId, isText) &&
+    isCostedTokens(value.tokens) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER)
+  );
+}
+
 /** One interval's recorded tokens; `index` addresses the chart's interval list. */
 function isUsageActivityIntervalTotals(value: unknown): value is UsageActivityIntervalTotals {
   return (
@@ -840,7 +852,8 @@ function isUsageActivityIntervalTotals(value: unknown): value is UsageActivityIn
     isBoolean(value.incomplete) &&
     isOptional(value.unidentifiedTokens, (entry) =>
       isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER),
-    )
+    ) &&
+    isOptional(value.models, (entries) => isArrayOf(entries, isUsageActivityModelTotals))
   );
 }
 

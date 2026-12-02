@@ -25,6 +25,7 @@ import { buildUsageStepGeometry } from "../usage-chart-geometry";
 import {
   activityCostText,
   activityIntervalTokens,
+  activityModelLines,
   activityTokenTotal,
   displayPercent,
   observedChangeText,
@@ -605,27 +606,46 @@ export function UsageWindowChart(props: {
                   </Show>
                 }
               >
-                {(totals) => (
-                  <Show
-                    when={activeIntervalHasActivity(totals())}
-                    fallback={<p class="qg-usage-tooltip__note">No recorded activity</p>}
-                  >
-                    <div class="qg-usage-tooltip__row">
-                      <span>Recorded tokens</span>
-                      <span
-                        title={formatExactCount(
-                          activityTokenTotal(totals().tokens, totals().unidentifiedTokens),
-                        )}
-                      >
-                        {activityIntervalTokens(totals())}
-                      </span>
-                    </div>
-                    <div class="qg-usage-tooltip__row">
-                      <span>API equivalent</span>
-                      <span>{activityCostText(totals().tokens, totals().incomplete)}</span>
-                    </div>
-                  </Show>
-                )}
+                {(totals) => {
+                  // One shape for the interval's per-model lines: the heaviest
+                  // models, then what the limit left out, then tokens whose
+                  // model was never recorded.
+                  const lines = () => activityModelLines(totals());
+                  return (
+                    <Show
+                      when={activeIntervalHasActivity(totals())}
+                      fallback={<p class="qg-usage-tooltip__note">No recorded activity</p>}
+                    >
+                      <div class="qg-usage-tooltip__row">
+                        <span>Recorded tokens</span>
+                        <span
+                          title={formatExactCount(
+                            activityTokenTotal(totals().tokens, totals().unidentifiedTokens),
+                          )}
+                        >
+                          {activityIntervalTokens(totals())}
+                        </span>
+                      </div>
+                      <div class="qg-usage-tooltip__row">
+                        <span>API equivalent</span>
+                        <span>{activityCostText(totals().tokens, totals().incomplete)}</span>
+                      </div>
+                      <Show when={lines().models.length > 0}>
+                        <div class="qg-usage-tooltip__models">
+                          <For each={lines().models}>
+                            {(line) => <div class="qg-usage-tooltip__model">{line}</div>}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={lines().more}>
+                        {(more) => <p class="qg-usage-tooltip__note">{more()}</p>}
+                      </Show>
+                      <Show when={lines().unidentified}>
+                        {(line) => <p class="qg-usage-tooltip__note">{line()}</p>}
+                      </Show>
+                    </Show>
+                  );
+                }}
               </Show>
               <Show when={stateNote()}>
                 {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}

@@ -65,6 +65,7 @@ import {
   type UsageAccountActivityRecorded,
   type UsageActivity,
   type UsageActivityIntervalTotals,
+  type UsageActivityModelTotals,
   type UsageActivitySnapshot,
   type UsageActivityWindowTotals,
   type UsageBreakdownRow,
@@ -1767,7 +1768,33 @@ function readUsageActivityIntervalTotals(
     `${detail}.unidentifiedTokens`,
   );
   if (unidentifiedTokens !== undefined) parsed.unidentifiedTokens = unidentifiedTokens;
+  if (entry.models !== undefined) {
+    parsed.models = readArray(entry.models, endpoint, `${detail}.models`).map((model) =>
+      readUsageActivityModelTotals(model, endpoint, `${detail}.models[]`),
+    );
+  }
   return parsed;
+}
+
+function readUsageActivityModelTotals(
+  value: JsonValue,
+  endpoint: string,
+  detail: string,
+): UsageActivityModelTotals {
+  const entry = readRecord(value, endpoint, detail);
+  const providerId = readOptionalText(entry.providerId, endpoint, `${detail}.providerId`);
+  return {
+    modelId: readText(entry.modelId, endpoint, `${detail}.modelId`),
+    ...(providerId === undefined ? {} : { providerId }),
+    tokens: readCostedTokens(entry.tokens, endpoint, `${detail}.tokens`),
+    stepCount: readIntegerInRange(
+      entry.stepCount,
+      endpoint,
+      `${detail}.stepCount`,
+      0,
+      Number.MAX_SAFE_INTEGER,
+    ),
+  };
 }
 
 function readUsageActivityWindow(

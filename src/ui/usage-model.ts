@@ -134,6 +134,50 @@ export function activityIntervalTokens(totals: UsageActivityIntervalTotals): str
   return tokenText(activityTokenTotal(totals.tokens, totals.unidentifiedTokens));
 }
 
+/** The models a tooltip prints before it summarises the rest as one line. */
+export const USAGE_TOOLTIP_MODEL_LIMIT = 5;
+
+/**
+ * What a tooltip adds below an interval's own totals: one recorded-tokens line
+ * per model, heaviest first, and a single muted line for the models that did
+ * not fit. Recorded quantities only — no share of the observed change is named
+ * or implied, because attribution stays deferred (D7.2).
+ */
+export interface IntervalActivityModelLines {
+  /** `claude-x · 1.2M tokens` per model, heaviest first. */
+  models: string[];
+  /** `+2 more · 1.4M tokens` for the models the limit left out. */
+  more?: string;
+  /** `unidentified · 120k tokens` when no model id was recorded for some tokens. */
+  unidentified?: string;
+}
+
+/**
+ * The tooltip's per-model lines for one interval. The payload arrives heaviest
+ * first, so the limit keeps the heaviest models; the summary line accounts for
+ * the rest instead of hiding them.
+ */
+export function activityModelLines(
+  totals: UsageActivityIntervalTotals,
+  limit = USAGE_TOOLTIP_MODEL_LIMIT,
+): IntervalActivityModelLines {
+  const rows = totals.models ?? [];
+  const shown = rows.slice(0, limit);
+  const rest = rows.slice(limit);
+  const unidentified = totals.unidentifiedTokens ?? 0;
+  return {
+    models: shown.map((row) => `${row.modelId} · ${tokenText(row.tokens.total)}`),
+    ...(rest.length === 0
+      ? {}
+      : {
+          more: `+${rest.length} more · ${tokenText(
+            rest.reduce((sum, row) => sum + row.tokens.total, 0),
+          )}`,
+        }),
+    ...(unidentified > 0 ? { unidentified: `unidentified · ${tokenText(unidentified)}` } : {}),
+  };
+}
+
 /**
  * The compact cost one window header prints beside its token total: `≈ $3.92`
  * for a complete price, `≥ $1.10` when part of it is unpriced, `Unpriced` when

@@ -272,6 +272,19 @@ export interface UsageSnapshot {
  */
 export type UsageActivityScope = "account" | "provider";
 
+/**
+ * One model's recorded tokens inside an interval. A recorded quantity, never a
+ * share of the observed change: model attribution is deferred (D7.2), so these
+ * rows list what was recorded beside the burn and never explain it.
+ */
+export interface UsageActivityModelTotals {
+  modelId: string;
+  /** The billing provider, omitted when the model was recorded under several. */
+  providerId?: string;
+  tokens: CostedTokens;
+  stepCount: number;
+}
+
 /** Recorded activity of one interval of one quota window. */
 export interface UsageActivityIntervalTotals {
   /** Ordinal of the interval inside that window's `UsageWindowSeries.intervals`. */
@@ -287,6 +300,12 @@ export interface UsageActivityIntervalTotals {
    * They are included in `tokens.total` and cannot be priced.
    */
   unidentifiedTokens?: number;
+  /**
+   * The same interval's recorded tokens per model, heaviest first, models with
+   * no tokens omitted. `tokens.total` sums these rows exactly once; tokens
+   * whose model id was never recorded stay in `unidentifiedTokens`.
+   */
+  models?: UsageActivityModelTotals[];
 }
 
 /** One quota window's interval totals, for the chart tooltip. */

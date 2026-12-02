@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { compactActivityCost, windowHeaderStats } from "../src/ui/usage-model";
+import {
+  activityModelLines,
+  compactActivityCost,
+  USAGE_TOOLTIP_MODEL_LIMIT,
+  windowHeaderStats,
+} from "../src/ui/usage-model";
 
 /**
  * The window header has one line for cost, so the notation has to carry the
@@ -103,5 +108,98 @@ describe("window header stats", () => {
     expect(windowHeaderStats({ observedBurnPercentPoints: null, recorded: undefined })).toBe(
       undefined,
     );
+  });
+});
+
+/**
+ * The interval tooltip lists what the interval recorded per model. The rows are
+ * counts from one read, never a share of the observed change (attribution stays
+ * deferred, D7.2), and a long tail is summarised instead of pushing the tooltip
+ * past the chart it belongs to.
+ */
+describe("interval per-model lines", () => {
+  const tokens = (total: number) => ({
+    input: total,
+    output: 0,
+    reasoning: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    total,
+    apiEquivalentCostUsd: total / 1_000_000,
+    unpricedTokens: 0,
+    unknownTokens: 0,
+  });
+  const interval = (
+    models: { modelId: string; tokens: ReturnType<typeof tokens>; stepCount: number }[],
+    unidentifiedTokens?: number,
+  ) => ({
+    index: 0,
+    startMs: 0,
+    endMs: 1,
+    tokens: tokens(models.reduce((sum, model) => sum + model.tokens.total, 0)),
+    stepCount: models.reduce((sum, model) => sum + model.stepCount, 0),
+    incomplete: false,
+    ...(unidentifiedTokens === undefined ? {} : { unidentifiedTokens }),
+    models,
+  });
+
+  it("prints one compact line per model, heaviest first", () => {
+    expect(
+      activityModelLines(
+        interval([
+          { modelId: "gpt-5.2-codex", tokens: tokens(21_000_000), stepCount: 26 },
+          { modelId: "gpt-5.2", tokens: tokens(8_200_000), stepCount: 11 },
+        ]),
+      ),
+    ).toEqual({
+      models: ["gpt-5.2-codex · 21.0M tokens", "gpt-5.2 · 8.2M tokens"],
+    });
+  });
+
+  it("summarises the models the limit leaves out instead of hiding them", () => {
+    const models = [700_000, 600_000, 500_000, 400_000, 300_000, 200_000, 100_000].map(
+      (total, index) => ({ modelId: `model-${7 - index}`, tokens: tokens(total), stepCount: 1 }),
+    );
+    const lines = activityModelLines(interval(models));
+    expect(lines.models).toHaveLength(USAGE_TOOLTIP_MODEL_LIMIT);
+    expect(lines.models.at(-1)).toBe("model-3 · 300k tokens");
+    // The five visible rows plus the summary are the interval's own total.
+    expect(lines.more).toBe("+2 more · 300k tokens");
+  });
+
+  it("prints no summary line when every model fits", () => {
+    expect(
+      activityModelLines(
+        interval([
+          { modelId: "a", tokens: tokens(2_000), stepCount: 1 },
+          { modelId: "b", tokens: tokens(1_000), stepCount: 1 },
+        ]),
+      ).more,
+    ).toBeUndefined();
+  });
+
+  it("names tokens whose model was never recorded as their own line", () => {
+    const lines = activityModelLines(
+      interval(
+        [{ modelId: "claude-sonnet-4-5", tokens: tokens(1_500_000), stepCount: 3 }],
+        120_000,
+      ),
+    );
+    // The unnamed tokens stay beside the rows: a model row never claims them.
+    expect(lines.models).toEqual(["claude-sonnet-4-5 · 1.5M tokens"]);
+    expect(lines.unidentified).toBe("unidentified · 120k tokens");
+  });
+
+  it("adds nothing for an interval that lists no model", () => {
+    expect(
+      activityModelLines({
+        index: 0,
+        startMs: 0,
+        endMs: 1,
+        tokens: tokens(0),
+        stepCount: 0,
+        incomplete: false,
+      }),
+    ).toEqual({ models: [] });
   });
 });

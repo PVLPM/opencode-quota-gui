@@ -279,6 +279,13 @@ function accountEntry(snapshot: { accounts: readonly unknown[] }, accountKey: st
             tokens: CostedTokens;
             stepCount: number;
             incomplete: boolean;
+            unidentifiedTokens?: number;
+            models?: {
+              modelId: string;
+              providerId?: string;
+              tokens: CostedTokens;
+              stepCount: number;
+            }[];
           }[];
         }[];
       }
@@ -672,6 +679,162 @@ describe("usage activity enrichment: totals", () => {
       expect(interval.startMs).toBe(chartWindow?.intervals[index]?.startMs);
       expect(interval.endMs).toBe(chartWindow?.intervals[index]?.endMs);
     });
+  });
+});
+
+describe("usage activity enrichment: recorded tokens per model", () => {
+  it("lists the interval's models so their tokens add up to its own total", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([
+      {
+        atMs: at(20),
+        providerId: "anthropic",
+        modelId: "claude-sonnet-4-5",
+        tokenCount: 1000,
+        costUsd: 1,
+      },
+      {
+        atMs: at(40),
+        providerId: "anthropic",
+        modelId: "claude-sonnet-4-5",
+        tokenCount: 500,
+        costUsd: 0.5,
+      },
+      {
+        atMs: at(50),
+        providerId: "anthropic",
+        modelId: "claude-haiku-4-5",
+        tokenCount: 300,
+        costUsd: 0.1,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const interval = accountEntry(snapshot, "anthropic:aaaaaa")?.windows?.[0]?.intervals[0];
+    expect(interval?.tokens.total).toBe(1800);
+    // Two recorded steps of one model are one row; the heaviest model leads.
+    expect(
+      interval?.models?.map((model) => [model.modelId, model.tokens.total, model.stepCount]),
+    ).toEqual([
+      ["claude-sonnet-4-5", 1500, 2],
+      ["claude-haiku-4-5", 300, 1],
+    ]);
+    // Recorded counts, not shares: the rows are the interval total, once.
+    expect(interval?.models?.reduce((sum, model) => sum + model.tokens.total, 0)).toBe(
+      interval?.tokens.total,
+    );
+    // One runtime route bills this row, so the model names its provider.
+    expect(interval?.models?.map((model) => model.providerId)).toEqual(["anthropic", "anthropic"]);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+
+  it("counts a model once when one interval spans several elementary segments", async () => {
+    const db = await store();
+    const openai = { providerId: "openai", providerLabel: "OpenAI" };
+    const early = series("openai:aaaaaa", "window:five_hour|quota:percent", openai);
+    const late = series("openai:bbbbbb", "window:five_hour|quota:percent", openai);
+    // The sibling's two runs land inside the early account's own interval, so
+    // that interval is read from three elementary segments, not one.
+    record(db, at(0), [{ series: early, remaining: 80, resetAtMs: at(400) }]);
+    record(db, at(60), [{ series: late, remaining: 80, resetAtMs: at(500) }]);
+    record(db, at(90), [{ series: late, remaining: 60, resetAtMs: at(500) }]);
+    record(db, at(180), [{ series: early, remaining: 50, resetAtMs: at(400) }]);
+    const reader = activityReader([
+      { atMs: at(30), providerId: "openai", modelId: "gpt-5", tokenCount: 1000, costUsd: 1 },
+      { atMs: at(75), providerId: "openai", modelId: "gpt-5-mini", tokenCount: 40, costUsd: 0.04 },
+      { atMs: at(120), providerId: "openai", modelId: "gpt-5", tokenCount: 300, costUsd: 0.3 },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "current" });
+
+    const windows = accountEntry(snapshot, "openai:aaaaaa")?.windows ?? [];
+    expect(windows[0]?.intervals).toHaveLength(1);
+    const interval = windows[0]?.intervals[0];
+    expect(interval?.tokens.total).toBe(1340);
+    expect(interval?.stepCount).toBe(3);
+    // One row per model across all three segments: the two `gpt-5` steps are
+    // summed, never counted once per segment.
+    expect(
+      interval?.models?.map((model) => [model.modelId, model.tokens.total, model.stepCount]),
+    ).toEqual([
+      ["gpt-5", 1300, 2],
+      ["gpt-5-mini", 40, 1],
+    ]);
+    // The sibling card still shows only the step inside its own interval.
+    expect(accountEntry(snapshot, "openai:bbbbbb")?.windows?.[0]?.intervals[0]?.models).toEqual([
+      expect.objectContaining({ modelId: "gpt-5-mini", stepCount: 1 }),
+    ]);
+  });
+
+  it("leaves a model that recorded no tokens off the rows", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([
+      { atMs: at(20), providerId: "anthropic", modelId: "claude-opus", tokenCount: 0, costUsd: 0 },
+      {
+        atMs: at(40),
+        providerId: "anthropic",
+        modelId: "claude-sonnet-4-5",
+        tokenCount: 700,
+        costUsd: 7,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const interval = accountEntry(snapshot, "anthropic:aaaaaa")?.windows?.[0]?.intervals[0];
+    // The step is still a step, so the interval's count keeps it; only the
+    // zero-token model is left out instead of printed as a `0 tokens` line.
+    expect(interval?.stepCount).toBe(2);
+    expect(interval?.models).toEqual([
+      expect.objectContaining({ modelId: "claude-sonnet-4-5", stepCount: 1 }),
+    ]);
+    expect(interval?.models?.reduce((sum, model) => sum + model.tokens.total, 0)).toBe(
+      interval?.tokens.total,
+    );
+  });
+
+  it("keeps tokens without a model identity out of the rows", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+
+    const snapshot = await build(db, {
+      activity: async (query) => ({
+        intervals: query.intervals.map((interval) => ({
+          startMs: interval.startMs,
+          endMs: interval.endMs,
+          entries: [
+            {
+              providerId: "anthropic",
+              modelId: "claude-sonnet-4-5",
+              tokens: costed(500, 5),
+              stepCount: 1,
+            },
+          ],
+          incomplete: true,
+          unpricedTokens: 0,
+          unknownTokens: 0,
+          unidentifiedTokens: 250,
+          unidentifiedSteps: 1,
+        })),
+        coverage: { complete: true, stale: false },
+      }),
+    }).activity({ range: "24h" });
+
+    const interval = accountEntry(snapshot, "anthropic:aaaaaa")?.windows?.[0]?.intervals[0];
+    // The named stack stays the model's own; the unnamed tokens are reported
+    // beside it, so a row sum of the models never claims them.
+    expect(interval?.tokens.total).toBe(500);
+    expect(interval?.unidentifiedTokens).toBe(250);
+    expect(interval?.models?.map((model) => model.tokens.total)).toEqual([500]);
   });
 });
 
