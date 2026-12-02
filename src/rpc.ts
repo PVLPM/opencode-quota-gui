@@ -245,7 +245,8 @@ export type DashboardRpcCacheObserverEvent =
     }
   | {
       /**
-       * One completed Claude Agent invocation whose cache writes were observed as 1-hour-only.
+       * One completed Claude Agent invocation in a session whose cache writes were all observed
+       * as 1-hour-only.
        * Carries no transcript content, path or native id.
        */
       type: "session.cache.ttl";
