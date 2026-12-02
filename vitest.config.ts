@@ -241,6 +241,13 @@ export default defineConfig({
           // Tests that run git, build, or open SQLite take 7-11 s on the Windows CI runner and on a
           // busy machine, past Vitest's 5 s default. A test that really hangs still fails.
           testTimeout: 30_000,
+          // `dist/**` is compiler output, so the pipeline adds nothing: running
+          // the modules the smoke dashboard loads through Vite costs 3-5 s
+          // inside the worker, against 0.45 s when Node loads the same files as
+          // they are. This is the only project that loads `dist`, and the
+          // sources a test imports beside a built module still go through the
+          // pipeline.
+          server: { deps: { external: [/[\\/]dist[\\/]/] } },
         },
       },
       {
