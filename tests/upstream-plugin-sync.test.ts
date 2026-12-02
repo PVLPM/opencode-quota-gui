@@ -258,8 +258,17 @@ describe("upstream-plugin-sync", () => {
   });
 
   it("sanitizes unchanged-version copies before swapping them into place", async () => {
+    // The unchanged-version path is selected by the tracked identity as a whole
+    // (version, package, repo, reference dir, npm URL, publish time), so publish
+    // this plugin under the committed lock's identity. Changing only the version
+    // leaves two fields different and re-downloads the tarball instead.
     const geminiLatest = testState.latestByPluginId.get("opencode-gemini-auth");
-    testState.latestByPluginId.set("opencode-gemini-auth", { ...geminiLatest, version: "1.0.0" });
+    testState.latestByPluginId.set("opencode-gemini-auth", {
+      ...geminiLatest,
+      npmUrl: "https://www.npmjs.com/package/opencode-gemini-auth/v/1.0.0",
+      publishedAt: "2026-03-01T00:00:00.000Z",
+      version: "1.0.0",
+    });
 
     const geminiDistDir = path.join(
       testState.repoRoot,
