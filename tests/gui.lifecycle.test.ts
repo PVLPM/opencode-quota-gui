@@ -348,28 +348,37 @@ function makeWorkspace(): GuiConfigWorkspace {
   return workspace;
 }
 
+type TransportFactory = NonNullable<StartDashboardOptions["createServer"]>;
+
+/**
+ * Wraps a transport factory so every listener it starts is recorded in
+ * `transports` and marked released once that handle's `close` resolves. The
+ * transport factory is the lifecycle's only bind path, so tests that call
+ * `startDashboard` directly wrap it here too.
+ */
+function recordTransports(createTransport: TransportFactory): TransportFactory {
+  return async (serverOptions) => {
+    const handle = await createTransport(serverOptions);
+    const record: TransportRecord = { port: handle.port, live: true };
+    transports.push(record);
+    return {
+      port: handle.port,
+      url: handle.url,
+      close: async () => {
+        await handle.close();
+        record.live = false;
+      },
+    };
+  };
+}
+
 async function open(options: StartDashboardOptions): Promise<DashboardLease> {
-  // The transport factory is the lifecycle's only bind path, so every listener
-  // it starts passes through here and gets recorded.
-  const createTransport = options.createServer ?? createDashboardServer;
   const lease = await startDashboard({
     // Existing lifecycle tests never spawn the real `opencode --version` probe;
     // version-sensitive tests pass `hostVersion` or their own detector.
     detectHostVersion: async () => undefined,
     ...options,
-    createServer: async (serverOptions) => {
-      const handle = await createTransport(serverOptions);
-      const record: TransportRecord = { port: handle.port, live: true };
-      transports.push(record);
-      return {
-        port: handle.port,
-        url: handle.url,
-        close: async () => {
-          await handle.close();
-          record.live = false;
-        },
-      };
-    },
+    createServer: recordTransports(options.createServer ?? createDashboardServer),
   });
   leases.push(lease);
   return lease;
@@ -922,7 +931,7 @@ describe("dashboard production lifecycle", () => {
     expect(second.calls.quota).toBe(1);
 
     await leaseB.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
     expect(second.closes).toBe(1);
     // The first source was closed exactly once, at its own owner's disposal.
     expect(first.closes).toBe(1);
@@ -983,7 +992,7 @@ describe("dashboard production lifecycle", () => {
     expect(first.calls.quota).toBe(1);
 
     await leaseB.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
     expect(first.closes).toBe(1);
     expect(second.closes).toBe(1);
   });
@@ -1033,7 +1042,7 @@ describe("dashboard production lifecycle", () => {
     expect(second.calls.session).toBe(1);
 
     await leaseB.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
   });
 
   it("keeps the shared snapshot runtime usable after a web bind failure", async () => {
@@ -1128,7 +1137,7 @@ describe("dashboard production lifecycle", () => {
     expect((await fetch(`http://127.0.0.1:${port}/api/v1/health`)).status).toBe(200);
 
     await second.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
     expect(snapshots.closes).toBe(1);
     expect(snapshots.scopedViewers).toBe(0);
   });
@@ -1164,6 +1173,7 @@ describe("dashboard production lifecycle", () => {
         workspaceRoot: workspace.workspaceRoot,
         configDir: workspace.configDir,
         createSource: () => source,
+        createServer: recordTransports(createDashboardServer),
         logger: silent,
       });
       // A record from the old registry shape lacks the host runtime and cannot
@@ -1182,7 +1192,9 @@ describe("dashboard production lifecycle", () => {
       if (previous === undefined) delete globalState[legacyKey];
       else globalState[legacyKey] = previous;
     }
-    expect(await tryBind(port)).toBe(true);
+    // Our own transport bound the port and released it on dispose; the legacy
+    // record's fake handle was never adopted (it would have reported port 1).
+    expect(transports).toEqual([{ port, live: false }]);
     expect(legacyCloses).toBe(0);
   });
 
@@ -1225,7 +1237,9 @@ describe("dashboard production lifecycle", () => {
     // A full OpenCode process restart is required to guarantee the old
     // version's listener is gone; this module never adopted or closed it.
     expect(legacyBoundAfterDispose).toBe(true);
-    expect(await tryBind(port)).toBe(true);
+    // This probe's subject was the legacy listener the test opened itself, not a
+    // lifecycle transport: closing that handle is the release it can prove.
+    expect(legacyListener.listening).toBe(false);
   });
   it("attaches one shared viewer for multiple SSE clients and releases it after the last disconnect", async () => {
     const workspace = makeWorkspace();
@@ -1358,7 +1372,7 @@ describe("dashboard production lifecycle", () => {
     await expect(lease.dispose()).resolves.toBeUndefined();
     expect(closes).toBe(1);
     expect(logs.some((line) => line.includes("dashboard source close failed"))).toBe(true);
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
   });
 
   it("serves the models collection and filtered detail through the active owner's groups source", async () => {
@@ -1452,7 +1466,7 @@ describe("dashboard production lifecycle", () => {
     expect(second.groupQueries).toEqual([{ range: "30d", dimension: "provider" }]);
 
     await leaseB.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
     expect(second.closes).toBe(1);
     expect(first.closes).toBe(1);
   });
@@ -1519,7 +1533,7 @@ describe("dashboard production lifecycle", () => {
     // The failing delegate was asked, never silently replaced or re-created.
     expect(second.calls).toEqual({ home: 2, project: 0, session: 0, quota: 1, groups: 0 });
     await leaseB.dispose();
-    expect(await tryBind(port)).toBe(true);
+    expect(transports).toEqual([{ port, live: false }]);
     expect(second.closes).toBe(1);
   });
 
@@ -1575,7 +1589,9 @@ describe("dashboard production lifecycle", () => {
     expect(lease.state).toBe("unavailable");
     expect(lease.reason).toBe("source-unavailable");
     expect(lease.url).toBeUndefined();
-    expect(await tryBind(port)).toBe(true);
+    // The factory failure happens before any transport request: nothing of ours
+    // bound the port.
+    expect(transports).toEqual([]);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("source-unavailable");
     expect(logs[0]).not.toContain(workspace.configDir);
@@ -1601,7 +1617,8 @@ describe("dashboard production lifecycle", () => {
 
     expect(lease.state).toBe("unavailable");
     expect(lease.reason).toBe("settings-unavailable");
-    expect(await tryBind(port)).toBe(true);
+    // Same as the source failure: the settings factory fails before the bind.
+    expect(transports).toEqual([]);
     expect(logs).toHaveLength(1);
     expect(logs[0]).toContain("settings-unavailable");
   });
@@ -1810,6 +1827,7 @@ describe("dashboard production lifecycle", () => {
       client: dashboardClient,
       workspaceRoot: workspace.workspaceRoot,
       configDir: workspace.configDir,
+      createServer: recordTransports(createDashboardServer),
       logger: createGuiLogger({ sink: (line) => logs.push(line) }),
     });
     leases.push(lease);
@@ -1824,6 +1842,8 @@ describe("dashboard production lifecycle", () => {
       expect(logs[0]).not.toContain(workspace.configDir);
     }
     await expect(lease.dispose()).resolves.toBeUndefined();
-    expect(await tryBind(port)).toBe(true);
+    // The default source resolved, so the lease's one transport bound the port
+    // and dispose released it again.
+    expect(transports).toEqual([{ port, live: false }]);
   });
 });
