@@ -26,6 +26,7 @@ import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-g
 import type { RowId } from "../src/contracts/identity.js";
 import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
+import { MISTRAL_API_BILLING_CUTOFF_MS } from "../src/gui/usage-attribution.js";
 import {
   createUsageSnapshotBuilder,
   type UsageSnapshotBuilderOptions,
@@ -595,13 +596,112 @@ describe("usage activity enrichment: totals", () => {
 
     const entry = accountEntry(snapshot, "mistral:aaaaaa");
     expect(entry?.state).toBe("recorded");
-    // The Vibe subscription budget is a subscription meter: OpenCode's Mistral
-    // activity bills the API budget, so the Vibe row shows no interval rows at
-    // all rather than a card total copied onto it.
-    expect(entry?.windows?.map((window) => window.rowId)).toEqual([apiBudget.rowId]);
-    expect(entry?.windows?.[0]?.intervals.some((interval) => interval.tokens.total === 1200)).toBe(
-      true,
+    const windows = entry?.windows ?? [];
+    const totalsOf = (rowId: string) => {
+      const window = windows.find((candidate) => candidate.rowId === rowId);
+      return {
+        tokens: window?.intervals.reduce((sum, interval) => sum + interval.tokens.total, 0),
+        stepCount: window?.intervals.reduce((sum, interval) => sum + interval.stepCount, 0),
+      };
+    };
+    // This era is before the owner's 2026-12-01 split, so OpenCode's Mistral
+    // API activity still billed the Vibe subscription allowance.
+    expect(totalsOf(vibeBudget.rowId)).toEqual({ tokens: 1200, stepCount: 1 });
+    // The Studio row bills post-split activity only: this era is a measured
+    // zero on it, never a copy of the card's total and never double counted.
+    expect(totalsOf(apiBudget.rowId)).toEqual({ tokens: 0, stepCount: 0 });
+    expect(entry?.tokens?.total).toBe(1200);
+  });
+
+  it("splits the Mistral rows where the billing cutoff falls inside the range", async () => {
+    const db = await store();
+    const base = MISTRAL_API_BILLING_CUTOFF_MS;
+    const minute = (value: number): number => base + value * MINUTE;
+    const vibeBudget = series("mistral:aaaaaa", "named:Vibe budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    const apiBudget = series("mistral:aaaaaa", "named:API budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "API budget" }),
+    });
+    record(db, minute(-120), [
+      { series: vibeBudget, remaining: 80 },
+      { series: apiBudget, remaining: 70 },
+    ]);
+    record(db, minute(120), [
+      { series: vibeBudget, remaining: 70 },
+      { series: apiBudget, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: minute(-40),
+        providerId: "vibe-agent",
+        modelId: "devstral-medium",
+        tokenCount: 100,
+        costUsd: 1,
+      },
+      {
+        atMs: minute(-30),
+        providerId: "mistral",
+        modelId: "mistral-large",
+        tokenCount: 200,
+        costUsd: 2,
+      },
+      {
+        atMs: minute(10),
+        providerId: "mistral",
+        modelId: "mistral-small",
+        tokenCount: 400,
+        costUsd: 4,
+      },
+      {
+        atMs: minute(30),
+        providerId: "vibe-agent",
+        modelId: "mistral-medium",
+        tokenCount: 800,
+        costUsd: 8,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read, now: () => minute(240) }).activity({
+      range: "24h",
+    });
+
+    const entry = accountEntry(snapshot, "mistral:aaaaaa");
+    const windows = entry?.windows ?? [];
+    const windowOf = (rowId: string) => windows.find((candidate) => candidate.rowId === rowId);
+    const totalsOf = (rowId: string) => {
+      const window = windowOf(rowId);
+      return {
+        tokens: window?.intervals.reduce((sum, interval) => sum + interval.tokens.total, 0),
+        stepCount: window?.intervals.reduce((sum, interval) => sum + interval.stepCount, 0),
+      };
+    };
+    // Vibe through ACP always bills the allowance: its step before the cutoff
+    // and its step after it both land there.
+    expect(totalsOf(vibeBudget.rowId)).toEqual({ tokens: 1100, stepCount: 3 });
+    // Only the post-cutoff API step bills the Studio row.
+    expect(totalsOf(apiBudget.rowId)).toEqual({ tokens: 400, stepCount: 1 });
+    // One recorded step feeds exactly one Mistral row, so the card total is the
+    // sum of both rows and never a step counted twice.
+    expect(entry?.tokens?.total).toBe(1500);
+    expect(entry?.stepCount).toBe(4);
+
+    // The one chart interval that straddles the cutoff is split for the rows
+    // instead of being claimed whole by whichever period it starts in: the
+    // Vibe row keeps its own steps on both sides, the Studio row the API step.
+    const vibeIntervals = windowOf(vibeBudget.rowId)?.intervals ?? [];
+    const apiIntervals = windowOf(apiBudget.rowId)?.intervals ?? [];
+    const straddling = vibeIntervals.find(
+      (interval) => interval.startMs < base && interval.endMs > base,
     );
+    expect(straddling?.tokens.total).toBe(1100);
+    expect(straddling?.stepCount).toBe(3);
+    expect(apiIntervals[straddling?.index ?? -1]?.tokens.total).toBe(400);
+    expect(apiIntervals[straddling?.index ?? -1]?.stepCount).toBe(1);
   });
 
   it("narrows a model-scoped row to the models that row bills", async () => {

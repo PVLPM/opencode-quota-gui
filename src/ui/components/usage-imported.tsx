@@ -18,8 +18,8 @@ import { ProviderLogo } from "./provider-logo";
 
 /**
  * The quota card a harness's own recorded history can be billed by. These are
- * the reviewed runtime-provider entries in `src/gui/usage-attribution.ts:87`
- * (`claude-agent` owns `claude-code`) and `:89` (`openai` owns `codex`); they
+ * the reviewed runtime-provider entries in `src/gui/usage-attribution.ts:90`
+ * (`claude-agent` owns `claude-code`) and `:92` (`openai` owns `codex`); they
  * are restated here only because `src/ui` is browser-safe and never imports
  * `src/gui`. The provider that *prices* an imported model row (`anthropic`,
  * `openai`; `src/lib/usage-store.ts:563-565`) answers a different question and

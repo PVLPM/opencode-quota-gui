@@ -74,7 +74,12 @@ import {
   type UsageStoredRun,
 } from "../lib/usage-store.js";
 import { resolveHostTimeZone } from "./time-zone.js";
-import { attributionScopeForRow, type UsageAttributionScope } from "./usage-attribution.js";
+import {
+  attributionProviderIdsAt,
+  attributionScopeBoundaries,
+  attributionScopeForRow,
+  type UsageAttributionScope,
+} from "./usage-attribution.js";
 import type { UsageImportStatus } from "./usage-import-service.js";
 import {
   buildUsageWindowSeries,
@@ -429,10 +434,13 @@ function firstSegmentAtOrAfter(segments: readonly { startMs: number }[], timeMs:
  * One interval's recorded activity. Every interval boundary is a segment
  * boundary, so an interval is always a whole number of segments; anything else
  * means the read did not cover it and is reported as no evidence, not as zero.
+ * `narrow` filters one segment on its own, because a row's billing scope can
+ * change between segments.
  */
 function activityForInterval(
   activity: ProviderActivity | undefined,
   interval: { startMs: number; endMs: number },
+  narrow?: (part: UsageActivityInterval) => UsageActivityInterval,
 ): UsageActivityInterval {
   if (interval.endMs <= interval.startMs || activity?.result === undefined) {
     return emptyActivity(interval);
@@ -448,7 +456,7 @@ function activityForInterval(
     const part = activity.result.intervals[index];
     if (segment === undefined || part === undefined || segment.startMs >= interval.endMs) break;
     if (part.endMs > interval.endMs) break;
-    parts.push(part);
+    parts.push(narrow === undefined ? part : narrow(part));
   }
   if (parts.length === 0) return emptyActivity(interval);
   if (parts.length === 1) return parts[0] as UsageActivityInterval;
@@ -938,6 +946,14 @@ export function createUsageSnapshotBuilder(
           points.add(clamp(interval.endMs));
         }
       }
+      // A time-bounded row scope (the Mistral split) only narrows a segment it
+      // does not straddle, so its validity edges are segment edges too.
+      for (const scope of account.rowScopes.values()) {
+        for (const boundary of attributionScopeBoundaries(scope)) {
+          if (boundary <= envelope.startMs || boundary >= envelope.endMs) continue;
+          points.add(clamp(boundary));
+        }
+      }
     }
 
     for (const [key, group] of groups) {
@@ -975,22 +991,26 @@ export function createUsageSnapshotBuilder(
   }
 
   /**
-   * One interval narrowed to what a single row can bill. The row's provider ids
-   * and its model scope are the reviewed attribution rules, reused rather than
-   * restated: anything they exclude is not this row's recorded activity.
+   * One activity segment narrowed to what a single row can bill. The row's
+   * provider ids at that segment (a time-bounded scope only claims its own
+   * period) and its model scope are the reviewed attribution rules, reused
+   * rather than restated: anything they exclude is not this row's activity.
    */
   function rowActivity(
     part: UsageActivityInterval,
-    providerIds: ReadonlySet<string>,
-    isEligibleModel: ((modelId: string) => boolean) | undefined,
+    scope: UsageAttributionScope,
   ): UsageActivityInterval {
+    const providerIds = new Set(attributionProviderIdsAt(scope, part.startMs));
+    const isEligibleModel = scope.isEligibleModel;
     const entries = part.entries.filter(
       (entry) =>
         providerIds.has(entry.providerId) &&
         (isEligibleModel === undefined || isEligibleModel(entry.modelId)),
     );
-    // A model-scoped row cannot claim tokens whose model was never recorded.
-    return isEligibleModel === undefined
+    // A narrowed row cannot claim tokens whose model or provider was never
+    // recorded: they may belong to a model it excludes, or to a period another
+    // row bills.
+    return isEligibleModel === undefined && scope.providerWindows === undefined
       ? { ...part, entries }
       : { ...part, entries, unidentifiedTokens: 0, unidentifiedSteps: 0 };
   }
@@ -1037,15 +1057,10 @@ export function createUsageSnapshotBuilder(
       // No verified billing link for this row: it carries no recorded-activity
       // rows at all instead of the card's provider-wide totals.
       if (scope === undefined || !scope.known) continue;
-      const providerIds = new Set(scope.providerIds);
       windows.push({
         rowId: window.rowId,
         intervals: window.intervals.map((interval, index) => {
-          const narrowed = rowActivity(
-            activityForInterval(group, interval),
-            providerIds,
-            scope.isEligibleModel,
-          );
+          const narrowed = activityForInterval(group, interval, (part) => rowActivity(part, scope));
           const part = sumActivity([narrowed]);
           const models = modelsOfActivity(narrowed);
           const output: UsageActivityIntervalTotals = {
