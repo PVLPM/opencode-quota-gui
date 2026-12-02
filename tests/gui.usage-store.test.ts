@@ -1664,12 +1664,10 @@ describe("usage recorder: store recovery and lock carry-over", () => {
 
   it("answers diagnostics facts from its own store, and undefined when it cannot", async () => {
     const recorder = createUsageRecorder({ path, now: () => BASE });
-    // A recorder that never observed still reports its store's real state.
-    expect(await recorder.historyFacts()).toEqual({
-      engine: "sqlite",
-      schemaVersion: 4,
-      seriesCount: 0,
-    });
+    // A copy must never create history: no store yet means no facts, and the
+    // diagnostics read leaves no file behind for the next observation.
+    expect(await recorder.historyFacts()).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
 
     recorder.observe(
       live(
