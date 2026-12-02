@@ -103,6 +103,132 @@ function denseVibeSnapshot(): UsageSnapshot {
 }
 
 /**
+ * A card that reports both of its windows: the five-hour window whose sessions
+ * actually ran, and the weekly window polled on the same rhythm. The weekly plot
+ * is read in those sessions, so its marks are one per session rather than a
+ * bucket of its own, and the idle day between two sessions carries none.
+ */
+function sessionedSnapshot(): UsageSnapshot {
+  const start = Date.UTC(2026, 11, 1);
+  const at = (ms: number): number => start + ms;
+  const minute = 60_000;
+  const fiveHours = 5 * HOUR_MS;
+  const fiveHourPoints = [
+    {
+      startMs: at(5 * minute),
+      endMs: at(10 * minute),
+      remainingPercent: 90,
+      resetAtMs: at(fiveHours),
+    },
+    {
+      startMs: at(50 * minute),
+      endMs: at(55 * minute),
+      remainingPercent: 84,
+      resetAtMs: at(fiveHours),
+    },
+    {
+      startMs: at(fiveHours + 10 * minute),
+      endMs: at(fiveHours + 15 * minute),
+      remainingPercent: 100,
+      resetAtMs: at(2 * fiveHours),
+    },
+    {
+      startMs: at(2 * fiveHours + 180 * minute),
+      endMs: at(2 * fiveHours + 185 * minute),
+      remainingPercent: 95,
+      resetAtMs: at(2 * fiveHours),
+    },
+    {
+      startMs: at(3 * 24 * HOUR_MS + 10 * minute),
+      endMs: at(3 * 24 * HOUR_MS + 15 * minute),
+      remainingPercent: 100,
+      resetAtMs: at(3 * 24 * HOUR_MS + fiveHours),
+    },
+  ].map((point) => ({ ...point, sampleCount: 1, source: "opencode-poll" as const }));
+  const fiveHour = {
+    rowId: "window:five_hour" as RowId,
+    label: "5h limit",
+    metric: { kind: "window" as const, window: "five_hour" as const },
+    measurement: "provider-observed" as const,
+    axis: { startMs: at(0), endMs: at(7 * 24 * HOUR_MS) },
+    coverage: { observedMs: fiveHours, sampleCount: fiveHourPoints.length },
+    points: fiveHourPoints,
+    links: [
+      { kind: "observed" as const },
+      { kind: "boundary" as const, boundary: "reset" as const, atMs: at(fiveHours) },
+      { kind: "observed" as const },
+      // The reset that ended the idle day, when the third session opened.
+      { kind: "boundary" as const, boundary: "reset" as const, atMs: at(3 * 24 * HOUR_MS) },
+    ],
+    intervals: [],
+    totals: {
+      observedBurnPercentPoints: 0,
+      attributedBurnPercentPoints: 0,
+      unattributedBurnPercentPoints: 0,
+    },
+    breakdown: [],
+  };
+  const weeklyPoints = [
+    { startMs: at(5 * minute), endMs: at(20 * minute), remainingPercent: 60 },
+    {
+      startMs: at(fiveHours + 10 * minute),
+      endMs: at(fiveHours + 25 * minute),
+      remainingPercent: 58,
+    },
+    {
+      startMs: at(3 * 24 * HOUR_MS + 10 * minute),
+      endMs: at(3 * 24 * HOUR_MS + 25 * minute),
+      remainingPercent: 40,
+    },
+  ].map((point) => ({ ...point, sampleCount: 1, source: "opencode-poll" as const }));
+  return {
+    generatedAtMs: at(7 * 24 * HOUR_MS),
+    range: "7d",
+    timeZone: "UTC",
+    span: { startMs: at(0), endMs: at(7 * 24 * HOUR_MS) },
+    accounts: [
+      {
+        accountKey: "synthetic-openai",
+        providerId: "openai",
+        providerLabel: "OpenAI",
+        planLabel: "Plus",
+        source: "opencode-poll",
+        windows: [
+          fiveHour,
+          {
+            rowId: "window:weekly" as RowId,
+            label: "Weekly",
+            metric: { kind: "window" as const, window: "week" as const },
+            measurement: "provider-observed" as const,
+            axis: { startMs: at(0), endMs: at(7 * 24 * HOUR_MS) },
+            coverage: { observedMs: 7 * 24 * HOUR_MS, sampleCount: weeklyPoints.length },
+            points: weeklyPoints,
+            links: [
+              { kind: "observed" as const },
+              // A weekly reset between the last two sessions.
+              {
+                kind: "boundary" as const,
+                boundary: "reset" as const,
+                atMs: at(2 * 24 * HOUR_MS + 12 * HOUR_MS),
+              },
+            ],
+            intervals: [],
+            totals: {
+              observedBurnPercentPoints: 20,
+              attributedBurnPercentPoints: 0,
+              unattributedBurnPercentPoints: 20,
+            },
+            breakdown: [],
+          },
+        ],
+      },
+    ],
+    models: [],
+    imports: [],
+  };
+}
+
+/**
  * The Mistral billing card as the provider registers it: one vendor identity
  * (`mistral`, `Mistral Vibe`) whose Vibe allowance and Studio API budget are two
  * separate budget rows. Its window series are the fixture's own, re-keyed to the
@@ -190,18 +316,22 @@ describe("Usage view DOM", () => {
     // One continuous path for the whole run, never a broken or doubled line.
     expect(window?.querySelectorAll("path.qg-usage-chart__line")).toHaveLength(1);
 
-    // A thirty-day axis steps by the day: one mark per step that holds a
-    // reading, never one per reading. The day and a half of dense polling is two
-    // steps, so the plot shows a couple of marks instead of a bead chain.
+    // This card reports no five-hour window, so the thirty-day axis steps by the
+    // fixed five-hour session: the day and a half of dense polling is eight
+    // sessions, never forty-eight marks.
     const chart = window?.querySelector(".qg-chart");
-    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(24 * HOUR_MS);
+    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(5 * HOUR_MS);
+    expect(chart?.getAttribute("data-usage-step-kind")).toBe("session");
     const dots = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])];
     expect(dots.length).toBeGreaterThan(1);
-    expect(dots.length).toBeLessThanOrEqual(30);
+    expect(dots.length).toBeLessThanOrEqual(9);
+    // A session is narrower than the marks' spacing on a month, so a mark is
+    // kept only where there is room; the newest reading is never dropped.
     const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
-    for (let index = 1; index < dots.length; index += 1) {
-      const previous = dots[index - 1] as SVGCircleElement;
-      const dot = dots[index] as SVGCircleElement;
+    const spaced = dots.slice(0, -1);
+    for (let index = 1; index < spaced.length; index += 1) {
+      const previous = spaced[index - 1] as SVGCircleElement;
+      const dot = spaced[index] as SVGCircleElement;
       expect(
         Math.hypot(
           Number(dot.getAttribute("cx")) - Number(previous.getAttribute("cx")),
@@ -215,6 +345,101 @@ describe("Usage view DOM", () => {
       Number(chart?.getAttribute("data-usage-latest-x")),
     );
 
+    dispose();
+  });
+
+  it("steps a weekly plot by the card's own five-hour sessions", async () => {
+    const { target, dispose } = mount("remaining", {
+      snapshot: sessionedSnapshot(),
+      activity: "none",
+    });
+    const windows = [...(target.querySelectorAll<HTMLElement>(".qg-usage-window") ?? [])];
+    const title = (window: HTMLElement): string =>
+      window.querySelector(".qg-usage-window__title")?.textContent ?? "";
+    const weekly = windows.find((window) => title(window).startsWith("Weekly"));
+    expect(weekly).toBeDefined();
+    if (weekly === undefined) throw new Error("the weekly window was not rendered");
+
+    const chart = weekly.querySelector(".qg-chart");
+    // The weekly plot is read in the sessions the same card's five-hour window
+    // actually ran, not in a bucket of the weekly window's own.
+    expect(chart?.getAttribute("data-usage-step-kind")).toBe("session");
+    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(5 * HOUR_MS);
+
+    // Marks land on the sessions: one each, on the session's closing reading,
+    // and the idle day between them carries none.
+    const grid = weekly.querySelector(".qg-chart__grid-line");
+    const plotLeft = Number(grid?.getAttribute("x1"));
+    const plotWidth = Number(grid?.getAttribute("x2")) - plotLeft;
+    // Offsets into the seven-day axis, which is the weekly window's own axis.
+    const xFor = (offsetMs: number): number =>
+      plotLeft + (offsetMs / (7 * 24 * HOUR_MS)) * plotWidth;
+    const dots = [...(weekly.querySelectorAll("circle.qg-usage-chart__dot") ?? [])].map((dot) =>
+      Number(dot.getAttribute("cx")),
+    );
+    expect(dots).toHaveLength(3);
+    expect(dots[0]).toBeCloseTo(xFor(20 * 60_000));
+    expect(dots[1]).toBeCloseTo(xFor(5 * HOUR_MS + 25 * 60_000));
+    expect(dots[2]).toBeCloseTo(xFor(3 * 24 * HOUR_MS + 25 * 60_000));
+    // Nothing is marked between the second session and the third: the plot says
+    // what was observed, never that the allowance stood still for two days.
+    expect(dots.filter((x) => x > xFor(10 * HOUR_MS) && x < xFor(3 * 24 * HOUR_MS))).toEqual([]);
+
+    // Hovering a mark inspects the session it closes, named as a session with
+    // its own clocks.
+    const surface = weekly.querySelector<HTMLElement>(".qg-chart__surface");
+    if (surface) {
+      // happy-dom has no layout: give the surface the plot's own box.
+      surface.getBoundingClientRect = () => ({
+        left: 0,
+        top: 0,
+        right: plotWidth,
+        bottom: 100,
+        width: plotWidth,
+        height: 100,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      });
+    }
+    surface?.dispatchEvent(
+      new PointerEvent("pointermove", { clientX: (dots[1] as number) - plotLeft, bubbles: true }),
+    );
+    await Promise.resolve();
+    const tooltip = () => weekly.querySelector(".qg-usage-chart__tooltip");
+    expect(tooltip()?.querySelector(".qg-usage-tooltip__time")?.textContent).toBe(
+      "5h session · 1 Dec 05:00–10:00",
+    );
+    // The change is the weekly window's own, measured across the step.
+    expect(tooltip()?.textContent).toContain("Change of allowance");
+    expect(tooltip()?.textContent).toContain("−2%");
+
+    // The keyboard walks sessions, not readings, and the last one names the
+    // weekly reset that opened it.
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+    await Promise.resolve();
+    expect(tooltip()?.querySelector(".qg-usage-tooltip__time")?.textContent).toBe(
+      "5h session · 1 Dec 00:05–05:00",
+    );
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await Promise.resolve();
+    expect(tooltip()?.querySelector(".qg-usage-tooltip__time")?.textContent).toBe(
+      "5h session · 1 Dec 05:00–10:00",
+    );
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    await Promise.resolve();
+    expect(tooltip()?.querySelector(".qg-usage-tooltip__time")?.textContent).toBe(
+      "5h session · 4 Dec 00:00–05:00",
+    );
+    expect(tooltip()?.textContent).toContain("Reset");
+
+    // A screen reader hears the step's own span and what it measured.
+    const valuetext = surface?.getAttribute("aria-valuetext") ?? "";
+    expect(valuetext).toContain("5h session, 4 Dec 00:00–05:00");
+    expect(valuetext).toContain("Remaining");
+    // The plot's own description says how it is read.
+    const described = weekly.querySelector(".qg-usage-chart__plot");
+    expect(described?.getAttribute("aria-label") ?? "").toContain("One dot per 5h session");
     dispose();
   });
 

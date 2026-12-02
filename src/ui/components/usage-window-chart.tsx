@@ -41,6 +41,12 @@ import {
   windowHeaderStats,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
+import {
+  buildUsageChartGrid,
+  isFiveHourSessionRow,
+  usageSessionLabel,
+  usageSessionSpanText,
+} from "../usage-session";
 import { usageTimeStepLengthText, usageTimeStepSpanText } from "../usage-time-step";
 
 /**
@@ -96,6 +102,12 @@ export function UsageWindowChart(props: {
   /** Recorded totals for this window's intervals; absent until the read lands. */
   activityWindow?: UsageActivityWindowTotals;
   activityState: UsageActivityCardState;
+  /**
+   * The card's own five-hour window, when it reports one. Its recorded sessions
+   * are the steps of this longer plot, so every mark here is one session that
+   * happened there; absent means the fixed five-hour clock steps.
+   */
+  sessionSource?: UsageWindowSeries;
 }): JSX.Element {
   const inspection = createChartInspection();
   const active = inspection.active;
@@ -127,9 +139,24 @@ export function UsageWindowChart(props: {
   });
   const axisSpanMs = () => renderAxis().endMs - renderAxis().startMs;
 
+  /**
+   * The steps this plot is read in: clock steps up to a day of axis — and always
+   * for a five-hour window itself — then one session per step, taken from the
+   * card's own 5h window so the long plot and the 5h plot line up.
+   */
+  const grid = createMemo(() =>
+    buildUsageChartGrid({
+      axis: renderAxis(),
+      plotWidth: plotRect(size).width,
+      timeZone: props.timeZone,
+      clockOnly: isFiveHourSessionRow(props.window.rowId),
+      ...(props.sessionSource === undefined ? {} : { sessions: props.sessionSource }),
+    }),
+  );
   const geometry = createMemo(() =>
     buildUsageStepGeometry({
       axis: renderAxis(),
+      grid: grid(),
       plot: plotRect(size),
       mode: props.mode,
       timeZone: props.timeZone,
@@ -302,9 +329,13 @@ export function UsageWindowChart(props: {
     return step === undefined ? undefined : stepStateText(step);
   };
 
+  /** A session step names the session and prints its exact clocks. */
+  const sessionStep = (): boolean => geometry().stepKind === "session";
   const stepTime = (): string => {
     const step = activeStep();
-    return step === undefined ? "" : usageTimeStepSpanText(step, props.timeZone);
+    if (step === undefined) return "";
+    if (!sessionStep()) return usageTimeStepSpanText(step, props.timeZone);
+    return `${usageSessionLabel(geometry().timeStepMs)} · ${usageSessionSpanText(step, props.timeZone)}`;
   };
 
   const ariaText = (): string => {
@@ -312,7 +343,9 @@ export function UsageWindowChart(props: {
     if (step === undefined) return "No usage measurements in this range";
     const parts = [
       props.window.label,
-      usageTimeStepSpanText(step, props.timeZone, "long"),
+      sessionStep()
+        ? `${usageSessionLabel(geometry().timeStepMs)}, ${usageSessionSpanText(step, props.timeZone)}`
+        : usageTimeStepSpanText(step, props.timeZone, "long"),
       `${percentModeLabel(props.mode)} ${formatPercentExact(
         displayPercent(step.remainingPercent, props.mode),
       )}`,
@@ -330,8 +363,11 @@ export function UsageWindowChart(props: {
   const chartAriaLabel = (): string => {
     const axis = renderAxis();
     const estimate = projection() === undefined ? "" : " An amber dashed line projects runway.";
-    const stepLength = usageTimeStepLengthText(geometry().timeStepMs, "long");
-    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. The axis steps by ${stepLength}; one dot marks each step's latest stored measurement, and time outside the stored history stays empty.${estimate}`;
+    const stepping =
+      geometry().stepKind === "session"
+        ? `One dot per ${usageSessionLabel(geometry().timeStepMs)} marks that session's latest stored measurement`
+        : `The axis steps by ${usageTimeStepLengthText(geometry().timeStepMs, "long")}; one dot marks each step's latest stored measurement`;
+    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. ${stepping}, and time outside the stored history stays empty.${estimate}`;
   };
 
   const pointerAt = (event: PointerEvent): void => {
@@ -408,6 +444,7 @@ export function UsageWindowChart(props: {
         class="qg-chart qg-usage-chart"
         data-usage-latest-x={geometry().latest?.x}
         data-usage-step-ms={geometry().timeStepMs}
+        data-usage-step-kind={geometry().stepKind}
       >
         <svg
           class="qg-usage-chart__plot"

@@ -112,11 +112,11 @@ describe("usage chart geometry", () => {
     expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "reset", between: false }]);
     // A boundary starts a new path instead of drawing across the jump.
     expect(geometry.linePaths[1]).toBe("M 60.00 60.00 C 66.67 60.00 73.33 60.00 80.00 60.00");
-    // Readings either side of the gap keep a mark, and so does the boundary's
-    // own edge: the marks are the evidence the line is drawn from. Each sits on
-    // the reading's last stored instant.
+    // One step holds all three readings, so its closing reading carries the
+    // mark, and the break keeps both of its own. The first reading carries none:
+    // it is the line's own start, not a step's balance. Each mark sits on the
+    // reading's last stored instant.
     expect(geometry.measurementDots).toEqual([
-      { x: 20, y: 20 },
       { x: 40, y: 30 },
       { x: 80, y: 60 },
     ]);
@@ -281,7 +281,7 @@ describe("usage chart geometry", () => {
     expect(new Set(assigned).size).toBe(assigned.length);
   });
 
-  it("keeps a densely polled 30-day axis at a handful of separated marks", () => {
+  it("keeps a densely polled 30-day axis at fixed five-hour sessions", () => {
     // The owner's Vibe window: a 30-day axis and a day and a half of polling —
     // every reading its own value — compressed into the first forty units. A
     // mark per reading painted a band over the line; a mark per day does not.
@@ -301,19 +301,26 @@ describe("usage chart geometry", () => {
       intervals: [],
     });
 
-    expect(geometry.timeStepMs).toBe(DAY_MS);
+    // No five-hour sibling exists for this row, so the plot steps by the fixed
+    // five-hour clock: the day and a half of polling is eight sessions, not
+    // forty-eight readings.
+    expect(geometry.timeStepMs).toBe(5 * HOUR_MS);
+    expect(geometry.stepKind).toBe("session");
     // One path, drawn from the first reading and never cut.
     expect(geometry.linePaths).toHaveLength(1);
     expect(geometry.linePaths[0]?.startsWith("M 39.48 ")).toBe(true);
 
-    // A day and a half of polling is two steps, so two marks close them, plus
-    // the first reading of the run: never a bead chain over the line.
     const dots = geometry.measurementDots;
-    expect(dots.length).toBeLessThanOrEqual(3);
+    expect(dots.length).toBeLessThanOrEqual(9);
+    // A month-long axis makes one session narrower than the marks' own spacing,
+    // so a mark is kept only where there is room for it: the newest reading is
+    // the one mark that is never dropped, and every other mark keeps clear of
+    // its neighbour.
     const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
-    for (let index = 1; index < dots.length; index += 1) {
-      const previous = dots[index - 1] as { x: number; y: number };
-      const dot = dots[index] as { x: number; y: number };
+    const spaced = dots.slice(0, -1);
+    for (let index = 1; index < spaced.length; index += 1) {
+      const previous = spaced[index - 1] as { x: number; y: number };
+      const dot = spaced[index] as { x: number; y: number };
       expect(Math.hypot(dot.x - previous.x, dot.y - previous.y)).toBeGreaterThanOrEqual(
         paintedDiameter,
       );
@@ -321,6 +328,110 @@ describe("usage chart geometry", () => {
     // The newest reading keeps its mark: it carries the balance the header
     // prints.
     expect(dots.at(-1)).toEqual(geometry.latest);
+  });
+
+  it("marks only the five-hour sessions that happened, never the idle stretch", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const at = (ms: number): number => start + ms;
+    const sessions = {
+      kind: "session" as const,
+      lengthMs: 5 * HOUR_MS,
+      spans: [
+        { startMs: at(0), endMs: at(5 * HOUR_MS) },
+        { startMs: at(3 * DAY_MS), endMs: at(3 * DAY_MS + 5 * HOUR_MS) },
+      ],
+    };
+    const points = [
+      point(at(10 * MINUTE_MS), at(20 * MINUTE_MS), 90),
+      point(at(4 * HOUR_MS), at(4.5 * HOUR_MS), 80),
+      // Polled in the idle stretch between two sessions: no session covers it.
+      point(at(DAY_MS + 10 * MINUTE_MS), at(DAY_MS + 20 * MINUTE_MS), 75),
+      point(at(3 * DAY_MS + 10 * MINUTE_MS), at(3 * DAY_MS + 20 * MINUTE_MS), 70),
+    ];
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: at(0), endMs: at(7 * DAY_MS) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points,
+      links: [{ kind: "observed" }, { kind: "observed" }, { kind: "observed" }],
+      intervals: [
+        interval(0, 1, at(20 * MINUTE_MS), at(4 * HOUR_MS), "observed", 90, 80),
+        interval(1, 2, at(4.5 * HOUR_MS), at(DAY_MS + 10 * MINUTE_MS), "observed", 80, 75),
+        interval(
+          2,
+          3,
+          at(DAY_MS + 20 * MINUTE_MS),
+          at(3 * DAY_MS + 10 * MINUTE_MS),
+          "observed",
+          75,
+          70,
+        ),
+      ],
+      grid: sessions,
+    });
+
+    // The idle day produces no step at all, so nothing can be inspected there.
+    expect(geometry.timeSteps.map((step) => [step.startMs, step.endMs])).toEqual([
+      [at(0), at(5 * HOUR_MS)],
+      [at(3 * DAY_MS), at(3 * DAY_MS + 5 * HOUR_MS)],
+    ]);
+    expect(geometry.stepKind).toBe("session");
+    // Both readings of the first session collapse into its one mark, drawn on
+    // the reading that closed it; the idle reading carries no mark of its own.
+    expect(geometry.timeSteps[0]?.readings).toEqual([0, 1]);
+    expect(geometry.measurementDots).toHaveLength(2);
+    expect(geometry.measurementDots[0]).toEqual({
+      x: geometry.xForMs(at(4.5 * HOUR_MS)),
+      y: geometry.yForPercent(80),
+    });
+    // A session's change of allowance is measured from the reading before it,
+    // so the stretch between two sessions is owned by the later one instead of
+    // being dropped from the window's burn.
+    expect(geometry.timeSteps[1]?.burnPercentPoints).toBe(5);
+    // The interval that closed inside the idle stretch belongs to no step, which
+    // is the only honest place for activity nothing observed the end of.
+    expect(geometry.timeSteps.map((step) => step.intervalIndexes)).toEqual([[0], [2]]);
+  });
+
+  it("keeps a reset between two sessions exact and names it on the later step", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const at = (ms: number): number => start + ms;
+    const resetAtMs = at(22 * HOUR_MS);
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: at(0), endMs: at(7 * DAY_MS) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [
+        point(at(10 * MINUTE_MS), at(20 * MINUTE_MS), 90),
+        point(at(4 * HOUR_MS), at(4.5 * HOUR_MS), 80),
+        point(at(DAY_MS + 10 * MINUTE_MS), at(DAY_MS + 20 * MINUTE_MS), 100),
+      ],
+      links: [{ kind: "observed" }, { kind: "boundary", boundary: "reset", atMs: resetAtMs }],
+      intervals: [],
+      grid: {
+        kind: "session",
+        lengthMs: 5 * HOUR_MS,
+        spans: [
+          { startMs: at(0), endMs: at(5 * HOUR_MS) },
+          { startMs: at(DAY_MS), endMs: at(DAY_MS + 5 * HOUR_MS) },
+        ],
+      },
+    });
+
+    // The marker keeps the provider's own instant, unsnapped to any step.
+    expect(geometry.markers).toEqual([
+      { x: geometry.xForMs(resetAtMs), atMs: resetAtMs, boundary: "reset", between: false },
+    ]);
+    // The break is named by the session it followed and by the one it opened,
+    // because the idle stretch between the two belongs to no step: the first
+    // still reports the change it measured before the reset, the second has no
+    // comparable reading to measure from.
+    expect(geometry.timeSteps[0]).toMatchObject({ kind: "boundary", boundary: "reset" });
+    expect(geometry.timeSteps[0]?.burnPercentPoints).toBe(10);
+    expect(geometry.timeSteps[1]).toMatchObject({ kind: "boundary", boundary: "reset" });
+    expect(geometry.timeSteps[1]?.burnPercentPoints).toBeNull();
   });
 
   it("snaps inspection to the step's own mark, including the newest one", () => {

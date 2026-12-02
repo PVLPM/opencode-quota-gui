@@ -1,12 +1,8 @@
 import type { UsageBoundaryKind, UsageInterval, UsageLink, UsagePoint } from "../contracts/usage";
 import type { PlotRect } from "./chart-geometry";
 import { toMonotoneLinePath } from "./chart-geometry";
-import {
-  buildUsageTimeStepSpans,
-  chooseUsageTimeStepMs,
-  USAGE_TIME_STEP_MIN_WIDTH,
-  type UsageTimeStepSpan,
-} from "./usage-time-step";
+import { buildUsageChartGrid, type UsageTimeStepGrid } from "./usage-session";
+import { USAGE_TIME_STEP_MIN_WIDTH, type UsageTimeStepSpan } from "./usage-time-step";
 
 /**
  * Path geometry for one quota window.
@@ -24,9 +20,11 @@ import {
  * Smoothing is presentation only; the knots are the stored observations and
  * nothing is added between them.
  *
- * Marks and inspection are counted in *time steps*, not in readings. The axis is
- * divided into equally long steps chosen from its span and the plot's width
- * (`./usage-time-step`), and each step that holds at least one reading carries
+ * Marks and inspection are counted in *steps*, not in readings. The axis is
+ * divided into steps (`./usage-session`): clock steps chosen from the span and
+ * the plot's width on a window of a day or less, and one five-hour session per
+ * step on a longer one, where the sessions are copied from the card's own 5h
+ * window whenever it reports one. Each step that holds at least one reading carries
  * one mark, on the reading that closes it. Readings arrive whenever the app was
  * polled, so a mark per reading says nothing about how much time it stands for
  * and crowds into a bead chain as soon as the axis compresses; a mark per step
@@ -115,11 +113,12 @@ export interface UsageStepGeometry {
    */
   linePaths: string[];
   /**
-   * One dot per time step that holds a reading, on the reading that closes it,
-   * plus the readings a caller may never lose a mark for: the first of a run,
-   * the newest, and either side of a break or a conflict. A reading inside a
-   * step that is not that step's closing reading carries no mark of its own: the
-   * line passes through it, and the step's mark names the step it belongs to.
+   * One dot per step that holds a reading, on the reading that closes it, plus
+   * the readings a caller may never lose a mark for: the newest, and either side
+   * of a break or a conflict. A reading inside a step that is not that step's
+   * closing reading carries no mark of its own — the line passes through it, and
+   * the step's mark names the step it belongs to — so a session that saw forty
+   * polls still draws one mark, not forty.
    */
   measurementDots: { x: number; y: number }[];
   /** Spans whose trajectory was not observed; reported for inspection, never drawn. */
@@ -128,6 +127,8 @@ export interface UsageStepGeometry {
   unavailable: { startMs: number; endMs: number }[];
   /** The step length this axis is drawn with, in milliseconds. */
   timeStepMs: number;
+  /** Whether a step is a clock interval or one five-hour quota session. */
+  stepKind: UsageTimeStepGrid["kind"];
   /** Steps holding at least one reading, chronological: the inspectable units. */
   timeSteps: UsageTimeStep[];
   /** The latest measured sample at the last point's end; the inspection anchor. */
@@ -200,6 +201,8 @@ export function buildUsageStepGeometry(input: {
   intervals: UsageInterval[];
   /** The zone the axis is labelled and stepped in; never the machine's own. */
   timeZone: string;
+  /** The plot's step grid; absent means the grid this axis implies. */
+  grid?: UsageTimeStepGrid;
   /** Series-level conflict markers that do not depend on an interval. */
   conflicts?: readonly { atMs: number }[];
   /**
@@ -309,25 +312,35 @@ export function buildUsageStepGeometry(input: {
   }
   closeRun();
 
-  const timeStepMs = chooseUsageTimeStepMs({ spanMs: span, plotWidth: plot.width });
-  const spans = buildUsageTimeStepSpans({ axis, durationMs: timeStepMs, timeZone });
+  const grid = input.grid ?? buildUsageChartGrid({ axis, plotWidth: plot.width, timeZone });
+  const spans = grid.spans;
+  const timeStepMs = grid.lengthMs;
 
-  // A step is `[startMs, endMs)`, so a reading exactly on a boundary belongs to
-  // the step it opens: one reading, one step, and the same rule the interval
-  // assignment below relies on.
+  // A step is `[startMs, endMs)`. A reading belongs to the first step it
+  // overlaps, so a step names the evidence it actually holds: a plateau that
+  // began just before a session still counts inside it, and a reading that
+  // overlaps no step — an idle stretch the plot has no session for — carries no
+  // mark at all. One reading never feeds two steps.
   const readingsBySpan: number[][] = spans.map(() => []);
   const stepIndexByPoint: number[] = points.map(() => -1);
   let readingCursor = 0;
   for (let index = 0; index < points.length; index += 1) {
     const point = points[index] as UsagePoint;
     while (
-      readingCursor + 1 < spans.length &&
-      (spans[readingCursor + 1] as UsageTimeStepSpan).startMs <= point.startMs
+      readingCursor < spans.length &&
+      (spans[readingCursor] as UsageTimeStepSpan).endMs <= point.startMs
     ) {
       readingCursor += 1;
     }
-    readingsBySpan[readingCursor]?.push(index);
-    stepIndexByPoint[index] = readingCursor;
+    for (let probe = readingCursor; probe < spans.length; probe += 1) {
+      const candidate = spans[probe] as UsageTimeStepSpan;
+      if (candidate.startMs >= point.endMs) break;
+      if (point.endMs > candidate.startMs && point.startMs < candidate.endMs) {
+        readingsBySpan[probe]?.push(index);
+        stepIndexByPoint[index] = probe;
+        break;
+      }
+    }
   }
 
   // An interval's recorded activity belongs to the reading that closes it, so
@@ -377,10 +390,13 @@ export function buildUsageStepGeometry(input: {
     }
 
     // What enters the step and what sits inside it always describes it. The
-    // relation that leaves it only does when it leaves inside the step's own
-    // span: a reading held past the step's end is followed by a gap that belongs
-    // to a later step, and naming it here would claim a hole that this step's
-    // span does not have.
+    // relation that leaves it only does when it starts before the next step: a
+    // held reading followed by a gap that belongs to a later step does not make
+    // this step's span a hole, but the boundary that ends the run before the
+    // next session starts is named by the step whose readings it follows,
+    // because the idle stretch between two sessions belongs to no step at all.
+    const nextStepStartMs =
+      (spans[spanIndex + 1] as UsageTimeStepSpan | undefined)?.startMs ?? axis.endMs;
     const outgoing = last < points.length - 1 ? links[last] : undefined;
     const outgoingAtMs =
       outgoing === undefined
@@ -388,7 +404,7 @@ export function buildUsageStepGeometry(input: {
         : outgoing.kind === "boundary"
           ? (outgoing.atMs ?? anchorPoint.endMs)
           : anchorPoint.endMs;
-    const outgoingInside = outgoingAtMs !== undefined && outgoingAtMs < stepSpan.endMs;
+    const outgoingInside = outgoingAtMs !== undefined && outgoingAtMs < nextStepStartMs;
     const relations: (UsageLink | undefined)[] = [];
     if (first > 0) relations.push(links[first - 1]);
     for (let index = first; index < last; index += 1) relations.push(links[index]);
@@ -429,14 +445,13 @@ export function buildUsageStepGeometry(input: {
   });
 
   // A mark on every step's closing reading, plus the readings a mark may never
-  // be lost for: the run's first, the newest, and either side of a break or a
-  // conflict, where the mark is the only evidence left.
+  // be lost for: the newest, and either side of a break or a conflict, where the
+  // mark is the only evidence left. The first reading of a run is not a mark of
+  // its own: it is the line's own start, and it is the first step's mark whenever
+  // it closes that step, which is the usual case.
   const anchors = new Set(timeSteps.map((step) => step.anchorPointIndex));
   const forced = new Set<number>();
-  if (points.length > 0) {
-    forced.add(0);
-    forced.add(points.length - 1);
-  }
+  if (points.length > 0) forced.add(points.length - 1);
   for (const index of conflictsByPoint.keys()) {
     forced.add(index);
     if (index > 0) forced.add(index - 1);
@@ -524,6 +539,7 @@ export function buildUsageStepGeometry(input: {
     markers,
     unavailable,
     timeStepMs,
+    stepKind: grid.kind,
     timeSteps,
     ...(latest === undefined ? {} : { latest }),
     ...(projectionPath === undefined ? {} : { projectionPath }),
