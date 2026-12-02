@@ -1,6 +1,12 @@
 import type { UsageBoundaryKind, UsageInterval, UsageLink, UsagePoint } from "../contracts/usage";
 import type { PlotRect } from "./chart-geometry";
 import { toMonotoneLinePath } from "./chart-geometry";
+import {
+  buildUsageTimeStepSpans,
+  chooseUsageTimeStepMs,
+  USAGE_TIME_STEP_MIN_WIDTH,
+  type UsageTimeStepSpan,
+} from "./usage-time-step";
 
 /**
  * Path geometry for one quota window.
@@ -18,11 +24,25 @@ import { toMonotoneLinePath } from "./chart-geometry";
  * Smoothing is presentation only; the knots are the stored observations and
  * nothing is added between them.
  *
- * Every stored reading also carries a dot, and the dots are what make a reading
- * legible: without them the curve alone would imply a measurement wherever it
- * bends. They are only thinned where a neighbour would touch them, never at an
- * edge or a break: a dense stretch of readings is one reading seen many times,
- * and a chain of dots would paint a band over the line the owner reads instead.
+ * Marks and inspection are counted in *time steps*, not in readings. The axis is
+ * divided into equally long steps chosen from its span and the plot's width
+ * (`./usage-time-step`), and each step that holds at least one reading carries
+ * one mark, on the reading that closes it. Readings arrive whenever the app was
+ * polled, so a mark per reading says nothing about how much time it stands for
+ * and crowds into a bead chain as soon as the axis compresses; a mark per step
+ * is evenly spaced however irregular the polling was, and the step between two
+ * marks carries the line that crosses it. A step with no reading keeps no mark:
+ * the line still crosses the empty span, and the gap stays named by the
+ * inspection instead of being drawn. Marks are thinned only where a neighbour
+ * would touch them and never at an edge or a break, so a mark is only dropped
+ * where another one already stands for the same stretch.
+ *
+ * Inspection snaps to the steps that hold readings. A step's change of
+ * allowance is what its closing reading measured against the reading before the
+ * step, so the per-step changes partition the window's observed burn instead of
+ * each step reporting an inside-the-step figure that no cell would own. The
+ * relation that enters a step is part of its state, which is why one step may
+ * name a reset and the step after it a monitoring gap.
  *
  * A break is never smoothed. An `unobserved` link is crossed by the line — both
  * endpoints are stored readings of the same epoch, and one continuous line is
@@ -48,18 +68,34 @@ export interface UsageBoundaryMarker {
   between: boolean;
 }
 
-export interface UsageInspectionUnit {
-  /** Index into `UsageWindowSeries.intervals`. */
-  intervalIndex: number;
-  startMs: number;
-  endMs: number;
-  /**
-   * The measured instant this unit describes: the current reading for an
-   * interval, or the last sample of a flat run. The crosshair and pointer
-   * inspection snap here so the last interval is reachable on its dot.
-   */
+/**
+ * One time step of the axis that holds at least one stored reading. It is what
+ * a mark stands for, what the pointer and the keyboard inspect, and where the
+ * chart's recorded activity is summed.
+ */
+export interface UsageTimeStep extends UsageTimeStepSpan {
+  /** Indexes into `points` of the readings inside this step, ascending. */
+  readings: number[];
+  /** The reading the mark and the crosshair sit on: the step's last one. */
+  anchorPointIndex: number;
+  /** That reading's last recorded instant, which is where the mark is drawn. */
   anchorMs: number;
+  /** The closing reading, which is the balance the step reports. */
+  remainingPercent: number;
+  /**
+   * Change of the allowance measured into this step: from the reading before the
+   * step to its closing reading. `null` when a boundary or conflicting evidence
+   * makes the two incomparable.
+   */
+  burnPercentPoints: number | null;
+  /** The strongest relation inside or around the step. */
   kind: UsageLink["kind"];
+  /** The boundary that makes the step incomparable, when one does. */
+  boundary?: UsageBoundaryKind;
+  /** The boundary's exact time, absent when only the observation pins it. */
+  boundaryAtMs?: number;
+  /** Intervals closing inside this step, ascending: its recorded activity. */
+  intervalIndexes: number[];
 }
 
 /** A runway projection supplied by the already-loaded quota row. */
@@ -79,23 +115,21 @@ export interface UsageStepGeometry {
    */
   linePaths: string[];
   /**
-   * One dot per stored reading that has room for one, at its first measured
-   * instant.
-   *
-   * A held reading (`startMs < endMs`) is one value confirmed at its first
-   * sample and then held until its last, so it carries a single dot at the
-   * instant the value was taken; the flat plateau that follows is the same
-   * reading, never a second value. A reading whose dot would touch the previous
-   * kept dot is the same stretch of time seen again, so it is dropped; the
-   * edges and either side of a break are always kept (see `addMeasurementDot`).
+   * One dot per time step that holds a reading, on the reading that closes it,
+   * plus the readings a caller may never lose a mark for: the first of a run,
+   * the newest, and either side of a break or a conflict. A reading inside a
+   * step that is not that step's closing reading carries no mark of its own: the
+   * line passes through it, and the step's mark names the step it belongs to.
    */
   measurementDots: { x: number; y: number }[];
   /** Spans whose trajectory was not observed; reported for inspection, never drawn. */
   gapBands: { startMs: number; endMs: number }[];
   markers: UsageBoundaryMarker[];
   unavailable: { startMs: number; endMs: number }[];
-  /** Chronological inspection units; server intervals when present. */
-  units: UsageInspectionUnit[];
+  /** The step length this axis is drawn with, in milliseconds. */
+  timeStepMs: number;
+  /** Steps holding at least one reading, chronological: the inspectable units. */
+  timeSteps: UsageTimeStep[];
   /** The latest measured sample at the last point's end; the inspection anchor. */
   latest?: { x: number; y: number };
   /** Dashed runway projection path, when one is available and inside this axis. */
@@ -104,8 +138,8 @@ export interface UsageStepGeometry {
   xForMs: (ms: number) => number;
   /** Display-direction y for a stored remaining percent. */
   yForPercent: (remainingPercent: number) => number;
-  /** Nearest inspectable unit for a plot-local x, measured at each unit's anchor. */
-  unitAtX: (x: number) => number | undefined;
+  /** Nearest inspectable step for a plot-local x, measured at each step's mark. */
+  stepAtX: (x: number) => number | undefined;
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -120,31 +154,28 @@ function coordinate(value: number): string {
  * A stored reading's mark, in the same chart units as the plot. The inspected
  * point stays clearly larger (r 3.4) so the crosshair never reads as a reading.
  * The mark is painted with a one-unit ring around that radius, so it spans
- * `2 * radius + 1` chart units, which is what the dot spacing has to clear.
+ * `2 * radius + 1` chart units, which is what the step width has to clear.
  */
 export const USAGE_MEASUREMENT_DOT_RADIUS = 2.2;
 
 /**
- * A dot closer than this to the previous kept dot is the same reading seen
- * twice: dense polling would otherwise paint a bead over the line. Chart units
- * of the 900-unit design width, like the usage segment gap, and a little more
- * than the painted dot's own diameter, so two marks always leave the line
- * visible between them.
+ * A dot closer than this to the previous kept dot would touch it. The value is
+ * the narrowest step the plot may draw (`USAGE_TIME_STEP_MIN_WIDTH`), so the
+ * marks a legible grid produces always keep the line visible between them, and
+ * only the forced marks of a break can ever crowd one.
  */
-const MIN_DOT_SEPARATION = 8;
+const MIN_DOT_SEPARATION = USAGE_TIME_STEP_MIN_WIDTH;
 
 /**
  * Keeps a dot unless the previous kept dot is close enough that the two marks
- * would touch, whichever way the curve runs between them: a dense stretch of
- * readings on a compressed axis is one reading seen many times, and a chain of
- * them paints a band over the line instead of showing it. `forced` names the
+ * would touch, whichever way the curve runs between them. `forced` names the
  * readings a caller may never lose: the first and last of a run, and either
  * side of a break or a conflict, where the dot is the only thing a measurement
  * has left.
  *
- * The curve still passes through every stored reading — a change too small to
- * leave room for its own mark is carried by the line, never dropped — so
- * thinning the marks never hides a change.
+ * The curve still passes through every stored reading — a reading inside the
+ * step that another mark already names is carried by the line, never dropped —
+ * so thinning the marks never hides a change.
  */
 function addMeasurementDot(
   dots: { x: number; y: number }[],
@@ -167,6 +198,8 @@ export function buildUsageStepGeometry(input: {
   points: UsagePoint[];
   links: UsageLink[];
   intervals: UsageInterval[];
+  /** The zone the axis is labelled and stepped in; never the machine's own. */
+  timeZone: string;
   /** Series-level conflict markers that do not depend on an interval. */
   conflicts?: readonly { atMs: number }[];
   /**
@@ -178,7 +211,7 @@ export function buildUsageStepGeometry(input: {
   /** Runway projection from the latest measured point. */
   projection?: UsageProjectionGeometry;
 }): UsageStepGeometry {
-  const { axis, plot, mode, points, links, intervals } = input;
+  const { axis, plot, mode, points, links, intervals, timeZone } = input;
   const span = axis.endMs - axis.startMs;
   const xAt = (ms: number): number =>
     span > 0
@@ -248,18 +281,6 @@ export function buildUsageStepGeometry(input: {
       }
     }
 
-    // A reading is never lost where it is the whole evidence: an edge, or
-    // either side of a break. Every other reading keeps a dot only where there
-    // is room for one, so a densely polled run stays a line instead of a bead.
-    const forced =
-      index === 0 ||
-      index === points.length - 1 ||
-      conflictTimes !== undefined ||
-      conflictsByPoint.has(index - 1) ||
-      links[index - 1]?.kind === "boundary" ||
-      links[index]?.kind === "boundary";
-    addMeasurementDot(measurementDots, { x: startX, y }, forced);
-
     const link = links[index];
     if (!link) {
       closeRun();
@@ -288,6 +309,157 @@ export function buildUsageStepGeometry(input: {
   }
   closeRun();
 
+  const timeStepMs = chooseUsageTimeStepMs({ spanMs: span, plotWidth: plot.width });
+  const spans = buildUsageTimeStepSpans({ axis, durationMs: timeStepMs, timeZone });
+
+  // A step is `[startMs, endMs)`, so a reading exactly on a boundary belongs to
+  // the step it opens: one reading, one step, and the same rule the interval
+  // assignment below relies on.
+  const readingsBySpan: number[][] = spans.map(() => []);
+  const stepIndexByPoint: number[] = points.map(() => -1);
+  let readingCursor = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    const point = points[index] as UsagePoint;
+    while (
+      readingCursor + 1 < spans.length &&
+      (spans[readingCursor + 1] as UsageTimeStepSpan).startMs <= point.startMs
+    ) {
+      readingCursor += 1;
+    }
+    readingsBySpan[readingCursor]?.push(index);
+    stepIndexByPoint[index] = readingCursor;
+  }
+
+  // An interval's recorded activity belongs to the reading that closes it, so
+  // it lands in the same step as the change that reading measured. That is also
+  // the only rule that can never orphan an interval: a reading closes exactly
+  // one step, while an interval's own end may fall in a step no reading reaches.
+  const intervalIndexesBySpan: number[][] = spans.map(() => []);
+  intervals.forEach((interval, intervalIndex) => {
+    const stepIndex = stepIndexByPoint[interval.toPoint];
+    if (stepIndex === undefined || stepIndex < 0) return;
+    intervalIndexesBySpan[stepIndex]?.push(intervalIndex);
+  });
+
+  const timeSteps: UsageTimeStep[] = [];
+  spans.forEach((stepSpan, spanIndex) => {
+    const readings = readingsBySpan[spanIndex] ?? [];
+    if (readings.length === 0) return;
+    const first = readings[0] as number;
+    const last = readings[readings.length - 1] as number;
+    const anchorPoint = points[last] as UsagePoint;
+    const conflicted = readings.some((index) => conflictsByPoint.has(index));
+    // The mark sits at the step's last stored instant — the moment its closing
+    // reading was last confirmed — so the line passes through it and nothing is
+    // inferred. One reading held across several steps therefore marks the step
+    // it starts in at the moment it truly reached; the flat line under that
+    // stretch is the same reading, never a second value.
+    const anchorMs = anchorPoint.endMs;
+
+    // The change carried into this step: from the reading before it, through its
+    // own readings, to its closing one. Each reading closes exactly one step, so
+    // these deltas partition the window's observed burn.
+    let burn = 0;
+    let comparable = true;
+    for (let linkIndex = first > 0 ? first - 1 : first; linkIndex < last; linkIndex += 1) {
+      const link = links[linkIndex];
+      const from = points[linkIndex];
+      const to = points[linkIndex + 1];
+      if (link === undefined || from === undefined || to === undefined) {
+        comparable = false;
+        break;
+      }
+      if (link.kind === "boundary") {
+        comparable = false;
+        break;
+      }
+      burn += Math.max(0, from.remainingPercent - to.remainingPercent);
+    }
+
+    // What enters the step and what sits inside it always describes it. The
+    // relation that leaves it only does when it leaves inside the step's own
+    // span: a reading held past the step's end is followed by a gap that belongs
+    // to a later step, and naming it here would claim a hole that this step's
+    // span does not have.
+    const outgoing = last < points.length - 1 ? links[last] : undefined;
+    const outgoingAtMs =
+      outgoing === undefined
+        ? undefined
+        : outgoing.kind === "boundary"
+          ? (outgoing.atMs ?? anchorPoint.endMs)
+          : anchorPoint.endMs;
+    const outgoingInside = outgoingAtMs !== undefined && outgoingAtMs < stepSpan.endMs;
+    const relations: (UsageLink | undefined)[] = [];
+    if (first > 0) relations.push(links[first - 1]);
+    for (let index = first; index < last; index += 1) relations.push(links[index]);
+    if (outgoingInside) relations.push(outgoing);
+
+    let kind: UsageLink["kind"] = "observed";
+    let boundary: UsageBoundaryKind | undefined;
+    let boundaryAtMs: number | undefined;
+    if (conflicted) {
+      kind = "boundary";
+      boundary = "uncertain";
+    } else {
+      const named = relations.find((relation) => relation?.kind === "boundary");
+      if (named?.kind === "boundary") {
+        kind = "boundary";
+        boundary = named.boundary;
+        boundaryAtMs = named.atMs;
+      } else if (
+        relations.some((relation) => relation === undefined || relation.kind === "unobserved")
+      ) {
+        kind = "unobserved";
+      }
+    }
+
+    timeSteps.push({
+      startMs: stepSpan.startMs,
+      endMs: stepSpan.endMs,
+      readings,
+      anchorPointIndex: last,
+      anchorMs,
+      remainingPercent: anchorPoint.remainingPercent,
+      burnPercentPoints: comparable && !conflicted ? burn : null,
+      kind,
+      ...(boundary === undefined ? {} : { boundary }),
+      ...(boundaryAtMs === undefined ? {} : { boundaryAtMs }),
+      intervalIndexes: intervalIndexesBySpan[spanIndex] ?? [],
+    });
+  });
+
+  // A mark on every step's closing reading, plus the readings a mark may never
+  // be lost for: the run's first, the newest, and either side of a break or a
+  // conflict, where the mark is the only evidence left.
+  const anchors = new Set(timeSteps.map((step) => step.anchorPointIndex));
+  const forced = new Set<number>();
+  if (points.length > 0) {
+    forced.add(0);
+    forced.add(points.length - 1);
+  }
+  for (const index of conflictsByPoint.keys()) {
+    forced.add(index);
+    if (index > 0) forced.add(index - 1);
+    if (index + 1 < points.length) forced.add(index + 1);
+  }
+  links.forEach((link, index) => {
+    if (link.kind !== "boundary") return;
+    forced.add(index);
+    if (index + 1 < points.length) forced.add(index + 1);
+  });
+  const candidates = [...new Set([...anchors, ...forced])].sort((left, right) => left - right);
+  for (const index of candidates) {
+    const point = points[index];
+    if (point === undefined) continue;
+    // The step's mark and the crosshair share the reading's own instant, so
+    // inspecting a step always lands on its mark.
+    addMeasurementDot(
+      measurementDots,
+      { x: xAt(point.endMs), y: yForPercent(point.remainingPercent) },
+      forced.has(index),
+    );
+  }
+
   const first = points[0];
   const last = points[points.length - 1];
   const historyEndMs = Math.min(input.historyEndMs ?? axis.endMs, axis.endMs);
@@ -303,47 +475,19 @@ export function buildUsageStepGeometry(input: {
     }
   }
 
-  const units: UsageInspectionUnit[] =
-    intervals.length > 0
-      ? intervals
-          .map((interval, intervalIndex) => ({
-            intervalIndex,
-            startMs: interval.startMs,
-            endMs: interval.endMs,
-            anchorMs: interval.endMs,
-            kind: interval.link,
-          }))
-          .sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs)
-      : [
-          ...points.map((point, pointIndex) => ({
-            intervalIndex: pointIndex,
-            startMs: point.startMs,
-            endMs: point.endMs,
-            anchorMs: point.endMs,
-            kind: "observed" as const,
-          })),
-          ...links.map((link, linkIndex) => ({
-            intervalIndex: points.length + linkIndex,
-            startMs: points[linkIndex]?.endMs ?? axis.startMs,
-            endMs: points[linkIndex + 1]?.startMs ?? axis.endMs,
-            anchorMs: points[linkIndex + 1]?.startMs ?? axis.endMs,
-            kind: link.kind,
-          })),
-        ].sort((left, right) => left.startMs - right.startMs || left.endMs - right.endMs);
-
   /**
-   * Pointer inspection follows the measured instant, not the unit's geometric
-   * centre: hovering the latest dot selects the interval that ends there, and
-   * the crosshair can therefore sit exactly on the dot.
+   * Pointer inspection follows the step's mark, not its geometric centre:
+   * hovering the newest dot selects the step that closes there, and the
+   * crosshair can therefore sit exactly on the dot.
    */
-  const unitAtX = (x: number): number | undefined => {
-    if (units.length === 0) return undefined;
+  const stepAtX = (x: number): number | undefined => {
+    if (timeSteps.length === 0) return undefined;
     let best = 0;
     let bestDistance = Number.POSITIVE_INFINITY;
-    units.forEach((unit, unitIndex) => {
-      const distance = Math.abs(x - xAt(unit.anchorMs));
+    timeSteps.forEach((step, stepIndex) => {
+      const distance = Math.abs(x - xAt(step.anchorMs));
       if (distance < bestDistance) {
-        best = unitIndex;
+        best = stepIndex;
         bestDistance = distance;
       }
     });
@@ -379,12 +523,13 @@ export function buildUsageStepGeometry(input: {
     gapBands,
     markers,
     unavailable,
-    units,
+    timeStepMs,
+    timeSteps,
     ...(latest === undefined ? {} : { latest }),
     ...(projectionPath === undefined ? {} : { projectionPath }),
     ...(projectionEnd === undefined ? {} : { projectionEnd }),
     xForMs: xAt,
     yForPercent,
-    unitAtX,
+    stepAtX,
   };
 }

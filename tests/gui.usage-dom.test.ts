@@ -180,7 +180,7 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("keeps a compressed run one blue line with dots that never touch", () => {
+  it("keeps a compressed run one blue line with one mark per step, and no two touch", () => {
     const { target, dispose } = mount("remaining", {
       snapshot: denseVibeSnapshot(),
       activity: "none",
@@ -190,12 +190,14 @@ describe("Usage view DOM", () => {
     // One continuous path for the whole run, never a broken or doubled line.
     expect(window?.querySelectorAll("path.qg-usage-chart__line")).toHaveLength(1);
 
-    // The marks are thinned to where there is room for one, so no two dots touch
-    // and the line they mark stays visible between them instead of being
-    // covered by a chain of rings.
+    // A thirty-day axis steps by the day: one mark per step that holds a
+    // reading, never one per reading. The day and a half of dense polling is two
+    // steps, so the plot shows a couple of marks instead of a bead chain.
+    const chart = window?.querySelector(".qg-chart");
+    expect(Number(chart?.getAttribute("data-usage-step-ms"))).toBe(24 * HOUR_MS);
     const dots = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])];
     expect(dots.length).toBeGreaterThan(1);
-    expect(dots.length).toBeLessThan(48 / 3);
+    expect(dots.length).toBeLessThanOrEqual(30);
     const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
     for (let index = 1; index < dots.length; index += 1) {
       const previous = dots[index - 1] as SVGCircleElement;
@@ -208,7 +210,6 @@ describe("Usage view DOM", () => {
       ).toBeGreaterThanOrEqual(paintedDiameter);
     }
     // The newest reading still carries the balance the header prints.
-    const chart = window?.querySelector(".qg-chart");
     const latest = dots.at(-1);
     expect(Number(latest?.getAttribute("cx"))).toBeCloseTo(
       Number(chart?.getAttribute("data-usage-latest-x")),
@@ -285,7 +286,7 @@ describe("Usage view DOM", () => {
     stale.dispose();
   });
 
-  it("draws one line per epoch with a dot per reading, and no dashed gap path", () => {
+  it("draws one line per epoch with one mark per step, and no dashed gap path", () => {
     const { target, dispose } = mount("remaining");
 
     // A monitoring gap stays part of the line and is named in the tooltip; it is
@@ -297,13 +298,15 @@ describe("Usage view DOM", () => {
     expect(target.querySelectorAll(".qg-usage-chart__line").length).toBeGreaterThan(0);
 
     // The fixture's first window stores four readings with one monitoring gap
-    // in the middle. One epoch, one path, one dot per reading: the gap no longer
-    // cuts the line into a blue run, a grey dash and a second blue run.
+    // in the middle, each in its own six-hour step. One epoch, one path, one
+    // mark per step: the gap no longer cuts the line into a blue run, a grey
+    // dash and a second blue run.
     const firstWindow = target.querySelector<HTMLElement>(".qg-usage-window");
     expect(firstWindow?.querySelectorAll(".qg-usage-chart__line")).toHaveLength(1);
     expect(firstWindow?.querySelectorAll(".qg-usage-chart__dot")).toHaveLength(4);
 
-    // Every stored reading keeps its dot, and the inspected point stays larger.
+    // Every measured reading keeps its step's mark, and the inspected point
+    // stays larger.
     const dots = [...target.querySelectorAll("circle.qg-usage-chart__dot")];
     expect(dots.length).toBeGreaterThan(0);
     expect(dots.every((dot) => dot.getAttribute("r") === "2.2")).toBe(true);
@@ -312,9 +315,12 @@ describe("Usage view DOM", () => {
     expect(active).not.toBeNull();
     expect(Number(active?.getAttribute("r"))).toBeGreaterThan(2.2);
 
-    // The plot says what a dot means, and no longer claims a dashed connector.
+    // The plot says what a dot means and how much time it stands for, and no
+    // longer claims a dashed connector.
     const label = target.querySelector(".qg-usage-chart__plot")?.getAttribute("aria-label") ?? "";
-    expect(label).toContain("Dots mark each stored measurement");
+    expect(label).toContain(
+      "The axis steps by 6 hours; one dot marks each step's latest stored measurement",
+    );
     expect(label).not.toContain("Dashed connectors");
     expect(target.textContent).not.toContain("Dashed grey");
 
@@ -339,31 +345,50 @@ describe("Usage view DOM", () => {
     used.dispose();
   });
 
-  it("steps through intervals with the keyboard and exposes the compact tooltip", async () => {
+  it("steps from mark to mark with the keyboard and names each step's span", async () => {
     const { target, dispose } = mount("remaining");
-    const surface = target.querySelector<HTMLElement>(".qg-chart__surface");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
     expect(surface).not.toBeNull();
+    // Every step the plot can inspect has a mark, so the keyboard can reach it.
+    const marks = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])].map((dot) =>
+      Number(dot.getAttribute("cx")),
+    );
     surface?.focus();
     await Promise.resolve();
 
+    const cursorX = () => Number(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1"));
     const initial = surface?.getAttribute("aria-valuetext");
+    // The screen-reader sentence describes the step, not only the number: its
+    // span, how long it lasts and what was observed in it.
+    expect(initial).toContain("6 hours");
     expect(initial).toContain("Observed");
-    const tooltip = target.querySelector(".qg-usage-chart__tooltip");
+    expect(cursorX()).toBe(marks[0]);
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
     expect(tooltip).not.toBeNull();
     expect(tooltip?.textContent).toContain("Remaining");
     expect(tooltip?.textContent).toContain("%");
 
+    // One arrow key moves one step: the next mark, the next span, the next
+    // readout — never a fraction of a step.
     surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
     await Promise.resolve();
     expect(surface?.getAttribute("aria-valuetext")).not.toBe(initial);
     expect(surface?.getAttribute("aria-valuetext")).toContain("Monitoring gap");
-    expect(target.querySelector(".qg-usage-chart__tooltip")?.textContent).toContain(
+    expect(cursorX()).toBe(marks[1]);
+    expect(window?.querySelector(".qg-usage-chart__tooltip")?.textContent).toContain(
       "Monitoring gap",
     );
+
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    await Promise.resolve();
+    expect(surface?.getAttribute("aria-valuetext")).toBe(initial);
+    expect(cursorX()).toBe(marks[0]);
 
     surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true }));
     await Promise.resolve();
     expect(surface?.getAttribute("aria-valuenow")).toBe(surface?.getAttribute("aria-valuemax"));
+    expect(cursorX()).toBe(marks.at(-1));
 
     dispose();
   });
@@ -418,7 +443,7 @@ describe("Usage view DOM", () => {
     dispose();
   });
 
-  it("follows the pointer across several observations, updating the crosshair and the tooltip", async () => {
+  it("follows the pointer across the plotted steps, updating the crosshair and the tooltip", async () => {
     const { target, dispose } = mount("remaining");
     const window = target.querySelector<HTMLElement>(".qg-usage-window");
     const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
@@ -445,42 +470,45 @@ describe("Usage view DOM", () => {
     }
 
     const cursorX = () => Number(window?.querySelector(".qg-chart__cursor")?.getAttribute("x1"));
+    const activeX = () =>
+      Number(window?.querySelector(".qg-usage-chart__active-point")?.getAttribute("cx"));
     const tooltipText = () =>
       window?.querySelector(".qg-usage-chart__tooltip")?.textContent?.replace(/\s+/gu, " ") ??
       undefined;
 
+    // Each mark on the plot is one step; the pointer selects the step whose mark
+    // is nearest, so hovering a mark inspects exactly the step it closes.
+    const marks = [...(window?.querySelectorAll("circle.qg-usage-chart__dot") ?? [])].map((dot) =>
+      Number(dot.getAttribute("cx")),
+    );
+    expect(marks.length).toBeGreaterThan(3);
+
     const readouts: { x: number; cx: number; tooltip: string | undefined }[] = [];
-    // Four distinct stored units, read left to right across the plot: three
-    // observations and one monitoring gap.
-    for (const fraction of [0.2, 0.33, 0.45, 0.7]) {
+    for (const markX of marks) {
       surface?.dispatchEvent(
-        new PointerEvent("pointermove", { clientX: plotWidth * fraction, bubbles: true }),
+        new PointerEvent("pointermove", { clientX: markX - plotLeft, bubbles: true }),
       );
       await Promise.resolve();
-      const point = window?.querySelector(".qg-usage-chart__active-point");
-      readouts.push({
-        x: cursorX(),
-        cx: Number(point?.getAttribute("cx")),
-        tooltip: tooltipText(),
-      });
+      readouts.push({ x: cursorX(), cx: activeX(), tooltip: tooltipText() });
     }
 
-    // Every move re-selects an observation: the line, its mark and the readout move.
-    for (const readout of readouts) {
-      expect(Number.isFinite(readout.x)).toBe(true);
+    // The crosshair lands on the mark, every step has its own readout, and each
+    // one names the step's span and how long it lasts.
+    for (const [index, readout] of readouts.entries()) {
+      expect(readout.x).toBe(marks[index]);
       expect(readout.cx).toBe(readout.x);
       expect(readout.tooltip).toContain("Remaining");
       expect(readout.tooltip).toContain("%");
+      expect(readout.tooltip).toContain("· 6 h");
     }
     expect(new Set(readouts.map((readout) => readout.tooltip)).size).toBe(readouts.length);
-    expect(new Set(readouts.map((readout) => readout.x)).size).toBe(readouts.length);
-    // Left to right, the selected instant moves right: the mapping is not stuck.
-    expect(readouts[1]?.x).toBeGreaterThan(readouts[0]?.x as number);
-    expect(readouts[2]?.x).toBeGreaterThan(readouts[1]?.x as number);
-    expect(readouts[3]?.x).toBeGreaterThan(readouts[2]?.x as number);
-    // A monitoring gap is inspectable in its own right, never interpolated.
+    // Left to right, the selected step moves right: the mapping is not stuck.
+    for (let index = 1; index < readouts.length; index += 1) {
+      expect(readouts[index]?.x).toBeGreaterThan(readouts[index - 1]?.x as number);
+    }
+    // A monitoring gap is named by the step that meets it, never interpolated.
     expect(readouts[1]?.tooltip).toContain("Monitoring gap");
-    // The mark rides a stored observation, never an interpolated value.
+    // The readout prints a stored balance, never a value between two readings.
     const stored = (SNAPSHOT.accounts[0]?.windows[0]?.points ?? []).map((entry) =>
       formatPercentExact(entry.remainingPercent),
     );
@@ -491,14 +519,14 @@ describe("Usage view DOM", () => {
     // Touch input selects the same way; the plot keeps vertical panning.
     surface?.dispatchEvent(
       new PointerEvent("pointermove", {
-        clientX: plotWidth * 0.45,
+        clientX: (marks[1] as number) - plotLeft,
         pointerType: "touch",
         bubbles: true,
       }),
     );
     await Promise.resolve();
-    expect(cursorX()).toBe(readouts[2]?.x);
-    expect(tooltipText()).toBe(readouts[2]?.tooltip);
+    expect(cursorX()).toBe(readouts[1]?.x);
+    expect(tooltipText()).toBe(readouts[1]?.tooltip);
 
     // A resize only moves the same pointer to the same plot fraction: the
     // mapping is read from the live box, never cached at mount.
@@ -514,12 +542,13 @@ describe("Usage view DOM", () => {
         y: 0,
         toJSON: () => ({}),
       });
+      const last = marks.at(-1) as number;
       surface.dispatchEvent(
-        new PointerEvent("pointermove", { clientX: (plotWidth / 2) * 0.7, bubbles: true }),
+        new PointerEvent("pointermove", { clientX: (last - plotLeft) / 2, bubbles: true }),
       );
     }
     await Promise.resolve();
-    expect(cursorX()).toBe(readouts[3]?.x);
+    expect(cursorX()).toBe(marks.at(-1));
 
     // Leaving the plot clears the selection instead of parking the readout.
     surface?.dispatchEvent(new PointerEvent("pointerleave", { bubbles: true }));
@@ -1128,6 +1157,35 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
+  it("sums the recorded activity of every interval inside the inspected step", async () => {
+    const { target, dispose } = mount("remaining");
+    const window = target.querySelector<HTMLElement>(".qg-usage-window");
+    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
+    surface?.focus();
+    // The first window's third step closes two intervals that both recorded
+    // activity, so its readout is their sum rather than one interval's total.
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    await Promise.resolve();
+
+    const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
+    const text = tooltip?.textContent ?? "";
+    expect(text).toContain("62.4M tokens");
+    expect(text).toContain("≈ $37.20");
+    // Per-model lines merge by model, heaviest first, and still add up to the
+    // step's own token total.
+    const lines = [...(tooltip?.querySelectorAll(".qg-usage-tooltip__model") ?? [])].map(
+      (line) => line.textContent ?? "",
+    );
+    expect(lines).toEqual([
+      "gpt-5.2-codex · 42.0M tokens · ≈ $25.00",
+      "gpt-5.2 · 16.4M tokens · ≈ $9.60",
+      "gpt-5.1-codex-mini · 4.0M tokens · ≈ $2.60",
+    ]);
+    expect(text).not.toContain("more ·");
+    dispose();
+  });
+
   it("lists the inspected interval's recorded tokens per model", async () => {
     const { target, dispose } = mount("remaining");
     const window = target.querySelector<HTMLElement>(".qg-usage-window");
@@ -1214,14 +1272,45 @@ describe("Usage recorded activity (D13)", () => {
     dispose();
   });
 
-  it("says an interval recorded nothing instead of printing zero", async () => {
-    const { target, dispose } = mount("remaining");
+  it("says a step recorded nothing instead of printing zero", async () => {
+    // Every interval of this card records nothing, so the step that sums them
+    // has no activity either: it says so rather than printing a zero it never
+    // measured.
+    const zero = {
+      input: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      output: 0,
+      reasoning: 0,
+      total: 0,
+      apiEquivalentCostUsd: null,
+      unpricedTokens: 0,
+      unknownTokens: 0,
+    };
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const account = payload.accounts[0];
+    const empty = {
+      ...payload,
+      accounts: [
+        {
+          ...account,
+          windows: account.windows.map((window) => ({
+            ...window,
+            intervals: window.intervals.map((interval) => ({
+              ...interval,
+              tokens: zero,
+              stepCount: 0,
+              incomplete: false,
+              models: [],
+            })),
+          })),
+        },
+        ...payload.accounts.slice(1),
+      ],
+    };
+    const { target, dispose } = mount("remaining", { activity: empty });
     const window = target.querySelector<HTMLElement>(".qg-usage-window");
-    const surface = window?.querySelector<HTMLElement>(".qg-chart__surface");
-    surface?.focus();
-    // Every third synthetic interval carries no recorded activity.
-    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
-    surface?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    window?.querySelector<HTMLElement>(".qg-chart__surface")?.focus();
     await Promise.resolve();
 
     const tooltip = window?.querySelector(".qg-usage-chart__tooltip");
@@ -1229,7 +1318,7 @@ describe("Usage recorded activity (D13)", () => {
     expect(text).toContain("No recorded activity");
     expect(text).not.toContain("0 tokens");
     expect(text).not.toContain("$0.00");
-    // An interval that recorded nothing names no model at all.
+    // A step that recorded nothing names no model at all.
     expect(tooltip?.querySelectorAll(".qg-usage-tooltip__model")).toHaveLength(0);
     expect(text).not.toContain("more ·");
     dispose();

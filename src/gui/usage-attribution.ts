@@ -14,7 +14,7 @@
  * The input activity is the host-side `source.activity(...)` result, aligned
  * 1:1 with the intervals of exactly one quota window.
  */
-import type { CostedTokens } from "../contracts/dashboard.js";
+import { addCostedTokens, type CostedTokens, emptyCostedTokens } from "../contracts/dashboard.js";
 import {
   MISTRAL_VIBE_API_BUDGET_ROW_KEY,
   MISTRAL_VIBE_BUDGET_ROW_KEY,
@@ -436,40 +436,6 @@ interface TokenTotal {
 
 interface ModelTokenTotal extends TokenTotal {
   efforts: Map<string | undefined, TokenTotal>;
-}
-
-function emptyCostedTokens(): CostedTokens {
-  return {
-    input: 0,
-    output: 0,
-    reasoning: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    total: 0,
-    apiEquivalentCostUsd: null,
-    unpricedTokens: 0,
-    unknownTokens: 0,
-  };
-}
-
-function addCostedTokens(target: CostedTokens, source: CostedTokens): void {
-  target.input += source.input;
-  target.output += source.output;
-  target.reasoning += source.reasoning;
-  target.cacheRead += source.cacheRead;
-  target.cacheWrite += source.cacheWrite;
-  target.total += source.total;
-  target.unpricedTokens += source.unpricedTokens;
-  target.unknownTokens += source.unknownTokens;
-  if (source.apiEquivalentCostUsd !== null) {
-    target.apiEquivalentCostUsd = (target.apiEquivalentCostUsd ?? 0) + source.apiEquivalentCostUsd;
-  }
-  if (source.recordedCostUsd !== undefined) {
-    target.recordedCostUsd = (target.recordedCostUsd ?? 0) + source.recordedCostUsd;
-  }
-  if (source.recordedCostTokens !== undefined) {
-    target.recordedCostTokens = (target.recordedCostTokens ?? 0) + source.recordedCostTokens;
-  }
 }
 
 function createTokenTotal(): TokenTotal {

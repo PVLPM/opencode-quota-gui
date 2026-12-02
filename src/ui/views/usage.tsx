@@ -16,8 +16,8 @@ function UsageLegend(): JSX.Element {
       <p id={USAGE_MONITORED_LEGEND_ID}>{USAGE_MONITORED_LEGEND_TEXT}</p>
       <p>Tokens and cost are recorded provider activity; API-equivalent cost is not the charge.</p>
       <p>
-        Dots mark measured readings, the tooltip names a monitoring gap, amber dashes project
-        runway, green marks a reset.
+        Dots mark each time step's latest reading, the tooltip names a monitoring gap, amber dashes
+        project runway, green marks a reset.
       </p>
     </footer>
   );

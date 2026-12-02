@@ -588,20 +588,23 @@ prints as a lower bound (`≥ $8.42`); tokens whose model identity was never
 recorded are counted beside the named stack as `unidentifiedTokens` and are
 never summed into a `CostedTokens.total`, so the named stack always adds up.
 
-The tooltip matches its interval by ordinal and then re-verifies the bounds,
-because the chart and the enrichment are two reads generated moments apart. A
-failed match shows a neutral "Recorded activity unavailable" instead of "No
-recorded activity" — the mismatch proves nothing about that interval — and a
+The tooltip matches each of the step's intervals by ordinal and then re-verifies
+the bounds, because the chart and the enrichment are two reads generated moments
+apart. A failed match shows a neutral "Recorded activity unavailable" instead of
+"No recorded activity" — the mismatch proves nothing about that step — and a
 window the enrichment lists no totals for says nothing at all. Only an
-enrichment that certified the span and returned the matching interval may say an
-interval recorded nothing.
+enrichment that certified the span and returned the step's matching intervals
+may say a step recorded nothing. A step that matched no interval at all says
+nothing either, because an empty step span was never read as zero activity.
 
-The interval tooltip lists what the interval recorded per model: its token
-count and that model's API-equivalent cost in the window header's notation
-(`claude-opus-5-5 · 1.2M tokens · ≈ $0.40`, `Unpriced`, `Free`, `≥` once part of
-it is unpriced), and the `+N more` line carries the same two numbers for the
-models the limit left out. Never a share of the observed change, never an effort
-breakdown: that allocation stays deferred (D7.2).
+The step tooltip lists what its intervals recorded per model: the merged token
+count of one model across them, and that model's API-equivalent cost in the
+window header's notation (`claude-opus-5-5 · 1.2M tokens · ≈ $0.40`, `Unpriced`,
+`Free`, `≥` once part of it is unpriced). The `+N more` line carries the same two
+numbers for the models the limit left out, models are merged by identity so a
+model is never printed twice, and the rows still add up to the step's own token
+total. Never a share of the observed change, never an effort breakdown: that
+allocation stays deferred (D7.2).
 
 Totals only: no model breakdown rows, no per-model burn estimate. Tests pin
 `tests/gui.usage-activity-service.test.ts` (isolation, provider-only scope,
@@ -618,21 +621,37 @@ superseded enrichment, an analytics generation rerunning only the enrichment),
 the generation re-derivation), and `tests/gui.usage-read-isolation.test.ts`
 (enrichment is the only read that creates analytics).
 
-### Chart marks on the quota plot
-Every stored reading carries a dot, and the dots are what make a reading legible:
-without them the smoothed curve would imply a measurement wherever it bends. A
-mark is kept only where there is room for it, measured in chart units against the
-painted dot's own diameter, so two dots never touch and the line stays visible
-between them. A densely polled run therefore reads as one continuous line with a
-few marks, not as a chain of rings over it — which is what a compressed axis used
-to draw, and what made a 16% usage window look like a thick dark stroke from the
-axis edge while its dots were blue. The newest reading always keeps its mark (it
-carries the balance the header prints), as does the first one and either side of a
-break or a conflict, where the dot is the only evidence left. Thinning marks never
-hides a change: the curve still passes through every stored reading. A mark's ring
-is drawn in the plot's own surface colour — one `--qg-usage-stage` value shared by
-the plot and its rings — so it knocks out the line under the dot instead of
-adding a halo lighter than the plot.
+### Chart marks and inspection on the quota plot
+Marks are counted in time steps, not in readings. Readings arrive whenever the app
+was polled — minutes apart while the owner works, days apart when nothing runs —
+so a mark per reading says nothing about how much time it stands for, and on a
+compressed axis those marks touched and their rings painted a band over the line.
+The plot instead divides its axis into equally long steps chosen from the visible
+span and the plot's own width (`src/ui/usage-time-step.ts` holds the ladder and
+its table): 15 minutes on a 5-hour window, an hour on a day, 6 hours on a week, a
+day on a 30-day window, a week over a long history. Each step that holds a reading
+carries exactly one mark, on the reading that closes it, so marks are evenly
+spaced however irregular the polling was; a step with no reading keeps no mark and
+the line still crosses it. Steps are aligned to the chart's time zone — sub-day
+steps from that zone's local midnight, a day step at local midnight — and a step's
+label prints its own length, so a DST-shortened day reads `23 h` instead of
+pretending to be 24.
+
+The newest reading always keeps its mark (it carries the balance the header
+prints), as do the first reading of a run and either side of a break or a
+conflict, where the mark is the only evidence left. A mark is never invented: it
+sits on a stored instant, and where a value was held across several steps the
+plateau keeps one mark. A mark's ring is drawn in the plot's own surface colour —
+one `--qg-usage-stage` value shared by the plot and its rings — so it knocks out
+the line under the dot instead of adding a halo lighter than the plot.
+
+Hover and the keyboard inspect steps, not intervals. A step's change of allowance
+is what its closing reading measured against the reading before the step, so the
+per-step changes partition the window's observed burn and no change falls between
+two steps; the relation that enters a step is part of its state, which is why one
+step names a reset and the step after it a monitoring gap. Keyboard stepping moves
+one step at a time, and the screen-reader sentence names the step's span and its
+length (`1 Dec, 6 hours, Remaining 58.00%, …`) before the numbers.
 
 ### D14 Analytics storage: `analytics.sqlite` (recoverable)
 The Analytics worker's compact index and warm presentation cache move from

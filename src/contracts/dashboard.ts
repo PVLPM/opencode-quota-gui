@@ -193,6 +193,52 @@ export interface CostedTokens extends TokenStack {
   recordedCostTokens?: number;
 }
 
+/** The additive zero of a recorded total: nothing recorded, nothing priced. */
+export function emptyCostedTokens(): CostedTokens {
+  return {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    reasoning: 0,
+    total: 0,
+    apiEquivalentCostUsd: null,
+    unpricedTokens: 0,
+    unknownTokens: 0,
+  };
+}
+
+/**
+ * Adds one recorded token total into another. Both sides are recorded
+ * quantities, so the categories and their total add up; a price survives only
+ * as the sum of the prices that exist, and a total with no price stays unpriced
+ * rather than claiming a measured zero.
+ *
+ * Shared by the host's attribution read and the Usage view's per-step sum: the
+ * browser may not import `src/gui`, so the arithmetic lives here, where both
+ * sides may use it.
+ */
+export function addCostedTokens(target: CostedTokens, source: CostedTokens): void {
+  target.input += source.input;
+  target.cacheRead += source.cacheRead;
+  target.cacheWrite += source.cacheWrite;
+  target.output += source.output;
+  target.reasoning += source.reasoning;
+  target.total += source.total;
+  target.unpricedTokens += source.unpricedTokens;
+  target.unknownTokens += source.unknownTokens;
+  const usd = source.apiEquivalentCostUsd;
+  if (usd !== null && Number.isFinite(usd)) {
+    target.apiEquivalentCostUsd = (target.apiEquivalentCostUsd ?? 0) + usd;
+  }
+  if (source.recordedCostUsd !== undefined) {
+    target.recordedCostUsd = (target.recordedCostUsd ?? 0) + source.recordedCostUsd;
+  }
+  if (source.recordedCostTokens !== undefined) {
+    target.recordedCostTokens = (target.recordedCostTokens ?? 0) + source.recordedCostTokens;
+  }
+}
+
 export interface Bucket {
   startMs: number;
   endMs: number;
