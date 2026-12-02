@@ -26,7 +26,10 @@
  * the segments inside that interval. It labels the totals `account` only when
  * the card was the provider's sole observed account for the whole span (D8
  * presence spans), and `provider` otherwise. Imported Claude Code / Codex
- * activity keeps its own harness section and is never added to a card total.
+ * activity keeps its own harness section and its own card total, and it also
+ * joins the interval totals of the card its harness bills — one card's
+ * intervals then hold both the local steps and the transcript steps of that
+ * span, each counted once.
  *
  * Account/plan labels are identity-bearing and therefore come only from the
  * current live cards. A stored account without a live card gets a neutral label
@@ -57,6 +60,7 @@ import type {
   UsageSource,
   UsageWindowSeries,
 } from "../contracts/usage.js";
+import { USAGE_HARNESS_QUOTA_PROVIDER, type UsageImportHarness } from "../contracts/usage.js";
 import type {
   UsageActivityEntry,
   UsageActivityInterval,
@@ -103,6 +107,16 @@ const FINITE_RANGE_MS: Readonly<Record<"24h" | "7d" | "30d", number>> = {
 const IMPORTED_HARNESS_BY_PROVIDER: Readonly<Record<string, "claude-code" | "codex">> = {
   [USAGE_IMPORT_PROVIDER_IDS["claude-code"]]: "claude-code",
   [USAGE_IMPORT_PROVIDER_IDS.codex]: "codex",
+};
+
+/**
+ * Which imported harness's own activity bills one card's provider, inverted
+ * from the shared contract so the host builder and the view's placement cannot
+ * disagree (`USAGE_HARNESS_QUOTA_PROVIDER`).
+ */
+const HARNESS_BY_QUOTA_PROVIDER: Readonly<Record<string, UsageImportHarness>> = {
+  [USAGE_HARNESS_QUOTA_PROVIDER["claude-code"]]: "claude-code",
+  [USAGE_HARNESS_QUOTA_PROVIDER.codex]: "codex",
 };
 
 /**
@@ -208,11 +222,19 @@ interface WorkingAccount {
   rowScopes: Map<RowId, UsageAttributionScope>;
 }
 
-/** One provider's elementary activity segments and their aligned read. */
+/**
+ * One activity read per card group: its elementary segments and the aligned
+ * answers. `result` is OpenCode's own recorded activity through the card's
+ * runtime routes; `imported` is the harness activity the card's provider bills.
+ * Either may be absent — a missing read is a state, never a zero.
+ */
 interface ProviderActivity {
   providerIds: string[];
+  /** The imported harness whose activity bills this card, when one does. */
+  harness?: UsageImportHarness;
   segments: { startMs: number; endMs: number }[];
   result?: UsageActivityResult;
+  imported?: UsageActivityResult;
 }
 
 /** First point whose observed span can reach `atMs`. Runs of a series are ordered. */
@@ -556,21 +578,21 @@ function firstSegmentAtOrAfter(segments: readonly { startMs: number }[], timeMs:
 }
 
 /**
- * One interval's recorded activity. Every interval boundary is a segment
- * boundary, so an interval is always a whole number of segments; anything else
- * means the read did not cover it and is reported as no evidence, not as zero.
- * `narrow` filters one segment on its own, because a row's billing scope can
- * change between segments.
+ * One interval's recorded activity from one aligned read. Every interval
+ * boundary is a segment boundary, so an interval is always a whole number of
+ * segments; anything else means the read did not cover it and is reported as no
+ * evidence, not as zero. `narrow` filters one segment on its own, because a
+ * row's billing scope can change between segments.
  */
 function activityForInterval(
-  activity: ProviderActivity | undefined,
+  result: UsageActivityResult | undefined,
+  segments: readonly { startMs: number; endMs: number }[],
   interval: { startMs: number; endMs: number },
   narrow?: (part: UsageActivityInterval) => UsageActivityInterval,
 ): UsageActivityInterval {
-  if (interval.endMs <= interval.startMs || activity?.result === undefined) {
+  if (interval.endMs <= interval.startMs || result === undefined) {
     return emptyActivity(interval);
   }
-  const segments = activity.segments;
   const parts: UsageActivityInterval[] = [];
   for (
     let index = firstSegmentAtOrAfter(segments, interval.startMs);
@@ -578,7 +600,7 @@ function activityForInterval(
     index += 1
   ) {
     const segment = segments[index];
-    const part = activity.result.intervals[index];
+    const part = result.intervals[index];
     if (segment === undefined || part === undefined || segment.startMs >= interval.endMs) break;
     if (part.endMs > interval.endMs) break;
     parts.push(narrow === undefined ? part : narrow(part));
@@ -704,6 +726,56 @@ function axisEnvelope(
     endMs = endMs === undefined ? window.axis.endMs : Math.max(endMs, window.axis.endMs);
   }
   return startMs === undefined || endMs === undefined ? undefined : { startMs, endMs };
+}
+
+/**
+ * One imported read narrowed to the harness whose tokens bill this card. The
+ * store answers every enabled harness in one pass, so this keeps one card from
+ * claiming the other harness's rows; a segment that loses rows recomputes the
+ * pricing completeness it reports, exactly as the store did for the whole set.
+ */
+function keepHarness(
+  result: UsageActivityResult,
+  harness: UsageImportHarness,
+): UsageActivityResult {
+  const providerId = USAGE_IMPORT_PROVIDER_IDS[harness];
+  return {
+    ...result,
+    intervals: result.intervals.map((interval) => {
+      const entries = interval.entries.filter((entry) => entry.providerId === providerId);
+      if (entries.length === interval.entries.length) return interval;
+      let incomplete = false;
+      let unpricedTokens = 0;
+      let unknownTokens = 0;
+      for (const entry of entries) {
+        unpricedTokens += entry.tokens.unpricedTokens;
+        unknownTokens += entry.tokens.unknownTokens;
+        if (
+          entry.tokens.apiEquivalentCostUsd === null ||
+          entry.tokens.unpricedTokens > 0 ||
+          entry.tokens.unknownTokens > 0
+        ) {
+          incomplete = true;
+        }
+      }
+      return { ...interval, entries, incomplete, unpricedTokens, unknownTokens };
+    }),
+  };
+}
+
+/**
+ * The harness's own recorded activity inside one segment, narrowed only by the
+ * row's model rule. Provider-id filtering does not apply: the import read
+ * already selected this harness, and its provider id names the vendor that
+ * priced the step rather than an OpenCode route the row bills.
+ */
+function harnessActivity(
+  part: UsageActivityInterval,
+  scope: UsageAttributionScope,
+): UsageActivityInterval {
+  const isEligibleModel = scope.isEligibleModel;
+  if (isEligibleModel === undefined) return part;
+  return { ...part, entries: part.entries.filter((entry) => isEligibleModel(entry.modelId)) };
 }
 
 export function createUsageSnapshotBuilder(
@@ -1113,9 +1185,13 @@ export function createUsageSnapshotBuilder(
   }
 
   /**
-   * Per-provider elementary segments plus one aligned worker read. Everything
-   * that can prove coverage is required before any total is shown: a partial or
-   * uncertified read leaves that provider's cards `unavailable`, never zero.
+   * One elementary segmentation per card group, plus the aligned reads over it:
+   * the OpenCode worker for the card's runtime routes and the harness import for
+   * the provider that bills it. Everything that can prove coverage is required
+   * before any OpenCode total is shown: a partial or uncertified worker read
+   * leaves those cards `unavailable`, never zero. Imported activity is additive
+   * evidence from the plugin's own store, so a failed imported read adds no
+   * number and never hides the quota history.
    *
    * Bounds stop at the read time. A `current` chart projects an open window to
    * its future reset, but nothing has been recorded after `now` and the worker
@@ -1126,20 +1202,37 @@ export function createUsageSnapshotBuilder(
   async function readProviderActivity(
     accounts: readonly WorkingAccount[],
     nowMs: number,
+    imports: readonly UsageImportStatus[],
   ): Promise<{
     groups: Map<string, ProviderActivity>;
     groupKeyByAccount: Map<string, string>;
   }> {
     const clamp = (timeMs: number): number => Math.min(timeMs, nowMs);
+    const enabledHarnesses = new Set(
+      imports.filter((entry) => entry.enabled).map((entry) => entry.harness),
+    );
     const groups = new Map<string, ProviderActivity>();
     const groupKeyByAccount = new Map<string, string>();
     const boundaries = new Map<string, Set<number>>();
     for (const account of accounts) {
-      if (account.activityProviderIds.length === 0) continue;
-      const key = account.activityProviderIds.join("\u0000");
+      // A card with no OpenCode route at all still has the activity its harness
+      // recorded, so an enabled harness alone is enough to query its segments.
+      // A switched-off harness records nothing to query: the card stays
+      // `not-recorded` instead of an answer nobody asked for.
+      const billingHarness = HARNESS_BY_QUOTA_PROVIDER[account.providerId];
+      const harness =
+        billingHarness !== undefined && enabledHarnesses.has(billingHarness)
+          ? billingHarness
+          : undefined;
+      if (account.activityProviderIds.length === 0 && harness === undefined) continue;
+      const key = `${account.activityProviderIds.join("\u0000")}\u0001${harness ?? ""}`;
       groupKeyByAccount.set(account.cardId, key);
       if (!groups.has(key)) {
-        groups.set(key, { providerIds: [...account.activityProviderIds], segments: [] });
+        groups.set(key, {
+          providerIds: [...account.activityProviderIds],
+          ...(harness !== undefined ? { harness } : {}),
+          segments: [],
+        });
         boundaries.set(key, new Set<number>());
       }
       const points = boundaries.get(key);
@@ -1171,31 +1264,61 @@ export function createUsageSnapshotBuilder(
       group.segments = points === undefined ? [] : segmentsFromBoundaries(points);
     }
 
+    /** True when a read answered exactly the segments it was asked for. */
+    const alignedWith = (result: UsageActivityResult, group: ProviderActivity): boolean =>
+      result.intervals.length === group.segments.length &&
+      result.intervals.every(
+        (interval, position) =>
+          interval.startMs === group.segments[position]?.startMs &&
+          interval.endMs === group.segments[position]?.endMs,
+      );
+
     const read = options.activity;
-    const pending = [...groups.entries()].filter(([, group]) => group.segments.length > 0);
-    if (read === undefined || pending.length === 0) {
-      return { groups, groupKeyByAccount };
-    }
-    const settled = await Promise.allSettled(
-      pending.map(([, group]) =>
-        read({ intervals: group.segments, providerIds: group.providerIds }),
-      ),
-    );
-    settled.forEach((outcome, index) => {
-      const group = pending[index]?.[1];
+    const importedRead = options.importedActivity;
+    const withSegments = [...groups.values()].filter((group) => group.segments.length > 0);
+    const pendingWorker =
+      read === undefined ? [] : withSegments.filter((group) => group.providerIds.length > 0);
+    const pendingImported =
+      importedRead === undefined ? [] : withSegments.filter((group) => group.harness !== undefined);
+    // Both reads answer the segments they were asked for, so they start
+    // together and neither can delay the other's numbers.
+    const importedSettled =
+      importedRead === undefined
+        ? undefined
+        : Promise.allSettled(
+            pendingImported.map((group) =>
+              importedRead({
+                intervals: group.segments,
+                providerIds: [USAGE_IMPORT_PROVIDER_IDS[group.harness as UsageImportHarness]],
+              }),
+            ),
+          );
+    const workerSettled =
+      read === undefined
+        ? []
+        : await Promise.allSettled(
+            pendingWorker.map((group) =>
+              read({ intervals: group.segments, providerIds: group.providerIds }),
+            ),
+          );
+    const settledImported = importedSettled === undefined ? [] : await importedSettled;
+    workerSettled.forEach((outcome, index) => {
+      const group = pendingWorker[index];
       if (group === undefined || outcome.status !== "fulfilled") return;
       const result = outcome.value;
-      const aligned =
-        result.intervals.length === group.segments.length &&
-        result.intervals.every(
-          (interval, position) =>
-            interval.startMs === group.segments[position]?.startMs &&
-            interval.endMs === group.segments[position]?.endMs,
-        );
       // An uncertified coverage cannot prove that no activity was missed, so the
       // provider's totals stay unavailable rather than possibly incomplete.
-      if (!aligned || result.coverage?.complete !== true) return;
+      if (!alignedWith(result, group) || result.coverage?.complete !== true) return;
       group.result = result;
+    });
+    settledImported.forEach((outcome, index) => {
+      const group = pendingImported[index];
+      if (group === undefined || outcome.status !== "fulfilled") return;
+      // The read answers every enabled harness at once, so only this group's
+      // harness stays: the other harness's rows belong to another card.
+      const result = keepHarness(outcome.value, group.harness as UsageImportHarness);
+      if (!alignedWith(result, group)) return;
+      group.imported = result;
     });
     return { groups, groupKeyByAccount };
   }
@@ -1226,16 +1349,15 @@ export function createUsageSnapshotBuilder(
   }
 
   /**
-   * The shared provider read's elementary segments that fall inside one card's
-   * own axis envelope. Accounts of one provider share the read and its account
-   * scope, but each card's time range is its own: a sibling's earlier or later
-   * window must not add activity outside the range this card displays.
+   * A read's elementary segments that fall inside one card's own axis envelope.
+   * Accounts of one provider share the read and its account scope, but each
+   * card's time range is its own: a sibling's earlier or later window must not
+   * add activity outside the range this card displays.
    */
   function segmentsWithin(
-    group: ProviderActivity,
+    intervals: readonly UsageActivityInterval[],
     envelope: { startMs: number; endMs: number },
   ): UsageActivityInterval[] {
-    const intervals = group.result?.intervals ?? [];
     return intervals.filter(
       (part) => part.startMs >= envelope.startMs && part.endMs <= envelope.endMs,
     );
@@ -1249,18 +1371,30 @@ export function createUsageSnapshotBuilder(
     const base = { accountKey: account.cardId as CardId, providerId: account.providerId };
     if (group === undefined) return { ...base, state: "not-recorded" };
     const envelope = axisEnvelope(account.windows);
-    if (group.result === undefined || envelope === undefined) {
-      return { ...base, state: "unavailable" };
-    }
+    if (envelope === undefined) return { ...base, state: "unavailable" };
     // The same clamp the read used, so the envelope ends on a segment boundary.
-    const covered = segmentsWithin(group, {
+    const clamped = {
       startMs: Math.min(envelope.startMs, nowMs),
       endMs: Math.min(envelope.endMs, nowMs),
-    });
-    // A card whose own span was never queried (an axis that starts at the read
-    // time) has no recorded answer: it is unavailable, never a recorded zero.
-    if (covered.length === 0) return { ...base, state: "unavailable" };
-    const totals = sumActivity(covered);
+    };
+    // A card with OpenCode routes needs the worker's own certified answer, and a
+    // card without them needs the harness read: either way an absent read is
+    // unavailable, never a recorded zero.
+    const needsWorker = account.activityProviderIds.length > 0;
+    const worker =
+      group.result === undefined ? undefined : segmentsWithin(group.result.intervals, clamped);
+    if (needsWorker && (worker === undefined || worker.length === 0)) {
+      return { ...base, state: "unavailable" };
+    }
+    const imported =
+      group.imported === undefined ? undefined : segmentsWithin(group.imported.intervals, clamped);
+    if (!needsWorker && (imported === undefined || imported.length === 0)) {
+      return { ...base, state: "unavailable" };
+    }
+    // The card total stays the local recorder's own activity: the breakdown names
+    // it OpenCode, and each harness's tokens are reported in that harness's own
+    // section and in the interval totals they were recorded in.
+    const totals = sumActivity(worker ?? []);
     const windows: UsageActivityWindowTotals[] = [];
     for (const window of account.windows) {
       const scope = account.rowScopes.get(window.rowId);
@@ -1270,18 +1404,42 @@ export function createUsageSnapshotBuilder(
       windows.push({
         rowId: window.rowId,
         intervals: window.intervals.map((interval, index) => {
-          const narrowed = activityForInterval(group, interval, (part) => rowActivity(part, scope));
-          const part = sumActivity([narrowed]);
-          const models = modelsOfActivity(narrowed);
+          // Both sources are read over this card's own segments, so one interval
+          // holds OpenCode's steps and the harness's steps of that same span,
+          // each counted once. The row's billing scope narrows the local steps;
+          // the harness read is already scoped to the card that bills it.
+          const parts: UsageActivityInterval[] = [];
+          if (group.result !== undefined) {
+            parts.push(
+              activityForInterval(group.result, group.segments, interval, (part) =>
+                rowActivity(part, scope),
+              ),
+            );
+          }
+          if (group.imported !== undefined) {
+            parts.push(
+              activityForInterval(group.imported, group.segments, interval, (part) =>
+                harnessActivity(part, scope),
+              ),
+            );
+          }
+          const part =
+            parts.length === 0
+              ? emptyActivity(interval)
+              : parts.length === 1
+                ? (parts[0] as UsageActivityInterval)
+                : combineActivity(interval, parts);
+          const total = sumActivity([part]);
+          const models = modelsOfActivity(part);
           const output: UsageActivityIntervalTotals = {
             index,
             startMs: interval.startMs,
             endMs: interval.endMs,
-            tokens: part.tokens,
-            stepCount: part.stepCount,
-            incomplete: part.incomplete,
-            ...(part.unidentifiedTokens !== undefined
-              ? { unidentifiedTokens: part.unidentifiedTokens }
+            tokens: total.tokens,
+            stepCount: total.stepCount,
+            incomplete: total.incomplete,
+            ...(total.unidentifiedTokens !== undefined
+              ? { unidentifiedTokens: total.unidentifiedTokens }
               : {}),
             ...(models.length > 0 ? { models } : {}),
           };
@@ -1295,7 +1453,9 @@ export function createUsageSnapshotBuilder(
       // OpenCode records activity per provider and a recorded step carries no
       // credential or account, so nothing here verifies this card's own
       // account. Presence spans only say no rival was observed: the claim is
-      // never made.
+      // never made. Imported harness activity has the same shape, and with
+      // several accounts of the provider the merged Codex card claims none of
+      // them either.
       scope: "provider",
       tokens: totals.tokens,
       ...(totals.unidentifiedTokens !== undefined
@@ -1359,7 +1519,7 @@ export function createUsageSnapshotBuilder(
         imports,
         importedSpan(query.range, span, nowMs, accounts),
       );
-      const { groups, groupKeyByAccount } = await readProviderActivity(accounts, nowMs);
+      const { groups, groupKeyByAccount } = await readProviderActivity(accounts, nowMs, imports);
       const items: UsageAccountActivity[] = accounts.map((account) => {
         const key = groupKeyByAccount.get(account.cardId);
         return accountActivity(account, key === undefined ? undefined : groups.get(key), nowMs);

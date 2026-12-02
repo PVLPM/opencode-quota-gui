@@ -529,6 +529,57 @@ describe("usage import", () => {
     expect(codexRootLookups).toBe(0);
   });
 
+  it("excludes OpenCode-owned Claude Code records from every segmented interval", async () => {
+    // The Usage intervals read asks for many segments in one pass, so the
+    // ownership exclusion has to hold per segment and never repeat a step across
+    // two of them: one owned session, one owned message, one independent session.
+    await writeClaude(
+      claudeLine() +
+        claudeLine({
+          id: "msg-SECRET-0002",
+          requestId: "req-SECRET-0002",
+          uuid: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+          sessionId: CLAUDE_SESSION_B,
+          timestamp: "2026-11-01T10:02:00.000Z",
+        }) +
+        claudeLine({
+          id: "msg-SECRET-0003",
+          requestId: "req-SECRET-0003",
+          uuid: "cccccccc-dddd-4eee-8fff-ffffffffffff",
+          sessionId: CLAUDE_SESSION_C,
+          timestamp: "2026-11-01T10:03:00.000Z",
+        }),
+    );
+    const db = await store();
+    const recorder = makeRecorder({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+    recorder.recordClaudeOwnership(CLAUDE_SESSION, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+    await recorder.flush();
+    recorder.observe(liveSnapshot());
+    await recorder.flush();
+
+    const result = await recorder.queryImportedActivity({
+      // 10:01 falls in the first segment, 10:02 and 10:03 in the second.
+      intervals: [
+        { startMs: 0, endMs: BASE + 90 * 1000 },
+        { startMs: BASE + 90 * 1000, endMs: BASE + 60 * MINUTE },
+      ],
+      providerIds: ["anthropic"],
+    });
+
+    const [before, after] = result.intervals;
+    expect(before?.entries).toEqual([]);
+    // Only the unowned session survives, counted once in the one segment that
+    // contains it — the OpenCode-owned transcripts are excluded from both.
+    expect(after?.entries).toHaveLength(1);
+    expect(after?.entries[0]?.providerId).toBe("anthropic");
+    expect(after?.entries[0]?.tokens.input).toBe(10);
+    expect(after?.entries[0]?.stepCount).toBe(1);
+  });
+
   it("stores Codex rate limits as separate provider-observed series with resets", async () => {
     await writeCodex();
     const db = await store();

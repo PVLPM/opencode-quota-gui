@@ -119,7 +119,16 @@ interface Step {
 /** One aligned worker answer: a step lands in the interval that contains it. */
 function activityReader(
   steps: readonly Step[],
-  options: { complete?: boolean; unpricedTokens?: number; certifyUntilMs?: number } = {},
+  options: {
+    complete?: boolean;
+    unpricedTokens?: number;
+    certifyUntilMs?: number;
+    /**
+     * Answer every recorded step whatever provider ids were asked for, the way
+     * the importer's store answers every enabled harness in one pass.
+     */
+    answerEveryProvider?: boolean;
+  } = {},
 ) {
   const calls: UsageActivityQuery[] = [];
   const read = async (query: UsageActivityQuery) => {
@@ -130,7 +139,7 @@ function activityReader(
           (step) =>
             step.atMs > interval.startMs &&
             step.atMs <= interval.endMs &&
-            query.providerIds.includes(step.providerId),
+            (options.answerEveryProvider === true || query.providerIds.includes(step.providerId)),
         );
         const groups = new Map<string, UsageActivityEntry>();
         for (const step of inside) {
@@ -1184,6 +1193,251 @@ describe("usage activity enrichment: missing is not zero", () => {
     // The imported query never reaches the OpenCode worker ids.
     expect(importer.calls[0]?.providerIds).toEqual(["anthropic"]);
     expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+});
+
+describe("usage activity enrichment: imported harness activity in the intervals", () => {
+  const CLAUDE = { providerId: "claude-agent", providerLabel: "Claude Agent" } as const;
+  const OPENAI = { providerId: "openai", providerLabel: "OpenAI" } as const;
+  const IMPORT = {
+    providerId: "codex-import",
+    providerLabel: "OpenAI Codex (imported)",
+    source: "codex-import",
+  } as const;
+  const enabled = (harness: "claude-code" | "codex") => async () => [
+    { harness, enabled: true, status: "ok" as const },
+  ];
+
+  it("adds the harness activity of the card's own provider to each interval", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", CLAUDE);
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    // OpenCode recorded a little Haiku; the owner's day ran through a Claude Code
+    // harness as Opus, and the chart tooltip has to account for both.
+    const worker = activityReader([
+      {
+        atMs: at(20),
+        providerId: "claude-agent",
+        modelId: "claude-haiku-4-5",
+        tokenCount: 1000,
+        costUsd: 0.1,
+      },
+    ]);
+    const importer = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-opus-5-5",
+        tokenCount: 1_200_000,
+        costUsd: 0.4,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: enabled("claude-code"),
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    // The card total stays OpenCode's own activity; the breakdown names it so.
+    expect(entry?.tokens?.total).toBe(1000);
+    const [interval] = entry?.windows?.[0]?.intervals ?? [];
+    expect(interval?.tokens.total).toBe(1_201_000);
+    expect(interval?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.5);
+    expect(interval?.stepCount).toBe(2);
+    expect(interval?.incomplete).toBe(false);
+    // Both observers' models, heaviest first, and the rows add up to the total.
+    expect(
+      interval?.models?.map((model) => [model.modelId, model.tokens.total, model.providerId]),
+    ).toEqual([
+      ["claude-opus-5-5", 1_200_000, "anthropic"],
+      ["claude-haiku-4-5", 1000, "claude-agent"],
+    ]);
+    // The import is read over this card's own segments — the same ones the
+    // worker answered — and only for the harness that bills it.
+    expect(importer.calls.map((call) => call.intervals)).toContainEqual(worker.calls[0]?.intervals);
+    expect(importer.calls.map((call) => call.providerIds)).toContainEqual(["anthropic"]);
+  });
+
+  it("keeps the other harness's rows out of a card and totals a Codex-only window", async () => {
+    const db = await store();
+    const fiveHour = series("openai:aaaaaa", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    // A Codex window the OpenAI provider never reports: one chart of its own
+    // inside the same card, which still gets its Codex tokens per interval.
+    const codexWindow = series(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|primary|43200",
+      {
+        ...IMPORT,
+        label: "Codex limit 152eb0 (primary 43200m)",
+        metricJson: JSON.stringify({ kind: "named", name: "codex-152eb009ed2505d4|primary|43200" }),
+      },
+    );
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: codexWindow, remaining: 40 },
+    ]);
+    record(db, at(180), [
+      { series: fiveHour, remaining: 70 },
+      { series: codexWindow, remaining: 30 },
+    ]);
+    const worker = activityReader([
+      {
+        atMs: at(20),
+        providerId: "codex",
+        modelId: "gpt-5.2-codex",
+        tokenCount: 2000,
+        costUsd: 0.2,
+      },
+    ]);
+    // The importer answers every enabled harness at once, exactly like the store,
+    // so a card has to drop the rows of the harness it does not bill.
+    const importer = activityReader(
+      [
+        {
+          atMs: at(30),
+          providerId: "openai",
+          modelId: "gpt-5.2-codex",
+          tokenCount: 500_000,
+          costUsd: 2,
+        },
+        {
+          atMs: at(40),
+          providerId: "anthropic",
+          modelId: "claude-opus-5-5",
+          tokenCount: 900_000,
+          costUsd: 9,
+        },
+      ],
+      { answerEveryProvider: true },
+    );
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: enabled("codex"),
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "openai:aaaaaa");
+    expect(entry?.windows?.map((window) => window.rowId)).toEqual([
+      fiveHour.rowId,
+      codexWindow.rowId,
+    ]);
+    for (const window of entry?.windows ?? []) {
+      const [interval] = window.intervals;
+      expect(interval?.tokens.total).toBe(502_000);
+      expect(interval?.stepCount).toBe(2);
+      // One model recorded by both sources stays one row, and the Claude Code
+      // rows this card does not bill are gone entirely.
+      expect(interval?.models?.map((model) => [model.modelId, model.tokens.total])).toEqual([
+        ["gpt-5.2-codex", 502_000],
+      ]);
+    }
+  });
+
+  it("adds nothing when the harness that bills the card is switched off", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", CLAUDE);
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const worker = activityReader([
+      {
+        atMs: at(20),
+        providerId: "claude-agent",
+        modelId: "claude-haiku-4-5",
+        tokenCount: 1000,
+        costUsd: 0.1,
+      },
+    ]);
+    const importer = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-opus-5-5",
+        tokenCount: 1_200_000,
+        costUsd: 0.4,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: async () => [{ harness: "claude-code", enabled: false, status: "disabled" }],
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const [interval] = accountEntry(snapshot, "claude-agent:aaaaaa")?.windows?.[0]?.intervals ?? [];
+    expect(interval?.tokens.total).toBe(1000);
+    expect(importer.calls).toEqual([]);
+  });
+
+  it("keeps the interval on OpenCode's numbers when the imported read fails", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", CLAUDE);
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const worker = activityReader([
+      {
+        atMs: at(20),
+        providerId: "claude-agent",
+        modelId: "claude-haiku-4-5",
+        tokenCount: 1000,
+        costUsd: 0.1,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: enabled("claude-code"),
+      importedActivity: async () => {
+        throw new Error("importer gone");
+      },
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    // Imported activity is additive: a failure never hides the local numbers,
+    // and it never becomes a zero that looks like a measurement either.
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.windows?.[0]?.intervals[0]?.tokens.total).toBe(1000);
+  });
+
+  it("gives a card with no OpenCode route the activity its harness recorded", async () => {
+    const db = await store();
+    const fiveHour = series("codex-import:90eb33", "window:five_hour", {
+      ...IMPORT,
+      label: "5h",
+    });
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const importer = activityReader([
+      {
+        atMs: at(30),
+        providerId: "openai",
+        modelId: "gpt-5.2-codex",
+        tokenCount: 500_000,
+        costUsd: 2,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      // No worker at all: the card is imported history presented as OpenAI's.
+      importStatus: enabled("codex"),
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "codex-import:90eb33");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.providerId).toBe("openai");
+    // The card total is OpenCode's own recording, which is none of it; the
+    // harness's tokens are its own section and its interval totals.
+    expect(entry?.tokens?.total).toBe(0);
+    expect(entry?.windows?.[0]?.intervals[0]?.tokens.total).toBe(500_000);
+    expect(entry?.scope).toBe("provider");
   });
 });
 

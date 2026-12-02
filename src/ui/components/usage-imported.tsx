@@ -1,11 +1,8 @@
 import type { JSX } from "solid-js";
 import { For, Show } from "solid-js";
 import { Dynamic } from "solid-js/web";
-import type {
-  UsageAccount,
-  UsageImportedActivity,
-  UsageImportHarness,
-} from "../../contracts/usage";
+import type { UsageAccount, UsageImportedActivity } from "../../contracts/usage";
+import { USAGE_HARNESS_QUOTA_PROVIDER } from "../../contracts/usage";
 import {
   formatExactCount,
   formatModelIdentity,
@@ -15,20 +12,6 @@ import {
 import { effortLabel, harnessLabel } from "../usage-model";
 import { CostValue } from "./cost-estimate";
 import { ProviderLogo } from "./provider-logo";
-
-/**
- * The quota card a harness's own recorded history can be billed by. These are
- * the reviewed runtime-provider entries in `src/gui/usage-attribution.ts:90`
- * (`claude-agent` owns `claude-code`) and `:92` (`openai` owns `codex`); they
- * are restated here only because `src/ui` is browser-safe and never imports
- * `src/gui`. The provider that *prices* an imported model row (`anthropic`,
- * `openai`; `src/lib/usage-store.ts:563-565`) answers a different question and
- * is never used to choose a card.
- */
-const HARNESS_QUOTA_PROVIDER: Readonly<Record<UsageImportHarness, string>> = {
-  "claude-code": "claude-agent",
-  codex: "openai",
-};
 
 export interface UsageImportedPlacement {
   /** Harness activity the one card of its own provider owns, by account key. */
@@ -64,7 +47,7 @@ export function partitionImportedActivity(
   const standalone: UsageImportedActivity[] = [];
   for (const section of sections) {
     const candidates = accounts.filter(
-      (account) => account.providerId === HARNESS_QUOTA_PROVIDER[section.harness],
+      (account) => account.providerId === USAGE_HARNESS_QUOTA_PROVIDER[section.harness],
     );
     if (candidates.length !== 1) {
       standalone.push(section);

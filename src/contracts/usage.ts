@@ -37,6 +37,20 @@ export type UsageSource = "opencode-poll" | "codex-import";
 export const USAGE_IMPORT_HARNESSES = ["claude-code", "codex"] as const;
 export type UsageImportHarness = (typeof USAGE_IMPORT_HARNESSES)[number];
 
+/**
+ * The quota provider whose card one harness's own recorded activity bills: a
+ * Claude Code transcript is billed by the Claude Agent subscription, a Codex
+ * rollout by the OpenAI plan. It is the reviewed billing association in
+ * `src/gui/usage-attribution.ts` (`claude-agent` owns `claude-code`, `openai`
+ * owns `codex`), and it is not the provider that *prices* an imported row
+ * (`USAGE_IMPORT_PROVIDER_IDS` in `src/lib/usage-store.ts`: `anthropic`,
+ * `openai`), which answers a different question.
+ */
+export const USAGE_HARNESS_QUOTA_PROVIDER: Readonly<Record<UsageImportHarness, string>> = {
+  "claude-code": "claude-agent",
+  codex: "openai",
+};
+
 const USAGE_IMPORT_HARNESS_NAMES: ReadonlySet<unknown> = new Set<unknown>(USAGE_IMPORT_HARNESSES);
 
 export function isUsageImportHarness(value: unknown): value is UsageImportHarness {
