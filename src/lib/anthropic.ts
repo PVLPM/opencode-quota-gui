@@ -209,6 +209,13 @@ export interface AnthropicProbeOptions {
   requestTimeoutMs?: number;
   /** Minimum spacing between Anthropic usage requests for Claude Agent. */
   pollIntervalMs?: number;
+  /**
+   * Budget for one `claude` CLI invocation (`--version`, `auth status`). The
+   * default is the product's probe budget; callers that spawn a CLI on a
+   * machine they know is loaded — the Windows-spawn tests do — may widen it so
+   * the probe classifies the CLI's answer, not the scheduler's.
+   */
+  commandTimeoutMs?: number;
 }
 
 type ClaudeCommandResult = {
@@ -2017,7 +2024,10 @@ function isTimedOutError(error: Error & { code?: number | string; killed?: boole
   );
 }
 
-async function runClaudeCommand(invocation: ClaudeCommandInvocation): Promise<ClaudeCommandResult> {
+async function runClaudeCommand(
+  invocation: ClaudeCommandInvocation,
+  timeoutMs: number = CLAUDE_COMMAND_TIMEOUT_MS,
+): Promise<ClaudeCommandResult> {
   return await new Promise<ClaudeCommandResult>((resolve, reject) => {
     try {
       execFile(
@@ -2025,7 +2035,7 @@ async function runClaudeCommand(invocation: ClaudeCommandInvocation): Promise<Cl
         invocation.args,
         {
           encoding: "utf8",
-          timeout: CLAUDE_COMMAND_TIMEOUT_MS,
+          timeout: timeoutMs,
           maxBuffer: 1024 * 1024,
           windowsHide: true,
           ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
@@ -2195,10 +2205,11 @@ function mapLocalDiagnosticsToAnthropicDiagnostics(
 async function runClaudeVersionCommand(
   binaryPath: string,
   checkedCommands: string[],
+  timeoutMs: number = CLAUDE_COMMAND_TIMEOUT_MS,
 ): Promise<ClaudeCommandResult> {
   const versionCommand = buildClaudeCommandInvocation(binaryPath, ["--version"]);
   checkedCommands.push(versionCommand.display);
-  return await runClaudeCommand(versionCommand);
+  return await runClaudeCommand(versionCommand, timeoutMs);
 }
 
 async function probeAnthropicLocalDiagnostics(
@@ -2206,9 +2217,10 @@ async function probeAnthropicLocalDiagnostics(
 ): Promise<AnthropicLocalDiagnostics> {
   const configuredBinaryPath = resolveAnthropicBinaryPath(options.binaryPath);
   const checkedCommands: string[] = [];
+  const commandTimeoutMs = options.commandTimeoutMs ?? CLAUDE_COMMAND_TIMEOUT_MS;
 
   let binaryPath = configuredBinaryPath;
-  let versionResult = await runClaudeVersionCommand(binaryPath, checkedCommands);
+  let versionResult = await runClaudeVersionCommand(binaryPath, checkedCommands, commandTimeoutMs);
   // No configured path and no `claude` on PATH: the first install folder whose CLI runs wins.
   const installFolderCandidates =
     configuredBinaryPath === DEFAULT_CLAUDE_BINARY ? claudeInstallFolderCandidates() : [];
@@ -2216,7 +2228,7 @@ async function probeAnthropicLocalDiagnostics(
     for (const candidate of installFolderCandidates) {
       if (!existsSync(candidate)) continue;
       binaryPath = candidate;
-      versionResult = await runClaudeVersionCommand(candidate, checkedCommands);
+      versionResult = await runClaudeVersionCommand(candidate, checkedCommands, commandTimeoutMs);
       if (!isCommandMissing(versionResult)) break;
     }
   }
@@ -2245,13 +2257,15 @@ async function probeAnthropicLocalDiagnostics(
     "--json",
   ]);
   checkedCommands.push(authStatusJsonCommand.display);
-  const authJsonResult = await runClaudeCommand(authStatusJsonCommand);
+  const authJsonResult = await runClaudeCommand(authStatusJsonCommand, commandTimeoutMs);
   let parsedAuth = parseClaudeAuthStatusResult(authJsonResult);
 
   if (parsedAuth.unsupportedCommand) {
     const authStatusCommand = buildClaudeCommandInvocation(binaryPath, ["auth", "status"]);
     checkedCommands.push(authStatusCommand.display);
-    parsedAuth = parseClaudeAuthStatusResult(await runClaudeCommand(authStatusCommand));
+    parsedAuth = parseClaudeAuthStatusResult(
+      await runClaudeCommand(authStatusCommand, commandTimeoutMs),
+    );
   }
 
   if (parsedAuth.authStatus !== "authenticated") {
@@ -2549,12 +2563,17 @@ export async function resolveClaudeAgentAccountIdentity(params: {
   operationCache?: Map<symbol, unknown>;
   onlyCurrentModel: boolean;
   runtimeDetected: boolean;
+  /** Widens the CLI probe budget for callers on a known-loaded machine (tests). */
+  commandTimeoutMs?: number;
 }): Promise<ResolvedAuthIdentity | null> {
   let localDiagnostics: AnthropicLocalDiagnostics;
   try {
     localDiagnostics = await getAnthropicLocalDiagnostics({
       binaryPath: params.binaryPath,
       operationCache: params.operationCache,
+      ...(params.commandTimeoutMs === undefined
+        ? {}
+        : { commandTimeoutMs: params.commandTimeoutMs }),
     });
   } catch {
     return null;
