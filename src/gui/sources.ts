@@ -23,6 +23,7 @@
 import type {
   AnalyticsGroupQuery,
   AnalyticsGroupSnapshot,
+  AnalyticsWorkerState,
   DashboardDataSource,
   HomeSnapshot,
   ProjectSnapshot,
@@ -165,6 +166,11 @@ export type DashboardReadSource = Pick<
   usageActivity?: DashboardDataSource["usageActivity"];
   /** One shared analytics refresh per transport tick, if the service loaded. */
   refreshAnalytics?(): Promise<void>;
+  /**
+   * Closed analytics worker state for diagnostics. Never starts the worker: a
+   * service that was never loaded answers `disabled`.
+   */
+  analyticsState?(): AnalyticsWorkerState;
   /** Worker background-generation notifications (lazy; never starts analytics). */
   subscribeAnalytics?(listener: () => void): () => void;
   /** Final host-dispose cleanup; closes the analytics worker. */
@@ -397,6 +403,8 @@ export function createDashboardReadSource(
   // -------------------------------------------------------------------------
 
   let analyticsPromise: Promise<DashboardAnalyticsService> | undefined;
+  /** The resolved service, so a diagnostics read never waits on the worker. */
+  let analyticsServiceReady: DashboardAnalyticsService | undefined;
   const analyticsEventListeners = new Set<() => void>();
   let analyticsUnsubscribe: (() => void) | undefined;
 
@@ -492,6 +500,9 @@ export function createDashboardReadSource(
         };
       },
       // The in-memory dataset is rebuilt per request; there is no worker.
+      state() {
+        return "disabled";
+      },
       async refresh() {},
       subscribe() {
         return () => {};
@@ -517,6 +528,7 @@ export function createDashboardReadSource(
       return Promise.reject(error);
     }
     analyticsPromise = created.then((service) => {
+      analyticsServiceReady = service;
       attachAnalyticsEvents(service);
       return service;
     });
@@ -908,6 +920,13 @@ export function createDashboardReadSource(
     await service.refresh?.();
   }
 
+  function analyticsState(): AnalyticsWorkerState {
+    // A quota-only dashboard never loaded analytics; asking must not start it.
+    if (!analyticsPromise) return "disabled";
+    // Still starting, or a legacy in-memory service with no state seam.
+    return analyticsServiceReady?.state?.() ?? "unknown";
+  }
+
   function subscribeAnalytics(listener: () => void): () => void {
     analyticsEventListeners.add(listener);
     // If the service is already loaded, re-attach idempotently; subscribing
@@ -927,6 +946,7 @@ export function createDashboardReadSource(
   async function close(): Promise<void> {
     const pending = analyticsPromise;
     analyticsPromise = undefined;
+    analyticsServiceReady = undefined;
     analyticsEventListeners.clear();
     if (analyticsUnsubscribe) {
       analyticsUnsubscribe();
@@ -947,6 +967,7 @@ export function createDashboardReadSource(
     usage,
     usageActivity,
     refreshAnalytics,
+    analyticsState,
     subscribeAnalytics,
     close,
   };

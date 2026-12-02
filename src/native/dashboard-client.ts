@@ -21,6 +21,7 @@ import type {
   DashboardDataSource,
   DashboardEvent,
   DashboardHealth,
+  DashboardServerFacts,
   DeleteImportedHistoryResult,
   HomeSnapshot,
   ImportPreview,
@@ -63,6 +64,10 @@ export interface DashboardRpcCallOptions {
  */
 export interface DashboardRpcCaller {
   health(input: DashboardRpcNoInput, options?: DashboardRpcCallOptions): Promise<DashboardHealth>;
+  diagnostics(
+    input: DashboardRpcNoInput,
+    options?: DashboardRpcCallOptions,
+  ): Promise<DashboardServerFacts>;
   quota(input: { refresh?: boolean }, options?: DashboardRpcCallOptions): Promise<QuotaSnapshot>;
   usage(input: UsageQuery, options?: DashboardRpcCallOptions): Promise<UsageSnapshot>;
   usageActivity(
@@ -133,6 +138,12 @@ export interface NativeDashboardClient extends DashboardDataSource {
   /** Current transport state; last known product data remains usable as stale. */
   connection(): NativeDashboardConnection;
   onConnectionChange(listener: (state: NativeDashboardConnection) => void): () => void;
+  /**
+   * Server-side debug facts for "Copy diagnostics". A one-shot read outside the
+   * connection lifecycle: a failure is reported to the caller and never changes
+   * the transport state or the product data on screen.
+   */
+  diagnostics(): Promise<DashboardServerFacts>;
   /** Called after successful transport recovery; consumers refetch here. */
   onReconnect(listener: () => void): () => void;
   /** Fires when the current attempt's shared invalidation stream is retired. */
@@ -424,6 +435,9 @@ export function createNativeDashboardClient(
   return {
     async health() {
       return rpc.health({});
+    },
+    async diagnostics() {
+      return rpc.diagnostics({});
     },
     async quota(input) {
       return rpc.quota(input ?? {});

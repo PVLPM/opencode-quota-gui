@@ -11,7 +11,7 @@ import { createNativeDashboardClient } from "./dashboard-client.js";
 import { createGuiRpcCaller } from "./rpc.js";
 import {
   copySettingsDiagnostics,
-  settingsDiagnosticsFromSnapshots,
+  settingsDiagnosticsWithServerFacts,
 } from "./settings-copy-action.js";
 import { createSettingsPageState } from "./settings-page-state.js";
 import { NativeUiProvider } from "./ui.js";
@@ -97,16 +97,24 @@ export function NativeSettingsPage(props: {
           BUILD_IDENTITY.version === "unknown" ? undefined : BUILD_IDENTITY.version;
         const build = BUILD_IDENTITY.build === "unknown" ? undefined : BUILD_IDENTITY.build;
         void copySettingsDiagnostics(
+          // Server facts are read on demand and never cached: a copy always
+          // reports the build and store facts the server has right now.
           () =>
-            settingsDiagnosticsFromSnapshots(state.quota(), state.query.data(), state.stale(), {
-              appVersion,
-              hostVersion: props.ctx.app.version,
-              build,
-              dashboardContractVersion: DASHBOARD_CONTRACT_VERSION,
-              quotaUnavailable: state.quota() === undefined && state.quotaStale(),
-              settingsUnavailable:
-                state.query.data() === undefined && state.query.error() !== undefined,
-            }),
+            settingsDiagnosticsWithServerFacts(
+              () => client.diagnostics(),
+              state.quota(),
+              state.query.data(),
+              state.stale(),
+              {
+                appVersion,
+                hostVersion: props.ctx.app.version,
+                build,
+                dashboardContractVersion: DASHBOARD_CONTRACT_VERSION,
+                quotaUnavailable: state.quota() === undefined && state.quotaStale(),
+                settingsUnavailable:
+                  state.query.data() === undefined && state.query.error() !== undefined,
+              },
+            ),
           clipboard?.writeText?.bind(clipboard),
           (tone, message) => {
             setCopied(tone === "success");

@@ -3,6 +3,7 @@ import type { QuotaSnapshot, SettingsSnapshot } from "../src/contracts/dashboard
 import {
   copySettingsDiagnostics,
   settingsDiagnosticsFromSnapshots,
+  settingsDiagnosticsWithServerFacts,
 } from "../src/native/settings-copy-action.js";
 
 describe("Native Settings diagnostics action", () => {
@@ -224,5 +225,81 @@ describe("Native Settings diagnostics action", () => {
       "error",
       "Could not copy diagnostics. Check clipboard permissions and try again.",
     );
+  });
+
+  describe("server facts", () => {
+    const facts = {
+      app: "opencode-quota-gui" as const,
+      contractVersion: 2,
+      version: "1.3.3",
+      build: "1a2b3c4d5e6f",
+      runtime: { platform: "win32", arch: "x64", node: "v22.11.0", loadMode: "package" as const },
+      usageHistory: {
+        engine: "sqlite" as const,
+        schemaVersion: 4,
+        seriesCount: 3,
+        oldestReadingDate: "2026-02-01",
+        newestReadingDate: "2026-03-01",
+      },
+      imports: [{ harness: "codex" as const, enabled: true, status: "ok" as const }],
+      analyticsWorker: "failed" as const,
+    };
+
+    it("reads the facts once and appends them to the snapshot lines", async () => {
+      const read = vi.fn().mockResolvedValue(facts);
+
+      const output = await settingsDiagnosticsWithServerFacts(
+        read,
+        undefined,
+        { issues: [], values: { "usageImport.codex": true } } as unknown as SettingsSnapshot,
+        false,
+        { appVersion: "1.3.3", build: "1a2b3c4d5e6f", dashboardContractVersion: 2 },
+      );
+
+      expect(read).toHaveBeenCalledOnce();
+      expect(output).toContain("Usage imports: Claude Code off, Codex on");
+      expect(output).toContain("Server build: 1.3.3 (1a2b3c4d5e6f)");
+      expect(output).toContain("Import status: Codex enabled, last import ok");
+      expect(output).toContain("Analytics worker: failed");
+      expect(output).toContain("Build match: same (1a2b3c4d5e6f)");
+    });
+
+    it("keeps every snapshot line and says so when the server read rejects", async () => {
+      const read = vi.fn().mockRejectedValue(new Error("SENTINEL_SECRET"));
+
+      const output = await settingsDiagnosticsWithServerFacts(
+        read,
+        undefined,
+        {
+          issues: [{ label: "SENTINEL_LABEL", key: "k", message: "SENTINEL_ISSUE" }],
+          values: {},
+        } as unknown as SettingsSnapshot,
+        false,
+        { appVersion: "1.3.3", build: "1a2b3c4d5e6f", dashboardContractVersion: 2 },
+      );
+
+      expect(output).toContain("Application version: 1.3.3");
+      expect(output).toContain("Build: 1a2b3c4d5e6f");
+      expect(output).toContain("Configuration: issues (1 issue)");
+      expect(output).toContain("Server facts: unavailable");
+      expect(output).not.toContain("Build match:");
+      expect(output).not.toContain("SENTINEL");
+    });
+
+    it("prints no server section when the page has no reader", async () => {
+      const output = await settingsDiagnosticsWithServerFacts(
+        undefined,
+        undefined,
+        undefined,
+        true,
+        {
+          quotaUnavailable: true,
+        },
+      );
+
+      expect(output).toContain("Quota: unavailable; stale");
+      expect(output).not.toContain("Server facts:");
+      expect(output).not.toContain("Server build:");
+    });
   });
 });

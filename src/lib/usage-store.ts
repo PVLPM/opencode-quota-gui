@@ -360,8 +360,24 @@ export interface UsageImportChunk {
   expectedGeneration?: number;
 }
 
+/**
+ * Store-level facts for a diagnostics copy: bounded counts and the recorded
+ * span. Deliberately no series labels, account hints or ids, and no clock time
+ * beyond the epoch milliseconds the store already holds.
+ */
+export interface UsageHistoryFacts {
+  engine: "sqlite";
+  /** On-disk schema version, not the version this build would migrate to. */
+  schemaVersion: number;
+  seriesCount: number;
+  oldestReadingMs?: number;
+  newestReadingMs?: number;
+}
+
 export interface UsageReadStore {
   query(span: { startMs: number; endMs: number }): UsageHistorySlice;
+  /** One aggregate: series count and the newest/oldest reading it holds. */
+  historyFacts(): UsageHistoryFacts;
   /**
    * Only the latest reset/identity epoch of every series: the walks back from
    * the newest run through `usage_runs_series_time`, never a full scan. The run
@@ -653,7 +669,7 @@ function sameMeasurement(run: RunRow, sample: UsageCycleSample, intervalMs: numb
   );
 }
 
-function readSchemaVersion(conn: WritableSqliteConn): number {
+function readSchemaVersion(conn: SqliteConn): number {
   const row = conn.get<{ value: string }>(
     "SELECT value FROM usage_meta WHERE key = 'schema_version'",
   );
@@ -989,9 +1005,38 @@ function createReader(conn: SqliteConn): UsageReadStore {
     });
   }
 
+  /**
+   * One aggregate over `usage_series`, never over `usage_runs`: the table holds
+   * one row per collected window, so a diagnostics read stays proportional to
+   * cards × windows rather than to polls. A missing or foreign database throws
+   * here; the caller reports the facts it cannot prove as unknown.
+   */
+  function historyFacts(): UsageHistoryFacts {
+    const row = conn.get<{ series: number | null; oldest: number | null; newest: number | null }>(
+      `SELECT COUNT(*) AS series,
+              MIN(first_at_ms) AS oldest,
+              MAX(last_at_ms) AS newest
+       FROM usage_series`,
+    );
+    const schemaVersion = readSchemaVersion(conn);
+    const seriesCount = row?.series ?? 0;
+    return {
+      engine: "sqlite",
+      schemaVersion: Number.isSafeInteger(schemaVersion) ? schemaVersion : 0,
+      seriesCount: Number.isSafeInteger(seriesCount) && seriesCount >= 0 ? seriesCount : 0,
+      ...(typeof row?.oldest === "number" && Number.isFinite(row.oldest)
+        ? { oldestReadingMs: row.oldest }
+        : {}),
+      ...(typeof row?.newest === "number" && Number.isFinite(row.newest)
+        ? { newestReadingMs: row.newest }
+        : {}),
+    };
+  }
+
   return {
     query,
     queryLatestEpochs,
+    historyFacts,
     close() {
       conn.close();
     },
@@ -1978,6 +2023,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
     recordCycle,
     query: reader.query,
     queryLatestEpochs: reader.queryLatestEpochs,
+    historyFacts: reader.historyFacts,
     getImportGeneration: importGeneration,
     recordImportedInvocations,
     recordCodexRateLimitObservations,

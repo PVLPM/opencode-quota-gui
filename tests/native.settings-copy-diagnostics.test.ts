@@ -419,4 +419,196 @@ describe("Native Settings Copy diagnostics projection", () => {
     expect(formatted).toContain("Application version: 2.3.4");
     expect(formatted).not.toContain("SENTINEL");
   });
+
+  describe("server facts", () => {
+    const pageIdentity = {
+      appVersion: "1.3.3",
+      hostVersion: "2.2.1",
+      build: "1a2b3c4d5e6f",
+      dashboardContractVersion: 2,
+    } as const;
+
+    function serverFacts(overrides: Record<string, unknown> = {}) {
+      return {
+        app: "opencode-quota-gui",
+        contractVersion: 2,
+        version: "1.3.3",
+        build: "1a2b3c4d5e6f",
+        runtime: {
+          platform: "win32",
+          release: "10.0.22631",
+          arch: "x64",
+          node: "v22.11.0",
+          hostVersion: "2.2.1",
+          loadMode: "local",
+        },
+        usageHistory: {
+          engine: "sqlite",
+          schemaVersion: 4,
+          seriesCount: 12,
+          oldestReadingDate: "2026-01-02",
+          newestReadingDate: "2026-03-04",
+        },
+        imports: [
+          { harness: "claude-code", enabled: true, status: "ok" },
+          { harness: "codex", enabled: false, status: "disabled" },
+        ],
+        analyticsWorker: "ready",
+        ...overrides,
+      };
+    }
+
+    it("prints the Node-side build, runtime and store facts beside the webview's own", () => {
+      const output = formatNativeSettingsCopyDiagnostics(
+        projectNativeSettingsCopyDiagnostics({ ...pageIdentity, server: serverFacts() as never }),
+      );
+
+      expect(output).toBe(
+        [
+          "Native Settings diagnostics",
+          "Application version: 1.3.3",
+          "Host version: 2.2.1",
+          "Build: 1a2b3c4d5e6f",
+          "Dashboard contract: 2",
+          "Server build: 1.3.3 (1a2b3c4d5e6f)",
+          "Server contract: 2",
+          "Server runtime: platform win32; release 10.0.22631; arch x64; Node v22.11.0; OpenCode 2.2.1; load mode local",
+          "Usage history: engine sqlite; schema 4; series 12; oldest reading 2026-01-02; newest reading 2026-03-04",
+          "Import status: Claude Code enabled, last import ok; Codex disabled",
+          "Analytics worker: ready",
+          "Build match: same (1a2b3c4d5e6f)",
+          "Contract match: same (2)",
+        ].join("\n"),
+      );
+    });
+
+    it("flags a stale webview against a newer server instead of hiding the difference", () => {
+      const output = formatNativeSettingsCopyDiagnostics(
+        projectNativeSettingsCopyDiagnostics({
+          ...pageIdentity,
+          server: serverFacts({ build: "9f8e7d6c5b4a", contractVersion: 3 }) as never,
+        }),
+      );
+
+      expect(output).toContain("Server build: 1.3.3 (9f8e7d6c5b4a)");
+      expect(output).toContain("Server contract: 3");
+      expect(output).toContain("Build match: mismatch (webview 1a2b3c4d5e6f, server 9f8e7d6c5b4a)");
+      expect(output).toContain("Contract match: mismatch (webview 2, server 3)");
+    });
+
+    it("prints unknown for every server fact this host could not prove", () => {
+      const output = formatNativeSettingsCopyDiagnostics(
+        projectNativeSettingsCopyDiagnostics({
+          ...pageIdentity,
+          server: { app: "opencode-quota-gui", contractVersion: 2 },
+        }),
+      );
+
+      expect(output).toContain("Server build: unknown (unknown)");
+      expect(output).toContain("Server contract: 2");
+      expect(output).toContain(
+        "Server runtime: platform unknown; release unknown; arch unknown; Node unknown; OpenCode unknown; load mode unknown",
+      );
+      expect(output).toContain(
+        "Usage history: engine unknown; schema unknown; series unknown; oldest reading unknown; newest reading unknown",
+      );
+      expect(output).toContain("Import status: unknown");
+      expect(output).toContain("Analytics worker: unknown");
+      expect(output).toContain("Build match: unknown (webview 1a2b3c4d5e6f, server unknown)");
+    });
+
+    it("keeps the rest of the copy when the server read failed", () => {
+      const output = formatNativeSettingsCopyDiagnostics(
+        projectNativeSettingsCopyDiagnostics({
+          ...pageIdentity,
+          providerAvailability: { enabledCount: 2, availableCount: 1, status: "partial" },
+          server: null,
+        }),
+      );
+
+      expect(output).toContain("Provider availability: partial (1/2 available); status partial");
+      expect(output).toContain("Server facts: unavailable");
+      expect(output).not.toContain("Build match:");
+      expect(output).not.toContain("Server build:");
+    });
+
+    it("prints no server section at all when the page never asked", () => {
+      const output = formatNativeSettingsCopyDiagnostics(
+        projectNativeSettingsCopyDiagnostics({ ...pageIdentity }),
+      );
+
+      expect(output).not.toContain("Server");
+      expect(output).not.toContain("Build match:");
+    });
+
+    it("keeps no home path, username, account label or free-form text in the copy", () => {
+      const forged = {
+        app: "opencode-quota-gui",
+        contractVersion: 2,
+        version: "C:UsersSENTINEL_USER\version",
+        build: "SENTINEL_BUILD",
+        accountLabel: "sentinel@example.com",
+        email: "sentinel@example.com",
+        runtime: {
+          platform: "C:UsersSENTINEL_USER",
+          release: "/home/SENTINEL_USER/kernel",
+          arch: "SENTINEL_ARCH",
+          node: "v22.11.0 SENTINEL_NODE",
+          hostVersion: "/Users/SENTINEL_USER/bin/opencode",
+          loadMode: "SENTINEL_MODE",
+          username: "SENTINEL_USER",
+        },
+        usageHistory: {
+          engine: "sqlite",
+          schemaVersion: 1_000_000_000,
+          seriesCount: -4,
+          oldestReadingDate: "SENTINEL_DATE",
+          newestReadingDate: "2026-03-04T10:00:00.000Z",
+        },
+        imports: [
+          { harness: "SENTINEL_HARNESS", enabled: true, status: "ok" },
+          { harness: "codex", enabled: true, status: "ok", accountLabel: "sentinel@example.com" },
+        ],
+        analyticsWorker: "SENTINEL_STATE",
+      };
+
+      const output = formatNativeSettingsCopyDiagnostics(
+        projectNativeSettingsCopyDiagnostics({ ...pageIdentity, server: forged as never }),
+      );
+
+      expect(output).not.toContain("SENTINEL");
+      expect(output).not.toContain("sentinel@example.com");
+      expect(output).not.toContain("Users\\");
+      expect(output).not.toContain("/home/");
+      expect(output).not.toContain("/Users/");
+      // The valid parts of the same payload still print.
+      expect(output).toContain("Usage history: engine sqlite; schema unknown; series unknown");
+      expect(output).toContain("Import status: Codex enabled, last import ok");
+    });
+
+    it("sanitizes a forged DTO at the clipboard boundary, not only at the projection", () => {
+      const forgedDto = {
+        schemaVersion: 1,
+        build: "1a2b3c4d5e6f",
+        dashboardContractVersion: 2,
+        server: {
+          app: "opencode-quota-gui",
+          contractVersion: 2,
+          version: "SENTINEL_VERSION",
+          build: "SENTINEL_BUILD",
+          runtime: { platform: "SENTINEL_PLATFORM", loadMode: "SENTINEL_LOAD" },
+          usageHistory: { engine: "SENTINEL_ENGINE", oldestReadingDate: "SENTINEL_DATE" },
+          imports: [{ harness: "claude-code", enabled: true, status: "SENTINEL_STATUS" }],
+          analyticsWorker: "SENTINEL_WORKER",
+        },
+      };
+
+      const output = formatNativeSettingsCopyDiagnostics(forgedDto as never);
+
+      expect(output).not.toContain("SENTINEL");
+      expect(output).toContain("Server build: unknown (unknown)");
+      expect(output).toContain("Import status: unknown");
+      expect(output).toContain("Analytics worker: unknown");
+    });
+  });
 });

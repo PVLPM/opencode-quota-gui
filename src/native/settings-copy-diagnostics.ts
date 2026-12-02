@@ -1,7 +1,16 @@
 import {
+  ANALYTICS_WORKER_STATES,
+  type DashboardServerFacts,
+  PLUGIN_LOAD_MODES,
+  USAGE_HISTORY_IMPORT_STATUSES,
+  USAGE_STORE_ENGINES,
+} from "../contracts/dashboard.js";
+import {
   PROVIDER_FAILURE_CATEGORIES,
   type ProviderFailureCategory,
 } from "../contracts/provider-failure.js";
+import { serverFactText, usageHistoryFacts } from "../contracts/server-facts.js";
+import { isUsageImportHarness, type UsageImportHarness } from "../contracts/usage.js";
 import { getQuotaProviderRegistration } from "../lib/provider-metadata.js";
 import type { CanonicalQuotaProviderId } from "../lib/provider-registration.js";
 
@@ -77,6 +86,12 @@ export interface NativeSettingsCopyDiagnosticsInput {
       readonly phase?: NativeSettingsCopyTemporalPhase;
     }[];
   };
+  /**
+   * Server-side facts from the `diagnostics` RPC, or `null` when the read was
+   * attempted and failed. Omitted means the caller never asked: a read that was
+   * not attempted prints no server lines at all.
+   */
+  readonly server?: DashboardServerFacts | null;
 }
 
 export interface NativeSettingsCopyDiagnostics {
@@ -119,6 +134,8 @@ export interface NativeSettingsCopyDiagnostics {
     readonly discoveredCount: number;
     readonly phases: Readonly<Record<NativeSettingsCopyTemporalPhase, number>>;
   };
+  /** Sanitized server facts, or the marker that the read returned nothing. */
+  readonly server?: DashboardServerFacts | "unavailable";
 }
 
 const MAX_COUNT = 1_000_000;
@@ -168,6 +185,7 @@ type NativeSettingsCopyDiagnosticsDraft = {
   configuration?: NativeSettingsCopyDiagnostics["configuration"];
   pricing?: NativeSettingsCopyDiagnostics["pricing"];
   temporal?: NativeSettingsCopyDiagnostics["temporal"];
+  server?: NativeSettingsCopyDiagnostics["server"];
 };
 
 function asRecord(value: unknown): UnknownRecord | undefined {
@@ -445,6 +463,122 @@ function projectTemporal(value: unknown): NativeSettingsCopyDiagnostics["tempora
   };
 }
 
+const MAX_SERVER_IMPORT_ENTRIES = 8;
+
+function projectServerRuntime(value: unknown): DashboardServerFacts["runtime"] {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  const platform = serverFactText(input.platform, "platform");
+  const release = serverFactText(input.release, "release");
+  const arch = serverFactText(input.arch, "arch");
+  const node = serverFactText(input.node, "node");
+  const hostVersion = serverFactText(input.hostVersion, "hostVersion");
+  const loadMode = isOneOf(input.loadMode, PLUGIN_LOAD_MODES) ? input.loadMode : undefined;
+  const projected: Mutable<NonNullable<DashboardServerFacts["runtime"]>> = {};
+  if (platform !== undefined) projected.platform = platform;
+  if (release !== undefined) projected.release = release;
+  if (arch !== undefined) projected.arch = arch;
+  if (node !== undefined) projected.node = node;
+  if (hostVersion !== undefined) projected.hostVersion = hostVersion;
+  if (loadMode !== undefined) projected.loadMode = loadMode;
+  return Object.keys(projected).length > 0 ? projected : undefined;
+}
+
+function projectServerUsageHistory(value: unknown): DashboardServerFacts["usageHistory"] {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  const engine = isOneOf(input.engine, USAGE_STORE_ENGINES) ? input.engine : undefined;
+  if (engine === undefined) return undefined;
+  return usageHistoryFacts({
+    engine,
+    schemaVersion: validCount(input.schemaVersion) ? input.schemaVersion : undefined,
+    seriesCount: validCount(input.seriesCount) ? input.seriesCount : undefined,
+    oldestReadingDate: projectReadingDate(input.oldestReadingDate),
+    newestReadingDate: projectReadingDate(input.newestReadingDate),
+  });
+}
+
+/** A UTC calendar day (`YYYY-MM-DD`); a diagnostics copy carries no clock time. */
+function projectReadingDate(value: unknown): string | undefined {
+  return serverFactText(value, "date");
+}
+
+function projectServerImports(
+  value: unknown,
+): NonNullable<DashboardServerFacts["imports"]> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const byHarness = new Map<
+    UsageImportHarness,
+    {
+      harness: UsageImportHarness;
+      enabled: boolean;
+      status: (typeof USAGE_HISTORY_IMPORT_STATUSES)[number];
+    }
+  >();
+  for (const rawEntry of value.slice(0, MAX_SERVER_IMPORT_ENTRIES)) {
+    const entry = asRecord(rawEntry);
+    if (!entry) continue;
+    const harness = isUsageImportHarness(entry.harness) ? entry.harness : undefined;
+    const status = isOneOf(entry.status, USAGE_HISTORY_IMPORT_STATUSES) ? entry.status : undefined;
+    if (harness === undefined || status === undefined) continue;
+    if (byHarness.has(harness)) {
+      // Two outcomes for one harness cannot both be current: report neither.
+      byHarness.set(harness, { harness, enabled: false, status: "unknown" });
+      continue;
+    }
+    byHarness.set(harness, { harness, enabled: entry.enabled === true, status });
+  }
+  if (byHarness.size === 0) return undefined;
+  return [...byHarness.values()].sort((left, right) =>
+    left.harness < right.harness ? -1 : left.harness > right.harness ? 1 : 0,
+  );
+}
+
+/**
+ * Project a server-facts payload into the same closed shape the transport
+ * guard accepts. Every field is re-validated against its own charset here: the
+ * clipboard is the last boundary, so nothing unproven survives it.
+ */
+function projectServerFacts(value: unknown): DashboardServerFacts | undefined {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  if (input.app !== "opencode-quota-gui") return undefined;
+  const contractVersion = validContractVersion(input.contractVersion)
+    ? input.contractVersion
+    : undefined;
+  if (contractVersion === undefined) return undefined;
+  const version = serverFactText(input.version, "version");
+  const build = serverFactText(input.build, "build");
+  const runtime = projectServerRuntime(input.runtime);
+  const usageHistory = projectServerUsageHistory(input.usageHistory);
+  const imports = projectServerImports(input.imports);
+  const analyticsWorker = isOneOf(input.analyticsWorker, ANALYTICS_WORKER_STATES)
+    ? input.analyticsWorker
+    : undefined;
+  return {
+    app: "opencode-quota-gui",
+    contractVersion,
+    ...(version !== undefined ? { version } : {}),
+    ...(build !== undefined ? { build } : {}),
+    ...(runtime !== undefined ? { runtime } : {}),
+    ...(usageHistory !== undefined ? { usageHistory } : {}),
+    ...(imports !== undefined ? { imports } : {}),
+    ...(analyticsWorker !== undefined ? { analyticsWorker } : {}),
+  };
+}
+
+/**
+ * The server section of a diagnostics copy: the facts, or the single marker
+ * that the read failed. A missing value is never a reason to hide the section.
+ */
+function projectServerSection(value: unknown): DashboardServerFacts | "unavailable" | undefined {
+  if (value === null || value === "unavailable") return "unavailable";
+  if (value === undefined) return undefined;
+  const facts = projectServerFacts(value);
+  // An unreadable payload is as usable as a failed read, and says so.
+  return facts ?? "unavailable";
+}
+
 /**
  * Project backend diagnostics into a fresh, closed, privacy-safe DTO. Unknown
  * properties are never enumerated or copied; malformed source data is omitted.
@@ -482,6 +616,8 @@ export function projectNativeSettingsCopyDiagnostics(
     if (configuration !== undefined) projected.configuration = configuration;
     if (pricing !== undefined) projected.pricing = pricing;
     if (temporal !== undefined) projected.temporal = temporal;
+    const server = projectServerSection(input.server);
+    if (server !== undefined) projected.server = server;
     return projected;
   } catch {
     // A hostile or broken getter is not diagnostic content. Fail closed without
@@ -513,6 +649,9 @@ function sanitizeDto(value: unknown): NativeSettingsCopyDiagnostics {
     if (quota !== undefined) safe.quota = quota;
     if (configuration !== undefined) safe.configuration = configuration;
     if (pricing !== undefined) safe.pricing = pricing;
+
+    const server = projectServerSection(input.server);
+    if (server !== undefined) safe.server = server;
 
     const temporal = asRecord(temporalValue);
     const rawStatus = temporal?.status;
@@ -567,6 +706,74 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
+/** `unknown` for a value the server could not prove; a line is never dropped for it. */
+function text(value: string | undefined): string {
+  return value ?? "unknown";
+}
+
+function countText(value: number | undefined): string {
+  return value === undefined ? "unknown" : String(value);
+}
+
+function importLine(entry: NonNullable<DashboardServerFacts["imports"]>[number]): string {
+  const harness = entry.harness === "claude-code" ? "Claude Code" : "Codex";
+  if (entry.status === "unknown") return `${harness} unknown`;
+  return entry.enabled ? `${harness} enabled, last import ${entry.status}` : `${harness} disabled`;
+}
+
+/** Both build stamps, so a stale webview and a stale server are told apart. */
+function buildMatchLine(webview: string | undefined, server: string | undefined): string {
+  if (webview === undefined || server === undefined) {
+    return `Build match: unknown (webview ${text(webview)}, server ${text(server)})`;
+  }
+  return webview === server
+    ? `Build match: same (${webview})`
+    : `Build match: mismatch (webview ${webview}, server ${server})`;
+}
+
+function contractMatchLine(webview: number | undefined, server: number): string {
+  if (webview === undefined) {
+    return `Contract match: unknown (webview unknown, server ${server})`;
+  }
+  return webview === server
+    ? `Contract match: same (${server})`
+    : `Contract match: mismatch (webview ${webview}, server ${server})`;
+}
+
+/** What the Node side sees, printed next to the webview's own identity lines. */
+function serverLines(server: DashboardServerFacts | "unavailable", lines: string[]): void {
+  if (server === "unavailable") {
+    lines.push("Server facts: unavailable");
+    return;
+  }
+  const runtime = server.runtime;
+  const usageHistory = server.usageHistory;
+  const imports = server.imports ?? [];
+  lines.push(
+    `Server build: ${text(server.version)} (${text(server.build)})`,
+    `Server contract: ${server.contractVersion}`,
+    `Server runtime: ${[
+      `platform ${text(runtime?.platform)}`,
+      `release ${text(runtime?.release)}`,
+      `arch ${text(runtime?.arch)}`,
+      `Node ${text(runtime?.node)}`,
+      `OpenCode ${text(runtime?.hostVersion)}`,
+      `load mode ${text(runtime?.loadMode)}`,
+    ].join("; ")}`,
+    `Usage history: ${[
+      `engine ${text(usageHistory?.engine)}`,
+      `schema ${countText(usageHistory?.schemaVersion)}`,
+      `series ${countText(usageHistory?.seriesCount)}`,
+      `oldest reading ${text(usageHistory?.oldestReadingDate)}`,
+      `newest reading ${text(usageHistory?.newestReadingDate)}`,
+    ].join("; ")}`,
+    imports.length === 0
+      ? "Import status: unknown"
+      : `Import status: ${imports.map(importLine).join("; ")}`,
+    `Analytics worker: ${text(server.analyticsWorker)}`,
+  );
+}
+
 /** Format only the closed DTO, using fixed labels and controlled enum values. */
 export function formatNativeSettingsCopyDiagnostics(
   diagnostics: NativeSettingsCopyDiagnostics,
@@ -584,6 +791,17 @@ export function formatNativeSettingsCopyDiagnostics(
         safe.usageImports.codex ? "on" : "off"
       }`,
     );
+
+  const server = safe.server;
+  if (server !== undefined) {
+    serverLines(server, lines);
+    if (server !== "unavailable") {
+      lines.push(
+        buildMatchLine(safe.build, server.build),
+        contractMatchLine(safe.dashboardContractVersion, server.contractVersion),
+      );
+    }
+  }
 
   const providers = safe.providers;
   if (providers) {

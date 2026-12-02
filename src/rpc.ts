@@ -17,6 +17,7 @@ import {
 import {
   isAnalyticsGroupSnapshot,
   isDashboardHealth,
+  isDashboardServerFacts,
   isDeleteImportedHistoryResult,
   isHomeSnapshot,
   isImportPreview,
@@ -497,6 +498,11 @@ export const DashboardRpc = {
     health: {
       input: NO_INPUT,
       output: output(isDashboardHealth),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    diagnostics: {
+      input: NO_INPUT,
+      output: output(isDashboardServerFacts),
       errors: DASHBOARD_RPC_ERRORS,
     },
     quota: {

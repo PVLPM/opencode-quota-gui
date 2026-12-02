@@ -201,6 +201,31 @@ describe("usage store: series identity and run compression", () => {
     expect(slice.runs.every((run) => run.linked === false)).toBe(true);
   });
 
+  it("answers diagnostics facts with the schema version and the recorded span only", async () => {
+    const db = await store();
+    expect(db.historyFacts()).toEqual({ engine: "sqlite", schemaVersion: 4, seriesCount: 0 });
+
+    db.recordCycle(observation([sample(ROW_A, BASE, 50), sample(ROW_B, BASE, 25)]));
+    db.recordCycle(
+      observation([sample(ROW_A, BASE + 5 * MINUTE, 40)], {
+        collectorRunId: "run-2",
+        nowMs: BASE + 5 * MINUTE,
+      }),
+    );
+
+    const facts = db.historyFacts();
+    expect(facts).toEqual({
+      engine: "sqlite",
+      schemaVersion: 4,
+      seriesCount: 2,
+      oldestReadingMs: BASE,
+      newestReadingMs: BASE + 5 * MINUTE,
+    });
+    // No series label, account hint or provider identity travels with the facts.
+    expect(JSON.stringify(facts)).not.toContain("Alpha");
+    expect(JSON.stringify(facts)).not.toContain("card-");
+  });
+
   it("extends one run for identical consecutive samples and starts again after a gap", async () => {
     const db = await store();
     db.recordCycle(observation([sample(ROW_A, BASE, 50)]));
@@ -1635,6 +1660,36 @@ describe("usage recorder: store recovery and lock carry-over", () => {
     // Both queued cycles are drained in order; the failed open lost nothing.
     expect(runsOf(opened, ROW_A).map((run) => run.remainingPercent)).toEqual([80, 70]);
     await recorder.close();
+  });
+
+  it("answers diagnostics facts from its own store, and undefined when it cannot", async () => {
+    const recorder = createUsageRecorder({ path, now: () => BASE });
+    // A recorder that never observed still reports its store's real state.
+    expect(await recorder.historyFacts()).toEqual({
+      engine: "sqlite",
+      schemaVersion: 4,
+      seriesCount: 0,
+    });
+
+    recorder.observe(
+      live(
+        snapshot([card("card-a", [row("card-a", "window:five_hour|quota:percent", 80)])]),
+        new Map([["card-a", BASE]]),
+      ),
+    );
+    await recorder.flush();
+    expect(await recorder.historyFacts()).toMatchObject({ seriesCount: 1, oldestReadingMs: BASE });
+    await recorder.close();
+    // A closed recorder no longer reads; the copy prints unknown for it.
+    expect(await recorder.historyFacts()).toBeUndefined();
+
+    const broken = createUsageRecorder({
+      path: join(root, "missing", "usage-history.sqlite"),
+      now: () => BASE,
+    });
+    await mkdir(join(root, "missing", "usage-history.sqlite"), { recursive: true });
+    expect(await broken.historyFacts()).toBeUndefined();
+    await broken.close();
   });
 
   it("carries a cycle over after a write lock and records it on the next observation", async () => {

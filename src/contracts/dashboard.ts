@@ -30,6 +30,76 @@ export interface DashboardHealth {
 /** Contract revision advertised by `DashboardDataSource.health()`. */
 export const DASHBOARD_CONTRACT_VERSION = 2;
 
+/** Closed outcome kinds for the host's analytics worker. */
+export const ANALYTICS_WORKER_STATES = ["ready", "failed", "disabled", "unknown"] as const;
+export type AnalyticsWorkerState = (typeof ANALYTICS_WORKER_STATES)[number];
+
+/** How the host loaded this plugin's server entry: the kind only, never a path. */
+export const PLUGIN_LOAD_MODES = ["local", "package", "unknown"] as const;
+export type PluginLoadMode = (typeof PLUGIN_LOAD_MODES)[number];
+
+/** Storage engine behind the usage history; one closed name per implementation. */
+export const USAGE_STORE_ENGINES = ["sqlite", "json", "unknown"] as const;
+export type UsageStoreEngine = (typeof USAGE_STORE_ENGINES)[number];
+
+/**
+ * One harness's last import outcome. `unknown` is the ambiguous case: two
+ * outcomes were reported for the same harness, so neither can be current.
+ */
+export const USAGE_HISTORY_IMPORT_STATUSES = [
+  "ok",
+  "unavailable",
+  "error",
+  "disabled",
+  "unknown",
+] as const;
+export type UsageHistoryImportStatus = (typeof USAGE_HISTORY_IMPORT_STATUSES)[number];
+
+/**
+ * Server-side debug facts for "Copy diagnostics": what the Node side of this
+ * plugin sees, so a stale webview and a stale server build are distinguishable.
+ *
+ * Every field is a closed name, a count or a bounded literal. There are
+ * deliberately no paths, usernames, account labels, ids, hashes, tokens,
+ * prompts or session ids: a diagnostics read must be safe to paste. Additive
+ * fields are optional so an older server still answers a newer client.
+ */
+export interface DashboardServerFacts {
+  app: "opencode-quota-gui";
+  /** Contract revision of the server bundle that produced these facts. */
+  contractVersion: number;
+  /** Package version and build stamp the server bundle was stamped with. */
+  version?: string;
+  build?: string;
+  runtime?: {
+    /** `process.platform` (`win32`, `darwin`, `linux`). */
+    platform?: string;
+    /** Kernel release (`os.release()`), never a filesystem path. */
+    release?: string;
+    /** `process.arch`. */
+    arch?: string;
+    /** Node version (`process.version`). */
+    node?: string;
+    /** OpenCode host version the server already resolved at startup. */
+    hostVersion?: string;
+    loadMode?: PluginLoadMode;
+  };
+  usageHistory?: {
+    engine: UsageStoreEngine;
+    schemaVersion?: number;
+    seriesCount?: number;
+    /** Date the oldest reading was recorded. Date only, never a clock time. */
+    oldestReadingDate?: string;
+    newestReadingDate?: string;
+  };
+  imports?: readonly {
+    harness: UsageImportHarness;
+    enabled: boolean;
+    status: UsageHistoryImportStatus;
+  }[];
+  analyticsWorker?: AnalyticsWorkerState;
+}
+
 /** Values a settings payload may carry across the JSON boundary (`null` clears). */
 export type JsonValue =
   | string

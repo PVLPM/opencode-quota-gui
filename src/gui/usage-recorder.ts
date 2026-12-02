@@ -25,6 +25,7 @@ import {
   type UsageCycleInterruption,
   type UsageCycleObservation,
   type UsageCycleSample,
+  type UsageHistoryFacts,
   type UsageSeriesMetadata,
   type UsageStore,
 } from "../lib/usage-store.js";
@@ -76,6 +77,11 @@ export interface UsageRecorder {
   recordClaudeOwnership(sessionId: string, messageId: string): void;
   /** Enabled/disabled and last outcome for the Usage snapshot builder. */
   importStatus(): Promise<UsageImportStatus[]>;
+  /**
+   * Store-level facts for a diagnostics copy. Never creates history: an absent
+   * or locked database answers `undefined`, and nothing is written.
+   */
+  historyFacts(): Promise<UsageHistoryFacts | undefined>;
   /** Priced imported Claude Code / Codex activity for the enabled harnesses. */
   queryImportedActivity(query: UsageActivityQuery): Promise<UsageActivityResult>;
   /**
@@ -439,6 +445,21 @@ export function createUsageRecorder(options: UsageRecorderOptions = {}): UsageRe
         );
       }
       return importer.status();
+    },
+
+    async historyFacts() {
+      if (closed) return undefined;
+      let target: UsageStore;
+      try {
+        target = await store();
+      } catch {
+        return undefined;
+      }
+      try {
+        return target.historyFacts();
+      } catch {
+        return undefined;
+      }
     },
 
     queryImportedActivity(query) {

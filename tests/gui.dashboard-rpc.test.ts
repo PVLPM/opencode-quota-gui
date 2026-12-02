@@ -158,6 +158,8 @@ function createFakeRuntime() {
   } as unknown as GuiSettingsStore;
   const usage: ImportedHistoryDeleter & {
     deleteImportedHistory: ReturnType<typeof vi.fn>;
+    historyFacts: ReturnType<typeof vi.fn>;
+    importStatus: ReturnType<typeof vi.fn>;
   } = {
     deleteImportedHistory: vi.fn(
       async (): Promise<DeleteImportedHistoryResult> => ({
@@ -165,8 +167,25 @@ function createFakeRuntime() {
         rateLimitSeries: 1,
       }),
     ),
+    historyFacts: vi.fn(async () => ({
+      engine: "sqlite" as const,
+      schemaVersion: 4,
+      seriesCount: 2,
+      oldestReadingMs: Date.UTC(2026, 0, 2),
+      newestReadingMs: Date.UTC(2026, 2, 4),
+    })),
+    importStatus: vi.fn(async () => [
+      { harness: "claude-code" as const, enabled: true, status: "ok" as const },
+      { harness: "codex" as const, enabled: false, status: "disabled" as const },
+    ]),
   };
-  const runtime: DashboardRpcRuntime = { snapshots, settings, usage };
+  const runtime: DashboardRpcRuntime = {
+    snapshots,
+    settings,
+    usage,
+    hostVersion: "2.2.1",
+    analyticsState: () => "ready",
+  };
 
   return {
     runtime,
@@ -232,6 +251,59 @@ describe("dashboard RPC handlers", () => {
     await expect(call(captured, "importPreview", {})).resolves.toEqual({ from: "legacy" });
     await call(captured, "openSettingsFile", {});
     expect(fake.settings.openSettingsFile).toHaveBeenCalledOnce();
+  });
+
+  it("answers diagnostics from the passive runtime seams only", async () => {
+    const { captured, fake } = await setup();
+
+    const facts = await call(captured, "diagnostics", {});
+    expect(facts).toMatchObject({
+      app: "opencode-quota-gui",
+      contractVersion: 2,
+      runtime: { platform: process.platform, arch: process.arch, hostVersion: "2.2.1" },
+      usageHistory: {
+        engine: "sqlite",
+        schemaVersion: 4,
+        seriesCount: 2,
+        oldestReadingDate: "2026-01-02",
+        newestReadingDate: "2026-03-04",
+      },
+      imports: [
+        { harness: "claude-code", enabled: true, status: "ok" },
+        { harness: "codex", enabled: false, status: "disabled" },
+      ],
+      analyticsWorker: "ready",
+    });
+    expect(fake.usage.historyFacts).toHaveBeenCalledOnce();
+    expect(fake.usage.importStatus).toHaveBeenCalledOnce();
+    // A diagnostics read is not a read of the product surfaces.
+    expect(fake.snapshots.quota).not.toHaveBeenCalled();
+    expect(fake.snapshots.home).not.toHaveBeenCalled();
+    expect(fake.settings.settings).not.toHaveBeenCalled();
+  });
+
+  it("still answers diagnostics when the usage store and analytics state are unavailable", async () => {
+    const registrar = createFakeRegistrar();
+    const fake = createFakeRuntime();
+    fake.usage.historyFacts.mockRejectedValueOnce(new Error("SQLITE_BUSY"));
+    fake.usage.importStatus.mockRejectedValueOnce(new Error("SQLITE_BUSY"));
+    const registration = await registerDashboardRpc(
+      { register: registrar.register },
+      {
+        snapshots: fake.snapshots,
+        settings: fake.settings,
+      },
+    );
+    const captured = registrar.read();
+
+    const facts = (await call(captured, "diagnostics", {})) as Record<string, unknown>;
+    expect(facts).toMatchObject({
+      app: "opencode-quota-gui",
+      usageHistory: { engine: "unknown" },
+      imports: [],
+      analyticsWorker: "unknown",
+    });
+    await registration.dispose();
   });
 
   it("notifies the shared snapshot owner after settings writes", async () => {

@@ -25,6 +25,7 @@ import type {
   Bucket,
   ClaudeAgentAliasPricingProvenance,
   DashboardHealth,
+  DashboardServerFacts,
   DeleteImportedHistoryResult,
   HomeSnapshot,
   ImportPreview,
@@ -44,7 +45,14 @@ import type {
   StepPoint,
   Usage,
 } from "./dashboard.js";
-import { isPrimaryQuotaWindowResultType, PRIMARY_QUOTA_WINDOW_LIMIT } from "./dashboard.js";
+import {
+  ANALYTICS_WORKER_STATES,
+  isPrimaryQuotaWindowResultType,
+  PLUGIN_LOAD_MODES,
+  PRIMARY_QUOTA_WINDOW_LIMIT,
+  USAGE_HISTORY_IMPORT_STATUSES,
+  USAGE_STORE_ENGINES,
+} from "./dashboard.js";
 import { isCostedTokens, isTokenStack } from "./guards.js";
 import type { BankedResetAvailability } from "./openai-quota.js";
 import {
@@ -54,6 +62,7 @@ import {
   type QuotaAttemptOutcome,
 } from "./provider-failure.js";
 import { type BucketUnit, isRangeKey, type RangeWindow } from "./ranges.js";
+import { type ServerFactTextKind, serverFactText } from "./server-facts.js";
 import type {
   TemporalEffect,
   TemporalModelInterval,
@@ -65,6 +74,7 @@ import type {
   TemporalWeeklyWindow,
 } from "./temporal.js";
 import {
+  isUsageImportHarness,
   isUsageRangeKey,
   USAGE_IMPORT_HARNESSES,
   type UsageAccountActivity,
@@ -558,6 +568,61 @@ export function isDashboardHealth(value: unknown): value is DashboardHealth {
     isFiniteNumber(value.contractVersion) &&
     isOptional(value.version, isText) &&
     isOptional(value.build, isText)
+  );
+}
+
+function isServerFact(kind: ServerFactTextKind): (value: unknown) => boolean {
+  return (value) => serverFactText(value, kind) !== undefined;
+}
+
+function isServerRuntimeFacts(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    isOptional(value.platform, isServerFact("platform")) &&
+    isOptional(value.release, isServerFact("release")) &&
+    isOptional(value.arch, isServerFact("arch")) &&
+    isOptional(value.node, isServerFact("node")) &&
+    isOptional(value.hostVersion, isServerFact("hostVersion")) &&
+    isOptional(value.loadMode, (entry) => isOneOf(entry, PLUGIN_LOAD_MODES))
+  );
+}
+
+function isServerUsageHistoryFacts(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    isOneOf(value.engine, USAGE_STORE_ENGINES) &&
+    isOptional(value.schemaVersion, (entry) => isIntegerBetween(entry, 0, 9999)) &&
+    isOptional(value.seriesCount, (entry) => isIntegerBetween(entry, 0, 1_000_000)) &&
+    isOptional(value.oldestReadingDate, isServerFact("date")) &&
+    isOptional(value.newestReadingDate, isServerFact("date"))
+  );
+}
+
+function isServerImportFacts(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isUsageImportHarness(value.harness) &&
+    isBoolean(value.enabled) &&
+    isOneOf(value.status, USAGE_HISTORY_IMPORT_STATUSES)
+  );
+}
+
+/**
+ * Structural guard for the server-facts payload. It bounds every literal the
+ * transport accepts; the copy formatter re-validates each field against its own
+ * closed projection, so a forged payload can never reach the clipboard verbatim.
+ */
+export function isDashboardServerFacts(value: unknown): value is DashboardServerFacts {
+  return (
+    isRecord(value) &&
+    value.app === "opencode-quota-gui" &&
+    isFiniteNumber(value.contractVersion) &&
+    isOptional(value.version, isServerFact("version")) &&
+    isOptional(value.build, isServerFact("build")) &&
+    isOptional(value.runtime, isServerRuntimeFacts) &&
+    isOptional(value.usageHistory, isServerUsageHistoryFacts) &&
+    isOptional(value.imports, (entry) => isArrayOf(entry, isServerImportFacts)) &&
+    isOptional(value.analyticsWorker, (entry) => isOneOf(entry, ANALYTICS_WORKER_STATES))
   );
 }
 
