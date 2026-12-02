@@ -442,7 +442,7 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     expect(isUsageActivitySnapshot(snapshot)).toBe(true);
   });
 
-  it("keeps imported Codex quota history out of an ambiguous OpenAI provider's cards", async () => {
+  it("merges imported Codex quota history into the first of two live OpenAI accounts", async () => {
     const db = await store();
     const work = series("openai:aaaaaa", "window:five_hour|quota:percent", {
       providerId: "openai",
@@ -459,41 +459,118 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
       providerLabel: "OpenAI Codex (imported)",
       source: "codex-import",
     });
-    record(db, at(0), [
-      { series: work, remaining: 80 },
+    // The import covers an hour the poll never observed, so the merged chart has
+    // to carry both observers' readings rather than dropping either.
+    record(db, at(0), [{ series: imported, remaining: 95 }]);
+    record(db, at(10), [
+      { series: work, remaining: 85 },
       { series: personal, remaining: 60 },
-      { series: imported, remaining: 80 },
     ]);
-    record(db, at(1), [
-      { series: work, remaining: 70 },
+    record(db, at(12), [
+      { series: work, remaining: 75 },
       { series: personal, remaining: 50 },
-      { series: imported, remaining: 70 },
     ]);
 
     const snapshot = await build(db).usage({ range: "24h" });
 
-    expect(snapshot.accounts.map((account) => account.source).sort()).toEqual([
-      "codex-import",
+    // Owner decision: every imported scope merges into the one OpenAI card, in
+    // the existing order, so the two live accounts stay and no third card
+    // appears. Two live accounts still leave the reading's account unproven, so
+    // the merged card claims none of them: it keeps the first account's own
+    // identity, label and hash.
+    expect(snapshot.accounts.map((account) => [account.accountKey, account.source])).toEqual([
+      ["openai:aaaaaa", "opencode-poll"],
+      ["openai:cccccc", "opencode-poll"],
+    ]);
+    const [first, second] = snapshot.accounts;
+    expect(first?.providerLabel).toBe("OpenAI");
+    expect(first?.accountLabel).toBe("OpenAI account aaaaaa");
+    expect(first?.windows).toHaveLength(1);
+    expect(first?.windows[0]?.rowId).toBe(work.rowId);
+    expect(
+      first?.windows[0]?.points.map((point) => [point.source, point.remainingPercent]),
+    ).toEqual([
+      ["codex-import", 95],
+      ["opencode-poll", 85],
+      ["opencode-poll", 75],
+    ]);
+    expect(second?.windows[0]?.points.map((point) => point.source)).toEqual([
       "opencode-poll",
       "opencode-poll",
     ]);
-    // Two OpenAI accounts leave the imported readings unprovable, so they keep
-    // their own card, their own stored provider id and the importer's label.
-    const importedAccount = snapshot.accounts.find((account) => account.source === "codex-import");
-    expect(importedAccount).toMatchObject({
-      accountKey: "codex-import:bbbbbb",
-      providerId: "openai",
-      providerLabel: "OpenAI Codex (imported)",
-      accountLabel: "OpenAI Codex (imported) account bbbbbb",
-    });
     for (const account of snapshot.accounts) {
       const interval = account.windows[0]?.intervals[0];
-      expect(interval?.burnPercentPoints).toBe(10);
       expect(interval?.attributedBurnPercentPoints).toBe(0);
-      expect(interval?.unattributedBurnPercentPoints).toBe(10);
+      expect(interval?.unattributedBurnPercentPoints).toBe(interval?.burnPercentPoints);
       expect(interval?.activity).toEqual([]);
     }
     expect(snapshot.models).toEqual([]);
+  });
+
+  /**
+   * Owner decision: "merge all usage into one for now". A second import scope is
+   * the same subscription observed from another login, so its windows join the
+   * one OpenAI card too — by metric, so an identical `named:` Codex limit is one
+   * chart rather than two.
+   */
+  it("merges every imported scope into one OpenAI card, keeping its first scope", async () => {
+    const db = await store();
+    const imported = (
+      cardId: string,
+      rowKey: string,
+      overrides: Partial<UsageSeriesMetadata> = {},
+    ): UsageSeriesMetadata =>
+      series(cardId, rowKey, {
+        providerId: "codex-import",
+        providerLabel: "OpenAI Codex (imported)",
+        source: "codex-import",
+        ...overrides,
+      });
+    const named = {
+      rowKey: "named:codex-152eb009ed2505d4|primary|43200",
+      label: "Codex limit 152eb0 (primary 43200m)",
+      metricJson: JSON.stringify({ kind: "named", name: "codex-152eb009ed2505d4|primary|43200" }),
+    };
+    const firstFiveHour = imported("codex-import:aaaaaa", "window:five_hour", { label: "5h" });
+    const firstNamed = imported("codex-import:aaaaaa", named.rowKey, named);
+    const secondFiveHour = imported("codex-import:bbbbbb", "window:five_hour", { label: "5h" });
+    const secondNamed = imported("codex-import:bbbbbb", named.rowKey, named);
+    record(db, at(0), [
+      { series: firstFiveHour, remaining: 95 },
+      { series: firstNamed, remaining: 40 },
+    ]);
+    record(db, at(10), [
+      { series: secondFiveHour, remaining: 80 },
+      { series: secondNamed, remaining: 30 },
+    ]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    // The first scope in the existing order carries the OpenAI identity and only
+    // its own stored row ids survive; the second scope contributes windows and
+    // readings, never a second card or a second row identity.
+    expect(snapshot.accounts).toHaveLength(1);
+    const [account] = snapshot.accounts;
+    expect(account).toMatchObject({
+      accountKey: "codex-import:aaaaaa",
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      source: "codex-import",
+    });
+    expect(account?.windows.map((window) => window.rowId)).toEqual([
+      firstFiveHour.rowId,
+      firstNamed.rowId,
+    ]);
+    expect(
+      account?.windows.map((window) => window.points.map((point) => point.remainingPercent)),
+    ).toEqual([
+      [95, 80],
+      [40, 30],
+    ]);
+    expect(account?.windows.map((window) => window.totals.observedBurnPercentPoints)).toEqual([
+      15, 10,
+    ]);
+    expect(isUsageSnapshot(snapshot)).toBe(true);
   });
 
   it("keeps each account's own epoch history in current", async () => {

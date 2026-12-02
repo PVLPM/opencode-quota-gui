@@ -801,39 +801,43 @@ export function createUsageSnapshotBuilder(
       const card = cardById.get(group.cardId);
       return card === undefined || !isPresentationDuplicate(card);
     });
-    // Imported Codex rate limits are the OpenAI account's own readings. They are
-    // presented inside that account's card while the account is provable: one
-    // imported scope and at most one live OpenAI account. With two live accounts
-    // (Work, Personal) nothing proves which one the readings came from, so they
-    // keep their own card exactly as before. Selection is presentation only —
-    // every series, row id and stored run keeps its own identity.
+    // Imported Codex rate limits are the OpenAI account's own readings, and
+    // every import scope merges into the one OpenAI card the view shows: they
+    // join the first live OpenAI account in the existing order, or become that
+    // card themselves (the first scope) when no live login exists. Two live
+    // accounts (Work, Personal) still leave it unproven which one the readings
+    // came from, so the merged card claims no account of its own — its recorded
+    // activity stays provider-scoped — while the windows stay one chart per
+    // semantic metric. Selection is presentation only: every series, row id and
+    // stored run keeps its own identity.
     const importedGroups = visible.filter((group) => group.source === "codex-import");
-    const soleImport = importedGroups.length === 1 ? importedGroups[0] : undefined;
     const liveOpenAI = visible.filter(
       (group) => group.source !== "codex-import" && group.providerId === OPENAI_PROVIDER_ID,
     );
+    const openAICard = liveOpenAI[0] ?? importedGroups[0];
     // No live account at all: the imported history *is* the OpenAI card, so it
     // takes that provider's name and mark instead of the importer's.
-    const importIsTheOpenAICard = soleImport !== undefined && liveOpenAI.length === 0;
-    const absorbedInto =
-      soleImport !== undefined && liveOpenAI.length === 1 ? liveOpenAI[0] : undefined;
+    const importIsTheOpenAICard = openAICard !== undefined && liveOpenAI.length === 0;
+    const absorbedInto = openAICard;
+    const absorbed =
+      absorbedInto === undefined ? [] : importedGroups.filter((group) => group !== absorbedInto);
 
     /**
      * The card's windows in presentation order: its own rows first, then any
-     * window only the import recorded. A window both sources describe is one
-     * chart, never two — matched by semantic metric, because the two observers
-     * store different row-key text for it. The card's own row is preferred for
-     * a window it describes, so it keeps its identity (row id, label, metric)
-     * and the imported readings join it as evidence.
+     * window only the imports recorded. A window the sources describe is one
+     * chart, never two or three — matched by semantic metric, because two
+     * observers store different row-key text for it. The card's own row is
+     * preferred for a window it describes, so it keeps its identity (row id,
+     * label, metric) and every other observer's readings join it as evidence.
      */
     const plannedWindows = (
       group: SeriesGroup,
-      absorbed: SeriesGroup | undefined,
+      absorbed: readonly SeriesGroup[],
     ): PlannedWindow[] => {
       const planned: PlannedWindow[] = orderPlans(group.plans, cardById.get(group.cardId)).map(
         (plan) => ({ primary: { group, plan }, secondary: [] }),
       );
-      const collect = (source: SeriesGroup): void => {
+      for (const source of absorbed) {
         for (const plan of orderPlans(source.plans, cardById.get(source.cardId))) {
           const key = windowKeyOf(plan);
           const exact = planned.find(
@@ -849,8 +853,7 @@ export function createUsageSnapshotBuilder(
             window.secondary.push({ group: source, plan });
           }
         }
-      };
-      if (absorbed !== undefined) collect(absorbed);
+      }
       return planned;
     };
 
@@ -894,10 +897,10 @@ export function createUsageSnapshotBuilder(
     };
 
     for (const group of visible) {
-      // Rendered inside the OpenAI account card this list is walking.
-      if (absorbedInto !== undefined && group === soleImport) continue;
+      // Rendered inside the OpenAI card this list is walking.
+      if (absorbed.includes(group)) continue;
       const card = cardById.get(group.cardId);
-      const asOpenAICard = importIsTheOpenAICard && group === soleImport;
+      const asOpenAICard = importIsTheOpenAICard && group === openAICard;
       const providerId = asOpenAICard ? OPENAI_PROVIDER_ID : group.providerId;
       const providerLabel = asOpenAICard
         ? OPENAI_PROVIDER_LABEL
@@ -923,22 +926,21 @@ export function createUsageSnapshotBuilder(
         rowScopes: new Map(),
       };
 
-      for (const planned of plannedWindows(
-        group,
-        group === absorbedInto ? soleImport : undefined,
-      )) {
+      for (const planned of plannedWindows(group, group === absorbedInto ? absorbed : [])) {
         account.windows.push(buildWindow(planned));
-        if (imported) continue;
         // Billing scope per row, reused from the reviewed attribution map: a
         // row no OpenCode runtime provider bills contributes no ids, so its card
         // reports "not recorded" instead of a guessed activity scope, and that
-        // row shows no interval totals either.
+        // row shows no interval totals either. The scope is resolved under the
+        // card's own provider, because a window only the import recorded is this
+        // card's row — the importer's id is never a provider identity.
         const primary = planned.primary;
-        const rowScope = attributionScopeForRow(
-          primary.group.providerId,
-          primary.plan.series.rowKey,
-        );
+        const rowScope = attributionScopeForRow(providerId, primary.plan.series.rowKey);
         account.rowScopes.set(primary.plan.series.rowId as RowId, rowScope);
+        // No OpenCode step is ever billed to imported history, even when a
+        // legacy row carries a live provider id: the card has no OpenCode
+        // activity scope of its own.
+        if (imported) continue;
         for (const runtimeId of rowScope.providerIds) {
           if (!account.activityProviderIds.includes(runtimeId)) {
             account.activityProviderIds.push(runtimeId);
