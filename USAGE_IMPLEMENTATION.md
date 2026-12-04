@@ -535,14 +535,17 @@ one page lifetime. `usage-activity.json` in the product's private state
 directory keeps one derived snapshot per range
 (`src/gui/usage-activity-retention.ts`): it is rebuildable at any moment, holds
 nothing the payload does not already carry (account keys, provider ids, token
-stacks, model ids), and is never quota history. The enrichment write completes
-before its read resolves, so the next cold open is served. On an open, the
-snapshot service seeds its own cache entry for that range from the file, marked
-`stale`, which is exactly the last-good path it already has: this caller is
-answered at once, the enrichment read runs once in the background, and its
-commit emits `sessions.changed` so the client re-reads the fresh payload. A host
-that never opens Usage never touches the file, and a missing or unreadable one
-is simply no retained payload.
+stacks, model ids), and is never quota history. It holds one total per window,
+not every elementary interval — a week of the owner's polling is seventeen
+thousand intervals and over four megabytes, while the first paint needs one sum
+per window; the file measures 8–41 KB across the five ranges and reads back in
+about a millisecond. The enrichment write completes before its read resolves, so
+the next cold open is served. On an open, the snapshot service seeds its own
+cache entry for that range from the file, marked `stale`, which is exactly the
+last-good path it already has: this caller is answered at once, the enrichment
+read runs once in the background, and its commit emits `sessions.changed` so the
+client re-reads the fresh payload. A host that never opens Usage never touches
+the file, and a missing or unreadable one is simply no retained payload.
 
 One payload, one moment. A card whose part of the enrichment could not be
 certified — its provider group's worker answer failed, was misaligned or did not

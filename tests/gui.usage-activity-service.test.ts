@@ -1797,6 +1797,47 @@ describe("usage activity enrichment: the last known snapshot", () => {
     expect(entry?.retainedAtMs).toBe(first.generatedAtMs);
   });
 
+  /**
+   * A week of polling is seventeen thousand elementary intervals on the owner's
+   * history — over four megabytes — while the first paint needs one sum per
+   * window. The persisted snapshot is that sum, so writing it on every
+   * enrichment read stays cheap.
+   */
+  it("persists one total per window instead of every elementary interval", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    for (let minute = 0; minute <= 60; minute += 10) {
+      record(db, at(minute), [{ series: fiveHour, remaining: 80 - minute / 10 }]);
+    }
+    const path = join(root, "activity.json");
+    const steps = [
+      { atMs: at(5), providerId: "anthropic", modelId: "claude-sonnet", tokenCount: 100 },
+      { atMs: at(25), providerId: "anthropic", modelId: "claude-sonnet", tokenCount: 200 },
+      { atMs: at(45), providerId: "anthropic", modelId: "claude-sonnet", tokenCount: 300 },
+    ];
+    const retention = createUsageActivityRetention({ path });
+
+    const written = await build(db, {
+      activity: activityReader(steps).read,
+      retention,
+    }).activity({ range: "24h" });
+    const live = accountEntry(written, "anthropic:aaaaaa");
+    expect(live?.windows?.[0]?.intervals.length ?? 0).toBeGreaterThan(1);
+
+    const retained = createUsageActivityRetention({ path }).read("24h");
+    const entry = accountEntry(retained ?? { accounts: [] }, "anthropic:aaaaaa");
+    expect(entry?.windows?.[0]?.intervals).toHaveLength(1);
+    // The window's own total is what its header prints, so the sum is the one
+    // number the retained snapshot has to keep.
+    const interval = entry?.windows?.[0]?.intervals[0];
+    expect(interval?.tokens.total).toBe(
+      live?.windows?.[0]?.intervals.reduce((total, part) => total + part.tokens.total, 0),
+    );
+    expect(interval?.stepCount).toBe(3);
+    // The card's own total is untouched: the breakdown still agrees with it.
+    expect(entry?.tokens?.total).toBe(600);
+  });
+
   it("keeps one persisted snapshot per range and ignores a file it cannot trust", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");

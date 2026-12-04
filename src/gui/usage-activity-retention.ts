@@ -12,11 +12,25 @@
  * ids, token stacks, model ids — so no credential, transcript text or account
  * label can reach it. A missing, unreadable or foreign file is simply no
  * retained payload; the read answers on its own.
+ *
+ * It also carries only the *window totals*, not the elementary intervals: a
+ * week of polling is seventeen thousand intervals across the owner's cards (over
+ * four megabytes), while the first paint needs one sum per window. Persisting
+ * the sums keeps the file at a few kilobytes and the write cheap enough to run
+ * on every enrichment read; per-step tooltip numbers arrive with the read that
+ * certifies them.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import type { UsageActivitySnapshot, UsageRangeKey } from "../contracts/usage.js";
+import { addCostedTokens, emptyCostedTokens } from "../contracts/dashboard.js";
+import type {
+  UsageAccountActivity,
+  UsageActivityIntervalTotals,
+  UsageActivitySnapshot,
+  UsageActivityWindowTotals,
+  UsageRangeKey,
+} from "../contracts/usage.js";
 import { writeJsonAtomic } from "../lib/atomic-json.js";
 import { getGuiPrivateStateDir } from "../lib/private-state-paths.js";
 
@@ -70,6 +84,50 @@ function isPersistedRange(value: unknown): value is PersistedRange {
   );
 }
 
+/**
+ * One window's intervals collapsed into its own total: the sum the header prints
+ * and the breakdown counts, over the window's own span. A retained window holds
+ * one of these instead of every elementary interval.
+ */
+function windowTotals(window: UsageActivityWindowTotals): UsageActivityWindowTotals {
+  if (window.intervals.length <= 1) return window;
+  const tokens = emptyCostedTokens();
+  let stepCount = 0;
+  let incomplete = false;
+  let unidentified = 0;
+  let startMs = Number.POSITIVE_INFINITY;
+  let endMs = Number.NEGATIVE_INFINITY;
+  for (const interval of window.intervals) {
+    addCostedTokens(tokens, interval.tokens);
+    stepCount += interval.stepCount;
+    incomplete ||= interval.incomplete;
+    unidentified += interval.unidentifiedTokens ?? 0;
+    startMs = Math.min(startMs, interval.startMs);
+    endMs = Math.max(endMs, interval.endMs);
+  }
+  const total: UsageActivityIntervalTotals = {
+    index: 0,
+    startMs,
+    endMs,
+    tokens,
+    stepCount,
+    incomplete,
+    ...(unidentified > 0 ? { unidentifiedTokens: unidentified } : {}),
+  };
+  return { rowId: window.rowId, intervals: [total] };
+}
+
+/** The persisted form of one payload: card totals and one sum per window. */
+function summarize(snapshot: UsageActivitySnapshot): UsageActivitySnapshot {
+  return {
+    ...snapshot,
+    accounts: snapshot.accounts.map((entry): UsageAccountActivity => {
+      if (entry.state !== "recorded" || entry.windows.length === 0) return entry;
+      return { ...entry, windows: entry.windows.map(windowTotals) };
+    }),
+  };
+}
+
 function decode(value: unknown): Partial<Record<UsageRangeKey, PersistedRange>> {
   if (typeof value !== "object" || value === null) return {};
   const record = value as Record<string, unknown>;
@@ -119,9 +177,12 @@ export function createUsageActivityRetention(
     },
     async write(snapshot) {
       load();
+      // The `stale` marker belongs to a serve, never to the file: what is stored
+      // is what a read once certified.
+      const { stale: _marker, ...known } = snapshot;
       ranges = {
         ...ranges,
-        [snapshot.range]: { savedAtMs: now(), snapshot },
+        [snapshot.range]: { savedAtMs: now(), snapshot: summarize(known) },
       };
       // Best effort: a failed write costs one slow cold open, never a read.
       try {
