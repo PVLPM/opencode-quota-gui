@@ -422,10 +422,32 @@
   max-width: 100%;
   overflow: visible;
 }
+/* The ring's slot, the gap that separates it from the label, and the segment's
+   own inline padding are the three numbers the graded scale below moves. They
+   are properties so the label's symmetry is derived from them instead of
+   restating their clamps. */
+.qg-range {
+  --qg-range-slot: 10px;
+  --qg-range-slot-gap: 4px;
+  --qg-range-segment-pad: 8px;
+}
 .qg-range [data-slot="segmented-control-v2-item"] {
   flex: 0 0 auto;
-  padding-inline: 8px;
+  padding-inline: var(--qg-range-segment-pad);
   white-space: nowrap;
+}
+/* A label that carries a ring slot carries its twin on the leading side too, so
+   the text sits on its segment's centre. The padding gives back exactly the half
+   slot the twin takes: the segment, the control and the space between two labels
+   are the widths one trailing slot used to produce, and a pending read still
+   cannot reflow anything. */
+.qg-range [data-slot="segmented-control-v2-item"]:has(.qg-range__label) {
+  padding-inline: max(
+    0px,
+    var(--qg-range-segment-pad) -
+    (var(--qg-range-slot-gap) + var(--qg-range-slot)) /
+    2
+  );
 }
 
 /* Usage adds a fifth, longer label ("Lifetime"), so its segments keep their
@@ -483,18 +505,20 @@
    A 260px panel is where that budget runs out: the type already sits on its
    9.5px floor there, so the row keeps about 2px at a fifth wider whatever the
    slopes are set to. Five would need the padding near 2cqi, which puts a 6.7px
-   snap back at the edge. */
+   snap back at the edge.
+
+   The three numbers the slopes produce are set as properties rather than on the
+   item, so the segment's padding can be derived from them: a mirrored ring slot
+   costs half a slot of padding and nothing else, and the sum above is unchanged
+   at every point of the scale. */
 @container (max-width: 360px) {
+  .qg-topbar .qg-range {
+    --qg-range-slot-gap: clamp(1px, 1.1cqi, 4px);
+    --qg-range-slot: clamp(5px, 2.8cqi, 10px);
+    --qg-range-segment-pad: clamp(2px, 2.2cqi, 8px);
+  }
   .qg-topbar .qg-range [data-slot="segmented-control-v2-item"] {
-    padding-inline: clamp(2px, 2.2cqi, 8px);
     font-size: clamp(9.5px, 4.7cqi, 13px);
-  }
-  .qg-topbar .qg-range .qg-range__label {
-    gap: clamp(1px, 1.1cqi, 4px);
-  }
-  .qg-topbar .qg-range .qg-range__spinner {
-    width: clamp(5px, 2.8cqi, 10px);
-    height: clamp(5px, 2.8cqi, 10px);
   }
 }
 
@@ -503,13 +527,20 @@
 .qg-range__label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--qg-range-slot-gap);
 }
-/* The ring always occupies its slot, so a background read never resizes the
-   toggle or moves the controls beside it. Only its visibility follows state. */
+/* The ring's slot, on both sides of the label: the trailing one holds the mark,
+   the leading one is empty and invisible. Both are in flow and neither can
+   shrink, so a background read never resizes the toggle or moves the controls
+   beside it, and the label stays centred on its segment. */
+.qg-range__slot,
 .qg-range__spinner {
-  width: 10px;
-  height: 10px;
+  flex: 0 0 auto;
+  width: var(--qg-range-slot);
+  height: var(--qg-range-slot);
+}
+/* Only the mark's own visibility follows state. */
+.qg-range__spinner {
   border: 1.5px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;

@@ -4895,9 +4895,15 @@ describe("range transitions name the range still on screen", () => {
         const spans = () => renderGraph.elementsNamed(app.root, "span");
         const labels = () => spans().filter((node) => node.props.class === "qg-range__label");
         const rings = () => spans().filter((node) => node.props.class === "qg-range__spinner");
+        const leading = () => spans().filter((node) => node.props.class === "qg-range__slot");
         // The ring always occupies its slot, so a read starting or finishing
         // never resizes the toggle or moves the controls beside it.
         expect(rings()).toHaveLength(labels().length);
+        // The same slot is reserved on the leading side, which is what puts the
+        // label on its segment's centre: the sheet pays for it out of the
+        // segment's padding, so the twin is empty and never carries state.
+        expect(leading()).toHaveLength(labels().length);
+        expect(leading().every((node) => node.props["data-pending"] === undefined)).toBe(true);
         expect(rings().some((node) => node.props["data-pending"] === "true")).toBe(true);
         expect(rings().some((node) => node.props["data-pending"] !== "true")).toBe(true);
 
@@ -4906,6 +4912,7 @@ describe("range transitions name the range still on screen", () => {
         resolve(active);
         await settle();
         expect(rings()).toHaveLength(labels().length);
+        expect(leading()).toHaveLength(labels().length);
       } finally {
         app.dispose();
       }

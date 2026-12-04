@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
+import { renderLayoutDom } from "./helpers/resident-layout-browser.js";
 
 /**
  * Range-control fit contract.
@@ -44,6 +45,15 @@ const LIBRARY_STYLES = existsSync(LIBRARY_STYLES_PATH)
 /** First exact CSS rule body for a selector; an absent selector is an empty body. */
 function cssRule(source: string, selector: string): string {
   return cssRules(source, selector)[0] ?? "";
+}
+
+/**
+ * A declaration block with its whitespace collapsed, so a wrapped math
+ * expression is still read as one claim: the formatter decides where a line
+ * breaks, not what the sheet says.
+ */
+function collapsed(body: string): string {
+  return body.replace(/\s+/gu, " ").trim();
 }
 
 /**
@@ -153,14 +163,19 @@ describe("Range control fit contract", () => {
     expect(graded).toHaveLength(1);
     const scale = graded[0] ?? "";
     expect(scale).toContain("font-size: clamp(");
-    expect(scale).toContain("padding-inline: clamp(");
+    // Padding, the ring's slot and its gap are set as properties here, because
+    // the segment's padding is derived from them (see the mirror test below).
+    expect(scale).toContain("--qg-range-segment-pad: clamp(");
     expect(scale).toContain("cqi");
 
     // The ring's slot is part of every segment's width in both states: the
     // scale reaches the ring too, and no rule swaps the slot for `display`.
-    expect(scale).toContain(".qg-range__spinner");
+    expect(scale).toContain("--qg-range-slot: clamp(");
+    expect(scale).toContain("--qg-range-slot-gap: clamp(");
+    expect(PRODUCT_STYLES).toMatch(
+      /\.qg-range__slot,\s*\.qg-range__spinner \{[^}]*width: var\(--qg-range-slot\)/s,
+    );
     const ring = cssRule(PRODUCT_STYLES, ".qg-range__spinner");
-    expect(ring).toContain("width:");
     expect(ring).toContain("opacity: 0");
     expect(ring).not.toContain("display: none");
     expect(cssRule(PRODUCT_STYLES, '.qg-range__spinner[data-pending="true"]')).toContain(
@@ -170,6 +185,27 @@ describe("Range control fit contract", () => {
     // A staircase of fixed steps is what left the widths between them too wide.
     const itemSteps = containerBlocks(PRODUCT_STYLES).filter((block) => block.includes("qg-range"));
     expect(itemSteps).toHaveLength(1);
+  });
+
+  it("mirrors the ring's slot so a label is centred on the segment that carries it", () => {
+    // The mirror is what the segment's padding pays for: half a slot per side,
+    // taken from the base value the graded scale starts at. A restated clamp is
+    // what would let the two drift apart, so the padding is the derived one.
+    const mirrored = collapsed(
+      cssRule(
+        PRODUCT_STYLES,
+        '.qg-range [data-slot="segmented-control-v2-item"]:has(.qg-range__label)',
+      ),
+    );
+    expect(mirrored).toContain("padding-inline: max( 0px,");
+    expect(mirrored).toContain("var(--qg-range-segment-pad) -");
+    expect(mirrored).toContain("(var(--qg-range-slot-gap) + var(--qg-range-slot)) / 2");
+
+    // Both slots are the same size in both states, which is the whole point: a
+    // leading slot that could shrink would move the label it is meant to centre.
+    const size = /\.qg-range__slot,\s*\.qg-range__spinner \{([^}]*)\}/s.exec(PRODUCT_STYLES);
+    expect(collapsed(size?.[1] ?? "")).toContain("flex: 0 0 auto");
+    expect(collapsed(size?.[1] ?? "")).toContain("height: var(--qg-range-slot)");
   });
 });
 
@@ -193,7 +229,7 @@ const RANGE_LABELS = ["24h", "7 days", "30 days", "Lifetime"] as const;
 
 /** `RangeLabel` from `src/ui/components/range-label.tsx`. */
 function rangeLabel(label: string, pending: boolean): string {
-  return `<span class="qg-range__label"${pending ? ' aria-busy="true"' : ""}>${label}<span class="qg-range__spinner" aria-hidden="true"${
+  return `<span class="qg-range__label"${pending ? ' aria-busy="true"' : ""}><span class="qg-range__slot" aria-hidden="true"></span>${label}<span class="qg-range__spinner" aria-hidden="true"${
     pending ? ' data-pending="true"' : ""
   }></span></span>`;
 }
@@ -216,13 +252,21 @@ function item(variant: "native" | "browser", content: string, selected: boolean)
   }>${inner}</button>`;
 }
 
-function controlMarkup(
-  variant: "native" | "browser",
-  kind: "usage" | "range",
-  pending: boolean,
-): string {
+interface RangeControlOptions {
+  variant: "native" | "browser";
+  kind: "usage" | "range";
+  pending?: boolean;
+  /** The selected segment; Analytics opens on "7 days" and Usage on "7d". */
+  selected?: number;
+  /** Draw the pill the library paints over the selected segment. */
+  indicator?: boolean;
+}
+
+function controlMarkup(options: RangeControlOptions): string {
+  const { variant, kind } = options;
+  const pending = options.pending === true;
   const labels = kind === "usage" ? USAGE_LABELS : RANGE_LABELS;
-  const selectedIndex = kind === "usage" ? 2 : 1;
+  const selectedIndex = options.selected ?? (kind === "usage" ? 2 : 1);
   const items = labels
     .map((label, index) =>
       item(
@@ -233,22 +277,25 @@ function controlMarkup(
       ),
     )
     .join("");
+  // The library renders the pill only once it has measured the selected
+  // segment, so a static probe has to ask for it.
+  const indicator =
+    options.indicator === true
+      ? '<span data-slot="segmented-control-v2-indicator" aria-hidden="true"></span>'
+      : "";
   const classes =
     kind === "usage" ? "qg-segmented qg-range qg-usage-range" : "qg-segmented qg-range";
   return `<div role="${variant === "native" ? "radiogroup" : "group"}" aria-label="${
     kind === "usage" ? "Usage range" : "Time range"
-  }" class="${classes}" data-slot="segmented-control-v2">${items}</div>`;
+  }" class="${classes}" data-slot="segmented-control-v2">${indicator}${items}</div>`;
 }
 
-/** The panel's second topbar, as `panel.tsx` and `app.tsx` render it. */
-function panelShell(
-  name: string,
-  width: number,
-  variant: "native" | "browser",
-  kind: "usage" | "range",
-  pending: boolean,
-): string {
-  return `<div class="probe-copy" style="width:${width}px">
+/**
+ * The panel's second topbar, as `panel.tsx` and `app.tsx` render it. `extra`
+ * carries the attributes a probe needs on the copy itself.
+ */
+function panelShell(name: string, width: number, control: string, extra = ""): string {
+  return `<div class="probe-copy"${extra} style="width:${width}px">
     <div class="qg-native qg-panel-root" data-probe="${name}">
       <div class="qg-app">
         <header class="qg-chrome">
@@ -270,7 +317,7 @@ function panelShell(
                 <a href="#models">Models</a>
               </nav>
             </div>
-            <div class="qg-topbar__actions">${controlMarkup(variant, kind, pending)}</div>
+            <div class="qg-topbar__actions">${control}</div>
           </header>
           <main class="qg-main"><p>Pane body</p></main>
         </div>
@@ -428,6 +475,21 @@ interface LayoutProbe {
   panels: Record<string, MeasuredPanel>;
 }
 
+/** One `<pre>` payload out of a dumped DOM, with its entities decoded. */
+function probeResult(dom: string, id: string): unknown {
+  const captured = new RegExp(`<pre id="${id}">([\\s\\S]*?)</pre>`).exec(dom);
+  if (captured?.[1] === undefined || captured[1] === "") {
+    throw new Error(`the range control probe produced no ${id}; output tail: ${dom.slice(-2000)}`);
+  }
+  return JSON.parse(
+    captured[1]
+      .replaceAll("&quot;", '"')
+      .replaceAll("&lt;", "<")
+      .replaceAll("&gt;", ">")
+      .replaceAll("&amp;", "&"),
+  );
+}
+
 function runLayoutProbe(html: string): LayoutProbe {
   if (layoutBrowser === undefined) throw new Error("no local Chromium is available");
   const scratch = mkdtempSync(path.join(os.tmpdir(), "qg-range-layout-"));
@@ -453,19 +515,170 @@ function runLayoutProbe(html: string): LayoutProbe {
       ],
       { encoding: "utf8", timeout: 120_000, maxBuffer: 128 * 1024 * 1024, windowsHide: true },
     );
-    const captured = /<pre id="layout-result">([\s\S]*?)<\/pre>/.exec(dom);
-    if (captured?.[1] === undefined || captured[1] === "") {
-      throw new Error(`range layout probe produced no result; output tail: ${dom.slice(-2000)}`);
-    }
-    const decoded = captured[1]
-      .replaceAll("&quot;", '"')
-      .replaceAll("&lt;", "<")
-      .replaceAll("&gt;", ">")
-      .replaceAll("&amp;", "&");
-    return JSON.parse(decoded) as LayoutProbe;
+    return probeResult(dom, "layout-result") as LayoutProbe;
   } finally {
     rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 250 });
   }
+}
+
+/** A border box and, beside it, the content box the same element paints into. */
+interface MeasuredBox {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  center: number;
+  contentLeft: number;
+  contentRight: number;
+  contentTop: number;
+  contentBottom: number;
+}
+
+interface PillReading {
+  selected: string;
+  control: MeasuredBox;
+  segment: MeasuredBox;
+  /** The library's pill, or `null` on the Native control, which paints the
+   *  selected segment itself instead of drawing an indicator over it. */
+  pill: MeasuredBox | null;
+  text: { left: number; right: number; center: number };
+  overflow: number;
+}
+
+interface PillProbe {
+  innerWidth: number;
+  pills: Record<string, { initial?: PillReading; remeasured?: PillReading }>;
+}
+
+/**
+ * The pill the library draws over the selected segment is that segment's own
+ * box: `measureOffset` reads the button's `offsetLeft`/`offsetWidth`, and the
+ * indicator is stretched from the control's top to its bottom. A probe page has
+ * no hydrated component to write those numbers, so this script writes them with
+ * the same rule before it measures. What the assertions then hold the shipped
+ * sheet to is the geometry the owner saw: the label on its segment's centre, and
+ * the pill covering that segment inside the track's content box.
+ *
+ * The re-measure is the one the component's ResizeObserver performs: the panel is
+ * resized across the scale's edge — type, padding, gap and slot all change at
+ * once — and the pill is re-derived from the live segment with no timer and no
+ * frame in between, because reading a box flushes the layout the same way.
+ */
+const PILL_MEASURE = `
+const round = (value) => Math.round(value * 100) / 100;
+const box = (element) => {
+  const rect = element.getBoundingClientRect();
+  const style = getComputedStyle(element);
+  const edge = (side) => parseFloat(style["border" + side + "Width"]) || 0;
+  const pad = (side) => parseFloat(style["padding" + side]) || 0;
+  return {
+    left: round(rect.left),
+    right: round(rect.right),
+    top: round(rect.top),
+    bottom: round(rect.bottom),
+    width: round(rect.width),
+    center: round((rect.left + rect.right) / 2),
+    contentLeft: round(rect.left + edge("Left") + pad("Left")),
+    contentRight: round(rect.right - edge("Right") - pad("Right")),
+    contentTop: round(rect.top + edge("Top") + pad("Top")),
+    contentBottom: round(rect.bottom - edge("Bottom") - pad("Bottom")),
+  };
+};
+const textBox = (label) => {
+  const node = [...label.childNodes].find(
+    (child) => child.nodeType === 3 && child.textContent.trim() !== "",
+  );
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  const rect = range.getBoundingClientRect();
+  return { left: round(rect.left), right: round(rect.right), center: round((rect.left + rect.right) / 2) };
+};
+const stamp = (control) => {
+  const pressed = control.querySelector("[data-pressed], [data-selected]");
+  const indicator = control.querySelector('[data-slot="segmented-control-v2-indicator"]');
+  if (!pressed || !indicator) return;
+  indicator.style.width = pressed.offsetWidth + "px";
+  indicator.style.transform = "translateX(" + pressed.offsetLeft + "px)";
+};
+const read = (copy) => {
+  const control = copy.querySelector('[data-slot="segmented-control-v2"]');
+  stamp(control);
+  const pressed = control.querySelector("[data-pressed], [data-selected]");
+  const indicator = control.querySelector('[data-slot="segmented-control-v2-indicator"]');
+  const label = pressed.querySelector(".qg-range__label");
+  return {
+    selected: label === null ? pressed.textContent.trim() : label.textContent.trim(),
+    control: box(control),
+    segment: box(pressed),
+    pill: indicator === null ? null : box(indicator),
+    text: textBox(label),
+    overflow: control.scrollWidth - control.clientWidth,
+  };
+};
+const pills = {};
+for (const copy of document.querySelectorAll("[data-pill]")) {
+  const name = copy.getAttribute("data-pill");
+  const sample = { initial: read(copy) };
+  const remeasured = copy.getAttribute("data-remeasure");
+  if (remeasured !== null) {
+    copy.style.width = remeasured + "px";
+    sample.remeasured = read(copy);
+  }
+  pills[name] = sample;
+}
+const output = document.getElementById("pill-result");
+if (output) output.textContent = JSON.stringify({ innerWidth: window.innerWidth, pills });
+`;
+
+/**
+ * The pill probe reuses the panel shell and the shipped sheets of the layout
+ * probe above. Each copy carries the width it is resized to, and the script
+ * measures every copy once before that change and once after it.
+ */
+function pillHarness(
+  copies: readonly { name: string; width: number; remeasure: number; control: string }[],
+): string {
+  return `<!doctype html>
+<html lang="en" data-color-scheme="dark">
+<head>
+<meta charset="utf-8" />
+<title>Range control pill probe</title>
+<style>
+${LIBRARY_STYLES ?? ""}
+${PRODUCT_STYLES}
+${DOCUMENT_STYLES}
+${NATIVE_STYLES}
+html, body { margin: 0; }
+.probe-copy { padding-block: 8px; }
+/* The pane height belongs to the host; the widths under test are the copies'. */
+.qg-panel-root { height: 300px; }
+#pill-result { position: fixed; left: -10000px; top: 0; }
+</style>
+</head>
+<body>
+${copies
+  .map((copy) =>
+    panelShell(
+      copy.name,
+      copy.width,
+      copy.control,
+      ` data-pill="${copy.name}" data-remeasure="${copy.remeasure}"`,
+    ),
+  )
+  .join("\n")}
+<pre id="pill-result"></pre>
+<script>${PILL_MEASURE}</script>
+</body>
+</html>`;
+}
+
+async function runPillProbe(html: string): Promise<PillProbe> {
+  if (layoutBrowser === undefined) throw new Error("no local Chromium is available");
+  return probeResult(
+    await renderLayoutDom(html, { width: 900, height: 1200 }),
+    "pill-result",
+  ) as PillProbe;
 }
 
 /** The owner's panel widths, plus every step between them: a gap is the defect. */
@@ -475,6 +688,26 @@ const PANEL_WIDTHS = [
 
 const VARIANTS = ["native", "browser"] as const;
 const KINDS = ["usage", "range"] as const;
+
+/**
+ * Panels on both sides of the graded scale's 360px edge, and the width each copy
+ * is resized to before its second measurement.
+ */
+const PILL_WIDTHS = [
+  { width: 620, remeasure: 300 },
+  { width: 300, remeasure: 620 },
+  { width: 360, remeasure: 260 },
+  { width: 260, remeasure: 360 },
+] as const;
+
+/**
+ * One pixel: the tolerance the rendered pill needs, and the one measurement in
+ * these contracts that is not sub-pixel. The library places and sizes the pill
+ * from `offsetLeft`/`offsetWidth`, which are rounded to whole pixels, so each of
+ * its edges may sit half a pixel inside the segment it covers. The label's own
+ * geometry is compared without it.
+ */
+const ROUNDED_EDGE = 1;
 
 function measured(probe: LayoutProbe, name: string): MeasuredPanel {
   const panel = probe.panels[name];
@@ -504,7 +737,11 @@ describe.skipIf(layoutBrowser === undefined)("Range control rendered layout", ()
       ? []
       : KINDS.flatMap((kind) =>
           PANEL_WIDTHS.map((width) =>
-            panelShell(`${variant}-${kind}-${width}`, width, variant, kind, false),
+            panelShell(
+              `${variant}-${kind}-${width}`,
+              width,
+              controlMarkup({ variant, kind, pending: false }),
+            ),
           ),
         ),
   );
@@ -578,8 +815,16 @@ describe.skipIf(layoutBrowser === undefined)("Range control rendered layout", ()
     const probe = runLayoutProbe(
       layoutHarness(
         widths.flatMap((width) => [
-          panelShell(`idle-${width}`, width, "native", "range", false),
-          panelShell(`pending-${width}`, width, "native", "range", true),
+          panelShell(
+            `idle-${width}`,
+            width,
+            controlMarkup({ variant: "native", kind: "range", pending: false }),
+          ),
+          panelShell(
+            `pending-${width}`,
+            width,
+            controlMarkup({ variant: "native", kind: "range", pending: true }),
+          ),
         ]),
       ),
     );
@@ -598,6 +843,85 @@ describe.skipIf(layoutBrowser === undefined)("Range control rendered layout", ()
       ).toEqual(idle.items.map((item) => item.width));
       // A compact control: it never grows the topbar it sits in.
       expect(idle.control.height, `${width}px`).toBeLessThanOrEqual(28);
+    }
+  }, 150_000);
+
+  it("keeps the selected pill centred on the segment it covers, for every range and after a re-measure", async () => {
+    const copies = VARIANTS.flatMap((variant) =>
+      variant === "browser" && LIBRARY_STYLES === undefined
+        ? []
+        : PILL_WIDTHS.flatMap(({ width, remeasure }) =>
+            RANGE_LABELS.map((_, selected) => ({
+              name: `${variant}-${width}-${selected}`,
+              width,
+              remeasure,
+              control: controlMarkup({
+                variant,
+                kind: "range",
+                selected,
+                indicator: variant === "browser",
+              }),
+            })),
+          ),
+    );
+    const probe = await runPillProbe(pillHarness(copies));
+    expect(probe.innerWidth).toBeGreaterThan(720);
+
+    // Every range the control can select was measured, so "centred" is not the
+    // luck of one segment.
+    expect(Object.keys(probe.pills)).toHaveLength(copies.length);
+    const selectedLabels = Object.values(probe.pills).map((sample) => sample.initial?.selected);
+    expect([...new Set(selectedLabels)].sort()).toEqual([...RANGE_LABELS].sort());
+
+    for (const [name, sample] of Object.entries(probe.pills)) {
+      const initial = sample.initial;
+      if (initial === undefined) throw new Error(`the probe measured no ${name} pill`);
+      // The re-measure was real: the panel changed width, so the type, the
+      // padding, the gap and the slot changed with it.
+      expect(sample.remeasured?.control.width, name).not.toBe(initial.control.width);
+
+      for (const phase of ["initial", "remeasured"] as const) {
+        const reading = sample[phase];
+        if (reading === undefined) continue;
+        const where = `${name} ${phase}`;
+        // The label sits on its segment's centre, and inside it: the whole
+        // defect was a label half a ring slot left of that centre.
+        expect(Math.abs(reading.text.center - reading.segment.center), where).toBeLessThanOrEqual(
+          0.5,
+        );
+        expect(reading.text.left, where).toBeGreaterThanOrEqual(reading.segment.left);
+        expect(reading.text.right, where).toBeLessThanOrEqual(reading.segment.right);
+        expect(reading.overflow, where).toBeLessThanOrEqual(0);
+        if (reading.pill === null) continue;
+        // The pill is that segment's box, to the pixel the library's own
+        // measurement can round to: it writes `offsetLeft` and `offsetWidth`,
+        // which are integers, so each edge may sit up to half a pixel in.
+        // Everything else below is compared without that allowance.
+        expect(Math.abs(reading.pill.left - reading.segment.left), where).toBeLessThanOrEqual(
+          ROUNDED_EDGE,
+        );
+        expect(Math.abs(reading.pill.right - reading.segment.right), where).toBeLessThanOrEqual(
+          ROUNDED_EDGE,
+        );
+        // So the pill is centred on the label it covers ...
+        expect(Math.abs(reading.pill.center - reading.text.center), where).toBeLessThanOrEqual(
+          ROUNDED_EDGE,
+        );
+        // ... and stays inside the track's content box, side to side and top to
+        // bottom: no edge of it pokes past the track it is drawn in.
+        expect(reading.pill.left, where).toBeGreaterThanOrEqual(
+          reading.control.contentLeft - ROUNDED_EDGE,
+        );
+        expect(reading.pill.right, where).toBeLessThanOrEqual(
+          reading.control.contentRight + ROUNDED_EDGE,
+        );
+        expect(reading.pill.top, where).toBeGreaterThanOrEqual(
+          reading.control.contentTop - ROUNDED_EDGE,
+        );
+        expect(reading.pill.bottom, where).toBeLessThanOrEqual(
+          reading.control.contentBottom + ROUNDED_EDGE,
+        );
+      }
     }
   }, 150_000);
 });
