@@ -453,8 +453,9 @@ export interface UsageRouteProps extends RouteLifecycleProps {
   activityReloadToken: number;
   /**
    * Bumped when a local usage-history invalidation may have removed rows (an
-   * imported-history delete). The enrichment's displayed payload is dropped so
-   * the section shows its loading state; the chart read is untouched.
+   * imported-history delete) or added them (an import). The enrichment
+   * revalidates while it keeps showing the last known values, so neither an
+   * import while the owner keeps coding nor a delete ever blanks the card.
    */
   usageHistoryToken?: number;
   /**
@@ -558,20 +559,15 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
   });
 
   /**
-   * A usage-history invalidation (the imported-history delete) may have removed
-   * the activity behind the visible enrichment. Drop that payload so the
-   * sections show their loading state, and leave the chart query alone: it owns
-   * its own retained payload and its own refresh token.
-   */
-  createEffect(() => {
-    void props.usageHistoryToken;
-    activityQuery.clear();
-  });
-
-  /**
    * The enrichment starts only once the charts have their own payload, so a
    * slow cold worker can never delay or re-trigger the chart read. A failed
    * enrichment leaves the charts intact and marks the recorded section only.
+   *
+   * A local usage-history change joins the same revalidation instead of
+   * clearing the payload: a routine import while the owner keeps coding must
+   * never blank the numbers already on screen. The read replaces what it
+   * revalidates when it lands, which is what a deleted row needs too, and the
+   * card header marks the numbers busy in the meantime.
    */
   createEffect(() => {
     if (!routeEnabled(props)) return;
@@ -579,6 +575,7 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
     void props.route.usageRange;
     void props.reloadToken;
     void props.activityReloadToken;
+    void props.usageHistoryToken;
     void props.reconnectEpoch;
     void activityQuery.run();
   });
@@ -607,6 +604,8 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
             cardsStale={cardsStale()}
             activity={displayedActivity()}
             activityFailed={activityQuery.error() !== undefined}
+            activityRefreshing={activityQuery.loading() && displayedActivity() !== undefined}
+            usageRefreshing={query.loading() && displayed() !== undefined}
           />
         )}
       />

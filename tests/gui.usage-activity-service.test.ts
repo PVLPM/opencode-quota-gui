@@ -518,6 +518,48 @@ describe("usage activity enrichment: totals", () => {
     ]);
   });
 
+  it("counts the card's own plotted span, not the whole range", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    // The card's history only begins four hours into a one-day range: nothing
+    // before that was ever plotted, so nothing there is this card's total.
+    record(db, at(180), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(240), [{ series: fiveHour, remaining: 70 }]);
+    const reader = activityReader([
+      // Recorded before this card had any reading in the range.
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 900,
+        costUsd: 9,
+      },
+      // Recorded between two plotted readings.
+      {
+        atMs: at(200),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 700,
+        costUsd: 7,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    // The breakdown names the same span the plot covers: its first recorded
+    // reading to now. A turn from before that span is not this card's.
+    expect(entry?.tokens?.total).toBe(700);
+    const windows = entry?.windows ?? [];
+    expect(windows).toHaveLength(1);
+    const intervals = windows[0]?.intervals ?? [];
+    expect(intervals[0]?.startMs).toBe(at(180));
+    // The one window covers the whole plotted span, so the window total and the
+    // card total are the same number by construction.
+    const windowTotal = intervals.reduce((total, interval) => total + interval.tokens.total, 0);
+    expect(windowTotal).toBe(entry?.tokens?.total);
+  });
+
   it("marks a partially priced total incomplete and keeps its unpriced tokens", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
@@ -555,10 +597,12 @@ describe("usage activity enrichment: totals", () => {
           startMs: interval.startMs,
           endMs: interval.endMs,
           entries: [],
-          incomplete: index === 0,
+          incomplete: index === 1,
           unpricedTokens: 0,
           unknownTokens: 0,
-          ...(index === 0 ? { unidentifiedTokens: 250, unidentifiedSteps: 1 } : {}),
+          // The segment between the two plotted readings belongs to the card's
+          // span; the one before the first reading does not.
+          ...(index === 1 ? { unidentifiedTokens: 250, unidentifiedSteps: 1 } : {}),
         })),
         coverage: { complete: true, stale: false },
       }),

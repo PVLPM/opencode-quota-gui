@@ -17,7 +17,7 @@ import { UsageRoute } from "../src/ui/routes";
 import { USAGE_MEASUREMENT_DOT_RADIUS } from "../src/ui/usage-chart-geometry";
 import { USAGE_MONITORED_LEGEND_ID, USAGE_MONITORED_LEGEND_TEXT } from "../src/ui/usage-model";
 import { UsageView } from "../src/ui/views/usage";
-import { HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
+import { DAY_MS, HOUR_MS, percentRow, providerCard } from "./fixtures/gui-ui-fixtures";
 import { findLayoutBrowser, renderLayoutDom } from "./helpers/resident-layout-browser.js";
 
 /**
@@ -369,6 +369,8 @@ function mount(
     cardsStale?: boolean;
     activity?: Parameters<typeof UsageView>[0]["activity"] | "none";
     activityFailed?: boolean;
+    activityRefreshing?: boolean;
+    usageRefreshing?: boolean;
   } = {},
 ) {
   const target = document.createElement("div");
@@ -382,6 +384,12 @@ function mount(
         ...(options.cardsStale === undefined ? {} : { cardsStale: options.cardsStale }),
         ...(options.activity === "none" ? {} : { activity: options.activity ?? ACTIVITY }),
         ...(options.activityFailed === undefined ? {} : { activityFailed: options.activityFailed }),
+        ...(options.activityRefreshing === undefined
+          ? {}
+          : { activityRefreshing: options.activityRefreshing }),
+        ...(options.usageRefreshing === undefined
+          ? {}
+          : { usageRefreshing: options.usageRefreshing }),
       }),
     target,
   );
@@ -1444,8 +1452,9 @@ describe("Usage recorded activity (D13)", () => {
     expect(expected).toContain("tokens");
     honest.dispose();
 
-    // A payload whose interval list shifted by a millisecond describes other
-    // spans than the ones this chart plots, so it must not be summed here.
+    // A payload whose intervals describe other spans than the ones this chart
+    // plots must not be summed here. Edge jitter between two reads is tolerated
+    // (the intervals still overlap); a list from another span is not.
     const shifted = {
       ...ACTIVITY,
       accounts: ACTIVITY.accounts.map((entry, index) =>
@@ -1460,7 +1469,8 @@ describe("Usage recorded activity (D13)", () => {
                       ...window,
                       intervals: window.intervals.map((interval) => ({
                         ...interval,
-                        startMs: interval.startMs + 1,
+                        startMs: interval.startMs + 30 * DAY_MS,
+                        endMs: interval.endMs + 30 * DAY_MS,
                       })),
                     },
               ),
@@ -1514,7 +1524,13 @@ describe("Usage recorded activity (D13)", () => {
                   : {
                       ...window,
                       intervals: window.intervals.map((interval, intervalIndex) =>
-                        intervalIndex === 0 ? { ...interval, endMs: interval.endMs + 1 } : interval,
+                        intervalIndex === 0
+                          ? {
+                              ...interval,
+                              startMs: interval.startMs + 30 * DAY_MS,
+                              endMs: interval.endMs + 30 * DAY_MS,
+                            }
+                          : interval,
                       ),
                     },
               ),
@@ -2263,21 +2279,21 @@ describe("Usage route", () => {
     document.body.replaceChildren();
   });
 
-  it("drops the visible enrichment on a usage-history invalidation before its replacement lands", async () => {
+  it("keeps the last known numbers while a history change revalidates them", async () => {
     const [reloadToken, setReloadToken] = createSignal(0);
     const [usageHistoryToken, setUsageHistoryToken] = createSignal(0);
     const recorded = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
-    // The replacement no longer counts the deleted rows.
-    const afterDelete = {
+    // The replacement no longer counts a deleted import's rows on the last card.
+    const afterChange = {
       ...recorded,
-      accounts: [{ ...recorded.accounts[0], state: "not-recorded" }, ...recorded.accounts.slice(1)],
+      accounts: [...recorded.accounts.slice(0, -1), { ...recorded.accounts.at(-1), stepCount: 1 }],
     };
     let reads = 0;
     let releaseReplacement: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
       releaseReplacement = resolve;
     });
-    const { target, usageCalls } = mountUsageRoute({
+    const { target, usageCalls, activityCalls } = mountUsageRoute({
       withQuotaQuery: false,
       reloadToken,
       usageHistoryToken,
@@ -2285,29 +2301,213 @@ describe("Usage route", () => {
         reads += 1;
         if (reads === 1) return recorded;
         await gate;
-        return afterDelete;
+        return afterChange;
       },
     });
 
     await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
+    const before = recordedHeaders(target);
     const chartReads = usageCalls();
 
-    // The delete invalidates both Usage reads in one quota.changed event.
+    // The import or delete invalidates both Usage reads in one quota.changed
+    // event, exactly as a routine import while the owner keeps coding does.
     setUsageHistoryToken(1);
     setReloadToken(1);
 
-    // The rows the delete removed are no longer shown while the replacement
-    // loads, and the chart read runs only for its own invalidation.
-    await vi.waitFor(() => expect(recordedHeaders(target)).toHaveLength(0));
+    // Nothing blanks while the replacement loads: the last known values stay,
+    // and an inline spinner says they are being updated.
+    await vi.waitFor(() => expect(activityCalls()).toBeGreaterThan(1));
+    expect(recordedHeaders(target)).toEqual(before);
+    expect(target.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
     expect(usageCalls()).toBe(chartReads + 1);
 
     releaseReplacement();
-    await vi.waitFor(() => expect(target.querySelector(".qg-usage-account")).not.toBeNull());
-    // The replacement is uncertified: the deleted rows never come back as a
-    // count, and no card falls back to zero.
-    expect(recordedHeaders(target)).toHaveLength(0);
+    await vi.waitFor(() => expect(target.querySelectorAll(".qg-inline-busy")).toHaveLength(0));
+    // The replacement replaced what it revalidated instead of clearing it.
+    expect(recordedHeaders(target).length).toBeGreaterThan(0);
     expect(target.textContent).not.toContain("$0.00");
     document.body.replaceChildren();
+  });
+
+  /**
+   * The chart read and the enrichment read are two requests with their own
+   * clock. A finite range clips each interval to `[now - duration, now]`, so an
+   * interval that reached the axis edge carries a different `startMs` in each
+   * payload. Summing only exact-bound matches silently dropped such intervals —
+   * a card with two intervals lost its numbers entirely.
+   */
+  it("keeps a window's numbers when the enrichment's bounds moved at the axis edge", () => {
+    const drift = 90 * 60 * 1000;
+    const activity = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const shifted = {
+      ...activity,
+      accounts: activity.accounts.map((account) => ({
+        ...account,
+        ...("windows" in account && Array.isArray(account.windows)
+          ? {
+              windows: account.windows.map((window) => ({
+                rowId: window.rowId,
+                intervals: window.intervals.map((interval, index) =>
+                  index === 0 ? { ...interval, startMs: interval.startMs - drift } : interval,
+                ),
+              })),
+            }
+          : {}),
+      })),
+    };
+
+    const baseline = mount("remaining", { activity });
+    const steady = recordedHeaders(baseline.target);
+    baseline.dispose();
+
+    const drifted = mount("remaining", { activity: shifted as never });
+    expect(recordedHeaders(drifted.target)).toEqual(steady);
+    expect(recordedHeaders(drifted.target).length).toBeGreaterThan(0);
+  });
+
+  /**
+   * One window over one recorded span: the header and the breakdown describe
+   * the same card over the same span, so they must print the same token total.
+   */
+  it("prints a window total the card breakdown agrees with when one window covers the plot", () => {
+    const start = NOW - 2 * HOUR_MS;
+    const first = { startMs: start, endMs: NOW - HOUR_MS };
+    const second = { startMs: NOW - HOUR_MS, endMs: NOW };
+    const snapshot = {
+      generatedAtMs: NOW,
+      range: "24h",
+      timeZone: "UTC",
+      span: { startMs: start, endMs: NOW },
+      accounts: [
+        {
+          accountKey: "synthetic-claude-agent",
+          providerId: "claude-agent",
+          providerLabel: "Claude Agent",
+          source: "opencode-poll",
+          windows: [
+            {
+              rowId: "window:five_hour" as RowId,
+              label: "5h limit",
+              metric: { kind: "window" as const, window: "five_hour" as const },
+              measurement: "provider-observed" as const,
+              axis: { startMs: start, endMs: NOW },
+              coverage: { observedMs: 2 * HOUR_MS, sampleCount: 3 },
+              points: [
+                { startMs: start, endMs: start, remainingPercent: 80, sampleCount: 1 },
+                {
+                  startMs: NOW - HOUR_MS,
+                  endMs: NOW - HOUR_MS,
+                  remainingPercent: 70,
+                  sampleCount: 1,
+                },
+                { startMs: NOW, endMs: NOW, remainingPercent: 60, sampleCount: 1 },
+              ].map((point) => ({ ...point, source: "opencode-poll" as const })),
+              links: [{ kind: "observed" as const }, { kind: "observed" as const }],
+              intervals: [
+                {
+                  fromPoint: 0,
+                  toPoint: 1,
+                  startMs: first.startMs,
+                  endMs: first.endMs,
+                  previousRemainingPercent: 80,
+                  currentRemainingPercent: 70,
+                  link: "observed" as const,
+                  burnPercentPoints: 10,
+                  attributedBurnPercentPoints: 0,
+                  unattributedBurnPercentPoints: 10,
+                  activity: [],
+                },
+                {
+                  fromPoint: 1,
+                  toPoint: 2,
+                  startMs: second.startMs,
+                  endMs: second.endMs,
+                  previousRemainingPercent: 70,
+                  currentRemainingPercent: 60,
+                  link: "observed" as const,
+                  burnPercentPoints: 10,
+                  attributedBurnPercentPoints: 0,
+                  unattributedBurnPercentPoints: 10,
+                  activity: [],
+                },
+              ],
+              totals: {
+                observedBurnPercentPoints: 20,
+                attributedBurnPercentPoints: 0,
+                unattributedBurnPercentPoints: 20,
+              },
+              breakdown: [],
+            },
+          ],
+        },
+      ],
+      models: [],
+      imports: { claudeCode: false, codex: false },
+    } as unknown as UsageSnapshot;
+    const tokens = (input: number, cost: number) => ({
+      input,
+      output: 0,
+      reasoning: 0,
+      cacheRead: 0,
+      cacheWrite: 0,
+      total: input,
+      apiEquivalentCostUsd: cost,
+      unpricedTokens: 0,
+      unknownTokens: 0,
+    });
+    const activity = {
+      generatedAtMs: NOW,
+      range: "24h",
+      timeZone: "UTC",
+      span: { startMs: start, endMs: NOW },
+      accounts: [
+        {
+          accountKey: "synthetic-claude-agent",
+          providerId: "claude-agent",
+          state: "recorded" as const,
+          scope: "provider" as const,
+          sources: ["opencode" as const],
+          tokens: tokens(1500, 1.5),
+          stepCount: 3,
+          incomplete: false,
+          models: [{ modelId: "claude-sonnet", tokens: tokens(1500, 1.5), stepCount: 3 }],
+          windows: [
+            {
+              rowId: "window:five_hour",
+              intervals: [
+                {
+                  index: 0,
+                  startMs: first.startMs,
+                  endMs: first.endMs,
+                  tokens: tokens(1000, 1),
+                  stepCount: 2,
+                  incomplete: false,
+                },
+                {
+                  index: 1,
+                  startMs: second.startMs,
+                  endMs: second.endMs,
+                  tokens: tokens(500, 0.5),
+                  stepCount: 1,
+                  incomplete: false,
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      imports: { claudeCode: false, codex: false },
+      importedActivity: [],
+    } as unknown as Parameters<typeof UsageView>[0]["activity"];
+
+    const { target } = mount("remaining", { snapshot, activity });
+    expect(recordedHeaders(target)).toHaveLength(1);
+    const header = recordedHeaders(target)[0] ?? "";
+    const breakdown = target.querySelector(".qg-usage-breakdown__meta")?.textContent ?? "";
+    const tokensOf = (text: string): string | undefined => /([\d.,]+[km]?) tokens/.exec(text)?.[1];
+    // Both print the card's own total, so the two numbers are the same one.
+    expect(tokensOf(header)).toBe(formatTokenCount(1500));
+    expect(tokensOf(breakdown)).toBe(formatTokenCount(1500));
   });
 
   it("re-reads only the recorded activity for a new analytics generation", async () => {

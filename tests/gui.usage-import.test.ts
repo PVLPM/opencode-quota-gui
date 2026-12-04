@@ -1235,7 +1235,7 @@ describe("resuming an importer after a disable", () => {
 
     expect(await invocationCount("claude-code")).toBe(1);
     const cursor = claudeCursor(db.getImportState("claude-code"));
-    expect(cursor?.version).toBe(1);
+    expect(cursor?.version).toBe(2);
     // No cursor existed, so the whole transcript was read from its start.
     const file = cursor?.files[usageImportFileKey(path)];
     expect(file?.byteOffset).toBe(Buffer.byteLength(lines));
@@ -1373,7 +1373,7 @@ describe("resuming an importer after a disable", () => {
 
     expect(await invocationCount("claude-code")).toBe(1);
     const cursor = claudeCursor(db.getImportState("claude-code"));
-    expect(cursor?.version).toBe(1);
+    expect(cursor?.version).toBe(2);
     expect(cursor?.files[usageImportFileKey(path)]?.byteOffset).toBe(Buffer.byteLength(lines));
   });
 
@@ -1382,7 +1382,7 @@ describe("resuming an importer after a disable", () => {
     const db = await store();
     db.setImportState("claude-code", {
       enabled: true,
-      cursor: JSON.stringify({ version: 2, files: {}, parentReplayKeys: [] }),
+      cursor: JSON.stringify({ version: 99, files: {}, parentReplayKeys: [] }),
     });
     const importer = makeImporter({
       store: db,
@@ -1393,7 +1393,7 @@ describe("resuming an importer after a disable", () => {
     await importer.maybeRun(MINUTE);
 
     expect(await invocationCount("claude-code")).toBe(1);
-    expect(claudeCursor(db.getImportState("claude-code"))?.version).toBe(1);
+    expect(claudeCursor(db.getImportState("claude-code"))?.version).toBe(2);
   });
 
   it("stays idempotent when a cursor commit fails", async () => {

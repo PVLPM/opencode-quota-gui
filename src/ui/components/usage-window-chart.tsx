@@ -44,6 +44,7 @@ import {
   usageStepText,
   usageWindowStepRule,
 } from "../usage-step-grid";
+import { InlineBusy } from "./busy";
 
 /**
  * One compact quota-window plot. The header carries the few numbers the view
@@ -109,6 +110,10 @@ export function UsageWindowChart(props: {
    * session steps reads in its recorded weeks, else in calendar weeks.
    */
   weekSource?: UsageWindowSeries;
+  /** The enrichment is revalidating this window's numbers; keep showing them. */
+  activityRefreshing?: boolean;
+  /** The chart read is revalidating the latest balance; keep showing it. */
+  percentRefreshing?: boolean;
 }): JSX.Element {
   const inspection = createChartInspection();
   const active = inspection.active;
@@ -201,8 +206,12 @@ export function UsageWindowChart(props: {
     if (window === undefined) return undefined;
     // Only an interval that still describes the plotted one contributes: a
     // payload whose list shifted since the chart read is not this window's
-    // numbers. That is the rule the per-step tooltip already applies, and a
-    // dropped interval makes the total a lower bound rather than a complete sum.
+    // numbers. The two reads carry their own clock, and a finite range clips
+    // each interval to `[now - duration, now]`, so an interval at the axis edge
+    // legitimately moves by the milliseconds between them: overlapping spans are
+    // the same interval, an interval that does not overlap at all is another
+    // read's. A dropped interval makes the total a lower bound, and dropping all
+    // of them would print no number for a card that recorded plenty.
     let matched = 0;
     let tokens = 0;
     let unidentified = 0;
@@ -212,7 +221,7 @@ export function UsageWindowChart(props: {
     for (const entry of window.intervals) {
       const plotted = props.window.intervals[entry.index];
       if (plotted !== undefined) {
-        if (plotted.startMs !== entry.startMs || plotted.endMs !== entry.endMs) continue;
+        if (entry.endMs <= plotted.startMs || entry.startMs >= plotted.endMs) continue;
         matched += 1;
       }
       tokens += entry.tokens.total;
@@ -413,6 +422,12 @@ export function UsageWindowChart(props: {
               <span class="qg-row__value qg-usage-window__value" title="Latest observed balance">
                 {latestText()} {percentModeLabel(props.mode).toLowerCase()}
               </span>
+              <Show when={props.percentRefreshing === true}>
+                <InlineBusy
+                  label="Updating the latest observed balance"
+                  class="qg-usage-window__busy"
+                />
+              </Show>
             </span>
           </Show>
         </div>
@@ -435,6 +450,12 @@ export function UsageWindowChart(props: {
                   </>
                 )}
               </For>
+              <Show when={props.activityRefreshing === true}>
+                <InlineBusy
+                  label="Updating recorded tokens and cost"
+                  class="qg-usage-window__busy"
+                />
+              </Show>
             </span>
           )}
         </Show>

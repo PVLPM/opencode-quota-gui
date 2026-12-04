@@ -72,6 +72,10 @@ export function UsageAccountCard(props: {
   activity?: UsageAccountActivity;
   /** The enrichment read failed, so absence is a state, not a loading frame. */
   activityFailed: boolean;
+  /** The enrichment is revalidating; the last known numbers stay on screen. */
+  activityRefreshing?: boolean;
+  /** The chart read is revalidating its latest balance; it stays on screen. */
+  usageRefreshing?: boolean;
 }): JSX.Element {
   const windows = () => props.account.windows;
   const titleId = () => `qg-usage-account-${props.index}`;
@@ -168,6 +172,8 @@ export function UsageAccountCard(props: {
                 activityState={activityState()}
                 sessionSource={sessionSource()}
                 weekSource={weekSource()}
+                activityRefreshing={props.activityRefreshing === true}
+                percentRefreshing={props.usageRefreshing === true}
               />
             )}
           </For>

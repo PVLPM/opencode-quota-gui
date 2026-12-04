@@ -53,6 +53,13 @@ export function UsageView(props: {
   activity?: UsageActivitySnapshot;
   /** The enrichment read failed, so its absence is a state and not a frame. */
   activityFailed?: boolean;
+  /**
+   * The enrichment is revalidating the payload already on screen. Every card
+   * keeps its last known numbers and shows a small spinner beside them.
+   */
+  activityRefreshing?: boolean;
+  /** The chart read is revalidating its latest balance; it keeps showing it. */
+  usageRefreshing?: boolean;
 }): JSX.Element {
   const runway = createMemo(() => usageRunwayIndex(props.cards, { stale: props.cardsStale }));
   /** An enrichment payload from another range is not this range's activity. */
@@ -95,6 +102,8 @@ export function UsageView(props: {
                 index={index()}
                 activity={activityFor(account.accountKey)}
                 activityFailed={props.activityFailed === true}
+                activityRefreshing={props.activityRefreshing === true}
+                usageRefreshing={props.usageRefreshing === true}
               />
             )}
           </For>

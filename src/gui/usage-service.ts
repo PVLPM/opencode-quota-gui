@@ -735,6 +735,23 @@ function recordedAnything(parts: readonly UsageActivityInterval[]): boolean {
   return tokens > 0 || steps > 0;
 }
 
+/**
+ * Where a card's plots actually begin: the earliest interval any of its windows
+ * draws. A finite range's axis starts at `now - duration` whether or not the
+ * card was observed then, so the axis start is not the card's own span.
+ */
+function firstPlottedMs(windows: readonly UsageWindowSeries[]): number | undefined {
+  let firstMs: number | undefined;
+  for (const window of windows) {
+    for (const interval of window.intervals) {
+      if (interval.endMs <= interval.startMs) continue;
+      firstMs = firstMs === undefined ? interval.startMs : Math.min(firstMs, interval.startMs);
+      break;
+    }
+  }
+  return firstMs;
+}
+
 /** Union of every window axis, the span one card's totals are counted over. */
 function axisEnvelope(
   windows: readonly UsageWindowSeries[],
@@ -1378,9 +1395,14 @@ export function createUsageSnapshotBuilder(
     if (group === undefined) return { ...base, state: "not-recorded" };
     const envelope = axisEnvelope(account.windows);
     if (envelope === undefined) return { ...base, state: "unavailable" };
-    // The same clamp the read used, so the envelope ends on a segment boundary.
+    // The span this card's total covers is the span its plots cover: from the
+    // first plotted reading to now, inside the range. A range axis can begin
+    // before the card was ever observed, and activity from before its first
+    // reading would be listed under a card that has nothing plotted there — the
+    // header of every window and the breakdown would then disagree about the
+    // same card.
     const clamped = {
-      startMs: Math.min(envelope.startMs, nowMs),
+      startMs: Math.min(firstPlottedMs(account.windows) ?? envelope.startMs, nowMs),
       endMs: Math.min(envelope.endMs, nowMs),
     };
     // A card with OpenCode routes needs the worker's own certified answer, and a
