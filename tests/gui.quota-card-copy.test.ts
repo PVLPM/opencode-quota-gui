@@ -243,7 +243,7 @@ describe("quota card clipboard runway and banked resets", () => {
     const cases: Array<{ resetAtIso: string | undefined; expected: string[] }> = [
       {
         resetAtIso: new Date(NOW + 2_000).toISOString(),
-        expected: ["Quota: 62% remaining · Projected to last until reset"],
+        expected: ["Quota: 62% remaining · Projected to last until reset (~30% left)"],
       },
       { resetAtIso: undefined, expected: ["Quota: 62% remaining"] },
       { resetAtIso: "invalid", expected: ["Quota: 62% remaining"] },
@@ -258,7 +258,7 @@ describe("quota card clipboard runway and banked resets", () => {
               label: "Quota",
               countdown: undefined,
               resetAtIso,
-              runway: { kind: "lasts_past_reset" },
+              runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
             }),
           ],
         }),
@@ -382,7 +382,7 @@ describe("quota card clipboard runway and banked resets", () => {
     expect(card).toBeDefined();
     expect(rowLines(await copiedSummary(card!))).toEqual([
       "5h: 40% remaining · Resets in 3h0m · Runs out in ~1h 20m",
-      "Weekly: 72% remaining · Resets in 3d0h0m · Projected to last until reset",
+      "Weekly: 72% remaining · Resets in 3d0h0m · Projected to last until reset (~51% left)",
       "Fable: 98% remaining · Resets in 3d0h0m",
     ]);
   });

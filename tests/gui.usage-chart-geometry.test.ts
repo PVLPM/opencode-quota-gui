@@ -554,6 +554,39 @@ describe("usage chart geometry", () => {
     expect(geometry.unavailable).toEqual([{ startMs: 0, endMs: 100 }]);
   });
 
+  it("slopes the 5h line from the reading to the level the forecast reaches at the reset", () => {
+    const readingMs = FIVE_HOURS_START + 3.25 * HOUR_MS;
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(readingMs - MINUTE_MS, readingMs, 53)],
+      links: [],
+      intervals: [],
+      historyEndMs: readingMs,
+      projection: {
+        fromMs: readingMs,
+        fromRemainingPercent: 53,
+        toMs: FIVE_HOURS_AXIS.endMs,
+        toRemainingPercent: 27.69,
+      },
+    });
+
+    const startX = geometry.xForMs(readingMs).toFixed(2);
+    const startY = geometry.yForPercent(53).toFixed(2);
+    expect(geometry.projectionPath).toBe(
+      `M ${startX} ${startY} L ${geometry.xForMs(FIVE_HOURS_AXIS.endMs).toFixed(2)} ${geometry.yForPercent(27.69).toFixed(2)}`,
+    );
+    expect(geometry.projectionEnd).toEqual({
+      x: geometry.xForMs(FIVE_HOURS_AXIS.endMs),
+      y: geometry.yForPercent(27.69),
+    });
+    // The burn keeps spending up to the reset, so the dashed line falls instead
+    // of sitting at the reading it starts from.
+    expect(geometry.projectionEnd?.y).toBeGreaterThan(geometry.yForPercent(53));
+  });
+
   it("marks and inspects a zero-duration conflicted run from series evidence", () => {
     const geometry = buildUsageStepGeometry({
       axis: AXIS,

@@ -145,7 +145,7 @@ it("shows lasts-past-reset in the real tooltip on value and bar and closes on bl
   const card = providerCard({
     rows: [
       percentRow({
-        runway: { kind: "lasts_past_reset" },
+        runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
         resetAtIso: new Date(NOW + 86_400_000).toISOString(),
       }),
     ],
@@ -170,7 +170,7 @@ it("shows lasts-past-reset in the real tooltip on value and bar and closes on bl
     expect(id).toBeTruthy();
     const tooltip = document.getElementById(id!);
     expect(tooltip?.getAttribute("role")).toBe("tooltip");
-    expect(tooltip?.textContent).toBe("Projected to last until reset");
+    expect(tooltip?.textContent).toBe("Projected to last until reset (~30% left)");
     trigger.blur();
     await Promise.resolve();
     expect(trigger.getAttribute("aria-describedby")).toBeNull();

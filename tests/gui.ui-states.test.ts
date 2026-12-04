@@ -2215,7 +2215,9 @@ describe("usage chart", () => {
     expect(formatPercentExact(96.37)).toBe("96.37%");
     expect(formatPercentExact(null)).toBe("—");
     expect(formatRunway(undefined, NOW)).toBeUndefined();
-    expect(formatRunway({ kind: "lasts_past_reset" }, NOW)).toBe("Projected to last until reset");
+    expect(formatRunway({ kind: "lasts_past_reset", projectedRemainingPercent: 30 }, NOW)).toBe(
+      "Projected to last until reset (~30% left)",
+    );
     expect(
       formatRunway(
         { kind: "before_reset", projectedAtIso: new Date(NOW + 204 * 60_000).toISOString() },

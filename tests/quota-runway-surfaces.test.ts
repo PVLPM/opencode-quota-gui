@@ -192,7 +192,7 @@ describe("quota runway production surfaces", () => {
       name: "Qwen UTC day",
       group: "Qwen",
       label: "UTC day:",
-      runway: { kind: "lasts_past_reset" },
+      runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
     });
 
     const narrow = buildCompactQuotaStatusLine({
