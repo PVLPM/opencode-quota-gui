@@ -530,6 +530,33 @@ imports enabled (11,253 imported invocations) the chart read had grown from
 sections now arrive with the enrichment. Import status (`imports`) stays in the
 chart snapshot because it is cheap.
 
+The last known enrichment is persisted, because in-memory retention only spans
+one page lifetime. `usage-activity.json` in the product's private state
+directory keeps one derived snapshot per range
+(`src/gui/usage-activity-retention.ts`): it is rebuildable at any moment, holds
+nothing the payload does not already carry (account keys, provider ids, token
+stacks, model ids), and is never quota history. The enrichment write completes
+before its read resolves, so the next cold open is served. On an open, the
+snapshot service seeds its own cache entry for that range from the file, marked
+`stale`, which is exactly the last-good path it already has: this caller is
+answered at once, the enrichment read runs once in the background, and its
+commit emits `sessions.changed` so the client re-reads the fresh payload. A host
+that never opens Usage never touches the file, and a missing or unreadable one
+is simply no retained payload.
+
+One payload, one moment. A card whose part of the enrichment could not be
+certified — its provider group's worker answer failed, was misaligned or did not
+cover its span — keeps the numbers its last certified read recorded, stamped
+`retainedAtMs`, instead of going blank while a sibling card prints numbers. The
+payload's `stale` marker and its per-card `retainedAtMs` both mean "last known":
+the card keeps its tokens and cost, shows the existing inline spinner beside
+them, and, when the read failed, names that with the existing
+`Recorded activity unavailable` note. A card with no numbers at all names the
+failed read for the same reason. The header's interval fence is unchanged for a
+fresh payload — an interval list that matches nothing describes another read,
+never a zero — while last known numbers are the window's own totals by
+definition, so they are summed as they stand.
+
 Scope rules. Activity is queried once per provider group, over the union of
 that provider's card window axes plus their interval boundaries, so a step is
 counted once no matter how many overlapping quota windows cover it, and each

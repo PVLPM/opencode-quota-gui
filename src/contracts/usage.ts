@@ -379,6 +379,14 @@ export interface UsageAccountActivityRecorded {
    * field lets the card say so instead of falling silent.
    */
   unavailableHarnesses?: UsageImportHarness[];
+  /**
+   * The numbers are the last known ones, recorded at this instant by an earlier
+   * read: this read could not certify this card (its worker answer failed, or
+   * its span was not covered), so it keeps what was recorded instead of going
+   * blank. The card marks them busy and names the failure; the next read that
+   * certifies the card replaces them.
+   */
+  retainedAtMs?: number;
   windows: UsageActivityWindowTotals[];
 }
 
@@ -413,4 +421,11 @@ export interface UsageActivitySnapshot {
    * for — the import stays visible instead of being dropped.
    */
   importedActivity: UsageImportedActivity[];
+  /**
+   * Served from the host's persisted last-known snapshot before this range's
+   * own read could answer: the first paint is the previous visit's numbers, and
+   * a background revalidation replaces them. It is last-good, never fresh — a
+   * card keeps its values and marks them busy while the read runs.
+   */
+  stale?: true;
 }

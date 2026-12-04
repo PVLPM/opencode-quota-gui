@@ -13,7 +13,7 @@
  * - partial pricing stays partial.
  */
 import { existsSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -28,6 +28,7 @@ import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-g
 import type { RowId } from "../src/contracts/identity.js";
 import { USAGE_HARNESS_QUOTA_PROVIDER, USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
+import { createUsageActivityRetention } from "../src/gui/usage-activity-retention.js";
 import { MISTRAL_API_BILLING_CUTOFF_MS } from "../src/gui/usage-attribution.js";
 import {
   createUsageSnapshotBuilder,
@@ -282,6 +283,8 @@ function accountEntry(snapshot: { accounts: readonly unknown[] }, accountKey: st
         tokens?: CostedTokens;
         stepCount?: number;
         incomplete?: boolean;
+        /** The numbers come from an earlier read this one could not certify. */
+        retainedAtMs?: number;
         windows?: {
           rowId: string;
           intervals: {
@@ -1755,5 +1758,71 @@ describe("usage activity enrichment: history availability", () => {
     expect(existsSync(missing)).toBe(false);
     expect(snapshot.accounts).toEqual([]);
     expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+});
+
+/**
+ * The owner's report: a cold open waited for the slow enrichment, and one card
+ * could be blank while its sibling had numbers. Both are one state — a read that
+ * cannot certify a card right now — so the last known numbers are kept and
+ * served instead of an empty header.
+ */
+describe("usage activity enrichment: the last known snapshot", () => {
+  it("keeps a card's last known numbers when this read cannot certify it", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const retention = createUsageActivityRetention({ path: join(root, "activity.json") });
+    const steps = [
+      { atMs: at(30), providerId: "anthropic", modelId: "claude-sonnet", tokenCount: 600 },
+    ];
+
+    const first = await build(db, { activity: activityReader(steps).read, retention }).activity({
+      range: "24h",
+    });
+    expect(accountEntry(first, "anthropic:aaaaaa")?.tokens?.total).toBe(600);
+    expect(accountEntry(first, "anthropic:aaaaaa")?.retainedAtMs).toBeUndefined();
+
+    // The worker fails this read: this card cannot be certified, but its numbers
+    // were recorded a moment ago and stay on screen instead of going blank.
+    const failing = async (): Promise<never> => {
+      throw new Error("worker unavailable");
+    };
+    const second = await build(db, { activity: failing, retention }).activity({ range: "24h" });
+
+    const entry = accountEntry(second, "anthropic:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(600);
+    expect(entry?.retainedAtMs).toBe(first.generatedAtMs);
+  });
+
+  it("keeps one persisted snapshot per range and ignores a file it cannot trust", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const path = join(root, "activity.json");
+    const steps = [
+      { atMs: at(30), providerId: "anthropic", modelId: "claude-sonnet", tokenCount: 600 },
+    ];
+    const retention = createUsageActivityRetention({ path });
+
+    const written = await build(db, {
+      activity: activityReader(steps).read,
+      retention,
+    }).activity({ range: "24h" });
+    // The read resolves once the derived file is in place, so the next cold
+    // open is served from it.
+    expect(existsSync(path)).toBe(true);
+    const reopened = createUsageActivityRetention({ path });
+    expect(reopened.read("24h")?.accounts).toHaveLength(written.accounts.length);
+    // Another range has nothing retained.
+    expect(reopened.read("30d")).toBeUndefined();
+
+    // A derived file is rebuildable: a payload that is not one is not served.
+    await writeFile(path, "{ nonsense", "utf8");
+    expect(createUsageActivityRetention({ path }).read("24h")).toBeUndefined();
+    await retention.write(written);
   });
 });

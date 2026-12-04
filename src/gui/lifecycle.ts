@@ -72,6 +72,7 @@ import {
   type SnapshotServiceOptions,
 } from "./snapshot-service.js";
 import { createDashboardReadSource } from "./sources.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
 import { emptyImportedActivity } from "./usage-import-service.js";
 import { createUsageRecorder, type UsageRecorder } from "./usage-recorder.js";
 
@@ -91,6 +92,11 @@ export type DashboardReadSource = Pick<
   usage?(input: UsageQuery): Promise<UsageSnapshot>;
   /** Analytics-fed recorded activity for Usage; may be slow on a cold worker. */
   usageActivity?(input: UsageQuery): Promise<UsageActivitySnapshot>;
+  /**
+   * The last known recorded-activity snapshot per range this source produced.
+   * The snapshot service serves it before a cold open's own read can answer.
+   */
+  retainedActivity?: Pick<UsageActivityRetention, "read">;
   /** One shared analytics refresh per transport tick, when the owner loaded analytics. */
   refreshAnalytics?(): Promise<void>;
   /** Closed analytics worker state for diagnostics; never starts the worker. */
@@ -479,6 +485,12 @@ function createDelegatingSource(
       if (!source.usageActivity) throw new Error("Usage activity source unavailable");
       return source.usageActivity(input);
     },
+    // Host-global and file-backed, so it follows the active owner instead of
+    // being copied: the snapshot service seeds a cold open from whatever the
+    // source serving now last recorded.
+    retainedActivity: {
+      read: (range) => delegation.activeOwner?.source?.retainedActivity?.read(range),
+    },
     quota: async (input) => {
       // Capture the source generation before resolving the owner and before the
       // asynchronous provider read. A handoff during either step changes the
@@ -745,6 +757,9 @@ async function startHost(
     snapshots = createSnapshots({
       source: runtime.source,
       minIntervalMs: minIntervalGetter(context),
+      // A cold open paints the last known recorded activity while the worker
+      // revalidates it, instead of waiting for the enrichment read.
+      retainedActivity: runtime.source.retainedActivity,
       logger: context.logger,
     });
   } catch {

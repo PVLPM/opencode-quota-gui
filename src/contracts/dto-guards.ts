@@ -950,6 +950,7 @@ function isUsageAccountActivity(value: unknown): value is UsageAccountActivity {
       isBoolean(value.incomplete) &&
       isOptional(value.models, (entries) => isArrayOf(entries, isUsageActivityModelTotals)) &&
       isOptional(value.unavailableHarnesses, (entry) => isOneOf(entry, USAGE_IMPORT_HARNESSES)) &&
+      isOptional(value.retainedAtMs, isFiniteNumber) &&
       isArrayOf(value.windows, isUsageActivityWindowTotals)
     );
   }
@@ -966,7 +967,8 @@ export function isUsageActivitySnapshot(value: unknown): value is UsageActivityS
     !isArrayOf(value.accounts, isUsageAccountActivity) ||
     !isArrayOf(value.imports, isUsageImport) ||
     !isArrayOf(value.importedActivity, isUsageImportedActivity) ||
-    !isUsageSpan(value.span)
+    !isUsageSpan(value.span) ||
+    (value.stale !== undefined && value.stale !== true)
   ) {
     return false;
   }

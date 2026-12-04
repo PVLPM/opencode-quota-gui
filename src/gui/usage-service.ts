@@ -49,6 +49,7 @@ import { buildRowKey, type CardId, type RowId } from "../contracts/identity.js";
 import type {
   UsageAccount,
   UsageAccountActivity,
+  UsageAccountActivityRecorded,
   UsageActivityIntervalTotals,
   UsageActivityModelTotals,
   UsageActivitySnapshot,
@@ -85,6 +86,7 @@ import {
   type UsageStoredRun,
 } from "../lib/usage-store.js";
 import { resolveHostTimeZone } from "./time-zone.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
 import {
   attributionProviderIdsAt,
   attributionScopeBoundaries,
@@ -169,6 +171,13 @@ export interface UsageSnapshotBuilderOptions {
    * `usage()` must never start or await the worker (D7.2, D13).
    */
   activity?: (query: UsageActivityQuery) => Promise<UsageActivityResult>;
+  /**
+   * The host's last known enrichment per range. `activity()` records what it
+   * derived and keeps a card's last known numbers when this read cannot certify
+   * that card, so a cold open paints at once and no card goes blank while its
+   * sibling has numbers. Absent keeps the read self-contained (tests, tools).
+   */
+  retention?: UsageActivityRetention;
   now?: () => number;
   timeZone?: string;
   /** Current quota cards, for display labels only. Must never start a poll. */
@@ -777,6 +786,36 @@ function harnessActivity(
   const isEligibleModel = scope.isEligibleModel;
   if (isEligibleModel === undefined) return part;
   return { ...part, entries: part.entries.filter((entry) => isEligibleModel(entry.modelId)) };
+}
+
+/**
+ * A card this read could not certify keeps the numbers its last certified read
+ * recorded, stamped with the instant they were recorded. Every card therefore
+ * renders from one payload at one moment: one provider group failing on its own
+ * never leaves one card blank while its sibling prints numbers. The card names
+ * the failure and keeps its spinner, and the next read that certifies the card
+ * replaces these numbers.
+ */
+function withRetainedCards(
+  fresh: UsageActivitySnapshot,
+  retained: UsageActivitySnapshot | undefined,
+): UsageActivitySnapshot {
+  if (retained === undefined || retained.range !== fresh.range) return fresh;
+  const recorded = new Map<string, UsageAccountActivityRecorded>();
+  for (const entry of retained.accounts) {
+    if (entry.state === "recorded") recorded.set(entry.accountKey, entry);
+  }
+  if (recorded.size === 0) return fresh;
+  let kept = false;
+  const accounts = fresh.accounts.map((entry): UsageAccountActivity => {
+    if (entry.state === "recorded") return entry;
+    const last = recorded.get(entry.accountKey);
+    // The same account key under another provider is another card's history.
+    if (last === undefined || last.providerId !== entry.providerId) return entry;
+    kept = true;
+    return { ...last, retainedAtMs: last.retainedAtMs ?? retained.generatedAtMs };
+  });
+  return kept ? { ...fresh, accounts } : fresh;
 }
 
 export function createUsageSnapshotBuilder(
@@ -1555,7 +1594,7 @@ export function createUsageSnapshotBuilder(
         return accountActivity(account, key === undefined ? undefined : groups.get(key), nowMs);
       });
 
-      return {
+      const snapshot: UsageActivitySnapshot = {
         generatedAtMs: nowMs,
         range: query.range,
         timeZone,
@@ -1564,6 +1603,14 @@ export function createUsageSnapshotBuilder(
         imports,
         importedActivity: await imported,
       };
+      // One payload, one moment: a card this read could not certify keeps the
+      // numbers recorded a moment ago, and what it derived becomes next time's
+      // first paint. The retained payload is read before it is replaced.
+      const retention = options.retention;
+      if (retention === undefined) return snapshot;
+      const merged = withRetainedCards(snapshot, retention.read(query.range));
+      await retention.write(merged);
+      return merged;
     },
   };
 }
