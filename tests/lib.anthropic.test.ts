@@ -32,7 +32,7 @@ const fsPromisesMocks = vi.hoisted(() => ({
 }));
 
 import type { Stats } from "node:fs";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
@@ -102,6 +102,43 @@ vi.mock("../src/lib/http.js", async (importOriginal) => ({
     },
   ),
 }));
+
+const throttleMocks = vi.hoisted(() => ({
+  /** Set by a test that must fail a request only after a 429 has been published. */
+  onRateLimitedPublish: undefined as undefined | (() => void),
+}));
+
+vi.mock("../src/lib/anthropic-oauth-throttle.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../src/lib/anthropic-oauth-throttle.js")>();
+  return {
+    ...actual,
+    /**
+     * Exposes the point where a 429 publish has completed. The usage probe keeps
+     * the deadline it published only when that publish resolved before the
+     * failure reaches it, so a test that fails the request itself has to wait for
+     * this rather than sample the state file on a timer.
+     *
+     * The notification is deferred by a macrotask: the caller records its
+     * published-deadline marker in the continuation that resumes right after this
+     * promise resolves, and a macrotask runs after those microtasks have drained.
+     */
+    claimAnthropicOAuthUsageRequest: async (
+      params: Parameters<typeof actual.claimAnthropicOAuthUsageRequest>[0],
+    ) => {
+      const claim = await actual.claimAnthropicOAuthUsageRequest(params);
+      if (claim.state !== "claimed") return claim;
+      return {
+        ...claim,
+        complete: async (outcome: Parameters<typeof claim.complete>[0]) => {
+          const result = await claim.complete(outcome);
+          const notify = throttleMocks.onRateLimitedPublish;
+          if (outcome.kind === "rate-limited" && notify !== undefined) setTimeout(notify, 0);
+          return result;
+        },
+      };
+    },
+  };
+});
 
 vi.mock("../src/lib/resolved-auth-identity.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/resolved-auth-identity.js")>()),
@@ -231,6 +268,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.useRealTimers();
+  throttleMocks.onRateLimitedPublish = undefined;
   rmSync(stateMocks.dir, { recursive: true, force: true });
   execFileMock.mockReset();
   fsMocks.existsSync.mockReset();
@@ -2588,35 +2626,23 @@ describe("Claude CLI diagnostics", () => {
     const stalled = mockOAuthResponse(429, "", "300");
     stalled.text = vi.fn(() => new Promise<string>(() => {}));
     fetchResponseMock.mockResolvedValueOnce(stalled);
+    const published = new Promise<void>((resolve) => {
+      throttleMocks.onRateLimitedPublish = resolve;
+    });
     fetchWithTimeoutMock.mockImplementationOnce(async (_url, options) => {
       const response = await httpMocks.fetchResponse();
-      // The publish happens before the body read; wait for the shared record,
-      // then simulate the request timeout while the body is still stalled.
+      // The publish happens before the body read: hold the consume promise open
+      // and fail the request once the deadline has actually been published, which
+      // is the ordering this test is about. The read itself never resolves.
       void options.consume(response, new AbortController().signal);
-      const statePath = join(stateMocks.dir, "anthropic-oauth-throttle.json");
-      // Real timers: generous margins keep this stable under a loaded full-suite run.
-      for (let attempt = 0; attempt < 1000; attempt += 1) {
-        try {
-          const state = JSON.parse(readFileSync(statePath, "utf8")) as {
-            blockedUntilMs?: number;
-          };
-          // The provisional claim record is 60s; the server deadline is 300s.
-          if (state.blockedUntilMs !== undefined && state.blockedUntilMs > Date.now() + 120_000)
-            break;
-        } catch {
-          // The claim may not have written the record yet.
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-      // Let the publish continuation report the deadline to the caller before
-      // this mock simulates the body-read timeout.
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await published;
       throw new Error("Request timeout after 5s");
     });
 
+    const startedAt = Date.now();
     const first = await getAnthropicDiagnostics();
     expect(first.message).toContain("Anthropic OAuth usage probe paused after HTTP 429");
-    expect(first.retryAtMs).toBeGreaterThan(Date.now() + 290_000);
+    expect(first.retryAtMs).toBeGreaterThan(startedAt + 290_000);
 
     const paused = await getAnthropicDiagnostics();
     expect(paused.retryAtMs).toBe(first.retryAtMs);

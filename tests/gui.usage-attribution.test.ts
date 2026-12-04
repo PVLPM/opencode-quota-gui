@@ -3,10 +3,14 @@ import type { CostedTokens } from "../src/contracts/dashboard.js";
 import type { UsageActivityEntry, UsageActivityInterval } from "../src/contracts/usage-activity.js";
 import {
   attributeUsageWindow,
+  attributionProviderIdsAt,
+  attributionScopeBoundaries,
   attributionScopeForRow,
+  MISTRAL_API_BILLING_CUTOFF_MS,
   modelEligibilityForNamedWindow,
   type UsageAttributionIntervalInput,
 } from "../src/gui/usage-attribution.js";
+import { QUOTA_PROVIDER_CATALOG } from "../src/lib/provider-metadata.js";
 import { agyBucketRowKey, type GoogleAgyQuotaBucket } from "../src/providers/google-agy.js";
 
 function costed(
@@ -437,6 +441,25 @@ describe("quota provider attribution scope", () => {
       providerIds: ["copilot", "github-copilot", "copilot-chat", "github-copilot-chat"],
     });
     expect(attributionScopeForRow("not-a-provider", "window:week|quota:percent").known).toBe(false);
+
+    // An unbounded scope bills the same ids at every instant, so a read of it
+    // needs no period edges.
+    const unbounded = attributionScopeForRow("claude-agent", "window:five_hour|quota:percent");
+    expect(attributionProviderIdsAt(unbounded, 0)).toEqual(["claude-agent", "claude-code"]);
+    expect(attributionScopeBoundaries(unbounded)).toEqual([]);
+  });
+
+  it("never attributes recorded activity to an Antigravity CLI row", () => {
+    // The card gained the `agy`/`agy-cli` runtime routes, but its own usage read
+    // names no account, so the billing scope stays unproven for every row.
+    for (const rowKey of [
+      "named:gemini-5h|quota:percent",
+      "named:gemini-weekly|quota:percent",
+      "named:3p-5h|quota:percent",
+      "named:3p-weekly|quota:percent",
+    ]) {
+      expect(attributionScopeForRow("antigravity-cli", rowKey).known).toBe(false);
+    }
   });
 
   it("never awards the shared minimax runtime id to either MiniMax card", () => {
@@ -457,21 +480,41 @@ describe("quota provider attribution scope", () => {
     });
   });
 
-  it("does not attribute the Mistral Vibe subscription allowance to API activity", () => {
-    // OpenCode's Mistral activity bills the pay-as-you-go API budget row, never
-    // the Vibe subscription allowance.
-    expect(attributionScopeForRow("mistral", "named:Vibe budget|budget:percent")).toEqual({
-      known: false,
-      providerIds: [],
-    });
-    expect(attributionScopeForRow("mistral", "named:API budget|budget:percent")).toEqual({
-      known: true,
-      providerIds: ["mistral"],
-    });
-    // The Antigravity CLI has no OpenCode runtime id to attribute activity to.
-    expect(
-      attributionScopeForRow("antigravity-cli", "named:gemini-weekly|quota:percent").known,
-    ).toBe(false);
+  it("splits the Mistral rows at the owner's 2026-12-01 billing cutoff", () => {
+    // Vibe through ACP (`vibe-agent`) always bills the Vibe subscription
+    // allowance; OpenCode's `mistral` API activity billed it only until the
+    // owner's split took effect, and bills the Studio API budget row after it.
+    const vibe = attributionScopeForRow("mistral", "named:Vibe budget|budget:percent");
+    expect(vibe.known).toBe(true);
+    expect(vibe.providerIds).toEqual(["vibe-agent", "mistral"]);
+    expect(attributionScopeBoundaries(vibe)).toEqual([MISTRAL_API_BILLING_CUTOFF_MS]);
+    const beforeCutoff = MISTRAL_API_BILLING_CUTOFF_MS - 1;
+    expect(attributionProviderIdsAt(vibe, beforeCutoff)).toEqual(["vibe-agent", "mistral"]);
+    // Half-open on the cutoff: the instant itself already belongs to the split.
+    expect(attributionProviderIdsAt(vibe, MISTRAL_API_BILLING_CUTOFF_MS)).toEqual(["vibe-agent"]);
+
+    const api = attributionScopeForRow("mistral", "named:API budget|budget:percent");
+    expect(api.known).toBe(true);
+    expect(api.providerIds).toEqual(["mistral"]);
+    expect(attributionScopeBoundaries(api)).toEqual([MISTRAL_API_BILLING_CUTOFF_MS]);
+    expect(attributionProviderIdsAt(api, beforeCutoff)).toEqual([]);
+    expect(attributionProviderIdsAt(api, MISTRAL_API_BILLING_CUTOFF_MS)).toEqual(["mistral"]);
+
+    // No recorded step can bill both rows: the two scopes never overlap.
+    for (const timeMs of [beforeCutoff, MISTRAL_API_BILLING_CUTOFF_MS]) {
+      const vibeIds = attributionProviderIdsAt(vibe, timeMs);
+      const apiIds = attributionProviderIdsAt(api, timeMs);
+      expect(vibeIds.filter((id) => apiIds.includes(id))).toEqual([]);
+    }
+  });
+
+  it("keeps the ACP provider id out of every other card's billing scope", () => {
+    const owners = Object.keys(QUOTA_PROVIDER_CATALOG).filter((providerId) =>
+      attributionScopeForRow(providerId, "window:week|quota:percent").providerIds.includes(
+        "vibe-agent",
+      ),
+    );
+    expect(owners).toEqual(["mistral"]);
   });
 
   it("narrows AGY family rows to their model families and rejects unknown families", () => {

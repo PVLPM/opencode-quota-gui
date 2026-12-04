@@ -1,12 +1,14 @@
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  type ClaudeSessionEvidence,
   claudeTranscriptPath,
   parseTranscriptTail,
   readClaudeObservedTtl,
 } from "../src/lib/claude-agent-transcript-ttl.js";
+import { readAppendedJsonLines } from "../src/lib/usage-import.js";
 
 const SID = "123e4567-e89b-42d3-a456-426614174000";
 const UUID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
@@ -154,18 +156,46 @@ describe("readClaudeObservedTtl", () => {
     await writeFile(path, content);
     return path;
   }
-  const read = (tokens = TOKENS, deps?: Parameters<typeof readClaudeObservedTtl>[1]) =>
+  const readOutcome = (
+    tokens = TOKENS,
+    evidence?: ClaudeSessionEvidence,
+    deps?: Parameters<typeof readClaudeObservedTtl>[1],
+  ) =>
     readClaudeObservedTtl(
       {
         directory,
         nativeSessionId: SID,
         nativeMessageId: UUID,
         tokens,
+        ...(evidence === undefined ? {} : { evidence }),
         env: env(),
         home: "unused",
       },
       deps,
     );
+  const read = async (
+    tokens = TOKENS,
+    evidence?: ClaudeSessionEvidence,
+    deps?: Parameters<typeof readClaudeObservedTtl>[1],
+  ) => (await readOutcome(tokens, evidence, deps)).result;
+
+  /** Records the byte range each session scan covered. */
+  function recordingLines() {
+    const ranges: Array<{ from: number; to: number }> = [];
+    const spy = vi.fn(
+      async (
+        path: string,
+        from: number,
+        to: number,
+        onLine: (line: string) => void,
+        maxBytes?: number,
+      ) => {
+        ranges.push({ from, to });
+        return readAppendedJsonLines(path, from, to, onLine, maxBytes);
+      },
+    );
+    return { spy: spy as unknown as typeof readAppendedJsonLines, ranges };
+  }
 
   const FRESH_1H = {
     input_tokens: 3,
@@ -174,15 +204,74 @@ describe("readClaudeObservedTtl", () => {
     cache_creation: { ephemeral_1h_input_tokens: 50, ephemeral_5m_input_tokens: 0 },
   };
   const FRESH_TOKENS = { input: 3, read: 0, write: 50 };
+  const EARLY_UUID = "11111111-1111-4111-8111-111111111111";
+  /** A record written before the step under test, to build the session's history. */
+  const earlier = (usage: Record<string, unknown>) =>
+    `${record({ uuid: EARLY_UUID, id: "msg_early", usage })}\n`;
+  const ONE_HOUR_WRITE = {
+    input_tokens: 1,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 50,
+    cache_creation: { ephemeral_1h_input_tokens: 50, ephemeral_5m_input_tokens: 0 },
+  };
+  const FIVE_MINUTE_WRITE = {
+    input_tokens: 1,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 50,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 50 },
+  };
+  /** A fully cached step: it read this session's entries and wrote none of its own. */
+  const CACHED = {
+    input_tokens: 3,
+    cache_read_input_tokens: 100,
+    cache_creation_input_tokens: 0,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+  };
+  const CACHED_TOKENS = { input: 3, read: 100, write: 0 };
 
-  it("upgrades 1h-only writes with confirmed zero cache reads", async () => {
+  it("promotes a cold first step whose writes are 1h-only", async () => {
     await write(`${record({ usage: FRESH_1H })}\n`);
     expect(await read(FRESH_TOKENS)).toBe("1h");
   });
 
-  it("does not promote 1h writes that accompany cache reads of unknown TTL", async () => {
-    // A large read of earlier (possibly 5-minute) entries beside a small new 1h write.
+  it("promotes a warm step when the session wrote no 5m entry", async () => {
+    // A large read of this session's earlier 1-hour entries beside a small new 1h write.
     await write(`${record()}\n`);
+    expect(await read()).toBe("1h");
+  });
+
+  it("promotes a fully cached step in a session that wrote only 1h", async () => {
+    await write(`${earlier(ONE_HOUR_WRITE)}${record({ usage: CACHED })}\n`);
+    expect(await read(CACHED_TOKENS)).toBe("1h");
+  });
+
+  it("leaves a fully cached step unchanged when the session never wrote a 1h entry", async () => {
+    await write(`${record({ usage: CACHED })}\n`);
+    expect(await read(CACHED_TOKENS)).toBe("unchanged");
+  });
+
+  it("keeps the 5-minute estimate once the session wrote any 5m entry", async () => {
+    await write(
+      `${earlier(FIVE_MINUTE_WRITE)}${record({
+        usage: { ...ONE_HOUR_WRITE, input_tokens: 3, cache_read_input_tokens: 100 },
+      })}\n`,
+    );
+    expect(await read()).toBe("unchanged");
+  });
+
+  it("keeps the 5-minute estimate for an API-key style session of 5m writes", async () => {
+    await write(`${earlier(FIVE_MINUTE_WRITE)}${record({ usage: FIVE_MINUTE_WRITE })}\n`);
+    expect(await read({ input: 1, read: 0, write: 50 })).toBe("unchanged");
+  });
+
+  it("keeps the 5-minute estimate when an earlier record's 1h split misses its writes", async () => {
+    await write(
+      `${earlier({
+        input_tokens: 1,
+        cache_creation_input_tokens: 50,
+        cache_creation: { ephemeral_1h_input_tokens: 10, ephemeral_5m_input_tokens: 0 },
+      })}${record()}\n`,
+    );
     expect(await read()).toBe("unchanged");
   });
 
@@ -288,7 +377,7 @@ describe("readClaudeObservedTtl", () => {
       },
       { open: openSpy as unknown as typeof open },
     );
-    expect(result).toBe("unchanged");
+    expect(result.result).toBe("unchanged");
     expect(openSpy).not.toHaveBeenCalled();
   });
 
@@ -311,7 +400,7 @@ describe("readClaudeObservedTtl", () => {
       },
       { open: openSpy as unknown as typeof open },
     );
-    expect(result).toBe("unchanged");
+    expect(result.result).toBe("unchanged");
     expect(openSpy).not.toHaveBeenCalled();
     expect(
       claudeTranscriptPath({
@@ -331,7 +420,9 @@ describe("readClaudeObservedTtl", () => {
       read: readSpy,
       close,
     }));
-    expect(await read(TOKENS, { open: fakeOpen as unknown as typeof open })).toBe("unchanged");
+    expect(await read(TOKENS, undefined, { open: fakeOpen as unknown as typeof open })).toBe(
+      "unchanged",
+    );
     expect(readSpy).not.toHaveBeenCalled();
     expect(close).toHaveBeenCalledTimes(1);
   });
@@ -339,7 +430,7 @@ describe("readClaudeObservedTtl", () => {
   it("opens read-only", async () => {
     await write(`${record()}\n`);
     const openSpy = vi.fn(open);
-    await read(TOKENS, { open: openSpy as typeof open });
+    await read(TOKENS, undefined, { open: openSpy as typeof open });
     const flags = openSpy.mock.calls[0]?.[1] as number | string;
     const { constants } = await import("node:fs");
     expect(typeof flags === "number" ? flags & constants.O_ACCMODE : flags).toBe(
@@ -350,15 +441,78 @@ describe("readClaudeObservedTtl", () => {
   it("opens exactly the one computed path", async () => {
     const path = await write(`${record({ usage: FRESH_1H })}\n`);
     const openSpy = vi.fn(open);
-    expect(await read(FRESH_TOKENS, { open: openSpy as typeof open })).toBe("1h");
+    expect(await read(FRESH_TOKENS, undefined, { open: openSpy as typeof open })).toBe("1h");
     expect(openSpy).toHaveBeenCalledTimes(1);
     expect(openSpy.mock.calls[0]?.[0]).toBe(path);
   });
 
-  it("reads only the tail of a large file and ignores the cut first line", async () => {
+  it("ignores the cut first line of a large file's record window", async () => {
     const filler =
       `${record({ uuid: "22222222-2222-4222-8222-222222222222", id: "msg_0" })}\n`.repeat(3000);
     await write(`${filler}${record({ usage: FRESH_1H })}\n`);
     expect(await read(FRESH_TOKENS)).toBe("1h");
+  });
+
+  it("scans a session it joined mid-way once, then only the appended bytes", async () => {
+    const padding = `${record({
+      uuid: "22222222-2222-4222-8222-222222222222",
+      id: "msg_pad",
+      usage: { input_tokens: 1 },
+    })}\n`.repeat(3000);
+    // The session's only 1h write sits far outside the last 256 KB the record match reads.
+    const head = `${earlier(ONE_HOUR_WRITE)}${padding}${record({ usage: CACHED })}\n`;
+    const path = await write(head);
+    expect(Buffer.byteLength(head)).toBeGreaterThan(512 * 1024);
+
+    const first = recordingLines();
+    const initial = await readOutcome(CACHED_TOKENS, undefined, { readLines: first.spy });
+    expect(initial.result).toBe("1h");
+    expect(initial.evidence).toEqual({
+      offset: Buffer.byteLength(head),
+      oneHourOnly: true,
+      sawOneHourWrite: true,
+    });
+    expect(first.ranges).toEqual([{ from: 0, to: Buffer.byteLength(head) }]);
+
+    const appended = `${record({
+      uuid: "33333333-3333-4333-8333-333333333333",
+      id: "msg_2",
+      usage: { ...CACHED, cache_read_input_tokens: 200 },
+    })}\n`;
+    await appendFile(path, appended);
+    const second = recordingLines();
+    const next = await readClaudeObservedTtl(
+      {
+        directory,
+        nativeSessionId: SID,
+        nativeMessageId: "33333333-3333-4333-8333-333333333333",
+        tokens: { input: 3, read: 200, write: 0 },
+        evidence: initial.evidence,
+        env: env(),
+        home: "unused",
+      },
+      { readLines: second.spy },
+    );
+    expect(next.result).toBe("1h");
+    // The evidence resumes exactly where it stopped, so a later step never rescans the file.
+    expect(second.ranges).toEqual([
+      { from: Buffer.byteLength(head), to: Buffer.byteLength(head) + Buffer.byteLength(appended) },
+    ]);
+    expect(next.evidence.offset).toBe(Buffer.byteLength(head) + Buffer.byteLength(appended));
+  });
+
+  it("classifies only complete records and keeps a partial tail for the retry", async () => {
+    const complete = earlier(ONE_HOUR_WRITE);
+    const target = record({ usage: FRESH_1H });
+    const path = await write(`${complete}${target.slice(0, 40)}`);
+    const first = await readOutcome(FRESH_TOKENS);
+    expect(first.result).toBe("retry");
+    expect(first.evidence).toEqual({
+      offset: Buffer.byteLength(complete),
+      oneHourOnly: true,
+      sawOneHourWrite: true,
+    });
+    await appendFile(path, `${target.slice(40)}\n`);
+    expect(await read(FRESH_TOKENS, first.evidence)).toBe("1h");
   });
 });

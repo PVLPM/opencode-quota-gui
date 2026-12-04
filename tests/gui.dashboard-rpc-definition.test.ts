@@ -9,6 +9,7 @@ import {
   validImportPreview,
   validProjectSnapshot,
   validQuotaSnapshot,
+  validServerFacts,
   validSessionSnapshot,
   validSettingsSnapshot,
   validSettingsWriteResult,
@@ -76,6 +77,7 @@ describe("dashboard RPC definition", () => {
     expect(DashboardRpc.id).toBe(DASHBOARD_RPC_ID);
     expect(Object.keys(methods)).toEqual([
       "health",
+      "diagnostics",
       "quota",
       "usage",
       "usageActivity",
@@ -112,6 +114,7 @@ describe("dashboard RPC definition", () => {
   it("validates empty inputs", async () => {
     for (const method of [
       "health",
+      "diagnostics",
       "quota",
       "settings",
       "importPreview",
@@ -487,6 +490,7 @@ describe("dashboard RPC definition", () => {
   it("validates each output DTO rather than any object", async () => {
     const cases = [
       ["health", validHealth()],
+      ["diagnostics", validServerFacts()],
       ["quota", validQuotaSnapshot()],
       ["usage", validUsageSnapshot()],
       ["home", validHomeSnapshot()],
@@ -577,6 +581,40 @@ describe("dashboard RPC definition", () => {
       },
       "output does not match the dashboard contract",
     );
+  });
+
+  it("accepts only closed, bounded server facts and rejects anything free-form", async () => {
+    const output = methods.diagnostics.output;
+    await expectAccepted(output, validServerFacts());
+
+    // Minimal payload: every additive field may be absent on an older server.
+    await expectAccepted(output, { app: "opencode-quota-gui", contractVersion: 2 });
+    // Additive top-level fields stay legal on the transport; the copy formatter
+    // rebuilds every field it prints, so an unknown one never reaches the text.
+    await expectAccepted(output, {
+      ...validServerFacts(),
+      accountLabel: "someone@example.com",
+    });
+
+    // A path, a username or an account label is never a diagnostics literal.
+    for (const forged of [
+      { ...validServerFacts(), runtime: { platform: "C:Userssomeone" } },
+      { ...validServerFacts(), runtime: { release: "/home/someone/kernel" } },
+      { ...validServerFacts(), runtime: { loadMode: "C:checkout" } },
+      { ...validServerFacts(), build: "not-a-build" },
+      { ...validServerFacts(), version: "someone@example.com" },
+      {
+        ...validServerFacts(),
+        usageHistory: { engine: "sqlite", oldestReadingDate: "2026-01-02T10:00:00Z" },
+      },
+      { ...validServerFacts(), analyticsWorker: "running" },
+      { ...validServerFacts(), imports: [{ harness: "someone", enabled: true, status: "ok" }] },
+      { ...validServerFacts(), imports: [{ harness: "codex", enabled: "yes", status: "ok" }] },
+      { app: "opencode-quota-gui" },
+      { app: "other", contractVersion: 2 },
+    ]) {
+      await expectRejected(output, forged, "output does not match the dashboard contract");
+    }
   });
 
   it("allows only controlled error detail keys", async () => {

@@ -48,6 +48,7 @@ import {
   type MistralVibeCredentialSource,
   resolveMistralVibeCredentials,
 } from "../lib/mistral-vibe-auth.js";
+import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import { modelProviderMatchesRuntimeId } from "../lib/provider-model-matching.js";
 import { accountingDecimalFromNumber } from "./accounting-decimal.js";
 import {
@@ -266,7 +267,14 @@ function rememberIdentity(credential: MistralVibeCredential, result: MistralVibe
 export const mistralVibeProvider: QuotaProvider = {
   id: "mistral",
 
-  async isAvailable(): Promise<boolean> {
+  async isAvailable(ctx: QuotaProviderContext): Promise<boolean> {
+    // A configured `mistral` or `vibe-agent` (Vibe through ACP) runtime counts
+    // before a readable key exists; discovery, not a quota read.
+    if (
+      await isCanonicalProviderAvailable({ ctx, providerId: "mistral", fallbackOnError: false })
+    ) {
+      return true;
+    }
     return await hasMistralVibeCredential();
   },
 

@@ -1,11 +1,22 @@
 import { describe, expect, it, vi } from "vitest";
 import { projectOpenCodeCacheObserverEvent } from "../src/lib/cache-observer-ingestion.js";
-import type { ClaudeObservedTtlResult } from "../src/lib/claude-agent-transcript-ttl.js";
+import type {
+  ClaudeObservedTtlOutcome,
+  ClaudeObservedTtlResult,
+  ClaudeSessionEvidence,
+  ClaudeTranscriptQuery,
+} from "../src/lib/claude-agent-transcript-ttl.js";
 import { createClaudeAgentTtlTracker } from "../src/lib/claude-agent-ttl-tracker.js";
 
 const SES = "ses_1";
 const STEP = "msg_1";
 const NSID = "123e4567-e89b-42d3-a456-426614174000";
+
+/** A completed read: the verdict plus the session evidence the reader extended. */
+const outcome = (
+  result: ClaudeObservedTtlResult,
+  evidence: ClaudeSessionEvidence = { offset: 0, oneHourOnly: true, sawOneHourWrite: true },
+): ClaudeObservedTtlOutcome => ({ result, evidence });
 
 const started = (provider = "claude-agent", step = STEP, session = SES) => ({
   type: "session.step.started",
@@ -18,14 +29,20 @@ const started = (provider = "claude-agent", step = STEP, session = SES) => ({
     started: 1_000,
   },
 });
-const native = (messageID: string, type = "session.text.ended", step = STEP, session = SES) => ({
+const native = (
+  messageID: string,
+  type = "session.text.ended",
+  step = STEP,
+  session = SES,
+  nativeSession = NSID,
+) => ({
   type,
   created: 1_060,
   data: {
     sessionID: session,
     assistantMessageID: step,
     text: "SYNTHETIC",
-    native: { sessionID: NSID, messageID },
+    native: { sessionID: nativeSession, messageID },
   },
 });
 const ended = (over: { finish?: string; tokens?: unknown; step?: string } = {}) => ({
@@ -47,7 +64,7 @@ const other = (session = SES) => ({
 
 function harness(results: ClaudeObservedTtlResult[] = ["1h"]) {
   const queue = [...results];
-  const read = vi.fn(async (_q: unknown) => queue.shift() ?? "unchanged");
+  const read = vi.fn(async (_q: unknown) => outcome(queue.shift() ?? "unchanged"));
   const emit = vi.fn();
   const tracker = createClaudeAgentTtlTracker({ directory: "C:\\Synthetic\\repo", read, emit });
   const feed = (raw: unknown) => tracker.observe(raw, projectOpenCodeCacheObserverEvent(raw));
@@ -175,7 +192,7 @@ describe("claude-agent TTL tracker", () => {
       directory: "d",
       read: () =>
         new Promise((resolve) => {
-          release = resolve;
+          release = (result) => resolve(outcome(result));
         }),
       emit,
     });
@@ -193,7 +210,10 @@ describe("claude-agent TTL tracker", () => {
     function deferred() {
       const resolvers: Array<(value: ClaudeObservedTtlResult) => void> = [];
       const read = vi.fn(
-        () => new Promise<ClaudeObservedTtlResult>((resolve) => resolvers.push(resolve)),
+        () =>
+          new Promise<ClaudeObservedTtlOutcome>((resolve) =>
+            resolvers.push((result) => resolve(outcome(result))),
+          ),
       );
       const emit = vi.fn();
       const tracker = createClaudeAgentTtlTracker({ directory: "d", read, emit });
@@ -281,7 +301,10 @@ describe("claude-agent TTL tracker", () => {
   it("discards a late read of a session evicted from the newest-step cap, and still emits for a retained one", async () => {
     const resolvers: Array<(value: ClaudeObservedTtlResult) => void> = [];
     const read = vi.fn(
-      () => new Promise<ClaudeObservedTtlResult>((resolve) => resolvers.push(resolve)),
+      () =>
+        new Promise<ClaudeObservedTtlOutcome>((resolve) =>
+          resolvers.push((result) => resolve(outcome(result))),
+        ),
     );
     const emit = vi.fn();
     const tracker = createClaudeAgentTtlTracker({ directory: "d", read, emit });
@@ -331,7 +354,7 @@ describe("claude-agent TTL tracker", () => {
     const results: ClaudeObservedTtlResult[] = ["1h", "retry", "1h", "1h"];
     const tracker = createClaudeAgentTtlTracker({
       directory: "d",
-      read: async () => results.shift() ?? "unchanged",
+      read: async () => outcome(results.shift() ?? "unchanged"),
       emit,
     });
     const feed = (raw: unknown) => tracker.observe(raw, projectOpenCodeCacheObserverEvent(raw));
@@ -353,6 +376,98 @@ describe("claude-agent TTL tracker", () => {
     feed(ended({ step: "msg_3" }));
     await tick();
     expect(emit).toHaveBeenCalledTimes(3);
+  });
+
+  describe("session evidence", () => {
+    /** Feeds one completed claude-agent step of a given native session. */
+    function sessionFeeder(
+      tracker: ReturnType<typeof createClaudeAgentTtlTracker>,
+      tick: () => Promise<unknown>,
+    ) {
+      const feed = (raw: unknown) => tracker.observe(raw, projectOpenCodeCacheObserverEvent(raw));
+      const finish = (session: string, step: string) => ({
+        ...ended({ step }),
+        data: { ...ended({ step }).data, sessionID: session },
+      });
+      return async (step: string, nativeSession: string, session = SES) => {
+        feed(started("claude-agent", step, session));
+        feed(native(`u-${step}`, "session.text.ended", step, session, nativeSession));
+        feed(finish(session, step));
+        await tick();
+      };
+    }
+
+    it("passes a native session's evidence to its next step and keeps sessions apart", async () => {
+      const read = vi.fn(async (query: ClaudeTranscriptQuery) =>
+        outcome("unchanged", {
+          offset: (query.evidence?.offset ?? 0) + 100,
+          oneHourOnly: false,
+          sawOneHourWrite: true,
+        }),
+      );
+      const tracker = createClaudeAgentTtlTracker({ directory: "d", read, emit: vi.fn() });
+      const run = sessionFeeder(tracker, () => new Promise((r) => setTimeout(r, 0)));
+      await run("m1", "native-a");
+      await run("m2", "native-a");
+      await run("m3", "native-b");
+      expect(read).toHaveBeenCalledTimes(3);
+      expect(read.mock.calls[0]?.[0].evidence).toBeUndefined();
+      expect(read.mock.calls[1]?.[0].evidence).toEqual({
+        offset: 100,
+        oneHourOnly: false,
+        sawOneHourWrite: true,
+      });
+      expect(read.mock.calls[2]?.[0].evidence).toBeUndefined();
+    });
+
+    it("keeps a superseded read's evidence but never rewinds to an older offset", async () => {
+      const resolvers: Array<(value: ClaudeObservedTtlOutcome) => void> = [];
+      const read = vi.fn(() => new Promise<ClaudeObservedTtlOutcome>((r) => resolvers.push(r)));
+      const tracker = createClaudeAgentTtlTracker({ directory: "d", read, emit: vi.fn() });
+      const tick = () => new Promise((r) => setTimeout(r, 0));
+      const feed = (raw: unknown) => tracker.observe(raw, projectOpenCodeCacheObserverEvent(raw));
+      const evidence = (offset: number): ClaudeSessionEvidence => ({
+        offset,
+        oneHourOnly: true,
+        sawOneHourWrite: true,
+      });
+      for (const step of ["m1", "m2"]) {
+        feed(started("claude-agent", step));
+        feed(native(`u-${step}`, "session.text.ended", step));
+        feed(ended({ step }));
+      }
+      // The newer step's read lands first; the older one lags behind and is dropped.
+      resolvers[1]?.(outcome("unchanged", evidence(500)));
+      await tick();
+      resolvers[0]?.(outcome("unchanged", evidence(100)));
+      await tick();
+      feed(started("claude-agent", "m3"));
+      feed(native("u-m3", "session.text.ended", "m3"));
+      feed(ended({ step: "m3" }));
+      await tick();
+      expect(read.mock.calls[2]?.[0].evidence).toEqual(evidence(500));
+    });
+
+    it("bounds the remembered sessions and forgets them all on dispose", async () => {
+      const read = vi.fn(async () =>
+        outcome("unchanged", { offset: 50, oneHourOnly: true, sawOneHourWrite: true }),
+      );
+      const tracker = createClaudeAgentTtlTracker({ directory: "d", read, emit: vi.fn() });
+      const run = sessionFeeder(tracker, () => new Promise((r) => setTimeout(r, 0)));
+      for (let i = 0; i < 257; i += 1) await run(`m${i}`, `n${i}`, `s${i}`);
+      expect(read).toHaveBeenCalledTimes(257);
+      await run("again-0", "n0", "s0");
+      expect(read.mock.calls[257]?.[0].evidence).toBeUndefined();
+      await run("again-256", "n256", "s256");
+      expect(read.mock.calls[258]?.[0].evidence).toEqual({
+        offset: 50,
+        oneHourOnly: true,
+        sawOneHourWrite: true,
+      });
+      tracker.dispose();
+      await run("after-dispose", "n256", "s256");
+      expect(read.mock.calls[259]?.[0].evidence).toBeUndefined();
+    });
   });
 
   it("swallows reader failures", async () => {

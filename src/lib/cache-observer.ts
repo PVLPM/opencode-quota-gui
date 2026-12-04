@@ -62,7 +62,7 @@ export interface CacheInvocationObservation {
   /** Best-effort current configuration snapshot captured during this live call. */
   configuredTtlMs?: CacheConfiguredTtlMs;
   connectionMethod?: "oauth" | "key" | "external";
-  /** Claude Agent only: this exact invocation's cache writes were observed as 1-hour-only. */
+  /** Claude Agent only: this invocation belongs to a session whose cache writes were all 1-hour-only. */
   observedTtlMs?: 3_600_000;
   warmingAnchorAtMs?: number;
 }
@@ -85,7 +85,7 @@ export interface CacheRouteConfiguration {
 export interface CacheTtlEstimate {
   /**
    * configured: the host-configured `cache.ttl` for a configurable route; documented:
-   * vendor documentation; empirical: owner-approved observed retention; observed: Claude Agent 1-hour-only cache writes matched to this call; fallback:
+   * vendor documentation; empirical: owner-approved observed retention; observed: Claude Agent 1-hour-only cache writes across this call's session; fallback:
    * the generic 5-minute window for unknown, gateway, and OpenAI-family routes.
    */
   kind: "configured" | "documented" | "empirical" | "observed" | "fallback";
@@ -433,7 +433,7 @@ function retentionPolicy(
       source: "Claude Agent session transcript cache-write split",
       reference: "cache-observer-policy:claude-agent-observed-1h",
       assumption:
-        "Estimated from this call's 1-hour-only cache writes in the Claude Agent session record; physical retention is not observable and provider eviction may cause a miss.",
+        "All cache writes in this Claude Agent session were 1-hour-only; physical retention is not observable and provider eviction may cause a miss.",
     };
   }
   const configuredTtlMs = routeConfiguration.configuredTtlMs;

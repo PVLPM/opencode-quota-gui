@@ -59,6 +59,8 @@ The full Native integration ships from **v1.3.0** and requires **OpenCode Deskto
 
 The Native panel is the primary surface in v1.3.3. Every feature below is available there, and the optional browser dashboard mirrors the same views as a fallback.
 
+**Deprecated:** the browser dashboard is removed in v1.5.0. v1.4.0 is the last release that ships it (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
+
 ## Features
 
 - **Native panel:** Quota, Analytics, Models, and Settings live in OpenCode Desktop, with project, session, provider, and model drilldowns in the same side panel.
@@ -108,7 +110,7 @@ The browser dashboard default follows the OpenCode host version. On supported ho
 
 `true` forces web access on and `false` keeps it off. Then open <http://localhost:4144/quota>. The first page may show an empty dashboard until OpenCode has loaded the plugin and discovered a provider account. The path and platform overrides are in [Configuration](docs/readme/configuration.md#web-dashboard).
 
-Requirements: OpenCode `>= 2.0.16 < 2.5.0` and Node.js `22.13+` or `23.4+`. The full Native Desktop integration ships from v1.3.0 and requires OpenCode Desktop 2.2.1+. On supported older hosts, the browser dashboard is the automatic fallback. This package does not support OpenCode 1.
+Requirements: OpenCode `>= 2.0.16 < 2.5.0` and Node.js `22.13+` or `23.4+`. The full Native Desktop integration ships from v1.3.0 and requires OpenCode Desktop 2.2.1+. On supported older hosts, the browser dashboard is the automatic fallback; that surface is removed in v1.5.0. This package does not support OpenCode 1.
 
 ## Native panel
 
@@ -129,6 +131,8 @@ For eligible quota windows, hover or focus the percentage or progress bar to see
 Native notifications cover low quota, exhausted quota, quota reset, and provider or API failures. The low-quota threshold and duplicate cooldown are configurable in Settings. A focused window shows an in-app toast; a background window asks OpenCode to notify you. The model-change toast has its own Settings toggle and does not control cache mismatch detection. Delivery is best effort, not exactly once.
 
 ## Optional browser dashboard
+
+**Deprecated:** this whole surface is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes v1.4.0.
 
 The browser dashboard is a fallback for browser access, not the primary surface. Its default follows the OpenCode host version: on supported hosts below **2.2.1**, including **2.2.0**, it is on by default because the full Native panel requires 2.2.1 or newer; at **2.2.1 or newer** it is off by default. An explicit `dashboard.enabled: true` or `false` in the canonical settings always wins. If the host version is missing or unparseable, the automatic fallback fails closed; a valid explicit setting still applies. A malformed canonical config or invalid setting also fails closed. When it runs, it is served on `127.0.0.1` at the fixed `dashboard.port` (default `4144`) only. It does not listen on network interfaces, does not fall back to another port, and has no cloud component. Local port forwarding, proxy configuration, or another process running on the same machine is outside this guarantee.
 

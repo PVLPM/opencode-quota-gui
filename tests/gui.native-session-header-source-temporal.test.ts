@@ -1,7 +1,5 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createRoot } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DashboardEvent,
   DashboardHealth,
@@ -20,51 +18,11 @@ import type {
   SessionHeaderClient,
   SessionHeaderSource,
 } from "../src/native/session-header-source.js";
+import { createSessionHeaderSource } from "../src/native/session-header-source.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const NOW = Date.parse("2026-11-01T11:59:00.000Z");
 const MINUTE_MS = 60_000;
-
-type CreateRoot = (callback: (dispose: () => void) => void) => () => void;
-let server: ViteDevServer | undefined;
-let createRoot: CreateRoot;
-let createSessionHeaderSource: (options: {
-  client: SessionHeaderClient;
-  active: () => boolean;
-  now?: () => number;
-}) => SessionHeaderSource;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    resolve: {
-      alias: [
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules/solid-js/dist/solid.js"),
-        },
-      ],
-    },
-    ssr: { noExternal: ["solid-js"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const core = (await created.ssrLoadModule("solid-js")) as { createRoot: CreateRoot };
-  createRoot = core.createRoot;
-  const sourceModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/session-header-source.ts"),
-  )) as { createSessionHeaderSource: typeof createSessionHeaderSource };
-  createSessionHeaderSource = sourceModule.createSessionHeaderSource;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
 
 function makeTemporalModel(startMs: number, endMs: number): TemporalModelStatus {
   return {

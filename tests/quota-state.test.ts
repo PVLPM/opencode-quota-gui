@@ -3,7 +3,7 @@ import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promise
 import { basename } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSnapshotService } from "../src/gui/snapshot-service.js";
-import type { QuotaProvider } from "../src/lib/entries.js";
+import type { QuotaProvider, QuotaProviderResult } from "../src/lib/entries.js";
 import { validateQuotaProviders } from "../src/lib/quota-providers.js";
 import { PROVIDER_CACHE_POLICIES } from "../src/providers/cache-policies.js";
 
@@ -458,6 +458,35 @@ describe("quota-state shared cache", () => {
       ],
     };
 
+    const resetsCacheKey = async (identity: string, ctx: unknown) => {
+      const { buildQuotaProviderStateCacheKey } = await import("../src/lib/quota-state.js");
+      return buildQuotaProviderStateCacheKey("claude-agent", ctx as never, {
+        resolvedAuthIdentity: identity as never,
+      });
+    };
+    const persistedResets = async (cacheKey: string) => {
+      const { getQuotaProviderStateCacheFilePath } = await import("../src/lib/quota-state.js");
+      const stored = JSON.parse(
+        await readFile(getQuotaProviderStateCacheFilePath("claude-agent", cacheKey), "utf-8"),
+      ) as { result: { entries: Record<string, unknown>[] } };
+      return stored.result.entries.filter((entry) => entry.rowKey === "claude-agent:resets");
+    };
+    // This suite resets the module registry, so the read outcome must be stamped by the same
+    // quota-state instance the code under test is using - hence the module argument.
+    type QuotaStateModule = typeof import("../src/lib/quota-state.js");
+    /** A cycle whose optional saved-resets read made no request, so the provider has no row. */
+    const skippedRead = (state: QuotaStateModule, entries: unknown[]) =>
+      state.markClaudeAgentSavedResetsRead(
+        { attempted: true, entries, errors: [] } as unknown as QuotaProviderResult,
+        "skipped",
+      );
+    /** The same shape, from a cycle that asked and was told the account has no saved resets. */
+    const measuredEmpty = (state: QuotaStateModule, entries: unknown[]) =>
+      state.markClaudeAgentSavedResetsRead(
+        { attempted: true, entries, errors: [] } as unknown as QuotaProviderResult,
+        "measured",
+      );
+
     it("never retains a previous reset row across a rate-limited refresh", async () => {
       const { fetchQuotaProviderResult } = await import("../src/lib/quota-state.js");
       const provider = {
@@ -527,6 +556,365 @@ describe("quota-state shared cache", () => {
           : undefined;
         expect(cached.hit).toBe(true);
         expect(remaining).toMatchObject({ bankedResets: { availableCount: 1, credits: [{}] } });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("carries a measured reset row across a restart when the next cycle skips the read", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+          state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-a";
+        const credit = { expiresAtIso: "2026-11-17T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            // The next cycle's optional saved-resets read made no request, so it has no row.
+            .mockResolvedValue(skippedRead(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+
+        // A restart leaves the persisted copy as the only memory of the measured row.
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(provider.fetch).toHaveBeenCalledTimes(2);
+        expect(fresh.errors).toEqual([]);
+        expect(fresh.entries).toEqual([windowRow, resetsRow([credit])]);
+        expect(await persistedResets(key)).toEqual([resetsRow([credit])]);
+
+        // The row is what the next process reads, with its original expiry.
+        __resetQuotaStateForTests();
+        const later = await readCachedProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(later.hit).toBe(true);
+        if (later.hit) expect(later.result.entries).toEqual([windowRow, resetsRow([credit])]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // The next two tests are the same cycle reported two ways: only the read's outcome differs, so
+    // dropping the marker would either resurrect a disproved row or lose a still-true one.
+    it("drops a reset row whose account just measured no saved resets", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+          state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-h";
+        // A credit with no expiry never lapses on its own: only the measurement can remove it.
+        const credit = { expiresAtIso: "2099-01-01T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            .mockResolvedValue(measuredEmpty(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+        expect(await persistedResets(key)).toEqual([resetsRow([credit])]);
+
+        // A restart leaves the persisted copy as the only memory of the measured row.
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.errors).toEqual([]);
+        expect(fresh.entries).toEqual([windowRow]);
+        expect(await persistedResets(key)).toEqual([]);
+
+        // Nothing brings it back on the next process's read either.
+        __resetQuotaStateForTests();
+        const later = await readCachedProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(later.hit).toBe(true);
+        if (later.hit) expect(later.result.entries).toEqual([windowRow]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("carries a reset row across a restart while the cycle skipped the read", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+          state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-i";
+        const credit = { expiresAtIso: "2099-01-01T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            // No request was made this cycle, so the account said nothing about its inventory.
+            .mockResolvedValue(skippedRead(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.errors).toEqual([]);
+        expect(fresh.entries).toEqual([windowRow, resetsRow([credit])]);
+        expect(await persistedResets(key)).toEqual([resetsRow([credit])]);
+
+        __resetQuotaStateForTests();
+        const later = await readCachedProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(later.hit).toBe(true);
+        if (later.hit) expect(later.result.entries).toEqual([windowRow, resetsRow([credit])]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("carries only the unexpired credits of a reset row across a restart", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult } = state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-b";
+        const expiring = { expiresAtIso: "2026-11-16T12:30:00.000Z" };
+        const live = { expiresAtIso: "2026-11-17T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([expiring, live, {}])],
+              errors: [],
+            })
+            .mockResolvedValue(skippedRead(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+
+        expect(fresh.entries).toEqual([
+          windowRow,
+          {
+            kind: "value",
+            accounting: { ...TEST_ACCOUNTING, resultType: "status" },
+            name: "Claude Agent Resets",
+            group: "Claude Agent",
+            label: "Resets:",
+            rowKey: "claude-agent:resets",
+            value: "2 available",
+            bankedResets: { availableCount: 2, credits: [live, {}] },
+          },
+        ]);
+        expect(await persistedResets(await resetsCacheKey(identity, ctx))).toMatchObject([
+          { value: "2 available", bankedResets: { availableCount: 2, credits: [live, {}] } },
+        ]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("drops a carried reset row once every credit has expired", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+          state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-c";
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([{ expiresAtIso: "2026-11-16T12:30:00.000Z" }])],
+              errors: [],
+            })
+            .mockResolvedValue(skippedRead(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.entries).toEqual([windowRow]);
+        expect(await persistedResets(key)).toEqual([]);
+
+        __resetQuotaStateForTests();
+        const later = await readCachedProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(later.hit).toBe(true);
+        if (later.hit) expect(later.result.entries).toEqual([windowRow]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never carries a reset row to another login's fresh measurement", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult } = await import(
+          "../src/lib/quota-state.js"
+        );
+        __resetQuotaStateForTests();
+        let identity = "opaque-claude-login-d";
+        const credit = { expiresAtIso: "2026-11-17T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            .mockResolvedValue({ attempted: true, entries: [windowRow], errors: [] }),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const storedKey = await resetsCacheKey(identity, ctx);
+
+        __resetQuotaStateForTests();
+        identity = "opaque-claude-login-e";
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.entries).toEqual([windowRow]);
+        expect(await persistedResets(await resetsCacheKey(identity, ctx))).toEqual([]);
+        expect(await persistedResets(storedKey)).toEqual([resetsRow([credit])]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never carries a reset row past a credentials rejection that cleared the cache", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const {
+          __resetQuotaStateForTests,
+          fetchQuotaProviderResult,
+          getQuotaProviderStateCacheFilePath,
+        } = await import("../src/lib/quota-state.js");
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-f";
+        const credit = { expiresAtIso: "2026-11-17T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [],
+              errors: [
+                { label: "Claude Agent", message: "HTTP 401", failureCategory: "credentials" },
+              ],
+            })
+            .mockResolvedValue({ attempted: true, entries: [windowRow], errors: [] }),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+        expect(await persistedResets(key)).toHaveLength(1);
+
+        vi.setSystemTime(Date.parse("2026-11-16T12:10:00Z"));
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+        // The rejection proves the account may have changed, so nothing of it survives to carry.
+        await expect(
+          access(getQuotaProviderStateCacheFilePath("claude-agent", key)),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.entries).toEqual([windowRow]);
+        expect(await persistedResets(key)).toEqual([]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not resurrect a reset row from disk after a rate-limited cycle", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult } = await import(
+          "../src/lib/quota-state.js"
+        );
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-g";
+        const credit = { expiresAtIso: "2026-11-17T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            .mockResolvedValueOnce(rateLimited)
+            .mockResolvedValue({ attempted: true, entries: [windowRow], errors: [] }),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const limited = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(limited.entries).toEqual([windowRow]);
+
+        // The failure copy is this process's newest knowledge and holds no resets row, so the
+        // recovered cycle does not restore one from the persisted measurement it kept.
+        vi.setSystemTime(Date.parse("2026-11-16T13:06:00Z"));
+        const recovered = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+        expect(recovered.entries).toEqual([windowRow]);
       } finally {
         vi.useRealTimers();
       }
@@ -1696,6 +2084,199 @@ describe("quota-state shared cache", () => {
       (await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 })).entries[0],
     ).toMatchObject({ name: "A recovered" });
     expect(provider.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps the persisted last measurement when a cooldown outlives the process", async () => {
+    const { fetchQuotaProviderResult, __resetQuotaStateForTests } = await import(
+      "../src/lib/quota-state.js"
+    );
+    let attempts = 0;
+    const provider = {
+      id: "cooldown-survives-restart",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => "account-a" },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 62 }],
+            errors: [],
+          };
+        }
+        // A cooldown makes no request; the 429 it remembers was raised before this process.
+        return {
+          attempted: false,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+              failureCategory: "provider_api",
+              attemptOutcome: "cooldown",
+              retryAtMs: Date.now() + 120_000,
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    // The restart outlasts the 1 ms reuse window the second call asks for. Two reads inside
+    // one millisecond would instead take the copy the first call just wrote as still fresh
+    // and never reach the expiry path this test is about.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    now += 1_000;
+    // A restart: the in-memory stores are gone, the persisted cache is not, and the
+    // cooldown it must not replace is still running.
+    __resetQuotaStateForTests();
+    const duringCooldown = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(duringCooldown.entries).toMatchObject([{ name: "Weekly", percentRemaining: 62 }]);
+    expect(duringCooldown.errors).toHaveLength(1);
+  });
+
+  it("keeps that measurement through a second restart, dated by when it was measured", async () => {
+    const { fetchQuotaProviderResult, quotaResultMeasuredAtMs, __resetQuotaStateForTests } =
+      await import("../src/lib/quota-state.js");
+    let attempts = 0;
+    const provider = {
+      id: "cooldown-two-restarts",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => "account-a" },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 41 }],
+            errors: [],
+          };
+        }
+        return {
+          attempted: false,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Probe paused; retry in 120s.",
+              failureCategory: "provider_api",
+              attemptOutcome: "cooldown",
+              retryAtMs: Date.now() + 120_000,
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    // The restarts outlast the 1 ms reuse window each later call asks for; two reads inside
+    // one millisecond would take the copy the first call just wrote as still fresh.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    const measured = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    const measuredAtMs = quotaResultMeasuredAtMs(measured);
+    expect(measuredAtMs).toBeDefined();
+    now += 1_000;
+
+    // Two restarts inside the same cooldown: a process-local store would be gone
+    // twice over, so only the persisted entry can still answer the second one.
+    __resetQuotaStateForTests();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+    __resetQuotaStateForTests();
+    const second = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(second.entries).toMatchObject([{ name: "Weekly", percentRemaining: 41 }]);
+    expect(second.errors).toHaveLength(1);
+    // The row is the same measurement: it is not re-dated as a fresh observation.
+    expect(quotaResultMeasuredAtMs(second)).toBe(measuredAtMs);
+  });
+
+  it("never reattaches a persisted measurement after a credentials rejection", async () => {
+    const { fetchQuotaProviderResult, __resetQuotaStateForTests } = await import(
+      "../src/lib/quota-state.js"
+    );
+    let attempts = 0;
+    const provider = {
+      id: "rejected-after-restart",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => "account-a" },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 62 }],
+            errors: [],
+          };
+        }
+        return {
+          attempted: true,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Claude sign-in could not be used.",
+              failureCategory: "credentials",
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    // The restart outlasts the 1 ms reuse window the second call asks for; two reads inside
+    // one millisecond would take the copy the first call just wrote as still fresh.
+    let now = Date.now();
+    vi.spyOn(Date, "now").mockImplementation(() => now);
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    now += 1_000;
+    __resetQuotaStateForTests();
+
+    const rejected = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(rejected.entries).toEqual([]);
+    expect(rejected.errors).toHaveLength(1);
+  });
+
+  it("never reattaches another login's persisted measurement", async () => {
+    const { fetchQuotaProviderResult, __resetQuotaStateForTests } = await import(
+      "../src/lib/quota-state.js"
+    );
+    let identity = "account-a";
+    let attempts = 0;
+    const provider = {
+      id: "switch-after-restart",
+      cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+      fetch: vi.fn(async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return {
+            attempted: true,
+            entries: [{ accounting: TEST_ACCOUNTING, name: "Weekly", percentRemaining: 62 }],
+            errors: [],
+          };
+        }
+        return {
+          attempted: false,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+              failureCategory: "provider_api",
+              attemptOutcome: "cooldown",
+              retryAtMs: Date.now() + 120_000,
+            },
+          ],
+        };
+      }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    __resetQuotaStateForTests();
+    identity = "account-b";
+
+    const otherLogin = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 1 });
+
+    expect(otherLogin.entries).toEqual([]);
+    expect(otherLogin.errors).toHaveLength(1);
   });
 
   it("does not let a delayed disk read overwrite a failed refresh's stale cache", async () => {

@@ -11,10 +11,10 @@ import {
 } from "solid-js";
 import type { ProviderCard, QuotaCardRow } from "../../contracts/dashboard";
 import type { BankedResetAvailability, BankedResetCredit } from "../../contracts/openai-quota";
-import { isTransientProviderFailureCategory } from "../../contracts/provider-failure";
 import { orderRowsByPreference } from "../../contracts/row-order";
 import { formatRunway, formatTimestamp } from "../format";
 import { Icon, Tooltip } from "../opencode-ui";
+import { isMutedPollError, retainedStatusText } from "../quota-retention-status";
 import {
   accountLabelDisambiguates,
   type DisplayPreferences,
@@ -321,34 +321,6 @@ function resetBoundaryPassed(row: QuotaCardRow, nowMs: number): boolean {
   return Number.isFinite(resetAtMs) && resetAtMs <= nowMs;
 }
 
-/** A cooldown/transient outcome made no fresh request or may recover on its own. */
-function isMutedPollError(error: ProviderCard["errors"][number]): boolean {
-  return (
-    error.attemptOutcome === "cooldown" ||
-    error.attemptOutcome === "transient" ||
-    isTransientProviderFailureCategory(error.failureCategory)
-  );
-}
-
-function formatShortDuration(ms: number, roundUp: boolean): string {
-  const seconds = roundUp
-    ? Math.max(1, Math.ceil(Math.max(0, ms) / 1_000))
-    : Math.max(0, Math.floor(Math.max(0, ms) / 1_000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const remainingMinutes = minutes % 60;
-  return remainingMinutes > 0 ? `${hours}h ${remainingMinutes}m` : `${hours}h`;
-}
-
-function formatUpdatedAge(observedAtIso: string | undefined, nowMs: number): string | undefined {
-  if (observedAtIso === undefined) return undefined;
-  const observedAtMs = Date.parse(observedAtIso);
-  if (!Number.isFinite(observedAtMs) || observedAtMs > nowMs) return undefined;
-  return `Updated ${formatShortDuration(nowMs - observedAtMs, false)} ago`;
-}
-
 export function QuotaCardView(props: {
   card: ProviderCard;
   preferences: DisplayPreferences;
@@ -403,7 +375,20 @@ export function QuotaCardView(props: {
     props.stale
       ? visibilityRows().filter((row) => !resetBoundaryPassed(row, cardNowMs()))
       : visibilityRows();
-  const displayRows = () => shownRows().filter((row) => !isSuppressedOptionalRow(row, props.card));
+  /**
+   * A retained measurement belongs to the login that measured it. A rejected
+   * credential proves that login may be gone, so its rows are never shown again
+   * even when a stale payload still carries them: the error stands alone.
+   */
+  const credentialRejected = () =>
+    props.card.stale === true &&
+    props.card.errors.some(
+      (error) => error.failureCategory === "credentials" || error.attemptOutcome === "credentials",
+    );
+  const displayRows = () =>
+    credentialRejected()
+      ? []
+      : shownRows().filter((row) => !isSuppressedOptionalRow(row, props.card));
   const [copyStatus, setCopyStatus] = createSignal("");
 
   /**
@@ -419,19 +404,21 @@ export function QuotaCardView(props: {
   const visibleErrors = createMemo<CardError[]>(() =>
     props.card.errors.filter((error) => !mutedErrors().includes(error)),
   );
-  const mutedNotice = createMemo<string | undefined>(() => {
+  /**
+   * One red marker in the header instead of any inline sentence: the rows stay,
+   * the reason, the measurement time and the next attempt stay one hover away,
+   * and the marker disappears as soon as a fresh measurement lands.
+   */
+  const retainedStatus = createMemo<{ value: string; label: string } | undefined>(() => {
     if (mutedErrors().length === 0) return undefined;
-    const nowMs = cardNowMs();
-    const updated = formatUpdatedAge(props.card.observedAtIso, nowMs);
-    const retryAtMs = mutedErrors()
-      .map((error) => error.retryAtMs)
-      .filter((value): value is number => value !== undefined && value > nowMs)
-      .sort((left, right) => left - right)[0];
-    const retry =
-      retryAtMs === undefined
-        ? undefined
-        : `retrying in ${formatShortDuration(retryAtMs - nowMs, true)}`;
-    return [updated, retry].filter((part) => part !== undefined).join(" · ") || undefined;
+    const value = retainedStatusText({
+      errors: props.card.errors,
+      observedAtIso: props.card.observedAtIso,
+      nowMs: cardNowMs(),
+    });
+    return value === undefined
+      ? undefined
+      : { value, label: `${props.card.providerLabel}: last measurement kept, provider error` };
   });
 
   function runwayText(row: QuotaCardRow): string | undefined {
@@ -493,8 +480,9 @@ export function QuotaCardView(props: {
       return `${row.label}: ${rowValueText(row, props.preferences)}${countdown}${runwayPart}`;
     });
     // Same already-sanitized projection and labels the card renders, in display order.
-    // Suppressed polling errors are replaced by the same muted notice the card shows.
-    const notice = mutedNotice();
+    // A retained measurement says so in the copy, with the same concise state the
+    // header marker shows, instead of presenting old rows as current.
+    const notice = retainedStatus()?.value;
     const errorLines = visibleErrors().flatMap((error) => [errorLabel(error.label), error.message]);
     try {
       await navigator.clipboard.writeText(
@@ -523,44 +511,59 @@ export function QuotaCardView(props: {
             accountLabel={props.card.accountLabel}
           />
         </div>
-        <button
-          type="button"
-          class="qg-card__copy"
-          aria-label={`Copy quota summary for ${props.card.providerLabel}${accountLabelDisambiguates(props.card.providerLabel, props.card.accountLabel) ? `, ${inlineAccountLabel(props.card.providerLabel, props.card.accountLabel as string)}` : ""}`}
-          title="Copy quota summary"
-          onClick={() => void copySummary()}
-        >
-          <svg
-            data-copy-icon={copyStatus() === "Quota summary copied." ? "check" : "copy"}
-            viewBox="0 0 24 24"
-            width="16"
-            height="16"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.7"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
+        <div class="qg-card__actions">
+          <Show when={retainedStatus()}>
+            {(status) => (
+              <Tooltip
+                value={status().value}
+                triggerTabIndex={0}
+                appearance="large"
+                contentClass="qg-card__status-tooltip"
+              >
+                <span class="sr-only">
+                  {status().label}. {status().value}
+                </span>
+                <span class="qg-card__status" aria-hidden="true">
+                  <Icon name="info" size="small" />
+                </span>
+              </Tooltip>
+            )}
+          </Show>
+          <button
+            type="button"
+            class="qg-card__copy"
+            aria-label={`Copy quota summary for ${props.card.providerLabel}${accountLabelDisambiguates(props.card.providerLabel, props.card.accountLabel) ? `, ${inlineAccountLabel(props.card.providerLabel, props.card.accountLabel as string)}` : ""}`}
+            title="Copy quota summary"
+            onClick={() => void copySummary()}
           >
-            <Show
-              when={copyStatus() === "Quota summary copied."}
-              fallback={
-                <>
-                  <rect x="8" y="8" width="11" height="12" rx="2" />
-                  <path d="M16 8V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1" />
-                </>
-              }
+            <svg
+              data-copy-icon={copyStatus() === "Quota summary copied." ? "check" : "copy"}
+              viewBox="0 0 24 24"
+              width="16"
+              height="16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.7"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
             >
-              <path d="m5 12 4 4L19 6" />
-            </Show>
-          </svg>
-        </button>
+              <Show
+                when={copyStatus() === "Quota summary copied."}
+                fallback={
+                  <>
+                    <rect x="8" y="8" width="11" height="12" rx="2" />
+                    <path d="M16 8V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h1" />
+                  </>
+                }
+              >
+                <path d="m5 12 4 4L19 6" />
+              </Show>
+            </svg>
+          </button>
+        </div>
         <output class="sr-only">{copyStatus()}</output>
       </header>
-
-      <Show when={props.card.stale === true}>
-        <p class="qg-stale">{mutedNotice() ?? "Data may be stale"}</p>
-      </Show>
 
       <Show when={visibleErrors().length > 0}>
         <div class="qg-card__errors">

@@ -31,7 +31,7 @@ import {
 } from "../src/contracts/ranges.js";
 import { isUsageRangeKey, USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import { isUsageActivityQuery } from "../src/contracts/usage-activity.js";
-import { parseUsageSnapshot } from "../src/ui/dashboard-client.js";
+import { parseUsageActivitySnapshot, parseUsageSnapshot } from "../src/ui/dashboard-client.js";
 import { homeSnapshot } from "./fixtures/gui-ui-fixtures.js";
 
 const NOW = Date.parse("2026-10-18T10:30:00.000Z");
@@ -459,6 +459,49 @@ describe("GUI contract guards", () => {
     }
     expect(isUsageSnapshot(snapshot)).toBe(true);
     expect(() => parseUsageSnapshot(snapshot)).not.toThrow();
+  });
+
+  it("keeps guard and HTTP parser parity for per-model interval tokens", () => {
+    const snapshot = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const recorded = snapshot.accounts[0];
+    const window = recorded.windows[0];
+    const interval = window.intervals[0];
+    const model = interval.models[0];
+    expect(model).toBeDefined();
+    // One interval of this account varied, everything else as the fixture has it.
+    const withInterval = (changed: Record<string, unknown>) => ({
+      ...snapshot,
+      accounts: [
+        {
+          ...recorded,
+          windows: [
+            { ...window, intervals: [{ ...interval, ...changed }, ...window.intervals.slice(1)] },
+            ...recorded.windows.slice(1),
+          ],
+        },
+        ...snapshot.accounts.slice(1),
+      ],
+    });
+
+    // The field is optional, so a producer that names no model is still valid.
+    expect(isUsageActivitySnapshot(withInterval({ models: undefined }))).toBe(true);
+    const rejected = [
+      // A row always names its model, and its steps are a count.
+      withInterval({ models: [{ ...model, modelId: 1 }] }),
+      withInterval({ models: [{ ...model, stepCount: -1 }] }),
+      // The token stack is not optional either.
+      withInterval({ models: [{ ...model, tokens: {} }] }),
+      // A list, never a string.
+      withInterval({ models: "nope" }),
+    ];
+    for (const payload of rejected) {
+      expect(isUsageActivitySnapshot(payload)).toBe(false);
+      expect(() => parseUsageActivitySnapshot(payload)).toThrow();
+    }
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+    expect(
+      parseUsageActivitySnapshot(snapshot).accounts[0]?.windows?.[0]?.intervals[0]?.models,
+    ).toEqual(interval.models);
   });
 
   it("freezes contract version 2 for the required timeZone payload fields", () => {

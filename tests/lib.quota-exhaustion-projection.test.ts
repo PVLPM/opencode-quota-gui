@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { FixedWindowProjectionEvidence } from "../src/lib/entries.js";
+import type { FixedWindowProjectionEvidence, QuotaRunwayProjection } from "../src/lib/entries.js";
 import {
   buildFixedWindowEvidence,
   compareQuotaRunwayUrgency,
@@ -23,6 +23,14 @@ function evidence(
     fullReset: true,
     ...overrides,
   };
+}
+
+/** The projected level at the reset, asserting that the kind is the one that has it. */
+function projectedRemaining(projection: QuotaRunwayProjection | null): number {
+  if (projection?.kind !== "lasts_past_reset") {
+    throw new Error(`expected lasts_past_reset, got ${JSON.stringify(projection)}`);
+  }
+  return projection.projectedRemainingPercent;
 }
 
 describe("shared fixed-window evidence builder", () => {
@@ -123,7 +131,7 @@ describe("fixed-window quota runway projection", () => {
     ).toBe("≈ 1d 2m");
   });
 
-  it("reports zero usage and projections at or after reset as lasting past reset", () => {
+  it("keeps a window with no burn flat at its current level", () => {
     expect(
       projectQuotaRunway({
         percentRemaining: 100,
@@ -131,17 +139,82 @@ describe("fixed-window quota runway projection", () => {
         resetTimeIso: new Date(RESET).toISOString(),
         nowMs: OBSERVED,
       }),
-    ).toEqual({ kind: "lasts_past_reset" });
-
+    ).toEqual({ kind: "lasts_past_reset", projectedRemainingPercent: 100 });
     expect(
-      projectQuotaRunway({
-        percentRemaining: 80,
+      formatQuotaRunway({ kind: "lasts_past_reset", projectedRemainingPercent: 100 }, OBSERVED),
+    ).toBe("lasts past reset");
+  });
+
+  it("carries the average burn to the reset when it does not exhaust first", () => {
+    // 20 pp spent over 1.5 h is 13.33 pp/h; the 3.5 h left to the reset spends 46.67 pp.
+    const projection = projectQuotaRunway({
+      percentRemaining: 80,
+      fixedWindow: evidence(),
+      resetTimeIso: new Date(RESET).toISOString(),
+      nowMs: OBSERVED,
+    });
+
+    expect(projectedRemaining(projection)).toBeCloseTo(80 - (20 / 1.5) * 3.5, 6);
+  });
+
+  it("projects the owner's 5h evening reading to its level at the reset", () => {
+    // Started 19:10, resets 00:10, 53% left at 22:25: 47 pp over 3.25 h is
+    // 14.46 pp/h, so the 1.75 h left to the reset spends 25.31 pp more.
+    const start = Date.parse("2026-12-04T19:10:00.000Z");
+    const observed = Date.parse("2026-12-04T22:25:00.000Z");
+    const reset = Date.parse("2026-12-05T00:10:00.000Z");
+    const projection = projectQuotaRunway({
+      percentRemaining: 53,
+      fixedWindow: {
+        kind: "fixed_window",
+        startedAtIso: new Date(start).toISOString(),
+        observedAtIso: new Date(observed).toISOString(),
+        endsAtIso: new Date(reset).toISOString(),
+        fullReset: true,
+      },
+      resetTimeIso: new Date(reset).toISOString(),
+      nowMs: observed,
+    });
+
+    const projected = projectedRemaining(projection);
+    expect(projected).toBeCloseTo(27.69, 2);
+    // The line drops from the reading toward the reset; it is not flat at 53%.
+    expect(projected).toBeLessThan(53);
+  });
+
+  it("projects zero, never a negative, at a reset the window reaches exactly", () => {
+    // 70% left with 3.5 h to run at 20 pp/h exhausts exactly at the reset.
+    const projection = projectQuotaRunway({
+      percentRemaining: 70,
+      fixedWindow: evidence(),
+      resetTimeIso: new Date(RESET).toISOString(),
+      nowMs: OBSERVED,
+    });
+
+    expect(projection).toEqual({ kind: "lasts_past_reset", projectedRemainingPercent: 0 });
+    // `toBe` compares with Object.is, so a negative zero would fail here.
+    expect(projectedRemaining(projection)).toBe(0);
+  });
+
+  it("clamps every projection into 0..100", () => {
+    const resetTimeIso = new Date(RESET).toISOString();
+    for (const percentRemaining of [100, 99.999, 80, 70, 1, 0, -10, 101]) {
+      const projection = projectQuotaRunway({
+        percentRemaining,
         fixedWindow: evidence(),
-        resetTimeIso: new Date(RESET).toISOString(),
+        resetTimeIso,
         nowMs: OBSERVED,
-      }),
-    ).toEqual({ kind: "lasts_past_reset" });
-    expect(formatQuotaRunway({ kind: "lasts_past_reset" }, OBSERVED)).toBe("lasts past reset");
+      });
+      if (projection?.kind !== "lasts_past_reset") {
+        // Above 100% remaining is refused; anything else may legitimately
+        // exhaust before the reset and so carry no level at it.
+        expect(projection === null || projection.kind === "before_reset").toBe(true);
+        continue;
+      }
+      expect(projection.projectedRemainingPercent).toBeGreaterThanOrEqual(0);
+      expect(projection.projectedRemainingPercent).toBeLessThanOrEqual(100);
+      expect(Number.isFinite(projection.projectedRemainingPercent)).toBe(true);
+    }
   });
 
   it("treats exhausted and over-quota rows as already exhausted", () => {
@@ -233,7 +306,7 @@ describe("fixed-window quota runway projection", () => {
       kind: "before_reset",
       projectedAtIso: new Date(OBSERVED + 120_000).toISOString(),
     } as const;
-    const pastReset = { kind: "lasts_past_reset" } as const;
+    const pastReset = { kind: "lasts_past_reset", projectedRemainingPercent: 40 } as const;
     const values = [undefined, later, pastReset, soon, exhausted];
     values.sort((left, right) => compareQuotaRunwayUrgency(left, right, OBSERVED));
     expect(values).toEqual([exhausted, soon, later, pastReset, undefined]);

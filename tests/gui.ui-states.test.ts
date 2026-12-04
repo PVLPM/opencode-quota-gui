@@ -850,8 +850,12 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Usage request paused after a rate limit");
     expect(html).toContain("Updated 4m ago");
-    expect(html).toContain("retrying in 2m");
+    expect(html).toContain("Next attempt in 2m");
+    expect(html).toContain('class="qg-card__rows"');
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -877,6 +881,10 @@ describe("home view composition", () => {
     });
     expect(html).toContain("Claude sign-in could not be used.");
     expect(html).toContain('data-error="true"');
+    // A rejected credential may belong to a different account now, so the
+    // retained rows are never shown behind it.
+    expect(html).not.toContain('class="qg-card__rows"');
+    expect(html).not.toContain('class="qg-card__status"');
   });
 
   it("treats an unknown failure category as red until the source classifies it", async () => {
@@ -931,8 +939,11 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Usage request paused after a rate limit");
     expect(html).toContain("Updated 4m ago");
-    expect(html).toContain("retrying in 2m");
+    expect(html).toContain("Next attempt in 2m");
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -957,7 +968,10 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Provider unavailable");
     expect(html).toContain("Updated 4m ago");
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -1015,13 +1029,14 @@ describe("home view composition", () => {
         root,
       );
       const textNow = () => renderGraph.textOf(root);
+      expect(textNow()).toContain("Usage request paused after a rate limit");
       expect(textNow()).toContain("Updated 4m ago");
-      expect(textNow()).toContain("retrying in 4m");
+      expect(textNow()).toContain("Next attempt in 4m");
 
       // One minute passes without a poll: the mounted card still advances.
       await vi.advanceTimersByTimeAsync(60_000);
       expect(textNow()).toContain("Updated 5m ago");
-      expect(textNow()).toContain("retrying in 3m");
+      expect(textNow()).toContain("Next attempt in 3m");
 
       // A poll replaces the snapshot clock; the local minute offset rebases so
       // the age is not double-counted.
@@ -1033,6 +1048,56 @@ describe("home view composition", () => {
       dispose();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("removes the retention marker once a fresh measurement recovers the card", async () => {
+    const retained = providerCard({
+      stale: true,
+      observedAtIso: new Date(NOW - 4 * 60_000).toISOString(),
+      rows: [percentRow({ resetAtIso: new Date(NOW + 60 * 60_000).toISOString() })],
+      errors: [
+        {
+          label: "Claude Agent",
+          message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+          failureCategory: "provider_api",
+          attemptOutcome: "cooldown",
+          retryAtMs: NOW + 2 * 60_000,
+        },
+      ],
+    });
+    const recovered = providerCard({
+      observedAtIso: new Date(NOW).toISOString(),
+      rows: [percentRow({ resetAtIso: new Date(NOW + 60 * 60_000).toISOString() })],
+      errors: [],
+    });
+    const [cardSignal, setCard] = renderGraph.createSignal(retained);
+    const root = renderGraph.createTestRoot();
+    const dispose = renderGraph.mount(
+      () =>
+        renderGraph.card({
+          get card() {
+            return cardSignal();
+          },
+          preferences,
+          hiddenRows: [],
+          get stale() {
+            return cardSignal().stale === true;
+          },
+          timeZone: "UTC",
+          nowMs: NOW,
+        }),
+      root,
+    );
+    try {
+      expect(renderGraph.textOf(root)).toContain("Usage request paused after a rate limit");
+      setCard(recovered);
+      expect(renderGraph.textOf(root)).not.toContain("Usage request paused after a rate limit");
+      expect(renderGraph.textOf(root)).not.toContain("Updated");
+      // The measurement itself survives the recovery; only the marker goes.
+      expect(renderGraph.textOf(root)).toContain("62%");
+    } finally {
+      dispose();
     }
   });
 
@@ -2089,7 +2154,8 @@ describe("usage chart", () => {
       ]),
     });
     expect(text(partial)).not.toContain("Free");
-    expect(text(partial)).toContain("Partial estimate");
+    expect(text(partial)).toContain("≥ $0.00");
+    expect(text(partial)).not.toContain("Partial estimate");
   });
 
   it("keeps bar stacks externally separated and preserves a tiny category truthfully", () => {
@@ -2149,7 +2215,9 @@ describe("usage chart", () => {
     expect(formatPercentExact(96.37)).toBe("96.37%");
     expect(formatPercentExact(null)).toBe("—");
     expect(formatRunway(undefined, NOW)).toBeUndefined();
-    expect(formatRunway({ kind: "lasts_past_reset" }, NOW)).toBe("Projected to last until reset");
+    expect(formatRunway({ kind: "lasts_past_reset", projectedRemainingPercent: 30 }, NOW)).toBe(
+      "Projected to last until reset (~30% left)",
+    );
     expect(
       formatRunway(
         { kind: "before_reset", projectedAtIso: new Date(NOW + 204 * 60_000).toISOString() },
@@ -2249,7 +2317,8 @@ describe("project view composition", () => {
       html.indexOf('class="qg-usage"'),
     );
     expect(text(summary)).toContain("API-equivalent estimate");
-    expect(text(summary)).toContain("Partial estimate");
+    expect(text(summary)).toContain("≥ $0.60");
+    expect(text(summary)).not.toContain("Partial estimate");
     expect(text(summary)).not.toContain("Free");
   });
 
@@ -4817,6 +4886,35 @@ describe("range transitions name the range still on screen", () => {
         resolve(active);
         await settle();
         expect(pendingLabels()).not.toContain("24h");
+      } finally {
+        app.dispose();
+      }
+    });
+    it("keeps one reserved ring slot per range button in every loading state", async () => {
+      const { app, reads, resolve } = prefetchApp("/analytics?range=24h");
+      try {
+        await settle();
+        const spans = () => renderGraph.elementsNamed(app.root, "span");
+        const labels = () => spans().filter((node) => node.props.class === "qg-range__label");
+        const rings = () => spans().filter((node) => node.props.class === "qg-range__spinner");
+        const leading = () => spans().filter((node) => node.props.class === "qg-range__slot");
+        // The ring always occupies its slot, so a read starting or finishing
+        // never resizes the toggle or moves the controls beside it.
+        expect(rings()).toHaveLength(labels().length);
+        // The same slot is reserved on the leading side, which is what puts the
+        // label on its segment's centre: the sheet pays for it out of the
+        // segment's padding, so the twin is empty and never carries state.
+        expect(leading()).toHaveLength(labels().length);
+        expect(leading().every((node) => node.props["data-pending"] === undefined)).toBe(true);
+        expect(rings().some((node) => node.props["data-pending"] === "true")).toBe(true);
+        expect(rings().some((node) => node.props["data-pending"] !== "true")).toBe(true);
+
+        const active = reads.find((read) => read.range === "24h");
+        if (!active) throw new Error("24h read did not start");
+        resolve(active);
+        await settle();
+        expect(rings()).toHaveLength(labels().length);
+        expect(leading()).toHaveLength(labels().length);
       } finally {
         app.dispose();
       }

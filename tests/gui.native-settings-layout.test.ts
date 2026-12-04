@@ -51,19 +51,30 @@ it("mirrors the Web segmented control geometry and keeps range labels intact", (
   expect(css).toMatch(
     /:where\(\.qg-native\) \.qg-segmented__item\s*\{[^}]*flex:\s*1 1 0;[^}]*height:\s*28px/s,
   );
+  // The panel control is sized by its labels: a fixed width was narrower than
+  // the labels plus their pending-ring slots, and the segments were painted
+  // outside it.
   expect(css).toMatch(
-    /\.qg-panel-root \.qg-range\[data-slot="segmented-control-v2"\]\s*\{[^}]*width:\s*256px/s,
+    /\.qg-panel-root \.qg-range\[data-slot="segmented-control-v2"\]\s*\{[^}]*width:\s*auto;/s,
   );
   expect(css).toMatch(
     /\.qg-panel-root \.qg-range \[data-slot="segmented-control-v2-item"\]\s*\{[^}]*white-space:\s*nowrap/s,
   );
+  expect(css).toMatch(
+    /\.qg-panel-root \.qg-range \[data-slot="segmented-control-v2-item"\]\s*\{[^}]*flex:\s*0 0 auto;/s,
+  );
 });
 
-it("keeps the range selection outline inside its horizontal scroller", () => {
+it("fits the range control instead of drawing a scroller over it", () => {
   const css = readFileSync("src/native/native.css", "utf8");
+  // A scroller clipped the last label on both axes and hid the scrollbar that
+  // proved the content did not fit.
   expect(css).toMatch(
-    /\.qg-panel-root \.qg-range\[data-slot="segmented-control-v2"\]\s*\{[^}]*overflow-x:\s*auto/s,
+    /\.qg-panel-root \.qg-range\[data-slot="segmented-control-v2"\]\s*\{[^}]*overflow:\s*visible;/s,
   );
+  expect(css).not.toMatch(/\.qg-panel-root \.qg-range[^{]*\{[^}]*overflow-x:\s*auto/s);
+  expect(css).not.toContain("scrollbar-width: none");
+  // The selection and focus rings stay inside the segment.
   expect(css).toMatch(
     /\.qg-panel-root \.qg-range \[data-slot="segmented-control-v2-item"\]\[data-selected\]\s*\{[^}]*box-shadow:\s*inset 0 0 0 0\.5px/s,
   );

@@ -83,6 +83,7 @@ describe("contract layer import rules", () => {
       "src/contracts/ranges.ts",
       "src/contracts/row-order.ts",
       "src/contracts/row-visibility.ts",
+      "src/contracts/server-facts.ts",
       "src/contracts/settings.ts",
       "src/contracts/temporal.ts",
       "src/contracts/time-zone.ts",

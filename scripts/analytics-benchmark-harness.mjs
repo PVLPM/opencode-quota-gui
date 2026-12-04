@@ -21,6 +21,7 @@ export const WORKER_PHASE_LABELS = [
   "historicalPayloadRead",
   "changedPayloadRead",
   "modelUpdate",
+  "activityModelUpdate",
   "dtoAggregation",
   "persistenceWrite",
 ];
@@ -52,6 +53,48 @@ export function summarize(samples) {
     p95Ms: percentile(valid, 0.95),
     maxMs: valid.length ? Number(valid[valid.length - 1].toFixed(2)) : null,
   };
+}
+
+/**
+ * Consecutive failed probes that mean an outage rather than a blip.
+ *
+ * The probes fire every 20 ms for the whole run, so a busy machine can stall the
+ * event loop or drop one loopback connection among thousands of samples. A
+ * single `NaN` says nothing about liveness: the next probe retries 20 ms later
+ * and the endpoint answered the thousands around it. Three consecutive failures
+ * on the same endpoint mean the server or the socket stayed down across ~60 ms
+ * with a retry already inside that window, which no transient stall explains.
+ * The liveness check therefore fails on this run, not on the first miss.
+ */
+export const HTTP_OUTAGE_CONSECUTIVE_FAILURES = 3;
+
+/** Longest run of consecutive failed (non-finite) samples in one probe series. */
+export function longestFailureStreak(samples) {
+  let longest = 0;
+  let run = 0;
+  for (const sample of samples) {
+    run = Number.isFinite(sample) ? 0 : run + 1;
+    if (run > longest) longest = run;
+  }
+  return longest;
+}
+
+/**
+ * Probe summary: percentiles over the live samples, the total failure count
+ * that keeps blips visible, and the longest failure run a liveness check reads.
+ */
+export function summarizeProbes(samples) {
+  return { ...summarize(samples), maxConsecutiveFailures: longestFailureStreak(samples) };
+}
+
+/**
+ * Liveness of one HTTP endpoint over the measured phases. Only a run as long as
+ * an outage fails it; isolated misses stay in the reported totals.
+ */
+export function httpLivenessHeld(summaries) {
+  return summaries.every(
+    (summary) => summary.maxConsecutiveFailures < HTTP_OUTAGE_CONSECUTIVE_FAILURES,
+  );
 }
 
 export function hostMemory() {
@@ -458,7 +501,7 @@ export function printHumanTable(result) {
       `  warm switches ${formatMs(profile.warmSwitches.p50Ms)} p50 / ${formatMs(profile.warmSwitches.p95Ms)} p95 (${profile.warmSwitches.calls} calls)`,
     );
     lines.push(
-      `  GET / p95 ${formatMs(http.index.active.p95Ms)} (${http.index.active.failures} fail) | health p95 ${formatMs(http.health.active.p95Ms)} (${http.health.active.failures} fail)`,
+      `  GET / p95 ${formatMs(http.index.active.p95Ms)} (${http.index.active.failures} fail / run ${http.index.active.maxConsecutiveFailures}) | health p95 ${formatMs(http.health.active.p95Ms)} (${http.health.active.failures} fail / run ${http.health.active.maxConsecutiveFailures})`,
     );
     lines.push(
       `  post-drain rss ${profile.memory.host.postDrainRssMiB.toFixed(1)} MiB (delta ${profile.memory.host.postDrainRssDeltaMiB.toFixed(1)} MiB) | heap peak ${worker.peakHeapUsedMiB.toFixed(1)} MiB | rss peak ${worker.peakRssMiB.toFixed(1)} MiB`,

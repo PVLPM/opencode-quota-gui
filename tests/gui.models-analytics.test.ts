@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { type Component, createComponent, createSignal } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
 import { encodeAnalyticsEntityToken } from "../src/contracts/analytics-entity";
 import type {
   AnalyticsDimension,
@@ -12,6 +11,7 @@ import type {
   DashboardEvent,
 } from "../src/contracts/dashboard";
 import type { RangeKey } from "../src/contracts/ranges";
+import * as appModule from "../src/ui/app.js";
 import {
   API_EQUIVALENT_TOOLTIP,
   identityLabel,
@@ -20,8 +20,19 @@ import {
   seriesColorVar,
 } from "../src/ui/model-analytics";
 import { formatPath, parseLocation } from "../src/ui/routing";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
-import type { TestEvent, TestListener, TestNode } from "./fixtures/gui-test-renderer.js";
+import * as modelDetailModule from "../src/ui/views/model.js";
+import * as modelsViewModule from "../src/ui/views/models.js";
+import * as providerDetailModule from "../src/ui/views/provider.js";
+import {
+  createTestRoot,
+  elementsNamed,
+  listenerOf,
+  mountTestTree,
+  type TestEvent,
+  type TestListener,
+  type TestNode,
+  textOf,
+} from "./fixtures/gui-test-renderer.js";
 import {
   costed,
   DAY_MS,
@@ -48,7 +59,6 @@ import {
   withRange,
   zeroSnapshot,
 } from "./fixtures/model-analytics-fixtures";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Focused rendered contract for the Models surfaces.
@@ -59,98 +69,13 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const rendererPath = fileURLToPath(new URL("./fixtures/gui-test-renderer.ts", import.meta.url));
-const solidWebShimPath = fileURLToPath(new URL("./fixtures/gui-solid-web.ts", import.meta.url));
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-interface RenderGraph {
-  createComponent: (component: unknown, props: unknown) => unknown;
-  createSignal: <T>(value: T) => [() => T, (next: T | ((previous: T) => T)) => T];
-  mount: (code: () => unknown, root: TestNode) => () => void;
-  createTestRoot: () => TestNode;
-  textOf: (node: TestNode) => string;
-  elementsNamed: (node: TestNode, tag: string) => TestNode[];
-  listenerOf: (node: TestNode, name: string) => TestListener | undefined;
-}
-
-let server: ViteDevServer | undefined;
-let graph: RenderGraph;
-let modelsViewModule: Record<string, unknown>;
-let modelDetailModule: Record<string, unknown>;
-let providerDetailModule: Record<string, unknown>;
-let appModule: Record<string, unknown>;
-
-beforeAll(async () => {
-  const rendering = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    plugins: [
-      {
-        name: "tooltip-render-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({
-        include: [...SOLID_JSX_SOURCES],
-        solid: { generate: "universal", moduleName: "@gui-test-renderer" },
-      }),
-    ],
-    resolve: {
-      alias: [
-        { find: "@gui-test-renderer", replacement: rendererPath },
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "dist", "solid.js"),
-        },
-        { find: /^solid-js\/web$/, replacement: solidWebShimPath },
-        {
-          find: /^solid-js\/store$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "store", "dist", "store.js"),
-        },
-      ],
-    },
-    ssr: {
-      noExternal: [
-        "solid-js",
-        "solid-js/universal",
-        "@opencode/ui",
-        "@kobalte/core",
-        "@kobalte/utils",
-        "@kitlangton/solid-motion",
-        "@solid-primitives/props",
-        "@solid-primitives/resize-observer",
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = rendering;
-  const renderCore = await rendering.ssrLoadModule("solid-js");
-  const renderer = await rendering.ssrLoadModule(rendererPath);
-  modelsViewModule = await rendering.ssrLoadModule(path.join(repoRoot, "src/ui/views/models.tsx"));
-  modelDetailModule = await rendering.ssrLoadModule(path.join(repoRoot, "src/ui/views/model.tsx"));
-  providerDetailModule = await rendering.ssrLoadModule(
-    path.join(repoRoot, "src/ui/views/provider.tsx"),
-  );
-  appModule = await rendering.ssrLoadModule(path.join(repoRoot, "src/ui/app.tsx"));
-  graph = {
-    createComponent: renderCore.createComponent,
-    createSignal: renderCore.createSignal,
-    mount: renderer.mountTestTree,
-    createTestRoot: renderer.createTestRoot,
-    textOf: renderer.textOf,
-    elementsNamed: renderer.elementsNamed,
-    listenerOf: renderer.listenerOf,
-  } satisfies RenderGraph;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// these assertions read the surfaces' own controls underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 function hasClass(node: TestNode, name: string): boolean {
   return String(node.props.class ?? "")
@@ -159,11 +84,11 @@ function hasClass(node: TestNode, name: string): boolean {
 }
 
 function byClass(root: TestNode, tag: string, name: string): TestNode[] {
-  return graph.elementsNamed(root, tag).filter((node) => hasClass(node, name));
+  return elementsNamed(root, tag).filter((node) => hasClass(node, name));
 }
 
 function listener(node: TestNode, name: string): TestListener | undefined {
-  return graph.listenerOf(node, name);
+  return listenerOf(node, name);
 }
 
 function click(node: TestNode): void {
@@ -171,24 +96,22 @@ function click(node: TestNode): void {
 }
 
 function findSegmented(root: TestNode, label: string): TestNode | undefined {
-  return graph
-    .elementsNamed(root, "div")
-    .find(
-      (node) =>
-        node.props["data-slot"] === "segmented-control-v2" && node.props["aria-label"] === label,
-    );
+  return elementsNamed(root, "div").find(
+    (node) =>
+      node.props["data-slot"] === "segmented-control-v2" && node.props["aria-label"] === label,
+  );
 }
 
 function segmentedItems(root: TestNode, label: string): TestNode[] {
   const control = findSegmented(root, label);
   if (!control) return [];
-  return graph
-    .elementsNamed(control, "button")
-    .filter((node) => node.props["data-slot"] === "segmented-control-v2-item");
+  return elementsNamed(control, "button").filter(
+    (node) => node.props["data-slot"] === "segmented-control-v2-item",
+  );
 }
 
 function clickSegmented(root: TestNode, label: string, item: string): void {
-  const button = segmentedItems(root, label).find((node) => graph.textOf(node) === item);
+  const button = segmentedItems(root, label).find((node) => textOf(node) === item);
   if (!button) throw new Error(`segmented control ${label} has no ${item} item`);
   click(button);
 }
@@ -200,10 +123,8 @@ function breakdownRows(root: TestNode, parentOnly = false): TestNode[] {
 }
 
 function labelOf(row: TestNode): string {
-  const label = graph
-    .elementsNamed(row, "span")
-    .find((node) => hasClass(node, "qg-breakdown__label"));
-  return label ? graph.textOf(label) : "";
+  const label = elementsNamed(row, "span").find((node) => hasClass(node, "qg-breakdown__label"));
+  return label ? textOf(label) : "";
 }
 
 function rowLabels(root: TestNode): string[] {
@@ -215,7 +136,7 @@ function rowByLabel(root: TestNode, label: string): TestNode | undefined {
 }
 
 function rowSwatch(row: TestNode): TestNode | undefined {
-  return graph.elementsNamed(row, "span").find((node) => hasClass(node, "qg-breakdown__swatch"));
+  return elementsNamed(row, "span").find((node) => hasClass(node, "qg-breakdown__swatch"));
 }
 
 function swatchVar(row: TestNode): string | undefined {
@@ -223,9 +144,9 @@ function swatchVar(row: TestNode): string | undefined {
 }
 
 function providerMark(node: TestNode): TestNode | undefined {
-  return graph
-    .elementsNamed(node, "span")
-    .find((entry) => entry.props["data-provider-logo"] !== undefined);
+  return elementsNamed(node, "span").find(
+    (entry) => entry.props["data-provider-logo"] !== undefined,
+  );
 }
 
 function rowLogo(row: TestNode): TestNode | undefined {
@@ -245,9 +166,9 @@ function logoVar(row: TestNode): string | undefined {
 function childRows(root: TestNode, parentLabel: string): TestNode[] {
   const parent = rowByLabel(root, parentLabel);
   if (!parent) return [];
-  return graph
-    .elementsNamed(parent.parent as TestNode, "a")
-    .filter((row) => hasClass(row, "qg-breakdown__row--child"));
+  return elementsNamed(parent.parent as TestNode, "a").filter((row) =>
+    hasClass(row, "qg-breakdown__row--child"),
+  );
 }
 
 function childRow(root: TestNode, parentLabel: string, childLabel: string): TestNode | undefined {
@@ -263,24 +184,20 @@ function phaseRows(root: TestNode, providerLabel: string): TestNode[] {
 }
 
 function phaseLabelOf(row: TestNode): string {
-  const label = graph
-    .elementsNamed(row, "span")
-    .find((node) => hasClass(node, "qg-breakdown__phase"));
-  return label ? graph.textOf(label) : "";
+  const label = elementsNamed(row, "span").find((node) => hasClass(node, "qg-breakdown__phase"));
+  return label ? textOf(label) : "";
 }
 
 function phaseTokens(row: TestNode): { text: string; title: string } | undefined {
-  const node = graph
-    .elementsNamed(row, "span")
-    .find((entry) => hasClass(entry, "qg-breakdown__tokens"));
-  return node ? { text: graph.textOf(node), title: String(node.props.title ?? "") } : undefined;
+  const node = elementsNamed(row, "span").find((entry) => hasClass(entry, "qg-breakdown__tokens"));
+  return node ? { text: textOf(node), title: String(node.props.title ?? "") } : undefined;
 }
 
 function summaryText(root: TestNode, label: string): string | undefined {
-  const stat = graph
-    .elementsNamed(root, "div")
-    .find((node) => hasClass(node, "qg-chart-shell__stat") && graph.textOf(node).startsWith(label));
-  return stat ? graph.textOf(stat) : undefined;
+  const stat = elementsNamed(root, "div").find(
+    (node) => hasClass(node, "qg-chart-shell__stat") && textOf(node).startsWith(label),
+  );
+  return stat ? textOf(stat) : undefined;
 }
 
 function chartShell(root: TestNode):
@@ -319,7 +236,7 @@ function legendItems(root: TestNode): TestNode[] {
 }
 
 function legendItem(root: TestNode, label: string): TestNode | undefined {
-  return legendItems(root).find((item) => graph.textOf(item).includes(label));
+  return legendItems(root).find((item) => textOf(item).includes(label));
 }
 
 function bucketHits(root: TestNode): TestNode[] {
@@ -343,10 +260,9 @@ function pointerLeave(node: TestNode): void {
 }
 
 function tableHeaders(root: TestNode): string[] {
-  return graph
-    .elementsNamed(root, "th")
+  return elementsNamed(root, "th")
     .filter((node) => node.props.scope === "col")
-    .map((node) => graph.textOf(node));
+    .map((node) => textOf(node));
 }
 
 function mountModels(reactiveDimension = false): {
@@ -357,10 +273,10 @@ function mountModels(reactiveDimension = false): {
   const model = modelSnapshot();
   const provider = providerSnapshot();
   if (!reactiveDimension) {
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(modelsViewModule.ModelsView, {
+        createComponent(modelsViewModule.ModelsView, {
           snapshot: model,
           dimension: "model",
           onDimensionChange: () => {},
@@ -369,11 +285,11 @@ function mountModels(reactiveDimension = false): {
     );
     return { root, dispose, setDimension: () => {} };
   }
-  const [dimension, setDimension] = graph.createSignal<AnalyticsDimension>("model");
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
+  const [dimension, setDimension] = createSignal<AnalyticsDimension>("model");
+  const root = createTestRoot();
+  const dispose = mountTestTree(
     () =>
-      graph.createComponent(modelsViewModule.ModelsView, {
+      createComponent(modelsViewModule.ModelsView, {
         get snapshot() {
           return dimension() === "model" ? model : provider;
         },
@@ -392,11 +308,11 @@ function mountReactiveSnapshot(initial: AnalyticsGroupSnapshot): {
   dispose: () => void;
   setSnapshot: (snapshot: AnalyticsGroupSnapshot) => void;
 } {
-  const [snapshot, setSnapshot] = graph.createSignal(initial);
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
+  const [snapshot, setSnapshot] = createSignal(initial);
+  const root = createTestRoot();
+  const dispose = mountTestTree(
     () =>
-      graph.createComponent(modelsViewModule.ModelsView, {
+      createComponent(modelsViewModule.ModelsView, {
         get snapshot() {
           return snapshot();
         },
@@ -412,10 +328,10 @@ function mountSnapshot(snapshot: AnalyticsGroupSnapshot): {
   root: TestNode;
   dispose: () => void;
 } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
+  const root = createTestRoot();
+  const dispose = mountTestTree(
     () =>
-      graph.createComponent(modelsViewModule.ModelsView, {
+      createComponent(modelsViewModule.ModelsView, {
         snapshot,
         dimension: snapshot.dimension,
         onDimensionChange: () => {},
@@ -488,9 +404,17 @@ function mountDetail(
   snapshot: ReturnType<typeof modelAlphaSnapshot>,
   identity: AnalyticsEntityIdentity,
 ): { root: TestNode; dispose: () => void } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
-    () => graph.createComponent(module[name], { snapshot, identity, range: "7d" }),
+  const root = createTestRoot();
+  // SAFETY: `name` is one of this file's own detail views, whose props are
+  // exactly these three; the lookup is dynamic only so both surfaces mount the
+  // same way.
+  const view = module[name] as Component<{
+    snapshot: unknown;
+    identity: AnalyticsEntityIdentity;
+    range: string;
+  }>;
+  const dispose = mountTestTree(
+    () => createComponent(view, { snapshot, identity, range: "7d" }),
     root,
   );
   return { root, dispose };
@@ -502,10 +426,10 @@ describe("Models view", () => {
     try {
       const shell = chartShell(root);
       expect(shell).toBeDefined();
-      expect(graph.textOf(shell?.title as TestNode)).toBe("Usage by model");
+      expect(textOf(shell?.title as TestNode)).toBe("Usage by model");
       expect(summaryText(root, "Processed tokens")).toContain("2,190");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("≈ $12.00");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("Partial estimate");
+      expect(summaryText(root, "API-equivalent estimate")).toContain("≥ $12.00");
+      expect(summaryText(root, "API-equivalent estimate")).not.toContain("Partial estimate");
       expect(shell?.body.children.length).toBeGreaterThan(0);
 
       const ranked = rankSeries(modelSnapshot().series);
@@ -541,7 +465,7 @@ describe("Models view", () => {
       ]);
 
       const legend = legendItems(root);
-      expect(legend.map((button) => graph.textOf(button))).toEqual([
+      expect(legend.map((button) => textOf(button))).toEqual([
         "model-alpha600",
         "model-beta500",
         "model-gamma400",
@@ -559,7 +483,7 @@ describe("Models view", () => {
       ]);
       expect((legendItem(root, "Other") as TestNode).props.title).toContain("combined exactly");
       const labelNodes = legend.map((button) =>
-        graph.elementsNamed(button, "span").find((node) => hasClass(node, "qg-legend__label")),
+        elementsNamed(button, "span").find((node) => hasClass(node, "qg-legend__label")),
       );
       expect(labelNodes.every((node) => node !== undefined && hasClass(node, "qg-breakable"))).toBe(
         true,
@@ -570,7 +494,7 @@ describe("Models view", () => {
       // The variable lives on the item, exactly as in the daily usage legend;
       // the swatch itself stays unstyled apart from its shared class.
       const swatchNodes = legend.map((item) =>
-        graph.elementsNamed(item, "span").find((node) => hasClass(node, "qg-legend__swatch")),
+        elementsNamed(item, "span").find((node) => hasClass(node, "qg-legend__swatch")),
       );
       expect(swatchNodes.every((node) => node?.props.style === undefined)).toBe(true);
       expect(swatchStyles).toEqual(expectedFills);
@@ -578,7 +502,7 @@ describe("Models view", () => {
       const actions = byClass(shell?.head as TestNode, "div", "qg-chart-shell__actions")[0];
       expect(actions).toBeDefined();
       const dimensionItems = segmentedItems(actions as TestNode, "Group usage by");
-      expect(dimensionItems.map((button) => graph.textOf(button))).toEqual(["Provider", "Model"]);
+      expect(dimensionItems.map((button) => textOf(button))).toEqual(["Provider", "Model"]);
       expect(dimensionItems.map((button) => button.props["aria-pressed"])).toEqual([false, true]);
     } finally {
       dispose();
@@ -605,7 +529,8 @@ describe("Models view", () => {
     const partialCase = mountSnapshot(partial);
     try {
       expect(summaryText(partialCase.root, "API-equivalent estimate")).not.toContain("Free");
-      expect(summaryText(partialCase.root, "API-equivalent estimate")).toContain(
+      expect(summaryText(partialCase.root, "API-equivalent estimate")).toContain("≥ $0.00");
+      expect(summaryText(partialCase.root, "API-equivalent estimate")).not.toContain(
         "Partial estimate",
       );
     } finally {
@@ -616,17 +541,17 @@ describe("Models view", () => {
   it("changes only the heading control when the grouping dimension changes", async () => {
     const { root, dispose } = mountModels(true);
     try {
-      expect(graph.textOf(chartShell(root)?.title as TestNode)).toBe("Usage by model");
+      expect(textOf(chartShell(root)?.title as TestNode)).toBe("Usage by model");
       expect(
         legendItems(root)
-          .map((button) => graph.textOf(button))
+          .map((button) => textOf(button))
           .join(" "),
       ).not.toContain("OpenAI");
       clickSegmented(root, "Group usage by", "Provider");
       await settle();
-      expect(graph.textOf(chartShell(root)?.title as TestNode)).toBe("Usage by provider");
+      expect(textOf(chartShell(root)?.title as TestNode)).toBe("Usage by provider");
       const legend = legendItems(root);
-      expect(legend.map((button) => graph.textOf(button))).toEqual([
+      expect(legend.map((button) => textOf(button))).toEqual([
         "OpenAI1.5k",
         "Google380",
         "Anthropic150",
@@ -635,16 +560,16 @@ describe("Models view", () => {
         "Other65",
       ]);
       const providerLogos = legend.flatMap((button) =>
-        graph
-          .elementsNamed(button, "span")
-          .filter((node) => node.props["data-provider-logo"] !== undefined),
+        elementsNamed(button, "span").filter(
+          (node) => node.props["data-provider-logo"] !== undefined,
+        ),
       );
       expect(providerLogos.length).toBeGreaterThan(0);
       expect(providerLogos.every((node) => node.props["aria-hidden"] === "true")).toBe(true);
       const other = legendItem(root, "Other") as TestNode;
       expect(providerMark(other)).toBeUndefined();
       expect(
-        graph.elementsNamed(other, "span").some((node) => hasClass(node, "qg-legend__logo--empty")),
+        elementsNamed(other, "span").some((node) => hasClass(node, "qg-legend__logo--empty")),
       ).toBe(true);
     } finally {
       dispose();
@@ -655,7 +580,7 @@ describe("Models view", () => {
     const { root, dispose } = mountSnapshot(peakSnapshot(5_890));
     try {
       const labels = byClass(root, "text", "qg-chart__axis-label")
-        .map((node) => graph.textOf(node))
+        .map((node) => textOf(node))
         .filter((label) => /^\d+(?:\.\d+)?k?$/u.test(label));
       expect(labels.at(-1)).toBe("7.0k");
       expect(summaryText(root, "Processed tokens")).toContain("5,890");
@@ -672,9 +597,9 @@ describe("Models view", () => {
       expect(hit).toBeDefined();
       focus(hit);
       await settle();
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(tooltip)).toContain("27 Oct");
-      expect(graph.textOf(tooltip)).not.toContain("27 Oct – 27 Oct");
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(tooltip)).toContain("27 Oct");
+      expect(textOf(tooltip)).not.toContain("27 Oct – 27 Oct");
       expect(hit.props["aria-label"]).toContain("Inspect 27 Oct");
       expect(hit.props["aria-label"]).not.toContain("27 Oct to 27 Oct");
     } finally {
@@ -688,11 +613,11 @@ describe("Models view", () => {
       const hit = bucketHits(root)[0] as TestNode;
       focus(hit);
       await settle();
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
       const rows = byClass(tooltip, "div", "qg-model-tooltip__row");
-      const gamma = rows.find((row) => graph.textOf(row).includes("model-gamma")) as TestNode;
-      expect(graph.textOf(gamma)).toContain("Free");
-      expect(graph.textOf(gamma)).not.toContain("≈ $0.00");
+      const gamma = rows.find((row) => textOf(row).includes("model-gamma")) as TestNode;
+      expect(textOf(gamma)).toContain("Free");
+      expect(textOf(gamma)).not.toContain("≈ $0.00");
       expect(hit.props["aria-label"]).toContain("model-gamma 240 tokens, Free");
       expect(hit.props["aria-label"]).not.toContain("≈ $0.00");
     } finally {
@@ -720,25 +645,25 @@ describe("Models view", () => {
       expect(hit).toBeDefined();
       focus(hit);
       await settle();
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
       const row = byClass(tooltip, "div", "qg-model-tooltip__row")[0] as TestNode;
-      expect(graph.textOf(row)).toContain("model-alpha");
-      expect(graph.textOf(row)).toContain("100");
-      expect(graph.textOf(row)).toContain("≈ $0.02");
-      expect(graph.textOf(row)).toContain("partial");
+      expect(textOf(row)).toContain("model-alpha");
+      expect(textOf(row)).toContain("100");
+      expect(textOf(row)).toContain("≥ $0.02");
+      expect(textOf(row)).not.toContain("partial");
       const footer = byClass(tooltip, "div", "qg-model-tooltip__footer")[0] as TestNode;
       expect(footer).toBeDefined();
-      expect(graph.textOf(footer)).toContain("API-equivalent total");
-      expect(graph.textOf(footer)).toContain("≈ $0.02");
-      expect(graph.textOf(footer)).toContain("Partial estimate");
-      const fullLabel = graph
-        .elementsNamed(footer, "span")
-        .find((node) => hasClass(node, "qg-model-tooltip__total-long")) as TestNode;
-      const shortLabel = graph
-        .elementsNamed(footer, "span")
-        .find((node) => hasClass(node, "qg-model-tooltip__total-short")) as TestNode;
-      expect(graph.textOf(fullLabel)).toBe("API-equivalent total");
-      expect(graph.textOf(shortLabel)).toBe("Total");
+      expect(textOf(footer)).toContain("API-equivalent total");
+      expect(textOf(footer)).toContain("≥ $0.02");
+      expect(textOf(footer)).not.toContain("Partial estimate");
+      const fullLabel = elementsNamed(footer, "span").find((node) =>
+        hasClass(node, "qg-model-tooltip__total-long"),
+      ) as TestNode;
+      const shortLabel = elementsNamed(footer, "span").find((node) =>
+        hasClass(node, "qg-model-tooltip__total-short"),
+      ) as TestNode;
+      expect(textOf(fullLabel)).toBe("API-equivalent total");
+      expect(textOf(shortLabel)).toBe("Total");
       expect(fullLabel.props["aria-hidden"]).toBeUndefined();
       expect(shortLabel.props["aria-hidden"]).toBe("true");
     } finally {
@@ -768,7 +693,7 @@ describe("Models view", () => {
     try {
       const head = byClass(root, "div", "qg-breakdown__head")[0] as TestNode;
       const columns = head.children.filter((child) => child.kind === "element");
-      expect(columns.map((child) => graph.textOf(child))).toEqual([
+      expect(columns.map((child) => textOf(child))).toEqual([
         "Name",
         "CostAbout the API-equivalent estimate",
         "Tokens",
@@ -776,7 +701,7 @@ describe("Models view", () => {
       expect(API_EQUIVALENT_TOOLTIP).toBe(
         "API-equivalent estimate based on model pricing. Not actual billed spend.",
       );
-      expect(graph.textOf(root)).toContain("About the API-equivalent estimate");
+      expect(textOf(root)).toContain("About the API-equivalent estimate");
 
       expect(rowLabels(root)).toEqual([
         "model-alpha",
@@ -816,20 +741,21 @@ describe("Models view", () => {
       expect(childRows.length).toBe(13);
       const gamma = rowByLabel(root, "model-gamma") as TestNode;
       const gammaGroup = gamma.parent as TestNode;
-      const gammaChildren = graph
-        .elementsNamed(gammaGroup, "a")
-        .filter((row) => hasClass(row, "qg-breakdown__row--child"));
+      const gammaChildren = elementsNamed(gammaGroup, "a").filter((row) =>
+        hasClass(row, "qg-breakdown__row--child"),
+      );
       expect(gammaChildren.map(labelOf)).toEqual(["OpenAI"]);
 
       const delta = rowByLabel(root, "model-delta") as TestNode;
-      expect(graph.textOf(delta)).toContain("Partial estimate");
+      expect(textOf(delta)).toContain("≥ $3.00");
+      expect(textOf(delta)).not.toContain("Partial estimate");
       const beta = rowByLabel(root, "model-beta") as TestNode;
-      expect(graph.textOf(beta)).toContain("Unpriced");
-      expect(graph.textOf(beta)).not.toContain("≈ $—");
+      expect(textOf(beta)).toContain("Unpriced");
+      expect(textOf(beta)).not.toContain("≈ $—");
       const gammaRow = rowByLabel(root, "model-gamma") as TestNode;
-      expect(graph.textOf(gammaRow)).toContain("Free");
-      expect(graph.textOf(gammaRow)).not.toContain("≈ $0.00");
-      expect(graph.textOf(gammaRow)).not.toContain("Partial estimate");
+      expect(textOf(gammaRow)).toContain("Free");
+      expect(textOf(gammaRow)).not.toContain("≈ $0.00");
+      expect(textOf(gammaRow)).not.toContain("Partial estimate");
 
       const unknown = rowByLabel(root, "Unknown model") as TestNode;
       const empty = rowByLabel(root, "Empty model ID") as TestNode;
@@ -1859,9 +1785,9 @@ describe("Models view", () => {
 
       focus(hits[0] as TestNode);
       await settle();
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
       expect(tooltip).toBeDefined();
-      expect(graph.textOf(tooltip)).toContain("API-equivalent");
+      expect(textOf(tooltip)).toContain("API-equivalent");
     } finally {
       dispose();
     }
@@ -1892,10 +1818,10 @@ describe("Models view", () => {
         },
       ],
     };
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(modelsViewModule.ModelsView, {
+        createComponent(modelsViewModule.ModelsView, {
           snapshot,
           dimension: "model",
           onDimensionChange: () => {},
@@ -1903,14 +1829,13 @@ describe("Models view", () => {
       root,
     );
     try {
-      const table = graph.elementsNamed(root, "table")[0] as TestNode;
-      const rows = graph
-        .elementsNamed(table, "tr")
-        .filter((row) => graph.elementsNamed(row, "td").length > 0);
-      const apiCell = (row: TestNode) => graph.elementsNamed(row, "td")[1] as TestNode;
-      expect(graph.textOf(apiCell(rows[0] as TestNode))).toContain("Unpriced");
-      expect(graph.textOf(apiCell(rows[0] as TestNode))).not.toContain("≈ $—");
-      expect(graph.textOf(apiCell(rows[1] as TestNode))).toContain("Partial estimate");
+      const table = elementsNamed(root, "table")[0] as TestNode;
+      const rows = elementsNamed(table, "tr").filter((row) => elementsNamed(row, "td").length > 0);
+      const apiCell = (row: TestNode) => elementsNamed(row, "td")[1] as TestNode;
+      expect(textOf(apiCell(rows[0] as TestNode))).toContain("Unpriced");
+      expect(textOf(apiCell(rows[0] as TestNode))).not.toContain("≈ $—");
+      expect(textOf(apiCell(rows[1] as TestNode))).toContain("≥ $2.00");
+      expect(textOf(apiCell(rows[1] as TestNode))).not.toContain("Partial estimate");
     } finally {
       dispose();
     }
@@ -1956,7 +1881,7 @@ describe("Models view", () => {
       expect(combined).toBeDefined();
       const combinedPath = combined.props.d;
       const combinedTicks = byClass(root, "text", "qg-chart__axis-label--cost");
-      expect(graph.textOf(combinedTicks.at(-1) as TestNode)).toBe("8");
+      expect(textOf(combinedTicks.at(-1) as TestNode)).toBe("8");
       expect(combined.props["data-partial"]).toBe("true");
 
       const legend = legendItem(root, "model-alpha") as TestNode;
@@ -1965,9 +1890,9 @@ describe("Models view", () => {
       expect((byClass(root, "path", "qg-chart__cost-line")[0] as TestNode).props.d).toBe(
         combinedPath,
       );
-      expect(
-        graph.textOf(byClass(root, "text", "qg-chart__axis-label--cost").at(-1) as TestNode),
-      ).toBe("8");
+      expect(textOf(byClass(root, "text", "qg-chart__axis-label--cost").at(-1) as TestNode)).toBe(
+        "8",
+      );
       pointerLeave(legend);
       await settle();
 
@@ -1976,9 +1901,9 @@ describe("Models view", () => {
       expect((byClass(root, "path", "qg-chart__cost-line")[0] as TestNode).props.d).toBe(
         combinedPath,
       );
-      expect(
-        graph.textOf(byClass(root, "text", "qg-chart__axis-label--cost").at(-1) as TestNode),
-      ).toBe("8");
+      expect(textOf(byClass(root, "text", "qg-chart__axis-label--cost").at(-1) as TestNode)).toBe(
+        "8",
+      );
       expect(
         (byClass(root, "path", "qg-chart__cost-line")[0] as TestNode).props["data-partial"],
       ).toBe("true");
@@ -2036,7 +1961,7 @@ describe("Models view", () => {
     const { root, dispose } = mountModels();
     try {
       expect(byClass(root, "section", "qg-composition")).toHaveLength(0);
-      expect(graph.textOf(root)).not.toContain("Range composition");
+      expect(textOf(root)).not.toContain("Range composition");
     } finally {
       dispose();
     }
@@ -2096,26 +2021,21 @@ describe("Models view", () => {
       expect(points[0]?.props.y2).toBe(baseline);
 
       const costTicks = byClass(root, "text", "qg-chart__axis-label--cost");
-      expect(costTicks.map((tick) => graph.textOf(tick))).toEqual([
-        "0",
-        "0.5",
-        "1.0",
-        "1.5",
-        "2.0",
-      ]);
+      expect(costTicks.map((tick) => textOf(tick))).toEqual(["0", "0.5", "1.0", "1.5", "2.0"]);
 
       focus(bucketHits(root)[1] as TestNode);
       await settle();
-      const partialTooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(partialTooltip)).toContain("API-equivalent total");
-      expect(graph.textOf(partialTooltip)).toContain("partial");
+      const partialTooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(partialTooltip)).toContain("API-equivalent total");
+      expect(textOf(partialTooltip)).toContain("≥ $1.00");
+      expect(textOf(partialTooltip)).not.toContain("partial");
       blur(bucketHits(root)[1] as TestNode);
 
       focus(bucketHits(root)[2] as TestNode);
       await settle();
-      const unpricedTooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(unpricedTooltip)).toContain("Unpriced");
-      expect(graph.textOf(unpricedTooltip)).not.toContain("≈ $—");
+      const unpricedTooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(unpricedTooltip)).toContain("Unpriced");
+      expect(textOf(unpricedTooltip)).not.toContain("≈ $—");
       blur(bucketHits(root)[2] as TestNode);
     } finally {
       dispose();
@@ -2123,10 +2043,10 @@ describe("Models view", () => {
   });
 
   it("disambiguates provider aliases with raw ids in legend, table and breakdown", () => {
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(modelsViewModule.ModelsView, {
+        createComponent(modelsViewModule.ModelsView, {
           snapshot: providerAliasSnapshot(),
           dimension: "provider",
           onDimensionChange: () => {},
@@ -2136,12 +2056,12 @@ describe("Models view", () => {
     try {
       expect(
         legendItems(root)
-          .map((button) => graph.textOf(button))
+          .map((button) => textOf(button))
           .join(" "),
       ).toContain("Z.ai (zai)");
       expect(
         legendItems(root)
-          .map((button) => graph.textOf(button))
+          .map((button) => textOf(button))
           .join(" "),
       ).toContain("Z.ai (glm)");
       expect(rowLabels(root)).toEqual(["Z.ai (zai)", "Z.ai (glm)", "Zhipu"]);
@@ -2156,10 +2076,10 @@ describe("Models view", () => {
   });
 
   it("shows an honest empty state with no fabricated series", () => {
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(modelsViewModule.ModelsView, {
+        createComponent(modelsViewModule.ModelsView, {
           snapshot: zeroSnapshot("model", undefined),
           dimension: "model",
           onDimensionChange: () => {},
@@ -2167,8 +2087,8 @@ describe("Models view", () => {
       root,
     );
     try {
-      expect(graph.textOf(root)).toContain("No activity in this range.");
-      expect(graph.textOf(root)).toContain("No usage in this range.");
+      expect(textOf(root)).toContain("No activity in this range.");
+      expect(textOf(root)).toContain("No usage in this range.");
       expect(legendItems(root)).toHaveLength(0);
       expect(chartSegments(root)).toHaveLength(0);
     } finally {
@@ -2188,14 +2108,14 @@ describe("model and provider detail", () => {
     try {
       const shell = chartShell(root);
       expect(shell).toBeDefined();
-      expect(graph.textOf(shell?.title as TestNode)).toBe("Usage by provider");
+      expect(textOf(shell?.title as TestNode)).toBe("Usage by provider");
       expect(summaryText(root, "Total tokens")).toContain("600");
       expect(summaryText(root, "API-equivalent estimate")).toContain("≈ $6.00");
       expect(summaryText(root, "Sessions")).toContain("6");
       expect(summaryText(root, "Cache hit rate")).toContain("33.50%");
-      expect(graph.textOf(root)).toContain("Analytics");
-      expect(graph.textOf(root)).toContain("Models");
-      expect(graph.textOf(root)).toContain("model-alpha");
+      expect(textOf(root)).toContain("Analytics");
+      expect(textOf(root)).toContain("Models");
+      expect(textOf(root)).toContain("model-alpha");
       expect(byClass(root, "a", "qg-breakdown__row--child")).toHaveLength(0);
       expect(rowLabels(root)).toEqual([
         "OpenAI",
@@ -2213,9 +2133,9 @@ describe("model and provider detail", () => {
       expect(byClass(root, "h2", "qg-page-title")).toHaveLength(1);
       const pageTitle = byClass(root, "h2", "qg-page-title")[0] as TestNode;
       expect(hasClass(pageTitle, "qg-breakable")).toBe(true);
-      const crumb = graph
-        .elementsNamed(root, "span")
-        .find((node) => node.props["aria-current"] === "page");
+      const crumb = elementsNamed(root, "span").find(
+        (node) => node.props["aria-current"] === "page",
+      );
       expect(crumb && hasClass(crumb, "qg-breakable")).toBe(true);
     } finally {
       dispose();
@@ -2251,12 +2171,12 @@ describe("model and provider detail", () => {
       expect(openai.map((row) => row.props["data-phase"])).toEqual(["peak", "offpeak"]);
       // Each phase is a child of the provider's group, one level below the route.
       expect(openai.every((row) => row.parent === openaiGroup)).toBe(true);
-      expect(graph.textOf(openai[0] as TestNode)).toContain("≈ $3.00");
+      expect(textOf(openai[0] as TestNode)).toContain("≈ $3.00");
       expect(phaseTokens(openai[0] as TestNode)).toEqual({
         text: "1.0M",
         title: "1,000,000 tokens",
       });
-      expect(graph.textOf(openai[1] as TestNode)).toContain("≈ $1.00");
+      expect(textOf(openai[1] as TestNode)).toContain("≈ $1.00");
       expect(phaseTokens(openai[1] as TestNode)).toEqual({
         text: "500k",
         title: "500,000 tokens",
@@ -2264,8 +2184,8 @@ describe("model and provider detail", () => {
 
       const anthropic = phaseRows(root, "Anthropic");
       expect(anthropic.map(phaseLabelOf)).toEqual(["Peak", "Off-peak"]);
-      expect(graph.textOf(anthropic[0] as TestNode)).toContain("≈ $4.00");
-      expect(graph.textOf(anthropic[1] as TestNode)).toContain("≈ $2.00");
+      expect(textOf(anthropic[0] as TestNode)).toContain("≈ $4.00");
+      expect(textOf(anthropic[1] as TestNode)).toContain("≈ $2.00");
       expect(phaseTokens(anthropic[1] as TestNode)).toEqual({
         text: "2.0M",
         title: "2,000,000 tokens",
@@ -2285,11 +2205,11 @@ describe("model and provider detail", () => {
       expect(breakdownRows(root)).toHaveLength(6);
 
       // The data is no longer a separate provider/phase table appended below.
-      expect(graph.textOf(root)).not.toContain("Peak and off-peak history");
+      expect(textOf(root)).not.toContain("Peak and off-peak history");
 
       // The existing model-detail layout stays intact around the nested levels.
       expect(byClass(root, "h2", "qg-page-title")).toHaveLength(1);
-      expect(chartShell(root)?.title && graph.textOf(chartShell(root)?.title as TestNode)).toBe(
+      expect(chartShell(root)?.title && textOf(chartShell(root)?.title as TestNode)).toBe(
         "Usage by provider",
       );
 
@@ -2347,10 +2267,10 @@ describe("model and provider detail", () => {
         ],
       },
     };
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(modelsViewModule.ModelsView, {
+        createComponent(modelsViewModule.ModelsView, {
           snapshot,
           dimension: "model",
           onDimensionChange: () => {},
@@ -2373,7 +2293,7 @@ describe("model and provider detail", () => {
     );
     try {
       expect(summaryText(root, "Cache hit rate")).toBeUndefined();
-      expect(graph.textOf(root)).not.toContain("Cache hit rate");
+      expect(textOf(root)).not.toContain("Cache hit rate");
       expect(summaryText(root, "Total tokens")).toContain("120");
     } finally {
       dispose();
@@ -2390,13 +2310,13 @@ describe("model and provider detail", () => {
     try {
       const shell = chartShell(root);
       expect(shell).toBeDefined();
-      expect(graph.textOf(shell?.title as TestNode)).toBe("Usage by model");
+      expect(textOf(shell?.title as TestNode)).toBe("Usage by model");
       expect(summaryText(root, "Total tokens")).toContain("1,500");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("≈ $6.00");
-      expect(summaryText(root, "API-equivalent estimate")).toContain("Partial estimate");
+      expect(summaryText(root, "API-equivalent estimate")).toContain("≥ $6.00");
+      expect(summaryText(root, "API-equivalent estimate")).not.toContain("Partial estimate");
       expect(summaryText(root, "Sessions")).toContain("5");
       expect(summaryText(root, "Models")).toContain("5");
-      expect(graph.textOf(root)).not.toContain("Cache hit rate");
+      expect(textOf(root)).not.toContain("Cache hit rate");
       expect(rowLabels(root)).toEqual([
         "model-alpha",
         "model-epsilon",
@@ -2408,7 +2328,7 @@ describe("model and provider detail", () => {
       expect(beta.props.href).toBe(
         `/model/${encodeAnalyticsEntityToken(known("model-beta"))}?range=7d&group=provider`,
       );
-      expect(graph.textOf(root)).toContain("openai");
+      expect(textOf(root)).toContain("openai");
       expect(byClass(root, "h2", "qg-page-title")).toHaveLength(1);
     } finally {
       dispose();
@@ -2427,9 +2347,9 @@ describe("model and provider detail", () => {
       expect(summaryText(root, "API-equivalent estimate")).toContain("Free");
       expect(summaryText(root, "API-equivalent estimate")).not.toContain("≈ $0.00");
       const gamma = rowByLabel(root, "model-gamma") as TestNode;
-      expect(graph.textOf(gamma)).toContain("Free");
+      expect(textOf(gamma)).toContain("Free");
       const beta = rowByLabel(root, "model-beta") as TestNode;
-      expect(graph.textOf(beta)).toContain("Unpriced");
+      expect(textOf(beta)).toContain("Unpriced");
     } finally {
       dispose();
     }
@@ -2546,7 +2466,7 @@ describe("model and provider detail", () => {
         expect((logo.props.style as Record<string, string>)["--qg-provider-logo"]).toContain(
           "/assets/providers/generic.svg",
         );
-        expect(graph.textOf(header)).toContain(label);
+        expect(textOf(header)).toContain(label);
       } finally {
         dispose();
       }
@@ -2579,8 +2499,8 @@ describe("model and provider detail", () => {
       unknownIdentity,
     );
     try {
-      expect(graph.textOf(unknown.root)).toContain("Unknown model");
-      expect(graph.textOf(unknown.root)).not.toContain("Empty model ID");
+      expect(textOf(unknown.root)).toContain("Unknown model");
+      expect(textOf(unknown.root)).not.toContain("Empty model ID");
     } finally {
       unknown.dispose();
     }
@@ -2594,8 +2514,8 @@ describe("model and provider detail", () => {
       { kind: "known", id: "" },
     );
     try {
-      expect(graph.textOf(empty.root)).toContain("Empty model ID");
-      expect(graph.textOf(empty.root)).not.toContain("Unknown model");
+      expect(textOf(empty.root)).toContain("Empty model ID");
+      expect(textOf(empty.root)).not.toContain("Unknown model");
     } finally {
       empty.dispose();
     }
@@ -2763,8 +2683,13 @@ function mountApp(
     }),
     importApply: async () => ({ revision: "r", applied: {}, warnings: [] }),
   };
-  const root = graph.createTestRoot();
-  const stop = graph.mount(() => graph.createComponent(appModule.App, { client }), root);
+  const root = createTestRoot();
+  // SAFETY: the fake answers exactly the client calls the shell makes here; the
+  // rest of the client surface never reaches this render.
+  const stop = mountTestTree(
+    () => createComponent(appModule.App, { client: client as never }),
+    root,
+  );
   return {
     root,
     browser,
@@ -2790,22 +2715,20 @@ function mountApp(
 }
 
 function tabsOf(root: TestNode): TestNode | undefined {
-  return graph.elementsNamed(root, "nav").find((node) => hasClass(node, "qg-analytics-tabs"));
+  return elementsNamed(root, "nav").find((node) => hasClass(node, "qg-analytics-tabs"));
 }
 
 function tabLinks(root: TestNode): TestNode[] {
   const tabs = tabsOf(root);
-  return tabs ? graph.elementsNamed(tabs, "a") : [];
+  return tabs ? elementsNamed(tabs, "a") : [];
 }
 
 function rangeControl(root: TestNode): TestNode | undefined {
-  return graph
-    .elementsNamed(root, "div")
-    .find(
-      (node) =>
-        node.props["data-slot"] === "segmented-control-v2" &&
-        node.props["aria-label"] === "Time range",
-    );
+  return elementsNamed(root, "div").find(
+    (node) =>
+      node.props["data-slot"] === "segmented-control-v2" &&
+      node.props["aria-label"] === "Time range",
+  );
 }
 
 describe("peer Analytics / Models navigation", () => {
@@ -2820,9 +2743,9 @@ describe("peer Analytics / Models navigation", () => {
         "/models?range=24h",
       ]);
       expect(links.map((link) => link.props["aria-current"])).toEqual([undefined, "page"]);
-      expect(graph.textOf(chartTitle(app.root) as TestNode)).toBe("Usage by provider");
+      expect(textOf(chartTitle(app.root) as TestNode)).toBe("Usage by provider");
       const dimensionItems = segmentedItems(app.root, "Group usage by");
-      expect(dimensionItems.map((item) => graph.textOf(item))).toEqual(["Provider", "Model"]);
+      expect(dimensionItems.map((item) => textOf(item))).toEqual(["Provider", "Model"]);
       expect(dimensionItems.map((item) => item.props["aria-pressed"])).toEqual([true, false]);
       expect(rangeControl(app.root)).toBeDefined();
       expect(app.calls.groups).toEqual([{ range: "24h", dimension: "provider" }]);
@@ -2851,7 +2774,7 @@ describe("peer Analytics / Models navigation", () => {
       await app.follow("/models?range=24h&group=model");
       expect(app.calls.groups).toEqual([{ range: "24h", dimension: "model" }]);
       const modelItems = segmentedItems(app.root, "Group usage by");
-      expect(modelItems.map((item) => graph.textOf(item))).toEqual(["Provider", "Model"]);
+      expect(modelItems.map((item) => textOf(item))).toEqual(["Provider", "Model"]);
       expect(modelItems.map((item) => item.props["aria-pressed"])).toEqual([false, true]);
       expect(tabLinks(app.root).map((link) => link.props["aria-current"])).toEqual([
         undefined,
@@ -2864,7 +2787,7 @@ describe("peer Analytics / Models navigation", () => {
         dimension: "provider",
         filter: { dimension: "model", identity: known("model-alpha") },
       });
-      expect(graph.textOf(app.root)).toContain("model-alpha");
+      expect(textOf(app.root)).toContain("model-alpha");
       expect(tabLinks(app.root).map((link) => link.props["aria-current"])).toEqual([
         undefined,
         "page",
@@ -2876,7 +2799,7 @@ describe("peer Analytics / Models navigation", () => {
         dimension: "model",
         filter: { dimension: "provider", identity: known("openai") },
       });
-      expect(graph.textOf(app.root)).toContain("OpenAI");
+      expect(textOf(app.root)).toContain("OpenAI");
       expect(rangeControl(app.root)).toBeDefined();
       await app.follow("/models?range=7d");
       expect(app.calls.groups.at(-1)).toEqual({ range: "7d", dimension: "provider" });
@@ -2901,21 +2824,21 @@ describe("peer Analytics / Models navigation", () => {
     try {
       await settle();
       await settle();
-      expect(graph.textOf(app.root)).toContain("model-alpha");
+      expect(textOf(app.root)).toContain("model-alpha");
       expect(byClass(app.root, "div", "qg-error-card")).toHaveLength(0);
 
       await app.follow(betaPath);
       expect(byClass(app.root, "div", "qg-error-card")).toHaveLength(1);
       expect(byClass(app.root, "output", "qg-skeleton")).toHaveLength(0);
-      expect(graph.textOf(app.root)).not.toContain("model-alpha");
+      expect(textOf(app.root)).not.toContain("model-alpha");
 
       failBeta = false;
       app.emit("sessions.changed");
       await settle();
       await settle();
       expect(byClass(app.root, "div", "qg-error-card")).toHaveLength(0);
-      expect(graph.textOf(app.root)).toContain("model-beta");
-      expect(graph.textOf(app.root)).not.toContain("model-alpha");
+      expect(textOf(app.root)).toContain("model-beta");
+      expect(textOf(app.root)).not.toContain("model-alpha");
     } finally {
       app.dispose();
     }
@@ -2937,21 +2860,21 @@ describe("peer Analytics / Models navigation", () => {
     try {
       await settle();
       await settle();
-      expect(graph.textOf(app.root)).toContain("OpenAI");
+      expect(textOf(app.root)).toContain("OpenAI");
       expect(byClass(app.root, "div", "qg-error-card")).toHaveLength(0);
 
       await app.follow(anthropicPath);
       expect(byClass(app.root, "div", "qg-error-card")).toHaveLength(1);
       expect(byClass(app.root, "output", "qg-skeleton")).toHaveLength(0);
-      expect(graph.textOf(app.root)).not.toContain("OpenAI");
+      expect(textOf(app.root)).not.toContain("OpenAI");
 
       failAnthropic = false;
       app.emit("sessions.changed");
       await settle();
       await settle();
       expect(byClass(app.root, "div", "qg-error-card")).toHaveLength(0);
-      expect(graph.textOf(app.root)).toContain("Anthropic");
-      expect(graph.textOf(app.root)).not.toContain("OpenAI");
+      expect(textOf(app.root)).toContain("Anthropic");
+      expect(textOf(app.root)).not.toContain("OpenAI");
     } finally {
       app.dispose();
     }
@@ -2975,7 +2898,7 @@ describe("peer Analytics / Models navigation", () => {
 
       expect(app.browser.location.search).toBe("?range=30d&group=model");
       expect(byClass(app.root, "div", "qg-range-failure")).toHaveLength(1);
-      expect(graph.textOf(app.root)).toContain("Showing 7 days. Updating to 30 days failed.");
+      expect(textOf(app.root)).toContain("Showing 7 days. Updating to 30 days failed.");
       const row = rowByLabel(app.root, "model-alpha") as TestNode;
       expect(row.props.href).toBe(
         `/model/${encodeAnalyticsEntityToken(known("model-alpha"))}?range=7d&group=model`,
@@ -3029,24 +2952,22 @@ describe("peer Analytics / Models navigation", () => {
       await settle();
       await settle();
       const tokensSort = () =>
-        segmentedItems(app.root, "Sort breakdown").find((node) => graph.textOf(node) === "Tokens");
+        segmentedItems(app.root, "Sort breakdown").find((node) => textOf(node) === "Tokens");
       clickSegmented(app.root, "Sort breakdown", "Tokens");
       await settle();
       expect(tokensSort()?.props["aria-pressed"]).toBe(true);
       const control = findSegmented(app.root, "Group usage by") as TestNode;
       const providerControl = segmentedItems(app.root, "Group usage by").find(
-        (node) => graph.textOf(node) === "Provider",
+        (node) => textOf(node) === "Provider",
       ) as TestNode;
       click(providerControl);
       await settle();
 
       expect(findSegmented(app.root, "Group usage by")).toBe(control);
       expect(
-        segmentedItems(app.root, "Group usage by").find(
-          (node) => graph.textOf(node) === "Provider",
-        ),
+        segmentedItems(app.root, "Group usage by").find((node) => textOf(node) === "Provider"),
       ).toBe(providerControl);
-      expect(graph.textOf(chartTitle(app.root) as TestNode)).toBe("Usage by provider");
+      expect(textOf(chartTitle(app.root) as TestNode)).toBe("Usage by provider");
 
       (resolveProvider as (snapshot: AnalyticsGroupSnapshot) => void)(
         withRange(providerSnapshot(), "24h"),
@@ -3101,7 +3022,7 @@ describe("peer Analytics / Models navigation", () => {
       clickSegmented(app.root, "Group usage by", "Model");
       await settle();
       await settle();
-      expect(graph.textOf(chartTitle(app.root) as TestNode)).toBe("Usage by model");
+      expect(textOf(chartTitle(app.root) as TestNode)).toBe("Usage by model");
       expect(rowLabels(app.root)).toContain("model-alpha");
     } finally {
       app.dispose();
@@ -3125,10 +3046,10 @@ describe("peer Analytics / Models navigation", () => {
       await app.follow(openai.props.href as string);
       const modelsTab = tabLinks(app.root)[1] as TestNode;
       expect(modelsTab.props.href).toBe("/models?range=24h");
-      const breadcrumbs = graph
-        .elementsNamed(app.root, "nav")
-        .find((node) => hasClass(node, "qg-breadcrumbs")) as TestNode;
-      const crumbLinks = graph.elementsNamed(breadcrumbs, "a");
+      const breadcrumbs = elementsNamed(app.root, "nav").find((node) =>
+        hasClass(node, "qg-breadcrumbs"),
+      ) as TestNode;
+      const crumbLinks = elementsNamed(breadcrumbs, "a");
       expect(crumbLinks[1]?.props.href).toBe("/models?range=24h");
 
       await app.back();
@@ -3155,10 +3076,10 @@ describe("peer Analytics / Models navigation", () => {
         },
       ]);
       expect((tabLinks(app.root)[1] as TestNode).props.href).toBe("/models?range=24h");
-      const breadcrumbs = graph
-        .elementsNamed(app.root, "nav")
-        .find((node) => hasClass(node, "qg-breadcrumbs")) as TestNode;
-      expect(graph.elementsNamed(breadcrumbs, "a")[1]?.props.href).toBe("/models?range=24h");
+      const breadcrumbs = elementsNamed(app.root, "nav").find((node) =>
+        hasClass(node, "qg-breadcrumbs"),
+      ) as TestNode;
+      expect(elementsNamed(breadcrumbs, "a")[1]?.props.href).toBe("/models?range=24h");
       expect(rangeControl(app.root)).toBeDefined();
       expect(app.browser.location.search).toBe("?range=24h");
     } finally {
@@ -3180,12 +3101,10 @@ describe("peer Analytics / Models navigation", () => {
         `/provider/${encodeAnalyticsEntityToken(known("openai"))}?range=24h&group=model`,
       );
       expect((tabLinks(app.root)[1] as TestNode).props.href).toBe("/models?range=24h&group=model");
-      const breadcrumbs = graph
-        .elementsNamed(app.root, "nav")
-        .find((node) => hasClass(node, "qg-breadcrumbs")) as TestNode;
-      expect(graph.elementsNamed(breadcrumbs, "a")[1]?.props.href).toBe(
-        "/models?range=24h&group=model",
-      );
+      const breadcrumbs = elementsNamed(app.root, "nav").find((node) =>
+        hasClass(node, "qg-breadcrumbs"),
+      ) as TestNode;
+      expect(elementsNamed(breadcrumbs, "a")[1]?.props.href).toBe("/models?range=24h&group=model");
 
       await app.back();
       expect(app.browser.location.pathname + app.browser.location.search).toBe(
@@ -3213,12 +3132,12 @@ describe("peer Analytics / Models navigation", () => {
         filter: { dimension: "provider", identity: known("openai") },
       });
       expect((tabLinks(app.root)[1] as TestNode).props.href).toBe("/models?range=7d");
-      const breadcrumbs = graph
-        .elementsNamed(app.root, "nav")
-        .find((node) => hasClass(node, "qg-breadcrumbs")) as TestNode;
-      expect(graph.elementsNamed(breadcrumbs, "a")[1]?.props.href).toBe("/models?range=7d");
+      const breadcrumbs = elementsNamed(app.root, "nav").find((node) =>
+        hasClass(node, "qg-breadcrumbs"),
+      ) as TestNode;
+      expect(elementsNamed(breadcrumbs, "a")[1]?.props.href).toBe("/models?range=7d");
       expect(rangeControl(app.root)).toBeDefined();
-      expect(graph.textOf(app.root)).toContain("OpenAI");
+      expect(textOf(app.root)).toContain("OpenAI");
 
       await app.back();
       expect(app.browser.location.pathname + app.browser.location.search).toBe("/models?range=24h");
@@ -3234,9 +3153,9 @@ describe("peer Analytics / Models navigation", () => {
       await settle();
       await settle();
       const sectionLink = () =>
-        graph
-          .elementsNamed(app.root, "a")
-          .find((node) => node.props["aria-label"] === "Analytics") as TestNode;
+        elementsNamed(app.root, "a").find(
+          (node) => node.props["aria-label"] === "Analytics",
+        ) as TestNode;
       expect(sectionLink().props["aria-current"]).toBeUndefined();
       expect(sectionLink().props["data-section-active"]).toBe("true");
       expect(tabLinks(app.root).map((link) => link.props["aria-current"])).toEqual([
@@ -3244,7 +3163,7 @@ describe("peer Analytics / Models navigation", () => {
         "page",
       ]);
       expect(
-        graph.elementsNamed(app.root, "a").filter((link) => link.props["aria-current"] === "page"),
+        elementsNamed(app.root, "a").filter((link) => link.props["aria-current"] === "page"),
       ).toHaveLength(1);
 
       await app.follow("/analytics?range=24h");
@@ -3270,7 +3189,6 @@ describe("Models styles", () => {
     expect(styles).toContain("--qg-rank-other: var(--qg-text-muted);");
     expect(styles).toContain(".qg-analytics-tabs");
     expect(styles).toContain(".qg-breakdown");
-    expect(styles).toContain(".qg-partial");
     expect(styles).toContain(".qg-model-chart");
     expect(styles).toContain(".qg-chart__cost-line");
     expect(styles).toContain(".qg-chart__cost-isolated");

@@ -7,6 +7,18 @@
  * Nothing here styles the Panel or the browser dashboard.
  */
 
+/*
+ * The host sorts `session.header` items by the Slot's `order` and renders them as
+ * direct children of `.session-header-actions`: a content-sized row pinned to the
+ * header's inline end by the title's `flex: 1`. Our place among those items comes
+ * from the order constant in `gui.tsx`, and nothing here places the strip — an
+ * auto margin can only take that row's free space, and the row has none, so it
+ * measures as zero while looking like the anchor it is not. An item to our left
+ * growing widens the row on its start side; it does not move us. The sheet
+ * reaches the document through the `Style` registry, which is why it names
+ * nothing but our own classes: the host header and other plugins' items stay
+ * untouched.
+ */
 .qg-slot-strip {
   display: flex;
   flex: none;

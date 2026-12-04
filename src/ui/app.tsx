@@ -306,8 +306,9 @@ export function App(props: { client: DashboardClient }): JSX.Element {
       if (event.topic === "quota.changed") {
         setQuotaReloadToken((token) => token + 1);
         setUsageReloadToken((token) => token + 1);
-        // A local history change may have deleted rows the view still shows,
-        // which a provider poll never does.
+        // A local history change may have added or deleted the rows the view
+        // shows, which a provider poll never does. The payload it revalidates
+        // stays on screen, so an import never blanks the card.
         if (event.scope === "usage-history") setUsageHistoryToken((token) => token + 1);
         return;
       }

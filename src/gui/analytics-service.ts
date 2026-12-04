@@ -11,6 +11,7 @@ import { isAnalyticsGroupQuery } from "../contracts/analytics-entity.js";
 import type {
   AnalyticsGroupQuery,
   AnalyticsGroupSnapshot,
+  AnalyticsWorkerState,
   HomeSnapshot,
   ProjectSnapshot,
   SessionSnapshot,
@@ -41,6 +42,11 @@ export interface AnalyticsReadService {
   activity(query: UsageActivityQuery): Promise<UsageActivityResult>;
   /** Coalesced forced refresh (optional in the spec; always present here). */
   refresh(): Promise<void>;
+  /**
+   * Closed worker state for a diagnostics copy. A pure read: it never creates
+   * the transport, starts the worker or waits for an init in flight.
+   */
+  state(): AnalyticsWorkerState;
   /** Worker-side memory sample (benchmark/diagnostics; optional transport seam). */
   stats?(): Promise<AnalyticsWorkerMemoryStats>;
   /** Best-effort worker GC (benchmark/diagnostics; optional transport seam). */
@@ -245,6 +251,14 @@ export function createAnalyticsReadService(
     async refresh() {
       if (closed) throw new AnalyticsReadError("closed");
       await (await ensureTransport()).refresh();
+    },
+
+    state() {
+      if (permanentlyUnavailable) return "failed";
+      if (closed) return "disabled";
+      if (initialized) return "ready";
+      // Failures that have not exhausted the retry budget are still failures.
+      return failures > 0 ? "failed" : "disabled";
     },
 
     async stats() {

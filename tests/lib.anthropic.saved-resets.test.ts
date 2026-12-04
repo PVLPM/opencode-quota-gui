@@ -514,6 +514,214 @@ describe("local CLI quota path", () => {
     expect(second.quota?.saved_resets).toBeUndefined();
   });
 
+  it("keeps the last unexpired reset row when the cycle makes no request", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
+    httpMocks.fetchResponse.mockResolvedValue(response(200, { ...windows, cedar_ember: eligible }));
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
+
+    // One interval later another login's claim publishes the shared spacing record, which puts this
+    // login's own measurement outside its in-process reuse window. The next cycle for it therefore
+    // makes no request at all and has learned nothing about the inventory.
+    await vi.advanceTimersByTimeAsync(180_001);
+    await queryAnthropicQuotaWithOAuth("other-token");
+    const skipped = await getAnthropicDiagnostics();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(skipped.attemptOutcome).toBe("fresh");
+    expect(skipped.quotaMeasuredAtMs).toBe(NOW + 180_001);
+    expect(skipped.quota?.five_hour?.percentRemaining).toBe(43);
+    expect(skipped.quota?.saved_resets).toEqual({
+      availableCount: 1,
+      credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+    });
+
+    const result = await claudeAgentProvider.fetch({ config: {} } as never);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(result.entries.find((entry) => entry.rowKey === "claude-agent:resets")).toMatchObject({
+      kind: "value",
+      value: "1 available",
+      bankedResets: { availableCount: 1, credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }] },
+    });
+  });
+
+  it("drops a carried credit once its expiry passes and keeps the rest", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 2);
+    httpMocks.fetchResponse.mockResolvedValue(
+      response(200, {
+        ...windows,
+        cedar_ember: {
+          eligible: true,
+          grants: [
+            { resets_left: 1, paused: false, ends_at: new Date(NOW + 60_000).toISOString() },
+            { resets_left: 1, paused: false },
+          ],
+        },
+      }),
+    );
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets?.availableCount).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    await queryAnthropicQuotaWithOAuth("other-token");
+    const skipped = await getAnthropicDiagnostics();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    // The dated credit is gone; the credit with no provider expiry is still shown.
+    expect(skipped.quota?.saved_resets).toEqual({ availableCount: 1, credits: [{}] });
+  });
+
+  it("drops the carried row once no credit remains", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 2);
+    httpMocks.fetchResponse.mockResolvedValue(
+      response(200, {
+        ...windows,
+        cedar_ember: {
+          eligible: true,
+          grants: [
+            { resets_left: 1, paused: false, ends_at: new Date(NOW + 60_000).toISOString() },
+            { resets_left: 1, paused: false, ends_at: new Date(NOW + 120_000).toISOString() },
+          ],
+        },
+      }),
+    );
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets?.availableCount).toBe(2);
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    await queryAnthropicQuotaWithOAuth("other-token");
+    const skipped = await getAnthropicDiagnostics();
+    expect(skipped.quota?.five_hour?.percentRemaining).toBe(43);
+    expect(skipped.quota?.saved_resets).toBeUndefined();
+  });
+
+  it("keeps a measured empty inventory empty on a later skipped cycle", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
+    httpMocks.fetchResponse.mockResolvedValue(response(200, windows));
+    httpMocks.fetchResponse.mockResolvedValueOnce(
+      response(200, { ...windows, cedar_ember: eligible }),
+    );
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    await queryAnthropicQuotaWithOAuth("other-token");
+    const skipped = await getAnthropicDiagnostics();
+    expect(skipped.attemptOutcome).toBe("fresh");
+    expect(skipped.quota?.saved_resets).toBeUndefined();
+  });
+
+  it("reports the read's outcome so a measured absence is not a skip", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 4);
+    httpMocks.fetchResponse.mockResolvedValue(response(200, windows));
+    httpMocks.fetchResponse.mockResolvedValueOnce(
+      response(200, { ...windows, cedar_ember: eligible }),
+    );
+    const measured = await getAnthropicDiagnostics();
+    expect(measured.savedResetsRead).toBe("measured");
+    expect(measured.savedResetsMeasuredAtMs).toBe(NOW);
+
+    // The same request answering with no saved resets is still a measurement: of an empty one.
+    await vi.advanceTimersByTimeAsync(180_001);
+    const empty = await getAnthropicDiagnostics();
+    expect(empty.savedResetsRead).toBe("measured");
+    expect(empty.quota?.saved_resets).toBeUndefined();
+    expect(empty.savedResetsMeasuredAtMs).toBeUndefined();
+
+    // No request at all: the cycle cannot speak for the account.
+    await vi.advanceTimersByTimeAsync(180_001);
+    await queryAnthropicQuotaWithOAuth("other-token");
+    const skipped = await getAnthropicDiagnostics();
+    expect(skipped.savedResetsRead).toBe("skipped");
+    expect(skipped.quota?.saved_resets).toBeUndefined();
+
+    // A real attempt that failed proves neither eligibility nor expiry.
+    await vi.advanceTimersByTimeAsync(180_001);
+    httpMocks.fetchResponse.mockResolvedValueOnce(response(500, "x"));
+    const failed = await getAnthropicDiagnostics();
+    expect(failed.savedResetsRead).toBe("failed");
+    expect(failed.quota?.saved_resets).toBeUndefined();
+  });
+
+  it("carries no reset row across a credentials rejection or the skipped cycle after it", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
+    httpMocks.fetchResponse.mockResolvedValue(response(401, "unauthorized"));
+    httpMocks.fetchResponse.mockResolvedValueOnce(
+      response(200, { ...windows, cedar_ember: eligible }),
+    );
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toBeUndefined();
+
+    const skipped = await getAnthropicDiagnostics();
+    expect(skipped.attemptOutcome).toBe("fresh");
+    expect(skipped.quota?.saved_resets).toBeUndefined();
+  });
+
+  it("carries nothing through a 429 cooldown", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
+    httpMocks.fetchResponse.mockResolvedValue(response(200, windows));
+    httpMocks.fetchResponse.mockResolvedValueOnce(
+      response(200, { ...windows, cedar_ember: eligible }),
+    );
+    httpMocks.fetchResponse.mockResolvedValueOnce(response(429, "slow down"));
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toBeUndefined();
+
+    // The published cooldown makes the next cycle a skip, and a rate limit proves nothing about
+    // the inventory's eligibility: the row stays gone until a real measurement returns it.
+    const cooling = await getAnthropicDiagnostics();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(cooling.attemptOutcome).toBe("fresh");
+    expect(cooling.quota?.five_hour?.percentRemaining).toBe(43);
+    expect(cooling.quota?.saved_resets).toBeUndefined();
+  });
+
+  it("carries nothing to another login token", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
+    httpMocks.fetchResponse.mockResolvedValue(response(200, windows));
+    httpMocks.fetchResponse.mockResolvedValueOnce(
+      response(200, { ...windows, cedar_ember: eligible }),
+    );
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    readFileMock.mockResolvedValue(JSON.stringify({ claudeAiOauth: { accessToken: "tok-2" } }));
+    httpMocks.fetchResponse.mockResolvedValueOnce(response(500, "x"));
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toBeUndefined();
+
+    // The skipped cycle for that other login still carries nothing from the first one.
+    const skipped = await getAnthropicDiagnostics();
+    expect(skipped.quota?.five_hour?.percentRemaining).toBe(43);
+    expect(skipped.quota?.saved_resets).toBeUndefined();
+  });
+
   it.each([
     "500",
     "401",
@@ -597,6 +805,36 @@ describe("local CLI quota path", () => {
         value: "1 available",
         bankedResets: { availableCount: 1, credits: [{}] },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("dates a carried reset row by the measurement that reported it", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(NOW);
+      mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 2);
+      httpMocks.fetchResponse.mockResolvedValue(
+        response(200, { ...windows, cedar_ember: eligible }),
+      );
+      const first = await claudeAgentProvider.fetch({ config: {} } as never);
+      expect(
+        first.entries.find((entry) => entry.rowKey === "claude-agent:resets")?.accounting
+          .observedAtIso,
+      ).toBe(new Date(NOW).toISOString());
+
+      // The next cycle makes no request and reuses the inventory, so it must not date the row as
+      // an observation it did not make.
+      vi.setSystemTime(NOW + 2_000);
+      const skipped = await claudeAgentProvider.fetch({ config: {} } as never);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(skipped.entries.find((entry) => entry.rowKey === "claude-agent:resets")).toMatchObject(
+        {
+          value: "1 available",
+          accounting: { observedAtIso: new Date(NOW).toISOString() },
+        },
+      );
     } finally {
       vi.useRealTimers();
     }

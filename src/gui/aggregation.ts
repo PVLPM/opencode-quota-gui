@@ -28,13 +28,17 @@ import {
   type OpenCodeSessionInfo,
   rawAssistantRowFingerprint,
 } from "../lib/opencode-storage.js";
-import {
-  type PricingResolution,
-  priceTokenBucketsWithRecordedCost,
-  resolveAliasPricingProvenance,
-} from "../lib/quota-stats.js";
+import { type PricingResolution, resolveAliasPricingProvenance } from "../lib/quota-stats.js";
 import type { TokenBuckets } from "../lib/token-buckets.js";
 import { type ForkOwnerCandidate, selectForkOwnerCandidates } from "../lib/usage-ownership.js";
+import {
+  addPricedUsageRow,
+  createUsageCostAccumulator,
+  finalizeUsageCost,
+  mergeUsageCost,
+  priceUsageRow,
+  type UsageCostAccumulator,
+} from "../lib/usage-pricing.js";
 
 /**
  * Pure, in-memory GUI analytics over the raw P1 reads (design spec §6,
@@ -192,144 +196,36 @@ function tokenBucketsFromRaw(raw: OpenCodeRawAssistantRow["tokens"]): TokenBucke
   };
 }
 
-function totalBucketTokens(tokens: TokenBuckets): number {
-  return tokens.input + tokens.output + tokens.reasoning + tokens.cache_read + tokens.cache_write;
-}
-
 // ---------------------------------------------------------------------------
-// Costed token accumulation (reuses the existing pricing path unchanged)
+// Costed token accumulation (the shared row-pricing helper and accumulator)
 // ---------------------------------------------------------------------------
-
-interface CostedAccumulator {
-  input: number;
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-  reasoning: number;
-  costUsd: number;
-  pricedAny: boolean;
-  unpricedTokens: number;
-  unknownTokens: number;
-  recordedCostUsd: number;
-  recordedCostTokens: number;
-}
-
-function createAccumulator(): CostedAccumulator {
-  return {
-    input: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    output: 0,
-    reasoning: 0,
-    costUsd: 0,
-    pricedAny: false,
-    unpricedTokens: 0,
-    unknownTokens: 0,
-    recordedCostUsd: 0,
-    recordedCostTokens: 0,
-  };
-}
-
-function cloneAccumulator(accumulator: CostedAccumulator): CostedAccumulator {
-  return { ...accumulator };
-}
-
-function mergeAccumulator(target: CostedAccumulator, source: CostedAccumulator): void {
-  target.input += source.input;
-  target.cacheRead += source.cacheRead;
-  target.cacheWrite += source.cacheWrite;
-  target.output += source.output;
-  target.reasoning += source.reasoning;
-  target.costUsd += source.costUsd;
-  target.pricedAny = target.pricedAny || source.pricedAny;
-  target.unpricedTokens += source.unpricedTokens;
-  target.unknownTokens += source.unknownTokens;
-  target.recordedCostUsd += source.recordedCostUsd;
-  target.recordedCostTokens += source.recordedCostTokens;
-}
-
-function finalizeAccumulator(accumulator: CostedAccumulator): CostedTokens {
-  const stack: TokenStack = {
-    input: accumulator.input,
-    cacheRead: accumulator.cacheRead,
-    cacheWrite: accumulator.cacheWrite,
-    output: accumulator.output,
-    reasoning: accumulator.reasoning,
-  };
-  return {
-    ...stack,
-    total: sumTokenStack(stack),
-    apiEquivalentCostUsd: accumulator.pricedAny ? accumulator.costUsd : null,
-    unpricedTokens: accumulator.unpricedTokens,
-    unknownTokens: accumulator.unknownTokens,
-    ...recordedCostFields(accumulator.recordedCostUsd, accumulator.recordedCostTokens),
-  };
-}
-
-/** Shared recorded-cost provenance fields; omitted when no fallback contributed. */
-export function recordedCostFields(
-  costUsd: number,
-  tokens: number,
-): Partial<Pick<CostedTokens, "recordedCostUsd" | "recordedCostTokens">> {
-  return costUsd > 0 ? { recordedCostUsd: costUsd, recordedCostTokens: tokens } : {};
-}
 
 /**
- * Add one physical row to an accumulator using the existing pricing resolver,
- * per-message cost calculation, and unpriced/unknown classification. Tokens
- * are always counted; a missing estimate is reported as a count, never
- * silently dropped, and is never provider-reported money.
+ * Add one physical row through the shared pricing helper. Tokens are always
+ * counted; a missing estimate is reported as a count, never silently dropped,
+ * and is never provider-reported money. Analytics is the surface that opts into
+ * OpenCode's recorded cost when no models.dev rate prices the route.
  */
 function addRawStep(
-  accumulator: CostedAccumulator,
+  accumulator: UsageCostAccumulator,
   row: OpenCodeRawAssistantRow,
   pricingCache: Map<string, PricingResolution>,
 ): void {
-  const tokens = tokenBucketsFromRaw(row.tokens);
-  accumulator.input += tokens.input;
-  accumulator.cacheRead += tokens.cache_read;
-  accumulator.cacheWrite += tokens.cache_write;
-  accumulator.output += tokens.output;
-  accumulator.reasoning += tokens.reasoning;
-
-  const outcome = priceTokenBucketsWithRecordedCost({
-    providerID: row.providerID,
-    modelID: row.modelID,
-    tokens,
-    recordedCostUsd: row.cost,
-    // A completed physical row is priced at its own assistant completion
-    // instant; never infer a timestamp from a range boundary or wall clock.
-    atMs: row.completedAtMs,
-    cache: pricingCache,
-  });
-
-  if (outcome.status === "partial") {
-    accumulator.pricedAny = true;
-    accumulator.costUsd += outcome.costUsd;
-    accumulator.unpricedTokens += outcome.unpricedTokens;
-    return;
-  }
-
-  if (outcome.status === "priced") {
-    accumulator.pricedAny = true;
-    accumulator.costUsd += outcome.costUsd;
-    return;
-  }
-
-  if (outcome.status === "recorded_cost") {
-    accumulator.pricedAny = true;
-    accumulator.costUsd += outcome.costUsd;
-    accumulator.recordedCostUsd += outcome.costUsd;
-    accumulator.recordedCostTokens += outcome.recordedTokens;
-    return;
-  }
-
-  const total = totalBucketTokens(tokens);
-  if (outcome.status === "unpriced") {
-    accumulator.unpricedTokens += total;
-  } else {
-    accumulator.unknownTokens += total;
-  }
+  addPricedUsageRow(
+    accumulator,
+    priceUsageRow(
+      {
+        providerID: row.providerID,
+        modelID: row.modelID,
+        tokens: tokenBucketsFromRaw(row.tokens),
+        recordedCostUsd: row.cost,
+        // A completed physical row is priced at its own assistant completion
+        // instant; never infer a timestamp from a range boundary or wall clock.
+        atMs: row.completedAtMs,
+      },
+      { recordedCostFallback: true, cache: pricingCache },
+    ),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -651,8 +547,8 @@ function buildUsage(
 ): Usage {
   const window = rangeWindow(range, nowMs);
   const boundaries = planRangeBuckets(range, nowMs, earliestMs, { timeZone });
-  const bucketAccumulators = boundaries.map(() => createAccumulator());
-  const totals = createAccumulator();
+  const bucketAccumulators = boundaries.map(() => createUsageCostAccumulator());
+  const totals = createUsageCostAccumulator();
   const pricingCache = new Map<string, PricingResolution>();
   const sessionIds = new Set<string>();
 
@@ -671,9 +567,9 @@ function buildUsage(
     buckets: boundaries.map((boundary, index) => ({
       startMs: boundary.startMs,
       endMs: boundary.endMs,
-      tokens: finalizeAccumulator(bucketAccumulators[index]!),
+      tokens: finalizeUsageCost(bucketAccumulators[index]!),
     })),
-    totals: finalizeAccumulator(totals),
+    totals: finalizeUsageCost(totals),
     stepCount: steps.length,
     sessionCount: sessionIds.size,
     stale: false,
@@ -725,8 +621,8 @@ function buildHome(
     const latest = projectLatestActivityMs(model, projectId, window);
     if (range !== "lifetime" && latest === undefined) continue;
 
-    const accumulator = createAccumulator();
-    const bucketAccumulators = usage.buckets.map(() => createAccumulator());
+    const accumulator = createUsageCostAccumulator();
+    const bucketAccumulators = usage.buckets.map(() => createUsageCostAccumulator());
     const pricingCache = new Map<string, PricingResolution>();
     for (const step of steps) {
       addRawStep(accumulator, step.row, pricingCache);
@@ -744,8 +640,8 @@ function buildHome(
     projects.push({
       projectId,
       name: projectName(model, projectId),
-      tokens: finalizeAccumulator(accumulator),
-      buckets: bucketAccumulators.map((bucket) => finalizeAccumulator(bucket)),
+      tokens: finalizeUsageCost(accumulator),
+      buckets: bucketAccumulators.map((bucket) => finalizeUsageCost(bucket)),
       rootSessionCount,
       latestActivityAtMs: latest ?? 0,
     });
@@ -795,7 +691,7 @@ function buildProject(
     if (range !== "lifetime" && latest === undefined) continue;
 
     const memberIds = new Set(tree.memberIds);
-    const accumulator = createAccumulator();
+    const accumulator = createUsageCostAccumulator();
     for (const step of scopedSteps) {
       if (memberIds.has(step.sessionId)) addRawStep(accumulator, step.row, pricingCache);
     }
@@ -806,7 +702,7 @@ function buildProject(
     const row: ProjectRootRow = {
       sessionId: tree.rootId,
       title: sessionTitle(rootSession),
-      tokens: finalizeAccumulator(accumulator),
+      tokens: finalizeUsageCost(accumulator),
       latestActivityAtMs: latest ?? 0,
     };
     if (worktreeLabel) row.worktreeLabel = worktreeLabel;
@@ -814,7 +710,7 @@ function buildProject(
   }
   roots.sort(compareRootRows);
 
-  const totalsAccumulator = createAccumulator();
+  const totalsAccumulator = createUsageCostAccumulator();
   const contributingSessions = new Set<string>();
   for (const step of scopedSteps) {
     addRawStep(totalsAccumulator, step.row, pricingCache);
@@ -827,7 +723,7 @@ function buildProject(
     range,
     window,
     roots,
-    totals: { ...finalizeAccumulator(totalsAccumulator), sessionCount: contributingSessions.size },
+    totals: { ...finalizeUsageCost(totalsAccumulator), sessionCount: contributingSessions.size },
     usage,
     stale: false,
   };
@@ -1045,20 +941,20 @@ function buildSessionSnapshot(
 
   const pricingCache = new Map<string, PricingResolution>();
   const aliasPricingCache: AliasPricingCache = new Map();
-  const ownAccumulators = new Map<string, CostedAccumulator>();
+  const ownAccumulators = new Map<string, UsageCostAccumulator>();
   for (const node of order) {
-    const accumulator = createAccumulator();
+    const accumulator = createUsageCostAccumulator();
     for (const step of model.ownedBySession.get(node.id) ?? []) {
       addRawStep(accumulator, step.row, pricingCache);
     }
     ownAccumulators.set(node.id, accumulator);
   }
 
-  const subtreeAccumulators = new Map<string, CostedAccumulator>();
+  const subtreeAccumulators = new Map<string, UsageCostAccumulator>();
   const subtreeNodeCounts = new Map<string, number>();
   const subtreeLatest = new Map<string, number>();
   for (const node of order) {
-    subtreeAccumulators.set(node.id, cloneAccumulator(ownAccumulators.get(node.id)!));
+    subtreeAccumulators.set(node.id, { ...ownAccumulators.get(node.id)! });
     subtreeNodeCounts.set(node.id, 1);
     subtreeLatest.set(node.id, sessionOwnLatestMs(model, node.id));
   }
@@ -1071,7 +967,7 @@ function buildSessionSnapshot(
     if (parentId === undefined) continue;
     const parentIndex = nodeIndex.get(parentId);
     if (parentIndex === undefined || parentIndex > index) continue;
-    mergeAccumulator(subtreeAccumulators.get(parentId)!, subtreeAccumulators.get(id)!);
+    mergeUsageCost(subtreeAccumulators.get(parentId)!, subtreeAccumulators.get(id)!);
     subtreeNodeCounts.set(parentId, subtreeNodeCounts.get(parentId)! + subtreeNodeCounts.get(id)!);
     subtreeLatest.set(parentId, Math.max(subtreeLatest.get(parentId)!, subtreeLatest.get(id)!));
   }
@@ -1088,8 +984,8 @@ function buildSessionSnapshot(
       title: sessionTitle(session),
       depth,
       childIds,
-      ownTokens: finalizeAccumulator(ownAccumulators.get(id)!),
-      subtreeTokens: finalizeAccumulator(subtreeAccumulators.get(id)!),
+      ownTokens: finalizeUsageCost(ownAccumulators.get(id)!),
+      subtreeTokens: finalizeUsageCost(subtreeAccumulators.get(id)!),
       stepCount: ownSteps.length,
       subtreeNodeCount: subtreeNodeCounts.get(id)!,
       latestActivityAtMs: subtreeLatest.get(id)!,
@@ -1146,8 +1042,8 @@ function buildSessionSnapshot(
   });
   markInputMarkers(steps, sessionId, model.dataset.userMessages ?? []);
 
-  const treeTotals = createAccumulator();
-  for (const node of order) mergeAccumulator(treeTotals, ownAccumulators.get(node.id)!);
+  const treeTotals = createUsageCostAccumulator();
+  for (const node of order) mergeUsageCost(treeTotals, ownAccumulators.get(node.id)!);
 
   // Markers explain drops in the blue focus-context series, so only the focus
   // session's own compactions belong here. A descendant compaction is not a
@@ -1203,10 +1099,10 @@ function buildSessionSnapshot(
     steps,
     compactionMarkers,
     ownSummary: {
-      ...finalizeAccumulator(ownAccumulators.get(sessionId)!),
+      ...finalizeUsageCost(ownAccumulators.get(sessionId)!),
       stepCount: focusSteps.length,
     },
-    treeTotals: finalizeAccumulator(treeTotals),
+    treeTotals: finalizeUsageCost(treeTotals),
     stepSemantics: STEP_SEMANTICS,
   };
 }

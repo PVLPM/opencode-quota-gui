@@ -337,8 +337,8 @@ describe("synthetic GUI smoke", () => {
     expect(JSON.stringify(mistral)).not.toContain("synthetic-mistral-account");
 
     // The Antigravity card is the conditional-ring fixture. Its three reported
-    // buckets ring every window packed outward-in, and the rows arrive in the
-    // provider's display order: model group, shorter window first.
+    // buckets ring every window, packed outward-in in the card's own row order,
+    // which is the provider's display order: model group, shorter window first.
     const antigravity = cards.find((card) => card.providerId === "antigravity-cli");
     expect(antigravity).toMatchObject({
       providerLabel: "Antigravity CLI",
@@ -353,8 +353,8 @@ describe("synthetic GUI smoke", () => {
     expect(
       antigravity?.primaryQuotaWindows?.map((window) => [rowIdSuffix(window.rowId), window.slot]),
     ).toEqual([
-      ["named:3p-5h|quota:percent", 0],
-      ["named:gemini-weekly|quota:percent", 1],
+      ["named:gemini-weekly|quota:percent", 0],
+      ["named:3p-5h|quota:percent", 1],
       ["named:3p-weekly|quota:percent", 2],
     ]);
 

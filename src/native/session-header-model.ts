@@ -70,7 +70,7 @@ export type HeaderPeak = "now" | "soon";
 
 export interface HeaderRing {
   rowId: string;
-  /** Stable provider-defined ring position: 0 outer, 1 middle, 2 inner. */
+  /** Packed ring track: 0 outer, 1 middle, 2 inner. */
   slot: PrimaryQuotaWindowSlot;
   label: string;
   /** Clamped displayed percentage, following the used/remaining preference. */
@@ -101,9 +101,9 @@ export interface HeaderCard {
    * Zero to three concentric primary usage windows, sorted by their packed
    * slot. Empty means no classified primary window, never an empty or zero
    * quota; the card still has a token and its rows remain in the combined
-   * preview. The server packs the tracks, so the rings a card does have always
-   * start at the outermost one; a ring row the user hides leaves its track
-   * empty rather than moving the others.
+   * preview. The server resolves the ring order from the effective Quota row
+   * order, and visibility applies before packing, so the rings a card shows
+   * always start at the outermost track with none empty between them.
    */
   rings: HeaderRing[];
   /** Every meaningful visible percentage row, including auxiliary metrics. */
@@ -172,19 +172,26 @@ export interface PrimaryRingRow {
   slot: PrimaryQuotaWindowSlot;
 }
 
+/** Tracks in paint order, so a packed position is never a cast. */
+const SLOT_BY_POSITION = [0, 1, 2] as const satisfies readonly PrimaryQuotaWindowSlot[];
+
 /**
  * Resolves the server's primary references against this card's visible rows.
- * The reference's `slot` is authoritative: the server already packed the tracks
- * from the outermost one, so a reference the user hid, or one missing from the
- * payload, contributes no ring and leaves that track empty instead of moving
- * the others. Packing never happens on the client, so hiding one ring never
- * repaints the rest.
+ * The reference's `slot` is the server's ring order, and the server already
+ * resolved it from the effective Quota row order; the client never decides
+ * which window is outermost.
+ *
+ * Visibility applies before packing: a reference the user hid, or one missing
+ * from the payload, holds no track, so the rings that remain are packed from the
+ * outermost track inward with none empty between them. Hiding the outer ring
+ * therefore moves the rest outward instead of leaving a hole; the surviving
+ * order is still the server's.
  *
  * Defensive checks repeat the DTO guard's rules: a reference pointing at a
  * non-percent row, an out-of-range slot, a repeated rowId or a repeated slot is
- * ignored, and the result is capped at three. Rings are returned in slot order
- * so the renderer can paint outside-in without trusting the payload's array
- * order.
+ * ignored, and the result is capped at three. References are read in slot order
+ * and returned in their packed track order, so the renderer can paint
+ * outside-in without trusting the payload's array order.
  */
 export function primaryRingRows(
   card: ProviderCard,
@@ -201,9 +208,9 @@ export function primaryRingRows(
   const rings: PrimaryRingRow[] = [];
   const seenRows = new Set<string>();
   const seenSlots = new Set<PrimaryQuotaWindowSlot>();
-  for (const reference of references) {
-    // Claim both identities before resolution: a hidden or missing row keeps
-    // its slot reserved, and a malformed duplicate cannot steal another track.
+  for (const reference of [...references].sort((left, right) => left.slot - right.slot)) {
+    // Claim both identities before resolution: a malformed duplicate cannot
+    // steal another reference's place in the server's ring order.
     if (
       !isPrimaryQuotaWindowSlot(reference.slot) ||
       seenRows.has(reference.rowId) ||
@@ -215,10 +222,11 @@ export function primaryRingRows(
     seenSlots.add(reference.slot);
     const row = rowsById.get(reference.rowId);
     if (row === undefined) continue;
-    rings.push({ row, slot: reference.slot });
-    if (rings.length === 3) break;
+    const slot = SLOT_BY_POSITION[rings.length];
+    if (slot === undefined) break;
+    rings.push({ row, slot });
   }
-  return rings.sort((left, right) => left.slot - right.slot);
+  return rings;
 }
 
 /** Every meaningful percent row, in full-card order; auxiliary rows have no ring but stay in preview. */

@@ -11,23 +11,34 @@ import type { UsagePoint, UsageRangeKey } from "../contracts/usage";
  * the dashed line; it never invents a projection.
  */
 
-export interface UsageRunwayHint {
-  kind: "before_reset" | "lasts_past_reset";
-  /** Exhaustion time for `before_reset`; absent for `lasts_past_reset`. */
-  projectedAtMs?: number;
-  /** Provider reset time, when the row carries a parseable one. */
-  resetAtMs?: number;
-}
+/**
+ * One card row's forecast, as the quota card already computed it.
+ *
+ * `lasts_past_reset` carries the level the average burn reaches at the reset, so
+ * the chart draws the trajectory the card describes rather than a line that
+ * stays at the current reading.
+ */
+export type UsageRunwayHint =
+  | {
+      kind: "before_reset";
+      /** Projected exhaustion time. */
+      projectedAtMs: number;
+      /** Provider reset time, when the row carries a parseable one. */
+      resetAtMs?: number;
+    }
+  | {
+      kind: "lasts_past_reset";
+      /** Provider reset time; required, because the projection ends there. */
+      resetAtMs: number;
+      /** Projected remaining percent at that reset, as the card computed it. */
+      projectedRemainingPercent: number;
+    };
 
 export interface UsageRunwayProjection {
   /** Time the dashed line ends. */
   endMs: number;
-  /**
-   * Remaining percent at the end. Zero for a projected exhaustion; absent for
-   * `lasts_past_reset`, where the line continues at the last reading because no
-   * exhaustion is projected before the reset.
-   */
-  toRemainingPercent?: number;
+  /** Remaining percent at the end: zero for a projected exhaustion. */
+  toRemainingPercent: number;
 }
 
 /** The stable account/row key shared by a Usage window and its quota card row. */
@@ -57,10 +68,12 @@ export function usageRunwayIndex(
       if (row.kind !== "percent" || row.runway === undefined) continue;
       const resetAtMs = parseTimestamp(row.resetAtIso);
       if (row.runway.kind === "lasts_past_reset") {
-        if (resetAtMs === undefined) continue;
+        const projectedRemainingPercent = row.runway.projectedRemainingPercent;
+        if (resetAtMs === undefined || !Number.isFinite(projectedRemainingPercent)) continue;
         index.set(usageRunwayKey(card.cardId, row.rowId), {
           kind: "lasts_past_reset",
           resetAtMs,
+          projectedRemainingPercent,
         });
         continue;
       }
@@ -108,7 +121,7 @@ export function usageRunwayProjection(input: {
   if (hint.kind === "lasts_past_reset") {
     if (resetAtMs === undefined || resetAtMs <= nowMs) return undefined;
     if (range !== "current" && resetAtMs > axis.endMs) return undefined;
-    return { endMs: resetAtMs };
+    return { endMs: resetAtMs, toRemainingPercent: hint.projectedRemainingPercent };
   }
 
   const projectedAtMs =

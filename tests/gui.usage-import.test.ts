@@ -7,7 +7,7 @@
  * upsert-max, cross-harness exclusion, Codex rate-limit series, pricing and the
  * privacy-safe text columns.
  */
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -25,9 +25,17 @@ import {
 } from "../src/gui/quota-observation.js";
 import { createUsageImporter } from "../src/gui/usage-import-service.js";
 import { createUsageRecorder, type UsageRecorder } from "../src/gui/usage-recorder.js";
-import { openOpenCodeSqliteReadOnly } from "../src/lib/opencode-sqlite.js";
-import { hashUsageImport, sanitizeUsageImportModelId } from "../src/lib/usage-import.js";
-import { openUsageStore, type UsageStore } from "../src/lib/usage-store.js";
+import type { ClaudeCodeImportCursor } from "../src/lib/claude-code-history.js";
+import {
+  openOpenCodeSqliteReadOnly,
+  openOpenCodeSqliteWritable,
+} from "../src/lib/opencode-sqlite.js";
+import {
+  hashUsageImport,
+  sanitizeUsageImportModelId,
+  usageImportFileKey,
+} from "../src/lib/usage-import.js";
+import { openUsageStore, type UsageImportState, type UsageStore } from "../src/lib/usage-store.js";
 
 const BASE = Date.parse("2026-11-01T10:00:00.000Z");
 const MINUTE = 60_000;
@@ -91,6 +99,21 @@ async function store(): Promise<UsageStore> {
   return opened;
 }
 
+/** One harness's stored invocation rows, read outside the writer. */
+async function invocationCount(harness: "claude-code" | "codex"): Promise<number> {
+  const reader = await openOpenCodeSqliteReadOnly(dbPath);
+  try {
+    return (
+      reader.get<{ total: number }>(
+        "SELECT COUNT(*) AS total FROM usage_import_invocations WHERE harness = ?",
+        [harness],
+      )?.total ?? 0
+    );
+  } finally {
+    reader.close();
+  }
+}
+
 function card(): ProviderCard {
   const row: QuotaCardRow = {
     rowId: `card-a#${ROW_KEY}` as RowId,
@@ -132,7 +155,8 @@ interface ClaudeLine {
   sessionId?: string;
   timestamp?: string;
   model?: string;
-  tokens?: Record<string, number>;
+  /** Raw `message.usage`; a cache-creation TTL split nests an object. */
+  tokens?: Record<string, unknown>;
 }
 
 function claudeLine(options: ClaudeLine = {}): string {
@@ -158,8 +182,8 @@ function claudeLine(options: ClaudeLine = {}): string {
   })}\n`;
 }
 
-async function writeClaude(lines: string): Promise<string> {
-  const path = join(claudeRoot, "projects", "-SECRET-PROJECT", `${CLAUDE_SESSION}.jsonl`);
+async function writeClaude(lines: string, session = CLAUDE_SESSION): Promise<string> {
+  const path = join(claudeRoot, "projects", "-SECRET-PROJECT", `${session}.jsonl`);
   await mkdir(join(path, ".."), { recursive: true });
   await writeFile(path, lines);
   return path;
@@ -335,24 +359,117 @@ describe("usage import", () => {
     const claude = entries.find((entry) => entry.providerId === "anthropic");
     const codex = entries.find((entry) => entry.providerId === "openai");
     expect(claude).toMatchObject({ modelId: "claude-sonnet-4-5", stepCount: 1 });
-    expect(claude?.tokens).toMatchObject({ input: 10, cacheRead: 100, cacheWrite: 50, output: 20 });
-    expect(claude?.tokens.apiEquivalentCostUsd).not.toBeNull();
-    expect(claude?.tokens.apiEquivalentCostUsd ?? 0).toBeGreaterThan(0);
+    expect(claude?.tokens).toMatchObject({
+      input: 10,
+      cacheRead: 100,
+      cacheWrite: 50,
+      output: 20,
+      total: 180,
+    });
+    // models.dev claude-sonnet-4-5: 3.00 input, 15.00 output, 0.30 cache read,
+    // 3.75 five-minute cache write. 10·3 + 20·15 + 100·0.3 + 50·3.75 = 547.5 µUSD.
+    expect(claude?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.0005475, 12);
+    // Codex reports reasoning inside output_tokens, so two 100-token outputs of
+    // which 20 are reasoning are 160 output + 40 reasoning, never 200 + 40.
     expect(codex).toMatchObject({ modelId: "gpt-5", effort: "high", stepCount: 2 });
     expect(codex?.tokens).toMatchObject({
       input: 1600,
       cacheRead: 400,
-      output: 200,
+      output: 160,
       reasoning: 40,
+      total: 2200,
     });
-    expect(codex?.tokens.apiEquivalentCostUsd).not.toBeNull();
-    expect(codex?.tokens.apiEquivalentCostUsd ?? 0).toBeGreaterThan(0);
+    // models.dev gpt-5: 1.25 input, 0.125 cache read, 10.00 output (reasoning
+    // prices as output). 1600·1.25 + 200·10 + 400·0.125 = 4050 µUSD.
+    expect(codex?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.00405, 12);
 
     const status = await recorder.importStatus();
     expect(status).toEqual([
       { harness: "claude-code", enabled: true, lastImportedAtMs: BASE, status: "ok" },
       { harness: "codex", enabled: true, lastImportedAtMs: BASE, status: "ok" },
     ]);
+  });
+
+  it("prices a one-hour Claude cache write at twice the base input rate", async () => {
+    await writeClaude(
+      claudeLine({
+        tokens: {
+          input_tokens: 10,
+          cache_read_input_tokens: 100,
+          cache_creation_input_tokens: 50,
+          cache_creation: {
+            ephemeral_5m_input_tokens: 30,
+            ephemeral_1h_input_tokens: 20,
+          },
+          output_tokens: 20,
+        },
+      }),
+    );
+    const db = await store();
+    const recorder = makeRecorder({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    recorder.observe(liveSnapshot());
+    await recorder.flush();
+
+    const result = await recorder.queryImportedActivity({
+      intervals: [{ startMs: 0, endMs: BASE + 60 * MINUTE }],
+      providerIds: ["alpha"],
+    });
+    const claude = result.intervals[0]?.entries[0];
+    // Both TTLs are cache writes, so the recorded bucket is their sum.
+    expect(claude?.tokens).toMatchObject({ cacheWrite: 50, total: 180 });
+    // ...but only the 20 one-hour tokens bill at 2× the 3.00 input rate, while
+    // the 30 five-minute tokens keep the catalog's 3.75 cache_write rate:
+    // 10·3 + 20·15 + 100·0.3 + 30·3.75 + 20·6 = 592.5 µUSD.
+    expect(claude?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.0005925, 12);
+  });
+
+  it("re-derives already imported Codex rows on migration and keeps polled history", async () => {
+    const db = await store();
+    const recorder = makeRecorder({
+      store: db,
+      settings: { claudeCode: false, codex: false },
+      now: () => BASE,
+    });
+    recorder.observe(liveSnapshot());
+    await recorder.flush();
+    // The row an earlier build stored: `output_tokens` still contained the
+    // reasoning tokens, which the total and the cost then counted twice.
+    db.recordImportedInvocations("codex", [
+      {
+        atMs: BASE,
+        model: "gpt-5",
+        tokens: { input: 800, cacheRead: 200, cacheWrite: 0, output: 100, reasoning: 20 },
+        dedupeKey: hashUsageImport("codex-invocation", "legacy-row"),
+      },
+    ]);
+    db.close();
+
+    // Put the file back in the shape the previous build left it in: no
+    // 1h-write column, schema version 4.
+    const downgraded = await openOpenCodeSqliteWritable(dbPath);
+    try {
+      downgraded.exec("ALTER TABLE usage_import_invocations DROP COLUMN cache_write_1h_tokens");
+      downgraded.run("UPDATE usage_meta SET value = '4' WHERE key = 'schema_version'");
+    } finally {
+      downgraded.close();
+    }
+
+    const migrated = await store();
+    expect(migrated.historyFacts().schemaVersion).toBe(5);
+    const result = migrated.queryImportedActivity(
+      { intervals: [{ startMs: 0, endMs: BASE + MINUTE }], providerIds: ["alpha"] },
+      ["codex"],
+    );
+    const codex = result.intervals[0]?.entries[0];
+    expect(codex?.tokens).toMatchObject({ output: 80, reasoning: 20, total: 1100 });
+    expect(codex?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.002025, 12);
+    // Polled quota history is not import data and every migration keeps it.
+    expect(migrated.query({ startMs: 0, endMs: BASE + MINUTE }).runs).toHaveLength(1);
   });
 
   it("imports only appended history on the next opportunity", async () => {
@@ -507,6 +624,57 @@ describe("usage import", () => {
     expect(claude).toHaveLength(1);
     expect(claude[0]?.tokens.input).toBe(10);
     expect(codexRootLookups).toBe(0);
+  });
+
+  it("excludes OpenCode-owned Claude Code records from every segmented interval", async () => {
+    // The Usage intervals read asks for many segments in one pass, so the
+    // ownership exclusion has to hold per segment and never repeat a step across
+    // two of them: one owned session, one owned message, one independent session.
+    await writeClaude(
+      claudeLine() +
+        claudeLine({
+          id: "msg-SECRET-0002",
+          requestId: "req-SECRET-0002",
+          uuid: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+          sessionId: CLAUDE_SESSION_B,
+          timestamp: "2026-11-01T10:02:00.000Z",
+        }) +
+        claudeLine({
+          id: "msg-SECRET-0003",
+          requestId: "req-SECRET-0003",
+          uuid: "cccccccc-dddd-4eee-8fff-ffffffffffff",
+          sessionId: CLAUDE_SESSION_C,
+          timestamp: "2026-11-01T10:03:00.000Z",
+        }),
+    );
+    const db = await store();
+    const recorder = makeRecorder({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+    recorder.recordClaudeOwnership(CLAUDE_SESSION, "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff");
+    await recorder.flush();
+    recorder.observe(liveSnapshot());
+    await recorder.flush();
+
+    const result = await recorder.queryImportedActivity({
+      // 10:01 falls in the first segment, 10:02 and 10:03 in the second.
+      intervals: [
+        { startMs: 0, endMs: BASE + 90 * 1000 },
+        { startMs: BASE + 90 * 1000, endMs: BASE + 60 * MINUTE },
+      ],
+      providerIds: ["anthropic"],
+    });
+
+    const [before, after] = result.intervals;
+    expect(before?.entries).toEqual([]);
+    // Only the unowned session survives, counted once in the one segment that
+    // contains it — the OpenCode-owned transcripts are excluded from both.
+    expect(after?.entries).toHaveLength(1);
+    expect(after?.entries[0]?.providerId).toBe("anthropic");
+    expect(after?.entries[0]?.tokens.input).toBe(10);
+    expect(after?.entries[0]?.stepCount).toBe(1);
   });
 
   it("stores Codex rate limits as separate provider-observed series with resets", async () => {
@@ -842,21 +1010,6 @@ describe("usage import", () => {
 });
 
 describe("deleting imported history", () => {
-  /** One harness's stored invocation rows, read outside the writer. */
-  async function invocationCount(harness: "claude-code" | "codex"): Promise<number> {
-    const reader = await openOpenCodeSqliteReadOnly(dbPath);
-    try {
-      return (
-        reader.get<{ total: number }>(
-          "SELECT COUNT(*) AS total FROM usage_import_invocations WHERE harness = ?",
-          [harness],
-        )?.total ?? 0
-      );
-    } finally {
-      reader.close();
-    }
-  }
-
   function makeImporter(options: {
     store: UsageStore;
     settings: { claudeCode: boolean; codex: boolean };
@@ -1029,6 +1182,281 @@ describe("deleting imported history", () => {
     }
     // The polled series the recorder captured is not import data.
     expect(db.query({ startMs: 0, endMs: BASE + 60 * MINUTE }).runs.length).toBeGreaterThan(0);
+  });
+});
+
+/**
+ * A switched-off harness keeps its cursor in the store, so the next enable
+ * resumes the persisted offsets. The run byte budget is the observable cost of
+ * getting that wrong: a scan that restarts at offset 0 spends it on history
+ * that is already imported and never reaches the records appended meanwhile.
+ */
+describe("resuming an importer after a disable", () => {
+  function makeImporter(options: {
+    store: UsageStore;
+    settings: { claudeCode: boolean; codex: boolean };
+    now: () => number;
+    maxBytesPerRun?: number;
+  }) {
+    return createUsageImporter({
+      store: async () => options.store,
+      loadSettings: async () => options.settings,
+      rootFor: (harness) => (harness === "claude-code" ? claudeRoot : codexRoot),
+      now: options.now,
+      ...(options.maxBytesPerRun === undefined ? {} : { maxBytesPerRun: options.maxBytesPerRun }),
+    });
+  }
+
+  function claudeCursor(state: UsageImportState | undefined): ClaudeCodeImportCursor | undefined {
+    return state?.cursor === undefined
+      ? undefined
+      : (JSON.parse(state.cursor) as ClaudeCodeImportCursor);
+  }
+
+  async function claudeEntry(importer: ReturnType<typeof createUsageImporter>) {
+    const result = await importer.queryActivity(
+      { intervals: [{ startMs: 0, endMs: BASE + 60 * MINUTE }], providerIds: ["alpha"] },
+      ["claude-code"],
+    );
+    return result.intervals[0]?.entries.find((entry) => entry.providerId === "anthropic");
+  }
+
+  it("backfills a fresh enable from offset zero and records the end offset", async () => {
+    const lines = claudeLine();
+    const path = await writeClaude(lines);
+    const db = await store();
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    const cursor = claudeCursor(db.getImportState("claude-code"));
+    expect(cursor?.version).toBe(2);
+    // No cursor existed, so the whole transcript was read from its start.
+    const file = cursor?.files[usageImportFileKey(path)];
+    expect(file?.byteOffset).toBe(Buffer.byteLength(lines));
+    expect(file?.size).toBe(Buffer.byteLength(lines));
+  });
+
+  it("resumes at the persisted cursor instead of rereading history after a disable", async () => {
+    const firstLines = claudeLine();
+    const firstPath = await writeClaude(firstLines);
+    const secondPath = await writeClaude(
+      claudeLine({
+        id: "msg-SECRET-0002",
+        requestId: "req-SECRET-0002",
+        uuid: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        timestamp: "2026-11-01T10:03:00.000Z",
+      }),
+      CLAUDE_SESSION_B,
+    );
+    const db = await store();
+    let clock = BASE;
+    // Discovery order is the budget lever: the unchanged transcript is read
+    // first, so a scan that restarted at offset 0 spends its budget there.
+    expect(firstPath < secondPath).toBe(true);
+    const settings = { claudeCode: true, codex: false };
+    const enabled = makeImporter({ store: db, settings, now: () => clock });
+    await enabled.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(2);
+    const imported = db.getImportState("claude-code");
+    expect(imported).toMatchObject({ enabled: true, status: "ok" });
+    const cursorsBefore = claudeCursor(imported)?.files ?? {};
+    expect(cursorsBefore[usageImportFileKey(firstPath)]?.byteOffset).toBe(
+      Buffer.byteLength(firstLines),
+    );
+
+    // Turning the switch off stops collection but keeps the cursor: only an
+    // explicit history reset deletes it.
+    settings.claudeCode = false;
+    clock += 2 * MINUTE;
+    await enabled.maybeRun(MINUTE);
+    const disabled = db.getImportState("claude-code");
+    expect(disabled?.enabled).toBe(false);
+    expect(disabled?.cursor).toBe(imported?.cursor);
+
+    // History that arrived while the importer was off. The resumed scan reads
+    // only these appended bytes; one that restarted at offset 0 would spend its
+    // whole budget on the two unchanged transcripts above and miss them.
+    await appendFile(
+      secondPath,
+      claudeLine({
+        id: "msg-SECRET-0003",
+        requestId: "req-SECRET-0003",
+        uuid: "cccccccc-dddd-4eee-8fff-000000000000",
+        timestamp: "2026-11-01T10:06:00.000Z",
+        tokens: {
+          input_tokens: 7,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: 3,
+        },
+      }),
+    );
+    clock += 2 * MINUTE;
+    settings.claudeCode = true;
+    const resumed = makeImporter({ store: db, settings, now: () => clock, maxBytesPerRun: 1 });
+    await resumed.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(3);
+    const claude = await claudeEntry(resumed);
+    expect(claude?.stepCount).toBe(3);
+    expect(claude?.tokens.input).toBe(27);
+    const state = db.getImportState("claude-code");
+    expect(state).toMatchObject({ enabled: true, status: "ok" });
+    const cursorsAfter = claudeCursor(state)?.files ?? {};
+    // The transcript that did not change kept its recorded frontier.
+    expect(cursorsAfter[usageImportFileKey(firstPath)]).toEqual(
+      cursorsBefore[usageImportFileKey(firstPath)],
+    );
+    expect(cursorsAfter[usageImportFileKey(secondPath)]?.byteOffset).toBe(
+      (await stat(secondPath)).size,
+    );
+  });
+
+  it("rereads from offset zero when the source file was truncated", async () => {
+    const path = await writeClaude(claudeLine());
+    const db = await store();
+    let clock = BASE;
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => clock,
+    });
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(1);
+    const before = (await stat(path)).size;
+
+    // A shorter rewrite is a truncation: the recorded offset is past its end.
+    await writeFile(
+      path,
+      claudeLine({
+        id: "msg-SECRET-0004",
+        requestId: "req-SECRET-0004",
+        uuid: "dddddddd-eeee-4fff-8000-111111111111",
+        timestamp: "2026-11-01T10:05:00.000Z",
+        tokens: { input_tokens: 4, output_tokens: 2 },
+      }),
+    );
+    const after = (await stat(path)).size;
+    expect(after).toBeLessThan(before);
+
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(2);
+    const claude = await claudeEntry(importer);
+    expect(claude?.stepCount).toBe(2);
+    expect(claude?.tokens.input).toBe(14);
+    expect(
+      claudeCursor(db.getImportState("claude-code"))?.files[usageImportFileKey(path)],
+    ).toMatchObject({ size: after, byteOffset: after });
+  });
+
+  it("rereads from offset zero when the persisted cursor is not readable", async () => {
+    const lines = claudeLine();
+    const path = await writeClaude(lines);
+    const db = await store();
+    db.setImportState("claude-code", { enabled: true, cursor: "{not-json" });
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    const cursor = claudeCursor(db.getImportState("claude-code"));
+    expect(cursor?.version).toBe(2);
+    expect(cursor?.files[usageImportFileKey(path)]?.byteOffset).toBe(Buffer.byteLength(lines));
+  });
+
+  it("rereads from offset zero when the persisted cursor has an unknown version", async () => {
+    await writeClaude(claudeLine());
+    const db = await store();
+    db.setImportState("claude-code", {
+      enabled: true,
+      cursor: JSON.stringify({ version: 99, files: {}, parentReplayKeys: [] }),
+    });
+    const importer = makeImporter({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    expect(claudeCursor(db.getImportState("claude-code"))?.version).toBe(2);
+  });
+
+  it("stays idempotent when a cursor commit fails", async () => {
+    const lines = claudeLine();
+    const path = await writeClaude(lines);
+    const db = await store();
+    let clock = BASE;
+    let failNext = false;
+    // Rows and cursor land in one transaction, so a failure must leave the
+    // previous frontier in place and the retry must upsert, not duplicate.
+    const flaky = Object.assign(Object.create(db) as UsageStore, {
+      commitImportChunk: (chunk: Parameters<UsageStore["commitImportChunk"]>[0]) => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("commit-failed");
+        }
+        return db.commitImportChunk(chunk);
+      },
+    });
+    const importer = makeImporter({
+      store: flaky,
+      settings: { claudeCode: true, codex: false },
+      now: () => clock,
+    });
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(1);
+
+    await appendFile(
+      path,
+      claudeLine({
+        id: "msg-SECRET-0005",
+        requestId: "req-SECRET-0005",
+        uuid: "eeeeeeee-ffff-4000-8111-222222222222",
+        timestamp: "2026-11-01T10:07:00.000Z",
+        tokens: {
+          input_tokens: 7,
+          cache_read_input_tokens: 0,
+          cache_creation_input_tokens: 0,
+          output_tokens: 3,
+        },
+      }),
+    );
+    failNext = true;
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+
+    expect(await invocationCount("claude-code")).toBe(1);
+    expect(db.getImportState("claude-code")?.status).toBe("error");
+    expect(
+      claudeCursor(db.getImportState("claude-code"))?.files[usageImportFileKey(path)]?.byteOffset,
+    ).toBe(Buffer.byteLength(lines));
+
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(2);
+    const claude = await claudeEntry(importer);
+    expect(claude?.stepCount).toBe(2);
+    expect(claude?.tokens.input).toBe(17);
+
+    // The record that landed is not written twice on the next opportunity.
+    clock += 2 * MINUTE;
+    await importer.maybeRun(MINUTE);
+    expect(await invocationCount("claude-code")).toBe(2);
   });
 });
 

@@ -11,7 +11,7 @@
 
 import type { Plugin } from "@opencode/plugin";
 
-import { sanitizeSingleLineDisplayText } from "./display-sanitize.js";
+import { redactAbsolutePaths, sanitizeSingleLineDisplayText } from "./display-sanitize.js";
 import { getOpenCodeDbPath } from "./opencode-db-path.js";
 
 import type { AuthData } from "./types.js";
@@ -116,6 +116,14 @@ let unboundWarningShown = false;
 const credentialFailures = new Map<string, CredentialFailure>();
 /** One `resolve()` at a time per connection id. */
 const pendingResolves = new Map<string, Promise<ResolveOutcome>>();
+/**
+ * Bumped by each credential change. A read captures it when it starts and may
+ * change shared state (`credentialFailures`, `pendingResolves`, `lastListError`)
+ * only while it still matches: a login change makes every read already in
+ * flight obsolete, and its late outcome must neither impose that login's retry
+ * delay on the new one nor delete the new login's shared resolve.
+ */
+let credentialEpoch = 0;
 let lastListError: { at: number; detail: string } | undefined;
 
 /**
@@ -194,19 +202,33 @@ export function getCredentialDatabasePaths(): string[] {
 /**
  * Makes `source` the one reads use until the returned function unbinds it.
  * Unbinding removes only this binding; the last binding still bound wins.
+ *
+ * Another source brings another set of logins, so changing the one in effect
+ * drops what the previous source cached and fences the reads it still has
+ * running, exactly as a credential change does.
  */
 export function bindCredentialSource(source: CredentialSource): () => void {
   const binding = { source };
   credentialSources.push(binding);
+  notifyCredentialsChanged();
   return () => {
     const index = credentialSources.indexOf(binding);
-    if (index !== -1) credentialSources.splice(index, 1);
+    if (index === -1) return;
+    // Removing a binding another one already shadowed changes nothing.
+    const wasInEffect = index === credentialSources.length - 1;
+    credentialSources.splice(index, 1);
+    if (wasInEffect) notifyCredentialsChanged();
   };
 }
 
-/** Drops cached logins, failed-login entries and the last `list()` error. */
+/**
+ * Drops cached logins, failed-login entries, in-flight resolves and the last
+ * `list()` error.
+ */
 export function notifyCredentialsChanged(): void {
+  credentialEpoch += 1;
   credentialFailures.clear();
+  pendingResolves.clear();
   authCache.clear();
   authCacheGeneration += 1;
   lastListError = undefined;
@@ -241,7 +263,11 @@ export function scrubCredentialErrorText(message: string): string {
 }
 
 function credentialErrorDetail(error: unknown): string {
-  return scrubCredentialErrorText(error instanceof Error ? error.message : String(error));
+  // The detail reaches quota status, so a path from an OpenCode error is scrubbed here,
+  // where every stored failure and list error passes.
+  return redactAbsolutePaths(
+    scrubCredentialErrorText(error instanceof Error ? error.message : String(error)),
+  );
 }
 
 type ConnectionSlot =
@@ -254,10 +280,13 @@ type ResolveOutcome = { value: CredentialValue } | { failure: CredentialFailure 
 async function activeConnectionSlots(
   integration: CredentialIntegration,
   integrationId: string,
+  epoch: number,
 ): Promise<ConnectionSlot[]> {
   try {
     const connection = await integration.connection.active(integrationId);
-    credentialFailures.delete(integrationId);
+    // A late lookup for a login that is no longer current proves nothing about
+    // the new one, so it neither clears nor records a failure.
+    if (epoch === credentialEpoch) credentialFailures.delete(integrationId);
     // An env connection means no stored login; providers apply their own env rules.
     return connection?.type === "credential" ? [{ integrationId, connection }] : [];
   } catch (error) {
@@ -268,7 +297,7 @@ async function activeConnectionSlots(
       integrationId,
       label: "",
     };
-    credentialFailures.set(integrationId, activeFailure);
+    if (epoch === credentialEpoch) credentialFailures.set(integrationId, activeFailure);
     return [{ integrationId, activeFailure }];
   }
 }
@@ -310,15 +339,18 @@ async function activeListedConnection(
 async function listedConnectionSlots(
   integration: CredentialIntegration,
   integrationIds: readonly string[],
+  epoch: number,
 ): Promise<ListedConnectionSlots> {
   let listed: Map<string, readonly Connection[]> | undefined;
   try {
     const { data } = await integration.list();
     listed = new Map(data.map((info) => [info.id, info.connections]));
-    lastListError = undefined;
+    if (epoch === credentialEpoch) lastListError = undefined;
   } catch (error) {
     // One malformed login anywhere makes list() fail; each id's active login still reads.
-    lastListError = { at: Date.now(), detail: credentialErrorDetail(error) };
+    if (epoch === credentialEpoch) {
+      lastListError = { at: Date.now(), detail: credentialErrorDetail(error) };
+    }
   }
 
   const slots: ConnectionSlot[] = [];
@@ -326,7 +358,7 @@ async function listedConnectionSlots(
   for (const integrationId of integrationIds) {
     const connections = listed?.get(integrationId);
     if (connections === undefined) {
-      for (const slot of await activeConnectionSlots(integration, integrationId)) {
+      for (const slot of await activeConnectionSlots(integration, integrationId, epoch)) {
         slots.push(slot);
         if ("connection" in slot) activeConnections.set(integrationId, slot.connection);
       }
@@ -351,25 +383,30 @@ function recordResolveFailure(
   connection: CredentialConnection,
   failure: Omit<CredentialFailure, "at" | "label">,
 ): ResolveOutcome {
-  const recorded: CredentialFailure = { ...failure, at: Date.now(), label: connection.label };
-  credentialFailures.set(connection.id, recorded);
-  return { failure: recorded };
+  // The caller commits this only while its credential epoch is still current.
+  return { failure: { ...failure, at: Date.now(), label: connection.label } };
 }
 
 /**
  * Resolves one connection (OpenCode may refresh its token). A login that failed
  * less than a minute ago is not resolved again; concurrent reads share one call.
+ *
+ * Both the remembered failure and the shared promise belong to one credential
+ * epoch: an obsolete read neither inherits them nor writes its own outcome into
+ * them, so a late failure for the previous login cannot delay the new one.
  */
 function resolveCredentialConnection(
   integration: CredentialIntegration,
   integrationId: string,
   connection: CredentialConnection,
+  epoch: number,
 ): Promise<ResolveOutcome> {
-  const failure = credentialFailures.get(connection.id);
+  const current = epoch === credentialEpoch;
+  const failure = current ? credentialFailures.get(connection.id) : undefined;
   if (failure && Date.now() - failure.at < FAILED_LOGIN_RETRY_MS) {
     return Promise.resolve({ failure });
   }
-  const pending = pendingResolves.get(connection.id);
+  const pending = current ? pendingResolves.get(connection.id) : undefined;
   if (pending) return pending;
 
   const outcome = (async (): Promise<ResolveOutcome> => {
@@ -382,7 +419,6 @@ function resolveCredentialConnection(
           integrationId,
         });
       }
-      credentialFailures.delete(connection.id);
       return { value };
     } catch (error) {
       return recordResolveFailure(connection, {
@@ -391,10 +427,22 @@ function resolveCredentialConnection(
         integrationId,
       });
     }
-  })().finally(() => {
-    pendingResolves.delete(connection.id);
-  });
-  pendingResolves.set(connection.id, outcome);
+  })()
+    .then((result) => {
+      // The original caller still receives its own outcome; only the epoch that
+      // is current now may change what the next read sees.
+      if (epoch === credentialEpoch) {
+        if ("failure" in result) credentialFailures.set(connection.id, result.failure);
+        else credentialFailures.delete(connection.id);
+      }
+      return result;
+    })
+    .finally(() => {
+      if (epoch === credentialEpoch && pendingResolves.get(connection.id) === outcome) {
+        pendingResolves.delete(connection.id);
+      }
+    });
+  if (current) pendingResolves.set(connection.id, outcome);
   return outcome;
 }
 
@@ -409,6 +457,7 @@ async function credentialRowForSlot(
   integration: CredentialIntegration,
   slot: ConnectionSlot,
   methods: readonly CredentialMethod[] | undefined,
+  epoch: number,
 ): Promise<CredentialRow> {
   if ("activeFailure" in slot) {
     const failure = slot.activeFailure;
@@ -425,7 +474,12 @@ async function credentialRowForSlot(
   }
 
   const { connection } = slot;
-  const outcome = await resolveCredentialConnection(integration, slot.integrationId, connection);
+  const outcome = await resolveCredentialConnection(
+    integration,
+    slot.integrationId,
+    connection,
+    epoch,
+  );
   if ("value" in outcome) {
     return {
       id: connection.id,
@@ -456,6 +510,7 @@ async function credentialRowsForSlots(
   integration: CredentialIntegration,
   slots: readonly ConnectionSlot[],
   methods: readonly CredentialMethod[] | undefined,
+  epoch: number,
   activeConnections?: ReadonlyMap<string, CredentialConnection>,
 ): Promise<CredentialRow[]> {
   const wanted = slots.filter((slot) => {
@@ -468,7 +523,7 @@ async function credentialRowsForSlots(
   const pairs = await Promise.all(
     wanted.map(async (slot) => ({
       slot,
-      row: await credentialRowForSlot(integration, slot, methods),
+      row: await credentialRowForSlot(integration, slot, methods, epoch),
     })),
   );
   return pairs.map(({ slot, row }, index) => {
@@ -485,19 +540,24 @@ export function createIntegrationCredentialSource(
   return {
     kind: "opencode-integration-api",
     async readRows(request) {
+      // Captured before discovery: a login change resets the shared state while
+      // this read is still collecting slots, and everything it learns afterwards
+      // is already obsolete.
+      const epoch = credentialEpoch;
       if (request.firstOnly) {
         const slots: ConnectionSlot[] = [];
         for (const integrationId of request.integrationIds) {
-          slots.push(...(await activeConnectionSlots(integration, integrationId)));
+          slots.push(...(await activeConnectionSlots(integration, integrationId, epoch)));
         }
-        return credentialRowsForSlots(integration, slots, request.methods);
+        return credentialRowsForSlots(integration, slots, request.methods, epoch);
       }
 
       const { slots, activeConnections } = await listedConnectionSlots(
         integration,
         request.integrationIds,
+        epoch,
       );
-      return credentialRowsForSlots(integration, slots, request.methods, activeConnections);
+      return credentialRowsForSlots(integration, slots, request.methods, epoch, activeConnections);
     },
   };
 }

@@ -19,6 +19,7 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 | E | Usage navigation, charts, inspection, breakdown (browser + native) | done: redesign against owner feedback (shared frame tabs, compact plot, account meta); model breakdown UI removed with the D7.2 deferral |
 | F | Integration, benchmarks, review, screenshots, draft PR | done: Oracle + security reviews fixed, integrated verify, responsive screenshots; draft PR #41 awaiting external acceptance |
 | G | New providers: Mistral Vibe, Antigravity CLI | done (see capability matrix) |
+| H | Analytics index and warm presentation in `analytics.sqlite` (D14) | v1.4.0 integration candidate: draft PR #42 into `feat/v1.4.0`, awaiting external acceptance |
 
 ## Investigation findings (summary)
 
@@ -42,8 +43,9 @@ Branch `feat/v1.4.0`, base `main@8c0aad2e` (v1.3.3).
 - Analytics worker keeps deduplicated owned steps in hour buckets with
   precomputed API-equivalent cost; effort (`variant`) is staged but dropped
   in `toOwnedStep` (`src/gui/analytics-model.ts`).
-- The plugin writes JSON only today; read-only SQLite wrapper exists for
-  `bun:sqlite` (OpenCode host) and `node:sqlite` (Node CLI).
+- At the start of v1.4.0 the plugin wrote JSON only; a read-only SQLite
+  wrapper existed for `bun:sqlite` (OpenCode host) and `node:sqlite` (Node
+  CLI). Usage history (D1) and the Analytics store (D14) now write SQLite.
 
 Full capability matrix: see [Provider capability matrix](#provider-capability-matrix).
 
@@ -140,13 +142,14 @@ is at/after the earlier observation's `resetAt` and the new `resetAt` is later.
 Reset marker time: the earlier observation's `resetAt` when the provider
 supplied it as an absolute timestamp; otherwise "reset between observations".
 
-### D5 Continuity (solid vs dashed)
+### D5 Continuity (observed vs unobserved)
 Consecutive samples are a continuously observed interval when the same
 collector run recorded them as consecutive attempts for that card with no
 intervening failure/cooldown/retained cycle **and** the elapsed time is at most
 twice the collector's configured poll interval at that time (timer/sleep
-tolerance). Otherwise the interval is unobserved: dashed connector when both
-endpoints are in the same epoch, disconnected when a boundary intervenes.
+tolerance). Otherwise the interval is unobserved: the epoch's one line still
+crosses it, the interval is inspectable and its tooltip names a monitoring gap,
+and only a boundary disconnects the line.
 Explicit interruption evidence always wins over the elapsed-time tolerance: a
 recorded failed/cooldown/retained/missing attempt between the two samples, or a
 different collector session, breaks the link even when the elapsed time is
@@ -219,10 +222,14 @@ derived from the observations themselves and is unaffected.
 
 Unchanged: burn, points, links, resets, conflicts, monitoring gaps, the
 `importedActivity` sections read from the plugin's own SQLite store, and the
-quota-history store schema. `usage-attribution.ts` and the worker `activity`
-command stay in place as reusable implementation for v1.5.0. The D8.1
-presence-span rival eligibility left the snapshot builder with the deferral
-(it only ever fed attribution); the store still computes the spans.
+quota-history store schema. Each section is now merged into the recorded totals
+and the one Usage breakdown of every card of the provider its harness bills, and
+stays a standalone section only when no card of that provider exists at all;
+imported Codex quota history joins the same card by the same rule ("Imported
+Codex history in the OpenAI card"). `usage-attribution.ts`
+and the worker `activity` command stay in place as reusable implementation for
+v1.5.0. The D8.1 presence-span rival eligibility left the snapshot builder with
+the deferral (it only ever fed attribution); the store still computes the spans.
 
 ### D8 Account eligibility
 OpenCode serves a provider through one credential at a time and records no
@@ -289,8 +296,9 @@ D10.2 integration (part 2):
   absolute provider timestamp (`exact`), while `resets_in_seconds` is a local
   offset (`estimated`). Import cursors and last outcome live in
   `usage_meta` (`import_state:<harness>`), so restarts resume, and a
-  disabled-to-enabled transition re-reads from offset 0 (idempotent through
-  dedupe keys).
+  disabled-to-enabled transition resumes from those persisted per-file cursors
+  too: disabling keeps the cursor, so only an absent cursor — a fresh opt-in or
+  a deleted history — backfills from offset 0.
 - Import runs only after a live quota cycle the host already performs. It is
   single-flight and debounced by that poll interval, reads at most 16 MiB of
   newly appended data per harness per opportunity, and never performs a
@@ -305,7 +313,9 @@ D10.2 integration (part 2):
 - Imported Codex rate limits become `codex-import` series whose `cardId` is
   `codex-import:<accountHash>` with row keys `window:five_hour` /
   `window:week` for exact 300 / 10080 minute windows, otherwise
-  `named:<limitId>|<window>|<minutes>`. They are not merged into OpenAI cards.
+  `named:<limitId>|<window>|<minutes>`. Stored identity and ids never change;
+  the *presentation* joins them to the OpenAI account card while that account
+  is provable (see "Imported Codex history in the OpenAI card" below).
 - A rollout without `creator_account_id` carries no account identity, so those
   readings are scoped to the session (rollout thread) they came from:
   `codex-import:unknown:<threadHash>`. An unknown account is never merged with
@@ -317,7 +327,21 @@ D10.2 integration (part 2):
   `priceTokenBuckets`; provider ids are `anthropic` for Claude Code and
   `openai` for Codex. It is returned only as `UsageSnapshot.importedActivity`
   sections labelled per harness, read over the requested range and never
-  attached to a quota-window interval.
+  attached to a quota-window interval. The enrichment read additionally merges
+  each card's span of the harness that bills it into that card's own recorded
+  total (owner decision: usage groups per provider), so the sections remain
+  only as the standalone presentation for imports no card of their provider
+  exists for.
+- A harness section's identity is its import source, never the quota provider
+  that bills the same tokens: the name comes from the harness id (`claude-code`
+  → Claude Code, `codex` → Codex) and the mark is resolved from that same id
+  through the provider catalogue, while the provider ids above price and group
+  the rows and are not a display identity. Mistral stays the vendor identity of
+  its Quota card, and Vibe and Studio remain distinct budget rows inside that
+  card. Nothing is renamed to make the breakdown legible: provider ids, card
+  ids, row ids and the `ProviderCard` schema are unchanged. The duplicate
+  Mistral billing presentation stays a separate issue, and it is not a naming
+  one.
 - Imported fields are whitelisted before persistence: effort must be a known
   Codex/OpenCode value, model ids must match a conservative model-id shape
   (otherwise `unknown`), and an opaque Codex `limit_id` is hashed for row keys,
@@ -425,10 +449,35 @@ exact HTTP status on a machine is only observable live (a 429 shows the
 ### D13 Recorded activity beside the quota: a separate, analytics-fed read
 Model attribution stays deferred to v1.5.0 (D7.2), but the owner requires the
 recorded token totals and their API-equivalent cost to be visible beside quota
-consumption, as independent observed quantities: per selected range on each
-account card, and per inspected interval in the chart tooltip. They are never
-allocated to a model, never summed into the quota percentage and never worded as
-the cause of a change.
+consumption, as independent observed quantities: in each quota window's own
+header, and per inspected interval in the chart tooltip. They are never allocated
+to a model, never summed into the quota percentage and never worded as the cause
+of a change.
+
+Each window header reads `5h [38% remaining]` on the left, using the Quota card's
+own percentage chip (same classes, same severity colours, same
+Remaining/Used preference), and `Monitored 62% usage · 12.9M tokens · $3.92` on
+the right. The monitored value is the window's own `observedBurnPercentPoints`,
+so it is consumption inside the displayed period rather than `100 - remaining`,
+and it is never capped at 100% when a range spans several quota windows. The
+token and cost numbers are summed over that window's own elementary intervals,
+never over the account: a current five-hour chart and a current weekly chart
+therefore report different totals. A total must also describe the interval that is
+plotted: when the enrichment payload's boundaries no longer match the chart's
+own interval, that interval contributes nothing rather than a number for a span
+nobody drew. A window whose read has not certified, or whose row has no
+verified billing link, prints no numbers at all.
+
+There is no account-level recorded-activity line any more, and no per-card `[i]`
+trigger. One shared legend below all provider cards explains the monitored
+figure — that it is the consumption observed within the displayed period — that
+tokens and cost are recorded provider activity whose API-equivalent cost is not
+the subscription charge, and what the measurement dots, amber runway dashes and
+green reset mark mean. No marker glyph stands in for that definition: each
+header's monitored atom carries the legend's own sentence as its title and
+points at the legend line with `aria-describedby`, so the meaning reaches both a
+pointer and a screen reader without a second copy of the sentence inside every
+card.
 
 Two reads, two speeds. `usage()` stays the chart read: stored quota history
 only, no analytics seam, no importer, immediately paint-able (6–17 ms on a copy
@@ -481,61 +530,238 @@ imports enabled (11,253 imported invocations) the chart read had grown from
 sections now arrive with the enrichment. Import status (`imports`) stays in the
 chart snapshot because it is cheap.
 
+The last known enrichment is persisted, because in-memory retention only spans
+one page lifetime. `usage-activity.json` in the product's private state
+directory keeps one derived snapshot per range
+(`src/gui/usage-activity-retention.ts`): it is rebuildable at any moment, holds
+nothing the payload does not already carry (account keys, provider ids, token
+stacks, model ids), and is never quota history. It holds one total per window,
+not every elementary interval — a week of the owner's polling is seventeen
+thousand intervals and over four megabytes, while the first paint needs one sum
+per window; the file measures 8–41 KB across the five ranges and reads back in
+about a millisecond. The enrichment write completes before its read resolves, so
+the next cold open is served. On an open, the snapshot service seeds its own
+cache entry for that range from the file, marked `stale`, which is exactly the
+last-good path it already has: this caller is answered at once, the enrichment
+read runs once in the background, and its commit emits `sessions.changed` so the
+client re-reads the fresh payload. A host that never opens Usage never touches
+the file, and a missing or unreadable one is simply no retained payload.
+
+One payload, one moment. A card whose part of the enrichment could not be
+certified — its provider group's worker answer failed, was misaligned or did not
+cover its span — keeps the numbers its last certified read recorded, stamped
+`retainedAtMs`, instead of going blank while a sibling card prints numbers. The
+payload's `stale` marker and its per-card `retainedAtMs` both mean "last known":
+the card keeps its tokens and cost, shows the existing inline spinner beside
+them, and, when the read failed, names that with the existing
+`Recorded activity unavailable` note. A card with no numbers at all names the
+failed read for the same reason. The header's interval fence is unchanged for a
+fresh payload — an interval list that matches nothing describes another read,
+never a zero — while last known numbers are the window's own totals by
+definition, so they are summed as they stand.
+
 Scope rules. Activity is queried once per provider group, over the union of
 that provider's card window axes plus their interval boundaries, so a step is
-counted once no matter how many overlapping quota windows cover it. Each card's
-range total is the sum over that whole segment set, never the sum of its own
-windows. Every recorded total is **provider-scoped** — "Recorded via OpenAI, all
-accounts" — because OpenCode records activity per provider and a recorded step
-carries no credential or account: nothing in the analytics data can be verified
-as this card's own account. `UsageActivityScope` keeps its `account` member in
+counted once no matter how many overlapping quota windows cover it, and each
+window's header total is the sum over that window's own intervals only. Every
+recorded total is **provider-scoped**, because OpenCode records activity per
+provider and a recorded step carries no credential or account: nothing in the
+analytics data can be verified as this card's own account, so no number is
+labelled as this account's. `UsageActivityScope` keeps its `account` member in
 the contract, but the host never emits it; presence spans (D8) say only that no
 rival was observed, which is not account identity, so they no longer decide a
-label. Imported harness activity has no verified account identity either: it
-stays in its own harness-scoped sections and is never merged into OpenCode
-totals.
+label. Imported harness activity has no verified account identity either, and
+the owner's grouping decision is per provider, not per harness: the activity of
+the harness that bills a card's provider (Claude Code into the Claude Agent
+card, Codex into the OpenAI card, `USAGE_HARNESS_QUOTA_PROVIDER`) merges into
+that card's own recorded total and its one model list, over the same elementary
+segments the worker read answered and with the store's ownership exclusion, so
+an OpenCode Agent step that also appears in a Claude transcript is not counted
+twice. With several accounts of one provider, every card counts the harness
+tokens of its own span (an accepted edge case), and an import no card of its
+provider exists for keeps its own harness section. A small muted note under the
+card header names only the sources that actually contributed ("Includes OpenCode
+and Claude Code history"), so the merge never hides where a number came from; an
+enabled harness whose read failed leaves the card on the sources that answered
+and appends an honest "could not be read" note instead of a silent absence.
 
 Per-row eligibility, reused from the attribution map. Interval totals are not
 the card's totals copied onto every row: each window row is narrowed by
 `attributionScopeForRow(providerId, rowKey)` — the row's runtime provider ids and
-its model scope. A row with no proven billing link (Mistral's `named:Vibe
-budget`, OpenAI `window:code_review`, an unknown Antigravity family) carries no
-interval totals at all, so OpenCode's Mistral API activity never appears on the
-Vibe subscription row; a model-scoped row (`named:Fable weekly`) keeps only the
-models it bills and drops tokens whose model was never recorded. Cardinality:
-the card total still counts each step once, and a step that several rows of one
-card can bill is shown on each of those rows (they are separate quota meters),
-never added twice into a card total.
+its model scope. A row with no proven billing link (OpenAI `window:code_review`,
+an unknown Antigravity family) carries no interval totals at all; a model-scoped
+row (`named:Fable weekly`) keeps only the models it bills and drops tokens whose
+model was never recorded. A row's provider ids may also be time-bounded: each
+id names the period it bills, the read adds those edges to its segment
+boundaries, and a row is filtered per segment, so a chart interval that
+straddles an edge still splits between the rows it bills. Mistral is the one
+card that needs it. Vibe used through ACP (OpenCode provider `vibe-agent`, any
+host) always bills the Vibe subscription allowance; OpenCode's `mistral`
+API-key activity billed that allowance until the owner's split took effect on
+2026-12-01T00:00:00Z, and from that instant bills the Studio API budget row
+only — so one recorded step feeds exactly one Mistral row, and the row the
+other period bills reports a measured zero rather than the sibling's numbers.
+No model id decides this: Vibe routes `zai`/`deepseek`/`mistral` models, so only
+the runtime provider id and the instant do. Cardinality: the card total still
+counts each step once, and a step that several rows of one card can bill is
+shown on each of those rows (they are separate quota meters), never added twice
+into a card total.
 
 Missing is not zero. The enrichment reports `not-recorded` (no provider mapping
 for the card, or an imported-only series), `unavailable` (no worker, uncertified
-`coverage.complete`, misaligned or rejected worker answer) or `recorded`; the UI
-prints "Activity not recorded for this span", "Recorded activity unavailable" or
-"Loading recorded activity" instead of `0 tokens` / `$0.00`. A recorded total
-with `incomplete` pricing prints as a lower bound (`≥ $8.42, partly unpriced API
-equivalent`); tokens whose model identity was never recorded are counted beside
-the named stack as `unidentifiedTokens` and are never summed into a
-`CostedTokens.total`, so the named stack always adds up.
+`coverage.complete`, misaligned or rejected worker answer) or `recorded`. Any
+state but `recorded` omits the numbers entirely — the header shows its title and
+chip and nothing else, never `0 tokens` or `$0.00`, and never a loading or
+failure sentence. The per-interval tooltip still names that state, because there
+a missing number needs a reason. A recorded total with `incomplete` pricing
+prints as a lower bound (`≥ $8.42`); tokens whose model identity was never
+recorded are counted beside the named stack as `unidentifiedTokens` and are
+never summed into a `CostedTokens.total`, so the named stack always adds up.
 
-The tooltip matches its interval by ordinal and then re-verifies the bounds,
-because the chart and the enrichment are two reads generated moments apart. A
-failed match shows a neutral "Recorded activity unavailable" instead of "No
-recorded activity" — the mismatch proves nothing about that interval — and a
+The tooltip matches each of the step's intervals by ordinal and then re-verifies
+the bounds, because the chart and the enrichment are two reads generated moments
+apart. A failed match shows a neutral "Recorded activity unavailable" instead of
+"No recorded activity" — the mismatch proves nothing about that step — and a
 window the enrichment lists no totals for says nothing at all. Only an
-enrichment that certified the span and returned the matching interval may say an
-interval recorded nothing.
+enrichment that certified the span and returned the step's matching intervals
+may say a step recorded nothing. A step that matched no interval at all says
+nothing either, because an empty step span was never read as zero activity.
+
+The step tooltip lists what its intervals recorded per model: the merged token
+count of one model across them, and that model's API-equivalent cost in the
+window header's notation (`claude-opus-5-5 · 1.2M tokens · ≈ $0.40`, `Unpriced`,
+`Free`, `≥` once part of it is unpriced). The `+N more` line carries the same two
+numbers for the models the limit left out, models are merged by identity so a
+model is never printed twice, and the rows still add up to the step's own token
+total. Never a share of the observed change, never an effort breakdown: that
+allocation stays deferred (D7.2).
 
 Totals only: no model breakdown rows, no per-model burn estimate. Tests pin
 `tests/gui.usage-activity-service.test.ts` (isolation, provider-only scope,
 per-row eligibility, dedupe, partial pricing, unavailable states, the read-time
-clamp on a future-ended window), the D13 DOM cases in `tests/gui.usage-dom.test.ts`
-(header line, tooltip rows, charts paint while enrichment loads, enrichment
-failure leaves charts intact, re-join, a failed interval match, a row with no
-billing link, dropping a superseded enrichment, an analytics generation rerunning
-only the enrichment), `tests/gui.snapshot.test.ts` (the enrichment's own key, its
-invalidation guard and the generation re-derivation), and
-`tests/gui.usage-read-isolation.test.ts` (enrichment is the only read that
-creates analytics).
+clamp on a future-ended window, the harness activity each interval carries),
+`tests/ui.compact-activity-cost.test.ts` (the per-model line notation), the D13
+DOM cases in `tests/gui.usage-dom.test.ts`
+(per-window header totals summed from that window's intervals, an uncertified
+card printing none, the shared legend and the absent per-card trigger, tooltip
+rows, charts paint while enrichment loads, enrichment failure leaves charts
+intact, re-join, a failed interval match, a row with no billing link, dropping a
+superseded enrichment, an analytics generation rerunning only the enrichment),
+`tests/gui.snapshot.test.ts` (the enrichment's own key, its invalidation guard and
+the generation re-derivation), and `tests/gui.usage-read-isolation.test.ts`
+(enrichment is the only read that creates analytics).
+
+### Chart marks and inspection on the quota plot
+Marks are counted in steps, and what one step is comes from the window the plot
+belongs to. `src/ui/usage-step-grid.ts` decides it from the window's own typed
+metric (`AccountingMetric`) and, where a payload carries none, from its
+provider-owned row key; a display label never decides it, and neither does the
+array order.
+
+| the window | one step | step edges |
+|---|---|---|
+| a window of a day or less — `five_hour`, `hour`, `day` | one stored reading | the readings themselves |
+| a weekly window — `week`, `weekly` | one five-hour session | the card's own 5h window, else fixed 5h steps from local midnight |
+| a monthly window — `month` | one week | the card's own weekly window, else Monday 00:00 local |
+| any other row — aggregate, component, named, `year` | the width ladder | clock steps, sessions, weeks or months, whichever still gets its room |
+
+A window of a day or less is read per poll. Every stored reading is its own line
+vertex, its own hover stop, its own keyboard stop and its own tooltip: its value and
+its change since the reading before it, with the recorded tokens, cost and models of
+the interval that closed there. Nothing is averaged, merged or smoothed out — the
+polls are the detail that plot exists to show.
+
+A weekly plot is read in the five-hour sessions the card's own 5h window recorded,
+and a monthly one in its weeks, so a long plot marks the sessions that actually ran.
+An epoch opens on the first reading of the run or on a proven reset instant and
+closes at the provider's reset, at its own length, or where the next epoch starts,
+whichever comes first; a stretch with no session (the app was not running) produces
+no step and no mark. A card that reports no such window falls back to the calendar:
+five hours counted from local midnight, weeks opening Monday 00:00, months on their
+first day — all in the chart's own zone, so a DST change never moves a boundary off
+local midnight.
+
+None of those three steps escalates with the plot's width: a narrower card paints
+fewer dots, never coarser steps.
+
+Only a row that is no quota window at all — an aggregate, a component, a named
+budget, a year — keeps the width-driven ladder of `src/ui/usage-step-grid.ts` and
+the clock table of `src/ui/usage-time-step.ts`, because such a row has no unit of
+its own to be read in. There the step is the finest of one five-hour session, one
+week and one calendar month that still leaves room to paint a mark; up to a day of
+axis it steps by the clock instead — 15 minutes on a 5-hour axis, an hour on a day.
+"Room" is twice the painted mark: at the shipped 850-unit plot a week of axis gives
+a session 25 units, a month gives it 5.7 (so the plot steps by week, 192 units), a
+year gives a week 16 units, and two years give a week 8 (so the plot steps by
+month, 35 units). Clock steps are aligned to the chart's own zone and a clock
+step's label prints its own length, so a DST-shortened day reads `23 h` instead of
+pretending to be 24. The ladder is a pure function of the axis span, the plot width
+and the windows the card reports, so the same payload always yields the same grid.
+
+On a stepped grid each step that holds a reading carries exactly one mark, on the
+reading that closes it; a step with no reading keeps no mark and the line still
+crosses it. A reading grid gives every reading a mark of its own. Either way a dot
+is skipped only where it would come closer than `USAGE_TIME_STEP_MIN_WIDTH` to the
+one before it, and never for the newest reading or either side of a break or a
+conflict, where the mark is the only evidence left; the first reading of a run is
+the line's own start and needs no mark of its own. Skipping a dot never skips a
+step: that reading stays a hover stop, a keyboard stop and a tooltip of its own. A
+mark is never invented — it sits on a stored instant, and where a value was held
+across several steps the plateau keeps one mark. A mark's ring is drawn in the
+plot's own surface colour — one `--qg-usage-stage` value shared by the plot and its
+rings — so it knocks out the line under the dot instead of adding a halo lighter
+than the plot.
+
+Hover and the keyboard inspect steps, not intervals. A step's change of allowance
+is what its closing reading measured against the reading before the step, so the
+per-step changes partition the window's observed burn and no change falls between
+two steps; the relation that enters a step is part of its state, which is why one
+step names a reset and the step after it a monitoring gap. Because the idle stretch
+between two sessions belongs to no step, a reset inside it is named by the session
+it followed and by the one it opened — the first still reports the change it
+measured before the reset, the second has no comparable reading to measure from.
+A relation that follows a reading is the next reading's incoming one and is named
+there; only the newest reading, which has no step to hand it to, keeps the reset or
+gap that follows it.
+
+The tooltip names the step's kind and span — `5h session · 1 Dec 09:00–14:00`,
+`Week · 1–7 Dec`, `Month · Dec 2026`, or a single reading's own `1 Dec 10:00` —
+then the step's recorded tokens and API-equivalent cost, summed over the intervals
+that closed inside it and merged per model; a percentage change is never allocated
+to a model (D7.2). Keyboard stepping moves one step at a time, and the
+screen-reader sentence names the span and its length (`1 Dec, 6 hours, Remaining
+58.00%, …`, `5h session, 1 Dec 09:00–14:00, …`, `Week, 1–7 Dec, …`, `Month, Dec
+2026, …`, `1 Dec 10:00, Remaining 64.00%, …`) before the numbers.
+
+### D14 Analytics storage: `analytics.sqlite` (recoverable)
+The Analytics worker's compact index and warm presentation cache move from
+`analytics-v3.json` and its `.presentation.json` sidecar into
+`<private state dir>/analytics.sqlite`. The owner decided to integrate this in
+v1.4.0. It is derived data, rebuildable from the OpenCode database, and fully
+separate from `usage-history.sqlite`: it never opens, rebuilds or removes
+Usage history, and a schema change drops and rebuilds only its own tables.
+
+- Checkpoints write the engine's marked changes inside `BEGIN IMMEDIATE`.
+  A writer that another process overtook (`(epoch, revision)` fence)
+  reconciles the stored rows to its own state instead of rewriting them all.
+- Legacy JSON files are migrated once and removed only after a committed,
+  count-verified SQLite index exists; the JSON writers are gone, the decoders
+  stay for migration.
+- JSON remains for settings, configuration, pricing catalogues and the small
+  provider quota caches; live Cache Observer state stays in memory.
+- Usage activity reads do not hydrate the full Analytics model. Unless that
+  model is already current, they use a scoped model built from the compact
+  index from the query's first hour on. Ownership, effort, pricing,
+  unidentified and unmatched counts, and coverage are as in a full hydration.
+  A 30-day read after restart takes about 1.4 s and 0.72 GB peak RSS, against
+  2.6 s and 1.35 GB before. Model attribution is still deferred to v1.5.0
+  (D7.2). D13's recorded-activity enrichment is the read that goes through this
+  path, so it builds a scoped model rather than hydrating everything; the quota
+  chart read never touches it, and Usage quota charts do not depend on
+  Analytics at all.
+
+Layout, migration, recovery, limits and measurements:
+[`docs/performance/storage.md`](docs/performance/storage.md).
 
 ## Provider capability matrix
 
@@ -548,8 +774,8 @@ loop or scheduler of their own.
 
 | Provider | Polled | Quota windows | Reset precision | Identity source | Attribution eligibility |
 |---|---|---|---|---|---|
-| Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per credential per fetch, 3 s short timeout; one extra `/v1/whoami` identity read (then the console `/api/vibe/whoami` read when it proves nothing) per credential whose identity is not yet proven, in the same fetch, only while more than one credential is read | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus a `named:API budget` budget row whenever the platform reports an `api_budget` object with a positive `initial_budget`, or pay-as-you-go billing is enabled on that object or on the subscription (a zero limit with no PAYG stays hidden) | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key. Each source is read the way its owning tool resolves it — `MISTRAL_API_KEY` shadows `<VIBE_HOME>/.env`, and OpenCode contributes **every** saved `mistral` API-key login, active or not. Mistral bills the organization (keys are Workspace-scoped and use the organization's plan and PAYG settings), so the budgets are the organization's and several keys of one organization report one subscription. The budget payload carries no account id at all; `GET /v1/whoami` is the one documented read that does, so it supplies `organization.id` (the budgets' owner) with `customer_id` as a kind-prefixed fallback. Grouping uses those ids only, from this cycle or remembered for that same key fingerprint (a key never changes organization; forgotten on removal or rejection): matching values, labels and array order never group anything, and a credential whose identity read failed is its own account. The grouped pair is presentation-only — one shown card per billing group, the others keep their own card ids, rows and recorded history, marked `duplicateOfSourceId`/`presentation.duplicateOf` and hidden on Quota, the native panel, the session-header rings and tokens, notifications and the Usage account list (Settings and diagnostics still list them). Shown-card preference: a successful read, then a credential that reports a budget at all, then the one reporting the Studio API budget, then the active OpenCode connection, then `env` → `vibe_dotenv` → `opencode.db`, then the stable source id — a sibling whose budget is momentarily absent can never hide the one that has it. Rows display as `Vibe` / `Studio` with unchanged row keys | The Vibe budget row is `unattributable` (a subscription meter, not model activity); OpenCode's `mistral` activity bills the API budget row |
-| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`, plus the inferred `gemini-5h` — see the header-rings note below); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone. The card lists its rows by model group and shorter window first (Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly), never in the order the CLI printed them. The native session header rings every reported window while the card reports three or fewer (Claude/GPT 5h outer, Gemini Weekly middle, Claude/GPT Weekly inner on the account observed so far) and only the two five-hour buckets (`gemini-5h` outer, `3p-5h` inner) once it reports four or more, so a weekly window never substitutes for a missing five-hour one; rings are always packed from the outermost track, so a card with one or two windows leaves no empty track | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI has no OpenCode runtime id, so no recorded activity is attributed |
+| Mistral Vibe (`mistral`) | Yes — one `/v1/billing/budget` read plus one `/v1/billing/subscription` read per credential per fetch, 3 s short timeout; one extra `/v1/whoami` identity read (then the console `/api/vibe/whoami` read when it proves nothing) per credential whose identity is not yet proven, in the same fetch, only while more than one credential is read | No typed window: the Vibe budget is a `named:Vibe budget` `budget` row (the subscription allowance), plus a `named:API budget` budget row whenever the platform reports an `api_budget` object with a positive `initial_budget`, or pay-as-you-go billing is enabled on that object or on the subscription (a zero limit with no PAYG stays hidden) | `exact` — the platform's `reset_at` RFC3339 instant; no reset when it is absent or unparsable | sha256 fingerprint of the credential (never the plan, label or source): one account for one key. Each source is read the way its owning tool resolves it — `MISTRAL_API_KEY` shadows `<VIBE_HOME>/.env`, and OpenCode contributes **every** saved `mistral` API-key login, active or not. Mistral bills the organization (keys are Workspace-scoped and use the organization's plan and PAYG settings), so the budgets are the organization's and several keys of one organization report one subscription. The budget payload carries no account id at all; `GET /v1/whoami` is the one documented read that does,  so it supplies `organization.id` (the budgets' owner) with `customer_id` as a kind-prefixed fallback. A key that reports only a billing customer joins the **single** organization whose own read reported that same customer id (`/v1/whoami` stated the link for that organization's key); when two known organizations claim one customer, or none does, the customer-only key keeps its own fallback group, and an organization group key only ever comes from an organization id a credential itself reported, so two known organizations are never merged — directly or through a customer-only key. Grouping uses those ids only, from this cycle or remembered for that same key fingerprint (a key never changes organization; forgotten on removal or rejection): matching values, labels and array order never group anything, and a credential whose identity read failed is its own account. The grouped pair is presentation-only — one shown card per billing group, the others keep their own card ids, rows and recorded history, marked `duplicateOfSourceId`/`presentation.duplicateOf` and hidden on Quota, the native panel, the session-header rings and tokens, notifications and the Usage account list (Settings and diagnostics still list them). Shown-card preference: a successful read, then a credential that reports a budget at all, then the one reporting the Studio API budget, then the active OpenCode connection, then `env` → `vibe_dotenv` → `opencode.db`, then the stable source id — a sibling whose budget is momentarily absent can never hide the one that has it. Rows display as `Vibe` / `Studio` with unchanged row keys | Recorded-activity attribution: Vibe through ACP (`vibe-agent`) always bills the Vibe budget row, and OpenCode's `mistral` API activity bills it until 2026-12-01T00:00:00Z and the API budget row from that instant on, so a recorded step never lands on both rows |
+| Antigravity CLI (`antigravity-cli`) | Yes — one `agy --version` probe (gate: >= 1.1.11) then one `agy --output-format json -p "/usage"` read per fetch, 30 s timeout that kills the child | The buckets the CLI reports (`weekly`, `5h`), each keyed by the CLI's own bucket id (`gemini-weekly`, `3p-weekly`, `3p-5h`, plus the inferred `gemini-5h` — see the header-rings note below); no typed window semantic, so two weekly buckets never collide. A row label names the model group the bucket id starts with (`gemini` → Gemini, `3p` → Claude/GPT) plus the reported window, never the row's order, so the two weekly rows stay distinguishable; an undocumented prefix keeps the window label alone. The card lists its rows by model group and shorter window first (Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly), never in the order the CLI printed them. The native session header rings every reported window while the card reports three or fewer and only the two five-hour buckets once it reports four or more, so a weekly window never substitutes for a missing five-hour one; ring order is the card's own effective row order (the saved `dashboard.rowOrder` applied over the card's default order), so the account observed so far rings Gemini Weekly outermost, Claude/GPT 5h in the middle and Claude/GPT Weekly innermost on three reported windows, and `gemini-5h` outermost with `3p-5h` innermost on all four; visibility is applied before packing, so the shown rings start at the outermost track and leave none empty | `exact` for reported timestamps; absent when the CLI reports `1970-01-01T00:00:00Z` (no reset scheduled) or no timestamp | None is proven: the CLI output carries no account identity, and the local `google_accounts.json` "active" field is not proof, so this source is its own card and is never linked to `google-agy`. No plan is shown either: the payload reports quota buckets only and documents no plan field | None — the CLI's own `/usage` read carries no account identity, so no recorded activity is attributed even though the card now claims the `agy` and `agy-cli` routes (the Antigravity bridge and the CLI-backed provider, both spawning `agy`): a route mapping says which quota source is relevant, never which account a recorded step used |
 
 Notification eligibility follows from those row shapes:
 
@@ -579,13 +805,62 @@ Import limitations:
 - Imported Codex rate-limit runs are written by a synthetic `codex-import`
   cycle with no linked live polling, so intervals between them render as
   unobserved rather than continuous monitoring.
-- Toggling an import off and on re-reads from offset 0 to pick up the disabled
-  period. Imported invocations dedupe by key, and repeated Codex rate-limit
-  points are idempotent under the stored-sample policy: an exact
-  `(series, measuredAtMs, value)` replay is a no-op, never a second point.
-- Imported activity is shown only as separate recorded activity in
-  `UsageSnapshot.importedActivity`; it is never merged into OpenCode
-  attribution weights or estimated burn, and Codex activity is included.
+- Toggling an import off and on resumes from the transactionally committed
+  per-file cursors and reads only what was appended while it was disabled. A
+  fresh opt-in, a deleted history, a truncated or rewritten source, or an
+  unreadable cursor still re-reads from offset 0. Imported invocations dedupe
+  by key, and repeated Codex rate-limit points are idempotent under the
+  stored-sample policy: an exact `(series, measuredAtMs, value)` replay is a
+  no-op, never a second point.
+- Imported activity is counted inside the recorded total, the one Usage
+  breakdown and the interval totals of the card its harness bills, while
+  `UsageSnapshot.importedActivity` still carries the sections for imports no
+  such card exists for; it is never merged into OpenCode attribution weights or
+  estimated burn, and Codex activity is included.
+
+### Imported Codex history in the OpenAI card
+
+The OpenAI card the view shows is the account's, not the importer's. Imported
+Codex rate limits are OpenAI readings of that account, so the host snapshot
+builder presents them inside it (`src/gui/usage-service.ts`, `buildAccounts`).
+Owner decision: *merge all usage into one for now*, so every import scope lands
+in that one card:
+
+- The first live OpenAI account in the existing order is the card. A window
+  both sources describe by the same semantic **metric** — never by row-key text,
+  because the poll appends the row's result discriminator
+  (`window:five_hour|rate_limit:percent`) and the importer stores the bare key
+  (`window:five_hour`) — is **one** chart over both, ordered by time, and the
+  live row keeps the window's identity (row id, label, metric). Windows only the
+  import recorded (`named:` Codex limits) stay additional charts in the same
+  card, and an identical named window from another scope is one chart too.
+- With no live OpenAI account, the first import scope *is* the OpenAI card. It
+  takes the provider's normal label and mark (`getQuotaProviderDisplayLabel`),
+  its card id and stored rows unchanged, and the neutral hash account label,
+  because no live card names the account.
+- With more than one live OpenAI account the merged card still claims no
+  account: its recorded activity stays provider-scoped, exactly as OpenCode's
+  own provider-wide activity already is.
+
+This is presentation only: rows, run ids, conflicts and the store schema do not
+change, and nothing is migrated or deleted. Each point keeps the source that
+recorded it (`UsagePoint.source`). An imported reading whose value contradicts the account's
+own run over the same span becomes `UsageConflictPoint` evidence at the start of
+the overlap, so the derivation marks the span uncertain instead of measuring
+consumption across the disagreement. An imported reading the account's own run
+already covers with the same value is dropped: it is the same measurement, not a
+second step. Capacity/plan keys are compared only within one observer, because
+two observers hash different inputs for the same plan.
+
+The card's collapsed **Usage breakdown** is then one merged list for the
+provider: its summary carries the card's recorded total (the local recorder's
+steps plus the Codex history of its span, per `USAGE_HARNESS_QUOTA_PROVIDER`,
+see D13 above), and its rows are one per model — tokens, API-equivalent cost and
+step count — with models merged across harnesses by identity and no effort
+sub-rows or quota shares. The muted note under the header names the sources that
+contributed. A window only the import recorded resolves its billing scope under
+the card's own provider, so the importer's `codex-import` id never becomes a
+provider identity of its own.
 
 Usage history for the new providers: Mistral Vibe budget rows are recorded
 when the platform reports `reset_at` (D11 budget rule); Antigravity CLI quota
@@ -614,16 +889,25 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
 - Performance fix `a3762d56` (analytics warm reopen) is **not** merged: the fair
   3-way benchmark measured warm reopen medians of 166.55 ms (v1.3.3), 176.29 ms
   (v1.4.0) and 197.30 ms (v1.4.0 + fix), so the fix did not justify itself.
+- SQLite Analytics storage (D14) is integrated in v1.4.0. Its warm Project
+  reopen is about 30 ms slower than the JSON baseline; that is accepted, and
+  already-fast UI paths are not optimized for benchmark percentages. Provider
+  quota caches stay JSON.
 
 ## Deferred (not in v1.4.0)
 
 - Model attribution in the Usage view (D7.2): the analytics activity read made
   opening Usage time out behind the worker's cold index scan, and activity from
   other harnesses carries no quota account identity. `usage-attribution.ts`, the
-  worker `activity` command and the isolated `importedActivity` sections remain.
+  worker `activity` command and the `importedActivity` sections remain, now
+  folded into the provider card that owns them, or shown standalone where no
+  single card can claim them.
 - Mistral Vibe and Antigravity CLI local session import.
-- Analytics model persistence in SQLite instead of `analytics-v3.json`:
-  v1.5, gated on a benchmark against the current JSON snapshot.
+- Analytics queries executed in SQL (filtering history by range or scope in
+  the database instead of loading the whole index into memory) and selective
+  loading of single warm presentations. Both need engine changes; see
+  "Deferred" in `docs/performance/storage.md`. (Moving Analytics persistence
+  itself to SQLite is no longer deferred: D14.)
 - Deriving a window start from a known window duration when no reset was
   observed (the current axis starts at the first observation or at an exact
   proven reset).
@@ -831,3 +1115,45 @@ Neither harness's local sessions are imported in v1.4.0 (deferred, below).
     recorded zero. Known limit: a borrowed Mistral row is recorded in Usage
     history at the card's latest observation time, not the donor read's own;
     both reads run in the same cycle, milliseconds apart.
+- D14 SQLite Analytics final round (PR #42): fenced writes reconcile instead
+  of rewriting the whole index; a large WAL is checkpointed without waiting on
+  another process's reader; corruption recovery never removes a database
+  another process rebuilt; loaded fingerprints are keyed from the compact
+  tuple (faster load, and the legacy decoder's cache-missing key collision is
+  fixed); the JSON index and sidecar writers are removed (decoders and
+  migration kept); multi-process write benchmark added.
+- Release-candidate integration round: `origin/feat/v1.4.0` (`d5e57c08`) merged into this branch (`7b88351f`); the only conflict was this file's D13 numbering, so the recorded-activity decision keeps D13 and the Analytics storage decision became D14. Focused integration tests and `typecheck` pass on the merged tree.
+- Release-candidate correction · Mistral customer association: a credential that reports both `organization.id` and `customer_id` now links that customer to that organization for presentation, so a Vibe key proven only by the matching `customer_id` joins the Studio key's billing group instead of showing a second card. One organization must claim the customer, and both organizations are never merged; ambiguous or unknown evidence keeps the previous separate cards. The identity cache, the shown-card preference, complementary budgets and per-credential rows, card ids and Usage history are unchanged.
+- Release-candidate correction · credential epoch (upstream #504): a credential read now captures the credential epoch when it starts and may change shared state (`credentialFailures`, `pendingResolves`, `lastListError`) only while it is still current. A resolve or `active()`/list() lookup that completes after a login change therefore cannot put the new login on the previous login's one-minute retry delay, cannot clear the new login's own failed-login entry, and cannot unshare or delete the new login's in-flight resolve; the caller that awaited the obsolete read still receives its own outcome. Binding another credential source invalidates the same state, so a read that started under the previous source is neither joined nor published under the new one, and a shadowed binding's removal changes nothing. Documented limit: the shared Anthropic 429 throttle is deliberately identity-free, so a genuine 429 observed for the previous login still holds the endpoint's cooldown for the new one until it expires.
+- Release-candidate correction · credential diagnostics redaction: a failed login's detail and a `list()` error now have absolute paths rewritten to `[path]` before they are kept, so `quota status` cannot print a filesystem path that OpenCode put in an error message. Token scrubbing and the one-line/length limits are unchanged, and the display call sites that already redacted paths keep doing so.
+- Release-candidate mapping · Antigravity runtime routes: the Antigravity CLI card now claims the `agy` (bridge) and `agy-cli` (CLI-backed provider) runtime ids, verified in both implementations. Attribution stays unknown for its rows, account continuity stays unconfirmed and no auto-resume binding was added.
+- D14 database-backed processing round (PR #42): activity reads use a scoped,
+  incrementally maintained model instead of full hydration (hour-aligned bound
+  for exact sums). Home and Project sum every project and root tree in one
+  pass. After a restart the first activity read refreshes at once; a failed
+  attempt is retried on the normal interval. No new persisted data or schema
+  change; A/B/C measurements in `docs/performance/storage.md`.
+- Usage tooltip · recorded tokens per model: the inspected interval now lists
+  the tokens each model recorded below its own totals (`claude-x · 1.2M
+  tokens`), heaviest first, at most five models plus a `+N more · X tokens`
+  line, and tokens whose model id was never recorded stay an `unidentified · X
+  tokens` line. The rows are the same recorded entries the interval total sums,
+  so they add up to it exactly once, and they claim no share of the observed
+  change — attribution is still deferred to v1.5.0 (D7.2). The contract field is
+  optional, so a payload without it still parses, and the synthetic fixture
+  carries a split that adds up so the smoke dashboard shows the feature.
+- Usage card grouping per provider (owner decision: "In usage we group the usage
+  per provider, not the harness. We just merge the other harnesses usage to see
+  the full picture of the usage."): a card's recorded total now counts the
+  imported activity of the harness its provider bills, deduplicated by the
+  store's ownership exclusion, and its Usage breakdown is one model list for the
+  provider — models merged across harnesses by identity, each row tokens,
+  API-equivalent cost and step count, no effort sub-rows and no quota share. A
+  muted note under the header names only the sources that contributed ("Includes
+  OpenCode and Claude Code history"), and an enabled harness whose read failed
+  appends an honest "history could not be read" line while the card keeps the
+  numbers that did answer. With 2+ logins of one provider every card counts the
+  harness tokens of its own span (accepted edge case), and an import no card of
+  its provider exists for keeps its standalone section. The per-harness sections
+  inside cards and their placement rule (`partitionImportedActivity`) are gone;
+  `standaloneImportedActivity` decides the one remaining standalone case.

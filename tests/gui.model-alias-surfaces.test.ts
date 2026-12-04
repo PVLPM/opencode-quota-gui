@@ -214,7 +214,9 @@ describe("session chart alias surface", () => {
     expect(slider.getAttribute("aria-valuetext")).toContain(SUMMARY);
     const overlay = container.querySelector<HTMLElement>(".qg-tooltip--session");
     if (overlay === null) throw new Error("session chart overlay is missing after focus");
-    expect(overlay.querySelector(".qg-tooltip__alias")?.textContent).toBe(SUMMARY);
+    // Pricing provenance stays off the main tooltip: it is long enough to
+    // stretch the overlay across the plot, and the identity surface owns it.
+    expect(overlay.querySelector(".qg-tooltip__alias")).toBeNull();
     expect(overlay.querySelector(".qg-model-identity")).not.toBeNull();
     // The overlay is transient and pointer-events:none: no trigger may live there.
     expect(overlay.querySelector('[data-component="tooltip-v2-trigger"]')).toBeNull();

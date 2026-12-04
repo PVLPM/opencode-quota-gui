@@ -31,6 +31,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
 import type {
+  AnalyticsWorkerState,
   DashboardDataSource,
   GuiSettingsStore,
   QuotaSnapshot,
@@ -47,7 +48,7 @@ import type { QuotaProviderContext } from "../lib/entries.js";
 import { parseConfigDocument } from "../lib/opencode-config-editor.js";
 import { getOpencodeRuntimeDirs } from "../lib/opencode-runtime-paths.js";
 import { detectOpenCodeVersion } from "../lib/opencode-version.js";
-import type { OpenCodeVersion } from "../lib/opencode-version-core.js";
+import { type OpenCodeVersion, parseOpenCodeVersion } from "../lib/opencode-version-core.js";
 import {
   createGuiSettingsStore,
   type GuiSettingsStoreOptions,
@@ -71,6 +72,7 @@ import {
   type SnapshotServiceOptions,
 } from "./snapshot-service.js";
 import { createDashboardReadSource } from "./sources.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
 import { emptyImportedActivity } from "./usage-import-service.js";
 import { createUsageRecorder, type UsageRecorder } from "./usage-recorder.js";
 
@@ -90,8 +92,15 @@ export type DashboardReadSource = Pick<
   usage?(input: UsageQuery): Promise<UsageSnapshot>;
   /** Analytics-fed recorded activity for Usage; may be slow on a cold worker. */
   usageActivity?(input: UsageQuery): Promise<UsageActivitySnapshot>;
+  /**
+   * The last known recorded-activity snapshot per range this source produced.
+   * The snapshot service serves it before a cold open's own read can answer.
+   */
+  retainedActivity?: Pick<UsageActivityRetention, "read">;
   /** One shared analytics refresh per transport tick, when the owner loaded analytics. */
   refreshAnalytics?(): Promise<void>;
+  /** Closed analytics worker state for diagnostics; never starts the worker. */
+  analyticsState?(): AnalyticsWorkerState;
   /** Owner dispose / host close: releases lazily created analytics resources. */
   close?(): Promise<void>;
 };
@@ -124,6 +133,10 @@ export type DashboardUnavailableReason =
 export interface DashboardTransportRuntime {
   readonly snapshots: SnapshotService;
   readonly settings: GuiSettingsStore;
+  /** OpenCode host version this host already resolved; absent when unknown. */
+  readonly hostVersion?: string;
+  /** Closed analytics worker state; never starts the worker. */
+  readonly analyticsState?: () => AnalyticsWorkerState;
   /** One host-owned observer; its safe events use the quota notification channel. */
   readonly quotaNotifications?: QuotaNotificationObserver;
   /** One host-owned usage recorder; also the import exclusion sink. */
@@ -206,6 +219,8 @@ interface OwnerDelegation {
  */
 interface DashboardRuntime {
   readonly source: DashboardReadSource;
+  /** Host version resolved at startup, or `undefined` when it could not be. */
+  hostVersion: string | undefined;
   snapshots: SnapshotService | undefined;
   /** One host-lifetime quota interest, independent of any transport viewer. */
   quotaMonitor: ReturnType<SnapshotService["addScopedViewer"]> | undefined;
@@ -299,10 +314,15 @@ function createOwner(
  * lease disposal; only the first call releases the snapshot service and every
  * owner source still registered at that moment.
  */
-function createRuntime(source: DashboardReadSource, logger: GuiLogger): DashboardRuntime {
+function createRuntime(
+  source: DashboardReadSource,
+  logger: GuiLogger,
+  hostVersion?: string,
+): DashboardRuntime {
   let closing: Promise<void> | undefined;
   const runtime: DashboardRuntime = {
     source,
+    hostVersion,
     snapshots: undefined,
     quotaMonitor: undefined,
     quotaNotifications: undefined,
@@ -465,6 +485,12 @@ function createDelegatingSource(
       if (!source.usageActivity) throw new Error("Usage activity source unavailable");
       return source.usageActivity(input);
     },
+    // Host-global and file-backed, so it follows the active owner instead of
+    // being copied: the snapshot service seeds a cold open from whatever the
+    // source serving now last recorded.
+    retainedActivity: {
+      read: (range) => delegation.activeOwner?.source?.retainedActivity?.read(range),
+    },
     quota: async (input) => {
       // Capture the source generation before resolving the owner and before the
       // asynchronous provider read. A handoff during either step changes the
@@ -491,6 +517,10 @@ function createDelegatingSource(
       // Only refresh an already-created active source; never build one here.
       await delegation.activeOwner?.source?.refreshAnalytics?.();
     },
+    analyticsState: () =>
+      // Diagnostics only: an owner that never loaded analytics answers
+      // `disabled` from its own source; an absent one is unknown.
+      delegation.activeOwner?.source?.analyticsState?.() ?? "unknown",
     close: async () => {
       // Final host close lands here: release every source this host created,
       // without ending the leases themselves.
@@ -727,6 +757,9 @@ async function startHost(
     snapshots = createSnapshots({
       source: runtime.source,
       minIntervalMs: minIntervalGetter(context),
+      // A cold open paints the last known recorded activity while the worker
+      // revalidates it, instead of waiting for the enrichment read.
+      retainedActivity: runtime.source.retainedActivity,
       logger: context.logger,
     });
   } catch {
@@ -769,6 +802,17 @@ async function startHost(
 }
 
 /**
+ * The plain `x.y.z` host version this host resolved, whichever shape it arrived
+ * in. Diagnostics print the numeric core only: it is the value the dashboard-web
+ * policy already keys on, and it carries no host-specific suffix.
+ */
+function hostVersionLabel(version: string | OpenCodeVersion | undefined): string | undefined {
+  if (version === undefined) return undefined;
+  const parsed = typeof version === "string" ? parseOpenCodeVersion(version) : version;
+  return parsed === undefined ? undefined : `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+}
+
+/**
  * The transport-neutral host dependencies for a lease. A missing snapshot
  * service or settings store means the shared runtime never completed, so there
  * is nothing safe to attach a second transport to.
@@ -778,6 +822,10 @@ function transportRuntime(runtime: DashboardRuntime): DashboardTransportRuntime 
   return {
     snapshots: runtime.snapshots,
     settings: runtime.settings,
+    ...(runtime.hostVersion !== undefined ? { hostVersion: runtime.hostVersion } : {}),
+    ...(runtime.source.analyticsState !== undefined
+      ? { analyticsState: () => runtime.source.analyticsState?.() ?? "unknown" }
+      : {}),
     ...(runtime.quotaNotifications ? { quotaNotifications: runtime.quotaNotifications } : {}),
     ...(runtime.usage ? { usage: runtime.usage } : {}),
   };
@@ -894,7 +942,11 @@ export async function startDashboard(options: StartDashboardOptions): Promise<Da
   const owner = createOwner(options, configDir, () => runtime?.usage);
   const delegation: OwnerDelegation = { owners: [owner], activeOwner: owner };
   const observation: QuotaObservationTarget = {};
-  runtime = createRuntime(createDelegatingSource(delegation, logger, observation), logger);
+  runtime = createRuntime(
+    createDelegatingSource(delegation, logger, observation),
+    logger,
+    hostVersionLabel(hostVersion),
+  );
   const startedRuntime = runtime;
   const host: DashboardHost = {
     port,

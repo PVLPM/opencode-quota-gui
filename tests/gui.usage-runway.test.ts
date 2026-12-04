@@ -31,10 +31,7 @@ function lastPoint(endMs: number, remainingPercent = 40): UsagePoint {
   };
 }
 
-function cardWith(
-  runway: { kind: "before_reset"; projectedAtIso: string } | { kind: "lasts_past_reset" },
-  resetAtMs = NOW + 3 * HOUR_MS,
-) {
+function cardWith(runway: ReturnType<typeof percentRow>["runway"], resetAtMs = NOW + 3 * HOUR_MS) {
   return providerCard({
     cardId: CARD_ID as never,
     rows: [
@@ -109,13 +106,54 @@ describe("usage runway hints", () => {
   it("continues the last reading to the reset for lasts-past-reset rows", () => {
     expect(
       usageRunwayProjection({
-        last: lastPoint(NOW),
-        hint: { kind: "lasts_past_reset", resetAtMs: NOW + 3 * HOUR_MS },
+        last: lastPoint(NOW, 53),
+        hint: {
+          kind: "lasts_past_reset",
+          resetAtMs: NOW + 3 * HOUR_MS,
+          projectedRemainingPercent: 27.69,
+        },
         axis: { startMs: NOW - HOUR_MS, endMs: NOW + 3 * HOUR_MS },
         range: "current",
         nowMs: NOW,
       }),
-    ).toEqual({ endMs: NOW + 3 * HOUR_MS });
+      // The endpoint is the card's own forecast, carried through unchanged: the
+      // chart never derives a rate, so the two surfaces cannot disagree.
+    ).toEqual({ endMs: NOW + 3 * HOUR_MS, toRemainingPercent: 27.69 });
+  });
+
+  it("carries the shared projected level through the index untouched", () => {
+    const card = cardWith({
+      kind: "lasts_past_reset",
+      projectedRemainingPercent: 27.69,
+    });
+    const hint = usageRunwayIndex([card]).get(usageRunwayKey(CARD_ID, ROW_ID));
+
+    expect(hint).toEqual({
+      kind: "lasts_past_reset",
+      resetAtMs: NOW + 3 * HOUR_MS,
+      projectedRemainingPercent: 27.69,
+    });
+    expect(
+      usageRunwayProjection({
+        last: lastPoint(NOW, 53),
+        hint,
+        axis: { startMs: NOW - HOUR_MS, endMs: NOW + 3 * HOUR_MS },
+        range: "current",
+        nowMs: NOW,
+      })?.toRemainingPercent,
+    ).toBe(27.69);
+  });
+
+  it("skips a lasts-past-reset row that carries no projected level", () => {
+    const row = percentRow({
+      rowId: ROW_ID as never,
+      resetAtIso: new Date(NOW + 3 * HOUR_MS).toISOString(),
+      runway: { kind: "lasts_past_reset" } as never,
+    });
+    const card = providerCard({ cardId: CARD_ID as never, rows: [row] });
+
+    // A row without the shared value draws no line rather than a flat one.
+    expect(usageRunwayIndex([card]).size).toBe(0);
   });
 
   it("hides a past projection, a passed reset and an absent point", () => {
@@ -132,7 +170,11 @@ describe("usage runway hints", () => {
     expect(
       usageRunwayProjection({
         last: lastPoint(NOW),
-        hint: { kind: "lasts_past_reset", resetAtMs: NOW - 60_000 },
+        hint: {
+          kind: "lasts_past_reset",
+          resetAtMs: NOW - 60_000,
+          projectedRemainingPercent: 30,
+        },
         axis,
         range: "current",
         nowMs: NOW,
@@ -141,7 +183,11 @@ describe("usage runway hints", () => {
     expect(
       usageRunwayProjection({
         last: undefined,
-        hint: { kind: "lasts_past_reset", resetAtMs: NOW + HOUR_MS },
+        hint: {
+          kind: "lasts_past_reset",
+          resetAtMs: NOW + HOUR_MS,
+          projectedRemainingPercent: 30,
+        },
         axis,
         range: "current",
         nowMs: NOW,

@@ -16,7 +16,7 @@ import {
   formatTokenCount,
   usageChartTitle,
 } from "../format";
-import { estimateNote, formatCostText } from "../model-analytics";
+import { formatCostText } from "../model-analytics";
 import {
   compositionBucket,
   compositionTokenShare,
@@ -25,7 +25,6 @@ import {
 } from "../project-composition";
 import { createChartTooltipLayout } from "../tooltip-layout";
 import { ChartShell, ChartSummary, type ChartSummaryItem } from "./chart-shell";
-import { EstimateNote } from "./cost-estimate";
 import { EstimateInfo } from "./estimate";
 import { EmptyNotice } from "./states";
 
@@ -78,6 +77,12 @@ export function UsageChart(props: {
   onCompositionPointerChange?: (projectId: string | undefined) => void;
   /** The active bucket focus changed; `undefined` clears the contribution. */
   onCompositionFocusChange?: (projectId: string | undefined) => void;
+  /**
+   * Reserve the composition summary slot even while nothing is highlighted.
+   * The slot keeps the chart panel's height constant, so highlighting a row
+   * never shifts the rows below the plot under the pointer.
+   */
+  compositionSlot?: boolean;
 }): JSX.Element {
   const inspection = createChartInspection();
   const [hoveredCategory, setHoveredCategory] = createSignal<string | undefined>();
@@ -189,48 +194,36 @@ export function UsageChart(props: {
       note: (
         <span class="qg-composition-summary">
           <span>{formatCostText(composition.totals)}</span>
-          <Show
-            when={costShareText}
-            fallback={
-              <>
-                <Show when={contribution.partial}>
-                  <EstimateNote totals={composition.totals} showExclusionTitle={false} />
-                </Show>
-                <Show
-                  when={
-                    !contribution.partial &&
-                    !contribution.unpriced &&
-                    !contribution.complete &&
-                    composition.totals.total > 0
-                  }
-                >
-                  <span>Cost share unavailable: estimate incomplete.</span>
-                </Show>
-              </>
-            }
-          >
-            {(text) => <span>· {text()}</span>}
-          </Show>
+          <Show when={costShareText}>{(text) => <span>· {text()}</span>}</Show>
         </span>
       ),
     };
   };
   const summaryItems = (): ChartSummaryItem[] => {
+    // The reserved composition slot also locks one note line into every cell:
+    // its note appears on highlight, and a taller row would move everything
+    // below the chart while the pointer is still on a project row.
+    const noteSlot = props.compositionSlot === true;
     const items: ChartSummaryItem[] = [
       {
         label: "Total tokens",
         value: formatExactCount(props.usage.totals.total),
         emphasis: "primary",
+        ...(noteSlot ? { noteSlot: true } : {}),
       },
       {
         label: "API-equivalent estimate",
         value: formatCostText(props.usage.totals),
         info: <EstimateInfo totals={props.usage.totals} />,
-        note: <EstimateNote totals={props.usage.totals} showExclusionTitle={false} />,
+        ...(noteSlot ? { noteSlot: true } : {}),
       },
     ];
     const project = compositionSummary();
     if (project !== undefined) items.push(project);
+    // The slot keeps the chart's height while no project is active, so
+    // highlighting one never moves the rows below the plot.
+    else if (props.compositionSlot === true)
+      items.push({ label: "", value: "", emphasis: "secondary", reserve: true, noteSlot });
     return items;
   };
   const activeBucket = (): Bucket | undefined => {
@@ -559,11 +552,6 @@ export function UsageChart(props: {
                           {formatExactCount(part().total)} · {formatCostText(part())}
                         </span>
                       </div>
-                      <Show when={estimateNote(part()) === "Partial estimate"}>
-                        <div class="qg-totals__row qg-tooltip__row qg-tooltip__row--note">
-                          <EstimateNote totals={part()} showExclusionTitle={false} />
-                        </div>
-                      </Show>
                     </>
                   )}
                 </Show>

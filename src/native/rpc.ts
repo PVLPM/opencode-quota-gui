@@ -21,6 +21,7 @@ export function createGuiRpcCaller(ctx: Pick<Context, "client">): DashboardRpcCa
 
   return {
     health: (input, options) => rpc().health(input, options),
+    diagnostics: (input, options) => rpc().diagnostics(input, options),
     quota: (input, options) => rpc().quota(input, options),
     usage: (input, options) => rpc().usage(input, options),
     usageActivity: (input, options) => rpc().usageActivity(input, options),

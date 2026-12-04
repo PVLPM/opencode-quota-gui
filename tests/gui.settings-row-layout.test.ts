@@ -3,14 +3,13 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { type Component, createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { describe, expect, it, vi } from "vitest";
 import type { SettingsSnapshot } from "../src/contracts/dashboard.js";
 import type { TemporalStatusSnapshot } from "../src/contracts/temporal.js";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
+import { SettingsView } from "../src/ui/views/settings.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Settings row layout contract (issue #9).
@@ -48,74 +47,27 @@ const layoutBrowser = [
   "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
 ].find((candidate): candidate is string => Boolean(candidate) && existsSync(candidate));
 
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (path: string) => Promise<Record<string, unknown>>;
-}
-
-interface SettingsModule {
-  SettingsView: unknown;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-let settingsModule: SettingsModule;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: path.join(repoRoot, "src/ui"),
-    plugins: [
-      // Settings imports the public tooltip, whose client portal is not part of
-      // this server-render check.
-      {
-        name: "tooltip-ssr-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({ include: [...SOLID_JSX_SOURCES], ssr: true }),
-    ],
-    resolve: {
-      dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"],
-    },
-    ssr: { noExternal: ["@opencode/ui"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-  settingsModule = (await graph.load("/views/settings.tsx")) as unknown as SettingsModule;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// Settings imports the public tooltip, whose client-only portal is not part of
+// this server-render check.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 function renderSettings(snapshot: SettingsSnapshot, temporal?: TemporalStatusSnapshot): string {
-  return graph.renderToString(() =>
-    graph.createComponent(settingsModule.SettingsView, {
-      snapshot,
-      client: {},
-      toaster: { toasts: () => [], push: () => {}, dismiss: () => {} },
-      catalog: { cards: [] },
-      temporal,
-      onReload: async () => {},
-    }),
+  // SAFETY: `SettingsView` declares the props below; the cast only relaxes the
+  // component type the generic helper accepts.
+  return renderToString(() =>
+    createComponent(
+      SettingsView as unknown as Component<never>,
+      {
+        snapshot,
+        client: {},
+        toaster: { toasts: () => [], push: () => {}, dismiss: () => {} },
+        catalog: { cards: [] },
+        temporal,
+        onReload: async () => {},
+      } as never,
+    ),
   );
 }
 

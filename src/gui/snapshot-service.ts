@@ -58,6 +58,7 @@ import { isTransientProviderFailureCategory } from "../contracts/provider-failur
 import type { RangeKey } from "../contracts/ranges.js";
 import type { UsageActivitySnapshot, UsageRangeKey } from "../contracts/usage.js";
 import { createGuiLogger, type GuiLogger } from "./log.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
 
 /** Default quota/provider poll interval (spec §4.2; existing config overrides). */
 export const DEFAULT_QUOTA_INTERVAL_MS = 60_000;
@@ -119,6 +120,13 @@ export interface SnapshotServiceOptions {
   analyticsIntervalMs?: number | (() => number);
   /** Test seam for deterministic event timestamps. */
   now?: () => number;
+  /**
+   * The host's last known recorded-activity snapshot per range, written by the
+   * Usage enrichment read. Seeding the cache with it answers a cold open in
+   * milliseconds: the payload is marked stale and a background read replaces it,
+   * so the owner sees the numbers recorded last time instead of an empty header.
+   */
+  retainedActivity?: Pick<UsageActivityRetention, "read">;
   logger?: GuiLogger;
 }
 
@@ -1084,6 +1092,35 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     }
   }
 
+  /**
+   * A cold open has no cache entry for the enrichment, so the analytics-fed read
+   * would be its first paint. The host's last known payload stands in for it: it
+   * is stored marked stale, which is exactly how `load` treats a last-good
+   * payload — this caller gets it at once, the read runs once in the background,
+   * and the replacement announces itself when it lands.
+   */
+  function seedRetainedActivity(range: UsageRangeKey): void {
+    if (closed) return;
+    const retained = options.retainedActivity;
+    if (retained === undefined) return;
+    const key = usageActivityKey(range);
+    if (cache.has(key) || inflight.has(key)) return;
+    let snapshot: UsageActivitySnapshot | undefined;
+    try {
+      snapshot = retained.read(range);
+    } catch {
+      return;
+    }
+    if (snapshot === undefined || snapshot.range !== range) return;
+    cache.set(key, {
+      snapshot: { ...snapshot, stale: true as const },
+      substantive: substantiveOf(snapshot),
+      stale: true,
+      sourceGeneration,
+      usageVersion: usageVersionCounter,
+    });
+  }
+
   return {
     home: (input) => {
       const key = homeKey(input.range);
@@ -1209,13 +1246,15 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         }
         return options.source.usage(input);
       }),
-    usageActivity: (input) =>
-      load(usageActivityKey(input.range), () => {
+    usageActivity: (input) => {
+      seedRetainedActivity(input.range);
+      return load(usageActivityKey(input.range), () => {
         if (!options.source.usageActivity) {
           return Promise.reject(new Error("Usage activity source unavailable"));
         }
         return options.source.usageActivity(input);
-      }),
+      });
+    },
     project: (input) =>
       load(projectKey(input.projectId, input.range), () =>
         options.source.project({ projectId: input.projectId, range: input.range }),

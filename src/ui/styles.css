@@ -122,7 +122,12 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  /* The row keeps its 48px while both groups fit, and grows when a narrow
+     panel cannot hold them side by side. Without the wrap the status rail ran
+     past the pane's right edge; here it moves under the navigation instead. */
+  flex-wrap: wrap;
   flex: 0 0 48px;
+  gap: 2px 16px;
   padding-inline: 16px;
   background: var(--qg-bg);
   color: var(--qg-text-muted);
@@ -408,39 +413,113 @@
 
 /* ---------- controls ---------- */
 
-/* Keep full range labels readable within the public control's compact geometry. */
+/* A range control is sized by its own labels, never by a fixed width the
+   pending-ring slot and the longer Analytics labels overrun. It never scrolls:
+   an x-scroller clips the last label and shows a scrollbar in the Native panel. */
 .qg-range[data-slot="segmented-control-v2"] {
-  width: 256px;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+}
+/* The ring's slot, the gap that separates it from the label, and the segment's
+   own inline padding are the three numbers the graded scale below moves. They
+   are properties so the label's symmetry is derived from them instead of
+   restating their clamps. */
+.qg-range {
+  --qg-range-slot: 10px;
+  --qg-range-slot-gap: 4px;
+  --qg-range-segment-pad: 8px;
 }
 .qg-range [data-slot="segmented-control-v2-item"] {
-  padding-inline: 8px;
-}
-
-/* Usage adds a long label ("Lifetime"), so its segments keep their content
-   width instead of sharing the range equally. The control caps itself to its
-   own row — never the viewport, which in the Native side panel is much wider
-   than the panel — and scrolls internally only when that row cannot fit it. */
-.qg-usage-range[data-slot="segmented-control-v2"] {
-  flex: 0 1 auto;
-  width: fit-content;
-  max-width: 100%;
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.qg-usage-range[data-slot="segmented-control-v2"]::-webkit-scrollbar {
-  display: none;
-}
-
-.qg-usage-range [data-slot="segmented-control-v2-item"] {
   flex: 0 0 auto;
-  min-width: max-content;
+  padding-inline: var(--qg-range-segment-pad);
+  white-space: nowrap;
+}
+/* A label that carries a ring slot carries its twin on the leading side too, so
+   the text sits on its segment's centre. The padding gives back exactly the half
+   slot the twin takes: the segment, the control and the space between two labels
+   are the widths one trailing slot used to produce, and a pending read still
+   cannot reflow anything. */
+.qg-range [data-slot="segmented-control-v2-item"]:has(.qg-range__label) {
+  padding-inline: max(
+    0px,
+    var(--qg-range-segment-pad) -
+    (var(--qg-range-slot-gap) + var(--qg-range-slot)) /
+    2
+  );
 }
 
-/* An x-scroller clips both axes, so keep the focus ring inside the item. */
-.qg-usage-range [data-slot="segmented-control-v2-item"]:focus-visible {
+/* Usage adds a fifth, longer label ("Lifetime"), so its segments keep their
+   content width instead of sharing the range equally. */
+.qg-usage-range[data-slot="segmented-control-v2"] {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 0;
+  max-width: 100%;
+  overflow: visible;
+}
+
+/* An x-scroller clipped both axes; the control no longer scrolls, so the ring
+   can sit outside the item without being cut. */
+.qg-range [data-slot="segmented-control-v2-item"]:focus-visible {
   outline: none;
   box-shadow: inset 0 0 0 2px var(--qg-accent-border);
+}
+
+/* The topbar is the container, not the actions row: an inline-size container's
+   own width stops depending on its content, and on the actions row that
+   collapsed the range controls into a vertical stack of icons. The topbar takes
+   its width from the frame, so containment is safe there and the query answers
+   with the width the panel actually gives the controls. */
+.qg-topbar {
+  container-type: inline-size;
+}
+
+/* Every segment keeps its label's content width, so the control's width is the
+   sum of its labels plus their furniture: type, inline padding and the
+   pending-ring slot. Two fixed steps left every width between them too wide for
+   the row — the sum outgrew the control, "Lifetime" was drawn outside it and the
+   frame cut it off. The scale is continuous instead and answers to the width the
+   topbar is given: 13px/8px on a wide panel, down to 9.5px/2px at the bottom of
+   its range. The ring's slot is part of that sum in both states, which is what
+   keeps a pending read from resizing the control.
+
+   The slopes answer to the widest face this row meets, not to the one on the
+   machine they were tuned on: the four labels plus their ring slots overran a
+   320px panel by six pixels once the type was a fifth wider than the default.
+   The type carries that fit, because its slope is already at the 13px ceiling
+   everywhere the block ends: 4.7cqi passes 13px at a 343px panel, and 13px is
+   what the wide rules give the same label, so lowering it cannot open a step.
+   At 4.7cqi the type is 11.9px at a 320px panel, the row keeps 7.8px of room at
+   280px and 8.9px at 320px with that wider face, and still fits a quarter wider.
+
+   Padding and the ring's gap cannot carry it: each slope has to end on the base
+   rule's own value at this block's edge — 7.92 of 8px and 3.96 of 4px at a
+   360px container — or crossing that edge hands the control a step (at 1.85cqi
+   it stood a dozen pixels narrower inside the edge than outside it). So they
+   close their last 0.1px each and the whole control closes 0.9px across the
+   boundary, every ceiling stays the base value (8px/4px/13px/10px), and the
+   ring keeps its 2.8cqi slot so a pending read still cannot resize anything.
+
+   A 260px panel is where that budget runs out: the type already sits on its
+   9.5px floor there, so the row keeps about 2px at a fifth wider whatever the
+   slopes are set to. Five would need the padding near 2cqi, which puts a 6.7px
+   snap back at the edge.
+
+   The three numbers the slopes produce are set as properties rather than on the
+   item, so the segment's padding can be derived from them: a mirrored ring slot
+   costs half a slot of padding and nothing else, and the sum above is unchanged
+   at every point of the scale. */
+@container (max-width: 360px) {
+  .qg-topbar .qg-range {
+    --qg-range-slot-gap: clamp(1px, 1.1cqi, 4px);
+    --qg-range-slot: clamp(5px, 2.8cqi, 10px);
+    --qg-range-segment-pad: clamp(2px, 2.2cqi, 8px);
+  }
+  .qg-topbar .qg-range [data-slot="segmented-control-v2-item"] {
+    font-size: clamp(9.5px, 4.7cqi, 13px);
+  }
 }
 
 /* A range still being prefetched: the same thin spinning ring as the native
@@ -448,14 +527,27 @@
 .qg-range__label {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--qg-range-slot-gap);
 }
+/* The ring's slot, on both sides of the label: the trailing one holds the mark,
+   the leading one is empty and invisible. Both are in flow and neither can
+   shrink, so a background read never resizes the toggle or moves the controls
+   beside it, and the label stays centred on its segment. */
+.qg-range__slot,
 .qg-range__spinner {
-  width: 10px;
-  height: 10px;
+  flex: 0 0 auto;
+  width: var(--qg-range-slot);
+  height: var(--qg-range-slot);
+}
+/* Only the mark's own visibility follows state. */
+.qg-range__spinner {
   border: 1.5px solid currentColor;
   border-top-color: transparent;
   border-radius: 50%;
+  opacity: 0;
+}
+.qg-range__spinner[data-pending="true"] {
+  opacity: 1;
   animation: qg-range-spin 0.9s linear infinite;
 }
 @keyframes qg-range-spin {
@@ -464,7 +556,7 @@
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .qg-range__spinner {
+  .qg-range__spinner[data-pending="true"] {
     /* No motion: a static ring still marks the pending read. */
     animation: none;
     border-top-color: currentColor;
@@ -651,6 +743,28 @@
   gap: 8px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--qg-border);
+}
+
+.qg-card__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* One red marker in the header keeps a retained measurement honest without a
+   stale badge, an inline sentence or a second row of text. */
+.qg-card__status {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: var(--qg-danger);
+  cursor: help;
+}
+
+.qg-card__status-tooltip {
+  max-width: 260px;
 }
 
 .qg-card__copy {
@@ -1085,6 +1199,9 @@
   flex-direction: column;
   gap: 4px;
   min-width: 0;
+  /* The value sizes against its own cell, so a long metric shrinks to fit
+     instead of wrapping onto a second line. */
+  container-type: inline-size;
 }
 
 .qg-chart-shell__label {
@@ -1102,15 +1219,17 @@
 
 .qg-chart-shell__value {
   color: var(--qg-text-secondary);
-  font-size: 16px;
+  font-size: clamp(12px, 8cqw, 16px);
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
-  overflow-wrap: anywhere;
+  /* A number is one metric: it never breaks across two lines. */
+  overflow-wrap: normal;
+  white-space: nowrap;
 }
 
 .qg-chart-shell__value[data-emphasis="primary"] {
   color: var(--qg-text);
-  font-size: 28px;
+  font-size: clamp(15px, 10cqw, 28px);
   font-weight: 550;
   letter-spacing: -0.6px;
   line-height: 1.15;
@@ -1827,6 +1946,26 @@
   line-height: 1.4;
 }
 
+/* A reserved summary slot holds the footprint its filled state needs, so a
+   transient highlight never changes the panel height. */
+.qg-chart-shell__note[data-reserved="true"] {
+  min-height: 14px;
+}
+
+.qg-chart-shell__stat[data-reserve="true"] {
+  visibility: hidden;
+}
+
+/* The idle slot keeps its filled height, so its own row never grows when a
+   project is highlighted. */
+.qg-chart-shell__stat[data-reserve="true"] .qg-chart-shell__label {
+  min-height: 1.4em;
+}
+
+.qg-chart-shell__stat[data-reserve="true"] .qg-chart-shell__value {
+  min-height: 1.35em;
+}
+
 .qg-model-chart {
   gap: 12px;
 }
@@ -1897,14 +2036,6 @@
 
 .qg-model-tooltip__cost[data-cost-status="unpriced"] {
   font-size: 11px;
-}
-
-.qg-model-tooltip__qualifier {
-  color: var(--qg-text-muted);
-  font-size: 9px;
-  letter-spacing: 0.04em;
-  line-height: 1.2;
-  text-transform: uppercase;
 }
 
 .qg-model-tooltip__footer {
@@ -2123,18 +2254,6 @@
   white-space: nowrap;
 }
 
-.qg-partial {
-  display: inline-flex;
-  align-items: center;
-  padding: 0 6px;
-  border: 1px solid var(--qg-border);
-  border-radius: 999px;
-  color: var(--qg-text-muted);
-  font-size: 10px;
-  line-height: 1.6;
-  white-space: nowrap;
-}
-
 .qg-page-head__logo {
   width: 18px;
   height: 18px;
@@ -2201,6 +2320,44 @@
 @media (prefers-reduced-motion: reduce) {
   .qg-busy {
     animation: none;
+  }
+}
+
+/*
+ * A value that is being revalidated keeps printing its last known number; this
+ * small spinner beside it says the number is being updated. It never reserves a
+ * blank, so nothing moves when it appears.
+ */
+.qg-inline-busy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  margin-left: 6px;
+  vertical-align: middle;
+  flex: none;
+}
+
+.qg-inline-busy__glyph {
+  width: 9px;
+  height: 9px;
+  border: 1.5px solid var(--qg-border-strong);
+  border-top-color: var(--qg-text-secondary);
+  border-radius: 50%;
+  animation: qg-inline-busy-spin 900ms linear infinite;
+}
+
+@keyframes qg-inline-busy-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .qg-inline-busy__glyph {
+    animation: none;
+    border-top-color: var(--qg-border-strong);
   }
 }
 
@@ -3264,10 +3421,6 @@
     font-size: 11px;
     white-space: nowrap;
   }
-  .qg-model-tooltip__footer .qg-partial {
-    flex: none;
-    padding-inline: 4px;
-  }
 }
 
 @media (max-width: 600px) {
@@ -3315,7 +3468,7 @@
     padding: 14px 16px;
   }
   .qg-chart-shell__value[data-emphasis="primary"] {
-    font-size: 24px;
+    font-size: clamp(15px, 10cqw, 24px);
   }
   .qg-usage {
     padding: 14px 16px;
@@ -3671,47 +3824,19 @@
   gap: 12px;
 }
 
-/* One view-level caveat trigger, always visible because it is the only legend.
-   It reuses the Quota card's own action size and radius, so both card headers
-   carry the same control family. */
-.qg-usage-info {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  margin: -5px -5px -5px 0;
-  border-radius: 4px;
+/* One shared legend below every provider card: the symbols and the numbers are
+   explained once for the whole view, never repeated inside a plot. */
+.qg-usage-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   color: var(--qg-text-muted);
-  cursor: help;
-}
-
-.qg-usage-info:hover,
-.qg-usage-info:focus-visible {
-  background: var(--surface-raised-base-hover);
-  color: var(--qg-text);
-  outline: none;
-}
-
-.qg-usage-info:focus-visible {
-  outline: 1px solid var(--qg-accent-border);
-  outline-offset: 2px;
-}
-
-.qg-usage-info__icon {
-  display: inline-flex;
-}
-
-.qg-usage-caveats {
-  max-width: 340px;
-  font-size: var(--font-size-small);
+  font-size: 11px;
   line-height: 1.45;
 }
 
-.qg-usage-caveats__body {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
+.qg-usage-legend p {
+  margin: 0;
 }
 
 .qg-usage-view__notice {
@@ -3745,25 +3870,6 @@
   font-weight: var(--font-weight-medium);
 }
 
-/* Recorded tokens and their API-equivalent cost sit under the header as an
-   independent observation: what was recorded for this card's scope, never a
-   share of the quota above it. Tabular figures keep the numbers steady while
-   the enrichment read lands. */
-.qg-usage-account__activity {
-  margin: 0;
-  padding: 8px 16px 0;
-  color: var(--qg-text);
-  font-size: var(--font-size-small);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-/* Loading and unavailable are placeholders, so they read as muted. */
-.qg-usage-account__activity--muted {
-  color: var(--qg-text-muted);
-}
-
 .qg-usage-account__empty {
   margin: 0;
   padding: 12px 16px;
@@ -3793,14 +3899,26 @@
   border: 1px solid var(--qg-border);
   border-radius: 6px;
   background: var(--qg-frame);
+  /* The plotting area's one surface, opaque so a mark can knock it out. Every
+     reading ring below is drawn in this colour: a ring in the section's own
+     surface instead reads as a lighter halo around each dot, and a dense run of
+     readings then becomes a band that covers the line. */
+  --qg-usage-stage: color-mix(in srgb, var(--qg-bg) 62%, var(--qg-frame));
+  /* The header below answers with the width this section gives it, not the
+     window's: the same card is 280px in the side panel and 900px on the web. */
+  container-type: inline-size;
 }
 
+/* One row, never two. The ident and the numbers share the header's single line
+   and the numbers answer with their own line box when the row is tight; a
+   wrapping header instead moved a whole row on a host whose font is a few
+   percent wider than the one it was measured on. */
 .qg-usage-window__head {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 2px 12px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   padding-bottom: 4px;
 }
 
@@ -3820,28 +3938,81 @@
   font-weight: 400;
 }
 
-.qg-usage-window__stats {
+/* The left side is what it is in both states: it keeps its own content width
+   instead of trading it with the numbers, so a recorded total arriving beside
+   the title cannot re-wrap the title and change the header's height. */
+.qg-usage-window__ident {
   display: flex;
   align-items: baseline;
-  gap: 4px 10px;
+  gap: 2px 8px;
   flex-wrap: wrap;
-  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 
-.qg-usage-window__value {
-  color: var(--qg-text);
-  font-size: var(--font-size-small);
-  font-weight: 550;
+/* The Quota card chip keeps its own colours and metrics: this container only
+   drops the row's grid so the pill sits inline with the window title. */
+.qg-usage-window__badge {
+  display: inline-flex;
+  gap: 3px;
+  padding: 0;
 }
 
-.qg-usage-window__mode {
-  color: var(--qg-text-muted);
-  font-weight: 400;
-}
-
-.qg-usage-window__change {
+/* The right side of the header, one atom per number. An atom is never broken,
+   so a count or a price stays whole; the line itself wraps between atoms, which
+   is how a recorded total survives a narrow card instead of being cut off. */
+.qg-usage-window__stats {
+  display: block;
+  min-width: 0;
+  /* The numbers arrive from a second read, and the row they need is reserved
+     rather than discovered: `lh` is this block's own line box, so two of them
+     hold the widest recorded header before it lands. A header that grew only
+     once the read answered moved the plot under the pointer, and which widths
+     needed the second row depended on the host's font. */
+  min-height: 2lh;
   color: var(--qg-text-muted);
   font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+}
+
+.qg-usage-window__stat {
+  white-space: nowrap;
+}
+
+/* Below this width the ident and the numbers cannot share a line, so the header
+   always uses two: the numbers arrive from a second read, and a row that
+   appeared only once they landed would move the plot under the pointer. */
+@container (max-width: 400px) {
+  .qg-usage-window__head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+/* Narrower than this, the numbers scale down with the card, so the longest atom
+   still fits across it and a comparator never separates from its amount. The
+   atom may break at its own spaces only as the last resort, on a card narrower
+   than that scale's floor — no number contains a space, so the count or the
+   price still stays whole. */
+@container (max-width: 240px) {
+  .qg-usage-window__stats {
+    font-size: clamp(9.5px, 8.2cqi, 11px);
+  }
+  .qg-usage-window__stat {
+    white-space: normal;
+  }
+}
+
+/* Below this the widest recorded header no longer fits two rows of numbers, so
+   the row it needs is reserved at three. Reserving it keeps the card the same
+   height while the second read is open, so the plot below never jumps when it
+   answers. */
+@container (max-width: 160px) {
+  .qg-usage-window__stats {
+    min-height: 3lh;
+  }
 }
 
 .qg-usage-chart {
@@ -3855,7 +4026,7 @@
 
 /* The plotting area is its own quieter surface inside the window section. */
 .qg-usage-chart__stage {
-  fill: color-mix(in srgb, var(--qg-bg) 62%, transparent);
+  fill: var(--qg-usage-stage);
 }
 
 .qg-usage-window .qg-chart__grid-line {
@@ -3868,8 +4039,9 @@
   opacity: 0.45;
 }
 
-/* One rounded continuous line through the measured plateaus: the stored
-   values stay exact, only the joins between them are eased. */
+/* One continuous rounded line per epoch, joined even across a monitoring gap:
+   every stored reading is the evidence, and the dots below say where it was
+   taken. The stored values stay exact, only the joins between them are eased. */
 .qg-usage-chart__line {
   fill: none;
   stroke: var(--qg-chart-context);
@@ -3879,32 +4051,13 @@
   vector-effect: non-scaling-stroke;
 }
 
-/* Neutral dashes: a comparable endpoint pair whose trajectory was not seen. */
-.qg-usage-chart__gap {
-  fill: none;
-  stroke: var(--qg-text-muted);
-  stroke-width: 1.5;
-  stroke-dasharray: 3 4;
-  stroke-linecap: round;
-  vector-effect: non-scaling-stroke;
-}
-
-/* The unobserved span itself, one step stronger than the empty axis ends. */
-.qg-usage-chart__gap-band {
-  fill: var(--qg-text-muted);
-  opacity: 0.14;
-}
-
-.qg-usage-chart__sample {
+/* A stored reading: the line colour, ringed by the plot's own surface so the
+   ring never reads as a halo and the line stays visible between two marks.
+   Smaller than the inspected point. */
+.qg-usage-chart__dot {
   fill: var(--qg-chart-context);
-  stroke: var(--qg-frame);
+  stroke: var(--qg-usage-stage);
   stroke-width: 1;
-}
-
-/* Time outside the stored history: present, but never a monitoring gap. */
-.qg-usage-chart__unavailable {
-  fill: var(--qg-text-muted);
-  opacity: 0.05;
 }
 
 /* A boundary is a break, never usage: neutral unless it is a reset, which
@@ -3940,19 +4093,9 @@
   vector-effect: non-scaling-stroke;
 }
 
-.qg-usage-chart__projection-end {
-  fill: var(--qg-warning);
-}
-
-.qg-usage-chart__latest {
-  fill: var(--qg-chart-context);
-  stroke: var(--qg-frame);
-  stroke-width: 1.5;
-}
-
 .qg-usage-chart__active-point {
   fill: var(--qg-text);
-  stroke: var(--qg-frame);
+  stroke: var(--qg-usage-stage);
   stroke-width: 1.5;
 }
 
@@ -4005,6 +4148,19 @@
   overflow-wrap: anywhere;
 }
 
+/* The inspected interval's recorded tokens per model: one short muted line
+   each, below the interval's own totals and never beside them. */
+.qg-usage-tooltip__models {
+  margin-top: 2px;
+}
+
+.qg-usage-tooltip__model {
+  color: var(--qg-text-secondary);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .qg-usage-imported {
   gap: 8px;
   padding-bottom: 10px;
@@ -4014,6 +4170,45 @@
 .qg-usage-imported > .qg-usage-breakdown__model,
 .qg-usage-imported > .qg-usage-account__empty {
   margin-inline: 16px;
+}
+
+/* The muted provenance note under the card header: which recorders the card's
+   merged total counts, and which harness history could not be read. */
+.qg-usage-account__sources {
+  display: grid;
+  gap: 2px;
+  padding: 10px 16px 0;
+}
+
+/* A provider card's own recorded activity: one collapsed disclosure below the
+   approved window headers, so the provider's whole picture — local recorder and
+   the imported harness it bills — stays inside its one card. */
+.qg-usage-breakdown > summary .qg-usage-breakdown__meta {
+  margin-left: 8px;
+  color: var(--qg-text-secondary);
+}
+
+.qg-usage-breakdown__list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+  padding-top: 8px;
+}
+
+/* One model row of the provider's merged list: the model's tokens,
+   API-equivalent cost and step count, never a nested disclosure and never an
+   effort breakdown. */
+.qg-usage-breakdown__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 0.8fr) minmax(0, 1fr);
+  gap: 4px 14px;
+  align-items: baseline;
+  padding: 8px 12px;
+  border: 1px solid var(--qg-border);
+  border-radius: var(--qg-radius);
+  background: var(--qg-frame);
+  color: var(--qg-text-secondary);
+  font-size: var(--font-size-small);
 }
 
 .qg-usage-view__note {
@@ -4125,7 +4320,8 @@
 
 @media (max-width: 700px) {
   .qg-usage-breakdown__model > summary,
-  .qg-usage-breakdown__effort {
+  .qg-usage-breakdown__effort,
+  .qg-usage-breakdown__row {
     grid-template-columns: minmax(0, 1fr);
   }
 }

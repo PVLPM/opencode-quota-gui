@@ -81,7 +81,7 @@ export interface DashboardPanelState {
   usageReloadToken: Accessor<number>;
   /** Bumped for an analytics generation: only Usage's recorded activity reads. */
   activityReloadToken: Accessor<number>;
-  /** Bumped when a local history change may have removed rows Usage shows. */
+  /** Bumped when a local history change added or removed rows Usage shows. */
   usageHistoryToken: Accessor<number>;
   /** True when the host server dropped and no routed read has landed since. */
   hostStale: Accessor<boolean>;
@@ -159,8 +159,9 @@ export function createDashboardPanelState(options: DashboardPanelOptions): Dashb
     if (event.topic === "quota.changed") {
       setQuotaReloadToken((token) => token + 1);
       setUsageReloadToken((token) => token + 1);
-      // A local history change may have deleted rows the panel still shows,
-      // which a provider poll never does.
+      // A local history change may have added or deleted the rows the panel
+      // shows, which a provider poll never does. The payload it revalidates is
+      // kept on screen, so an import never blanks the card.
       if (event.scope === "usage-history") setUsageHistoryToken((token) => token + 1);
       return;
     }

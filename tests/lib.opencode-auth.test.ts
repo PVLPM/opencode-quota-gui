@@ -100,6 +100,22 @@ function resolvedIds(integration: ReturnType<typeof createFakeIntegration>): str
   );
 }
 
+/** A promise the test settles by hand, for a call that must stay in flight. */
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Lets the fake integration's queued calls reach their pending await. */
+function flush(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
 describe("OpenCode auth reader", () => {
   it.each([
     ["OpenAI", "OpenAI (Pro)", "default", true, "[OpenAI] (Pro)"],
@@ -677,6 +693,142 @@ describe("integration credential source", () => {
     ]);
   });
 
+  it("ignores a resolve failure that started before a credential change", async () => {
+    const integration = bindFakeIntegration([oauthCredential("openai", "cred_switched")]);
+    const old = deferred<Record<string, unknown>>();
+    integration.connection.resolve.mockReturnValueOnce(old.promise);
+
+    const read = readCredentialRows(["openai"]);
+    await flush();
+    expect(integration.connection.resolve).toHaveBeenCalledTimes(1);
+
+    notifyCredentialsChanged();
+    old.reject(new Error("old login"));
+
+    // The caller that awaited the obsolete read still receives its own outcome…
+    expect((await read)[0]?.resolveError).toBe("refresh_failed: old login");
+    // …but the new login is not on the old login's one-minute wait.
+    expect(getCredentialSourceDiagnostics().failures).toEqual([]);
+    const next = await readCredentialRows(["openai"]);
+    expect(next[0]?.value.access).toBe("cred_switched-access");
+    expect(integration.connection.resolve).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps the new login's shared resolve when an old resolve settles later", async () => {
+    const integration = bindFakeIntegration([oauthCredential("openai", "cred_switched")]);
+    const old = deferred<Record<string, unknown>>();
+    const current = deferred<Record<string, unknown>>();
+    integration.connection.resolve
+      .mockReturnValueOnce(old.promise)
+      .mockReturnValueOnce(current.promise);
+
+    const oldRead = readCredentialRows(["openai"]);
+    await flush();
+    expect(integration.connection.resolve).toHaveBeenCalledTimes(1);
+
+    notifyCredentialsChanged();
+    const newRead = readCredentialRows(["openai"]);
+    await flush();
+    expect(integration.connection.resolve).toHaveBeenCalledTimes(2);
+
+    old.resolve({ type: "oauth", access: "old" });
+    expect((await oldRead)[0]?.value.access).toBe("old");
+
+    // A read that arrives now joins the new login's resolve instead of starting
+    // a third one, so the obsolete finally() did not unshare it.
+    const sharedRead = readCredentialRows(["openai"]);
+    await flush();
+    expect(integration.connection.resolve).toHaveBeenCalledTimes(2);
+
+    current.resolve({ type: "oauth", access: "current" });
+    expect((await newRead)[0]?.value.access).toBe("current");
+    expect((await sharedRead)[0]?.value.access).toBe("current");
+  });
+
+  it("does not let an obsolete resolve clear the new login's retry delay", async () => {
+    const integration = bindFakeIntegration([
+      oauthCredential("openai", "cred_switched", { resolveError: "new login rejected" }),
+    ]);
+    const old = deferred<Record<string, unknown>>();
+    integration.connection.resolve.mockReturnValueOnce(old.promise);
+
+    const oldRead = readCredentialRows(["openai"]);
+    await flush();
+    notifyCredentialsChanged();
+
+    const failed = await readCredentialRows(["openai"]);
+    expect(failed[0]?.resolveError).toBe("refresh_failed: new login rejected");
+    expect(getCredentialSourceDiagnostics().failures).toHaveLength(1);
+
+    // The old login's late success must not lift the new login's own delay.
+    old.resolve({ type: "oauth", access: "old" });
+    await oldRead;
+    expect(getCredentialSourceDiagnostics().failures).toHaveLength(1);
+    const retried = await readCredentialRows(["openai"]);
+    expect(retried[0]?.resolveError).toBe("refresh_failed: new login rejected");
+    expect(integration.connection.resolve).toHaveBeenCalledTimes(2);
+
+    // A current login's genuine failure keeps the existing one-minute wait.
+    expect(getCredentialSourceDiagnostics().failures[0]?.category).toBe("refresh_failed");
+  });
+
+  it("does not record a failed active() lookup that completed after a credential change", async () => {
+    const integration = bindFakeIntegration([oauthCredential("openai", "cred_switched")]);
+    const lookup = deferred<undefined>();
+    integration.connection.active.mockReturnValueOnce(lookup.promise);
+
+    const read = readCredentialRows(["openai"], { firstOnly: true });
+    await flush();
+    expect(integration.connection.active).toHaveBeenCalledTimes(1);
+
+    notifyCredentialsChanged();
+    lookup.reject(new Error("old login is gone"));
+
+    // The read still reports what it saw; the new login's diagnostics stay clean.
+    expect((await read)[0]?.resolveError).toBe("active_failed: old login is gone");
+    expect(getCredentialSourceDiagnostics().failures).toEqual([]);
+  });
+
+  it("does not publish a list() failure that completed after a credential change", async () => {
+    const integration = bindFakeIntegration([oauthCredential("openai", "cred_switched")]);
+    const listed = deferred<undefined>();
+    integration.list.mockReturnValueOnce(listed.promise);
+
+    const read = readCredentialRows(["openai"]);
+    await flush();
+    expect(integration.list).toHaveBeenCalledTimes(1);
+
+    notifyCredentialsChanged();
+    listed.reject(new Error("malformed login"));
+
+    expect((await read)[0]?.id).toBe("cred_switched");
+    expect(getCredentialSourceDiagnostics().lastListError).toBeUndefined();
+  });
+
+  it("does not share a resolve with a read that started under another source", async () => {
+    const first = createFakeIntegration([oauthCredential("openai", "cred_shared")]);
+    const older = deferred<Record<string, unknown>>();
+    first.connection.resolve.mockReturnValueOnce(older.promise);
+    unbinds.push(bindCredentialSource(createIntegrationCredentialSource(first as never)));
+
+    const oldRead = readCredentialRows(["openai"]);
+    await flush();
+    expect(first.connection.resolve).toHaveBeenCalledTimes(1);
+
+    const second = createFakeIntegration([oauthCredential("openai", "cred_shared")]);
+    unbinds.push(bindCredentialSource(createIntegrationCredentialSource(second as never)));
+    const newRead = await readCredentialRows(["openai"]);
+
+    // The same connection id from another source is another login: it resolves on its own.
+    expect(second.connection.resolve).toHaveBeenCalledTimes(1);
+    expect(newRead[0]?.value.access).toBe("cred_shared-access");
+
+    // The old source's late failure neither reaches the new source's diagnostics…
+    older.reject(new Error("old source rejected"));
+    expect((await oldRead)[0]?.resolveError).toBe("refresh_failed: old source rejected");
+    expect(getCredentialSourceDiagnostics().failures).toEqual([]);
+  });
+
   it("reports a failed active() as a failed row of that id until active() works again", async () => {
     const integration = bindFakeIntegration([oauthCredential("openai", "cred_openai")]);
     integration.connection.active.mockRejectedValueOnce(new Error("database is locked"));
@@ -758,6 +910,24 @@ describe("integration credential source", () => {
       expect(text).not.toContain(opaque);
       expect(text).not.toContain(opaque.slice(-24));
     }
+  });
+
+  it("keeps an absolute path out of a stored credential error", async () => {
+    const integration = bindFakeIntegration([
+      oauthCredential("openai", "cred_openai", {
+        resolveError: "cannot open C:\\Users\\alice\\AppData\\Local\\opencode\\auth.json",
+      }),
+    ]);
+    integration.list.mockRejectedValueOnce(
+      new Error("database is locked: /home/alice/.local/share/opencode/opencode.db"),
+    );
+
+    const rows = await readCredentialRows(["openai"]);
+    const diagnostics = getCredentialSourceDiagnostics();
+
+    expect(rows[0]?.resolveError).toBe("refresh_failed: cannot open [path]");
+    expect(diagnostics.lastListError?.detail).toBe("database is locked: [path]");
+    expect(JSON.stringify(diagnostics)).not.toContain("alice");
   });
 
   it("scrubs error text to one short line before cutting it to length", () => {

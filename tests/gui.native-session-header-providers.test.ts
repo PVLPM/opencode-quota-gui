@@ -187,23 +187,29 @@ describe("session.header rings for every provider with a primary quota window", 
   });
 
   it("rings the two five-hour buckets and never a weekly one", () => {
+    // Every bucket carries the model group the reader derives from its id, so the
+    // row order these entries land in is the order a real `/usage` read produces:
+    // Gemini 5h, Gemini Weekly, Claude/GPT 5h, Claude/GPT Weekly.
     const entries = buildAntigravityCliEntries({
       buckets: [
         antigravityBucket(),
         antigravityBucket({
           groupName: "Claude and GPT",
           bucketId: "3p-weekly",
+          modelGroup: "Claude/GPT",
           percentRemaining: 55,
         }),
         antigravityBucket({
           groupName: "Claude and GPT",
           bucketId: "3p-5h",
+          modelGroup: "Claude/GPT",
           label: "5h",
           window: "5h",
           percentRemaining: 5,
         }),
         antigravityBucket({
           bucketId: "gemini-5h",
+          modelGroup: "Gemini",
           label: "5h",
           window: "5h",
           percentRemaining: 60,
@@ -300,6 +306,7 @@ describe("session.header rings for every provider with a primary quota window", 
       buckets: [
         antigravityBucket({
           bucketId: "gemini-5h",
+          modelGroup: "Gemini",
           label: "5h",
           window: "5h",
           percentRemaining: 55,
@@ -307,6 +314,7 @@ describe("session.header rings for every provider with a primary quota window", 
         antigravityBucket({
           groupName: "Claude and GPT",
           bucketId: "3p-5h",
+          modelGroup: "Claude/GPT",
           label: "5h",
           window: "5h",
           percentRemaining: 64,
@@ -326,9 +334,10 @@ describe("session.header rings for every provider with a primary quota window", 
     const antigravityToken = view.cards.find(
       (card) => card.cardId === antigravityCard.cardId,
     ) as HeaderCard;
-    // The hidden five-hour row's track stays empty; the other five-hour ring is
-    // untouched and no weekly row is substituted for the hidden one.
-    expect(ringIds(antigravityToken)).toEqual([["named:3p-5h|quota:percent", 1]]);
+    // Contract: visibility applies before packing, so hiding the outer five-hour
+    // row moves the other five-hour ring onto the outer track instead of leaving
+    // that track empty. No weekly row is substituted for the hidden one.
+    expect(ringIds(antigravityToken)).toEqual([["named:3p-5h|quota:percent", 0]]);
     // Hiding a row never hides the card: it keeps its token and its other rows.
     expect(antigravityToken.previewRows.map((row) => row.rowId)).not.toContain(hiddenGemini.rowId);
 

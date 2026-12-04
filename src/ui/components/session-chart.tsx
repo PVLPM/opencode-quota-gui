@@ -676,13 +676,6 @@ export function SessionChart(props: {
                     )}
                   </Show>
                 </div>
-                <Show when={step().model?.pricingAlias}>
-                  {(alias) => (
-                    <p class="qg-tooltip__note qg-tooltip__alias">
-                      {modelAliasPricingSummary(alias())}
-                    </p>
-                  )}
-                </Show>
                 <div class="qg-tooltip__group qg-tooltip__group--series">
                   <div class="qg-tooltip__grid-row">
                     <span

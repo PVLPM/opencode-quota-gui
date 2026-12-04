@@ -5,6 +5,7 @@ import type {
   AnalyticsSeries,
   CostedTokens,
 } from "../contracts/dashboard";
+import { hasUnpricedTokens } from "../contracts/dashboard";
 import { formatApiEquivalentCostText } from "./format";
 import { resolveProviderPresentation } from "./provider-catalog";
 
@@ -247,33 +248,30 @@ export function sortBreakdownRows(
 export function isPartialEstimate(
   tokens: Pick<CostedTokens, "total" | "apiEquivalentCostUsd" | "unpricedTokens" | "unknownTokens">,
 ): boolean {
-  return (
-    tokens.apiEquivalentCostUsd !== null &&
-    tokens.total > 0 &&
-    (tokens.unpricedTokens > 0 || tokens.unknownTokens > 0)
-  );
-}
-
-/**
- * `Partial estimate` is reserved for a mixed numeric total. A total with no
- * priced tokens is `Unpriced`, not a zero-cost estimate; an empty range
- * carries no note at all.
- */
-export function estimateNote(
-  tokens: Pick<CostedTokens, "total" | "apiEquivalentCostUsd" | "unpricedTokens" | "unknownTokens">,
-): "Partial estimate" | "Unpriced" | undefined {
-  if (tokens.total <= 0) return undefined;
-  if (tokens.apiEquivalentCostUsd === null) return "Unpriced";
-  return isPartialEstimate(tokens) ? "Partial estimate" : undefined;
+  return tokens.apiEquivalentCostUsd !== null && tokens.total > 0 && hasUnpricedTokens(tokens);
 }
 
 const RECORDED_COST_NOTE =
   "Includes cost recorded by OpenCode for models without models.dev pricing.";
 
+/**
+ * The owner's upper-bound marker, in words. A row is an upper bound when its
+ * model carries no catalog cache-read rate, so its prompt-cache hits were
+ * charged at the input price; a missing cache-write rate is deliberately not
+ * this case, because those providers bill cache writes at the input price.
+ */
+export function upperBoundNote(label?: string): string {
+  return label === undefined
+    ? "No cache-read price for at least one model; cache hits charged at the input price."
+    : `No cache-read price for ${label}; cache hits charged at the input price.`;
+}
+
 export function estimateNoteTitle(
   tokens: Pick<CostedTokens, "unpricedTokens" | "unknownTokens"> & {
     recordedCostUsd?: number;
+    upperBound?: true;
   },
+  label?: string,
 ): string {
   const parts = ["API-equivalent estimate based on model pricing. Not actual billed spend."];
   if (tokens.unpricedTokens > 0)
@@ -281,17 +279,25 @@ export function estimateNoteTitle(
   if (tokens.unknownTokens > 0)
     parts.push(`${Math.round(tokens.unknownTokens)} unknown tokens are excluded.`);
   if ((tokens.recordedCostUsd ?? 0) > 0) parts.push(RECORDED_COST_NOTE);
+  // A total can be both a lower and an upper bound. The visible marker stays
+  // `≥` — excluded tokens are the larger unknown — and the title says both.
+  if (tokens.upperBound === true) parts.push(upperBoundNote(label));
   return parts.join(" ");
 }
 
 export function exactCostTitle(
-  tokens: Pick<CostedTokens, "apiEquivalentCostUsd"> & { recordedCostUsd?: number },
+  tokens: Pick<CostedTokens, "apiEquivalentCostUsd"> & {
+    recordedCostUsd?: number;
+    upperBound?: true;
+  },
+  label?: string,
 ): string {
   const title =
     tokens.apiEquivalentCostUsd === null
       ? "No priced tokens in this total."
       : `API-equivalent estimate: $${tokens.apiEquivalentCostUsd.toFixed(6)}. Not actual billed spend.`;
-  return (tokens.recordedCostUsd ?? 0) > 0 ? `${title} ${RECORDED_COST_NOTE}` : title;
+  const withRecorded = (tokens.recordedCostUsd ?? 0) > 0 ? `${title} ${RECORDED_COST_NOTE}` : title;
+  return tokens.upperBound === true ? `${withRecorded} ${upperBoundNote(label)}` : withRecorded;
 }
 
 export type CostBearingTokens = Pick<
@@ -300,6 +306,7 @@ export type CostBearingTokens = Pick<
 > & {
   recordedCostUsd?: number;
   recordedCostTokens?: number;
+  upperBound?: true;
 };
 
 /**
@@ -324,20 +331,28 @@ export function formatCostText(tokens: CostBearingTokens): string {
     return "Unpriced";
   }
   if (isAuthoritativelyFree(tokens)) return "Free";
-  return formatApiEquivalentCostText(tokens.apiEquivalentCostUsd, tokens.total);
+  // A mixed total is a lower bound: the excluded tokens carry no price, so the
+  // value is printed with `>=` instead of a separate badge. The hover title
+  // still names what was excluded. A total that is both bounds keeps `≥`.
+  if (isPartialEstimate(tokens)) return `≥ $${tokens.apiEquivalentCostUsd.toFixed(2)}`;
+  return formatApiEquivalentCostText(
+    tokens.apiEquivalentCostUsd,
+    tokens.total,
+    tokens.upperBound === true,
+  );
 }
 
 /** Explains the same visible word, keeping exclusions visible on hover. */
-export function costValueTitle(tokens: CostBearingTokens): string {
+export function costValueTitle(tokens: CostBearingTokens, label?: string): string {
   if (!(tokens.total > 0)) return "No usage in this total.";
   if (tokens.apiEquivalentCostUsd === null || !Number.isFinite(tokens.apiEquivalentCostUsd)) {
-    return estimateNoteTitle(tokens);
+    return estimateNoteTitle(tokens, label);
   }
   if (isAuthoritativelyFree(tokens)) {
     return "Free: every token in this total is priced at zero. Not actual billed spend.";
   }
-  if (isPartialEstimate(tokens)) return estimateNoteTitle(tokens);
-  return exactCostTitle(tokens);
+  if (isPartialEstimate(tokens)) return estimateNoteTitle(tokens, label);
+  return exactCostTitle(tokens, label);
 }
 
 export interface CombinedEstimate {

@@ -201,6 +201,31 @@ describe("usage store: series identity and run compression", () => {
     expect(slice.runs.every((run) => run.linked === false)).toBe(true);
   });
 
+  it("answers diagnostics facts with the schema version and the recorded span only", async () => {
+    const db = await store();
+    expect(db.historyFacts()).toEqual({ engine: "sqlite", schemaVersion: 5, seriesCount: 0 });
+
+    db.recordCycle(observation([sample(ROW_A, BASE, 50), sample(ROW_B, BASE, 25)]));
+    db.recordCycle(
+      observation([sample(ROW_A, BASE + 5 * MINUTE, 40)], {
+        collectorRunId: "run-2",
+        nowMs: BASE + 5 * MINUTE,
+      }),
+    );
+
+    const facts = db.historyFacts();
+    expect(facts).toEqual({
+      engine: "sqlite",
+      schemaVersion: 5,
+      seriesCount: 2,
+      oldestReadingMs: BASE,
+      newestReadingMs: BASE + 5 * MINUTE,
+    });
+    // No series label, account hint or provider identity travels with the facts.
+    expect(JSON.stringify(facts)).not.toContain("Alpha");
+    expect(JSON.stringify(facts)).not.toContain("card-");
+  });
+
   it("extends one run for identical consecutive samples and starts again after a gap", async () => {
     const db = await store();
     db.recordCycle(observation([sample(ROW_A, BASE, 50)]));
@@ -1164,6 +1189,51 @@ describe("usage store: import generation fence across hosts", () => {
     expect(db.deleteImportedHistory("claude-code")).toEqual({ invocations: 0, rateLimitSeries: 0 });
     expect(db.getImportGeneration("claude-code")).toBe(3);
   });
+
+  /**
+   * The importer now refuses the transcripts OpenCode itself writes. Rows an
+   * earlier import already stored for them have to stop counting, and they are
+   * retired in the same fenced transaction as the scan's own rows.
+   */
+  it("retires the imported rows an OpenCode-written transcript left behind", async () => {
+    const db = await store();
+    db.recordCycle(observation([sample("row-live", BASE + 1_000, 40)]));
+    db.commitImportChunk({
+      harness: "claude-code",
+      invocations: [
+        importedClaude(BASE + 1_000, "opencode-run"),
+        importedClaude(BASE + 2_000, "claude-client"),
+      ],
+    });
+
+    expect(
+      db.commitImportChunk({
+        harness: "claude-code",
+        openCodeRunKeys: ["claude-opencode-run"],
+        state: { enabled: true, status: "ok", cursor: '{"offset":7}' },
+      }),
+    ).toBe("recorded");
+
+    const reader = await openOpenCodeSqliteReadOnly(path);
+    try {
+      const remaining = reader.all<{ dedupe_key: string }>(
+        "SELECT dedupe_key FROM usage_import_invocations WHERE harness = ?",
+        ["claude-code"],
+      );
+      expect(remaining.map((row) => row.dedupe_key)).toEqual(["claude-claude-client"]);
+      // The dedupe-key rows go with them, so no stale key can resurrect a count.
+      expect(
+        reader.all<{ total: number }>(
+          "SELECT COUNT(*) AS total FROM usage_import_invocation_keys WHERE harness = ?",
+          ["claude-code"],
+        )[0]?.total,
+      ).toBe(0);
+    } finally {
+      reader.close();
+    }
+    // Polled quota history is never matched by an import retirement.
+    expect(db.query(SPAN).runs).toHaveLength(1);
+  });
 });
 
 describe("usage store: imported Codex account isolation", () => {
@@ -1635,6 +1705,34 @@ describe("usage recorder: store recovery and lock carry-over", () => {
     // Both queued cycles are drained in order; the failed open lost nothing.
     expect(runsOf(opened, ROW_A).map((run) => run.remainingPercent)).toEqual([80, 70]);
     await recorder.close();
+  });
+
+  it("answers diagnostics facts from its own store, and undefined when it cannot", async () => {
+    const recorder = createUsageRecorder({ path, now: () => BASE });
+    // A copy must never create history: no store yet means no facts, and the
+    // diagnostics read leaves no file behind for the next observation.
+    expect(await recorder.historyFacts()).toBeUndefined();
+    expect(existsSync(path)).toBe(false);
+
+    recorder.observe(
+      live(
+        snapshot([card("card-a", [row("card-a", "window:five_hour|quota:percent", 80)])]),
+        new Map([["card-a", BASE]]),
+      ),
+    );
+    await recorder.flush();
+    expect(await recorder.historyFacts()).toMatchObject({ seriesCount: 1, oldestReadingMs: BASE });
+    await recorder.close();
+    // A closed recorder no longer reads; the copy prints unknown for it.
+    expect(await recorder.historyFacts()).toBeUndefined();
+
+    const broken = createUsageRecorder({
+      path: join(root, "missing", "usage-history.sqlite"),
+      now: () => BASE,
+    });
+    await mkdir(join(root, "missing", "usage-history.sqlite"), { recursive: true });
+    expect(await broken.historyFacts()).toBeUndefined();
+    await broken.close();
   });
 
   it("carries a cycle over after a write lock and records it on the next observation", async () => {

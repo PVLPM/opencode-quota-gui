@@ -82,6 +82,34 @@ describe("claude agent provider", () => {
     });
   });
 
+  it("records what the optional saved-resets read established on the result", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    const { claudeAgentSavedResetsReadState } = await import("../src/lib/quota-state.js");
+    const base = {
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: true,
+      quotaSource: "claude-credentials-oauth-api",
+      checkedCommands: [],
+      quota: { success: true },
+    };
+    const fetchWith = async (read?: "measured" | "skipped" | "failed") => {
+      vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+        ...base,
+        ...(read === undefined ? {} : { savedResetsRead: read }),
+      } as never);
+      return await claudeAgentProvider.fetch(
+        createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+      );
+    };
+
+    expect(claudeAgentSavedResetsReadState(await fetchWith("measured"))).toBe("measured");
+    expect(claudeAgentSavedResetsReadState(await fetchWith("skipped"))).toBe("skipped");
+    expect(claudeAgentSavedResetsReadState(await fetchWith("failed"))).toBe("failed");
+    // A diagnostics source that claims nothing is not evidence of a skip.
+    expect(claudeAgentSavedResetsReadState(await fetchWith())).toBeUndefined();
+  });
+
   it("passes the configured Claude binary path through Anthropic probes", async () => {
     const { hasAnthropicCredentialsConfigured, getAnthropicDiagnostics } = await import(
       "../src/lib/anthropic.js"

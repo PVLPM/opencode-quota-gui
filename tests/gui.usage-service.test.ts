@@ -442,9 +442,13 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     expect(isUsageActivitySnapshot(snapshot)).toBe(true);
   });
 
-  it("keeps imported Codex quota history its own account with no activity", async () => {
+  it("merges imported Codex quota history into the first of two live OpenAI accounts", async () => {
     const db = await store();
-    const live = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+    const work = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+      providerId: "openai",
+      providerLabel: "OpenAI",
+    });
+    const personal = series("openai:cccccc", "window:five_hour|quota:percent", {
       providerId: "openai",
       providerLabel: "OpenAI",
     });
@@ -455,29 +459,118 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
       providerLabel: "OpenAI Codex (imported)",
       source: "codex-import",
     });
-    record(db, at(0), [
-      { series: live, remaining: 80 },
-      { series: imported, remaining: 80 },
+    // The import covers an hour the poll never observed, so the merged chart has
+    // to carry both observers' readings rather than dropping either.
+    record(db, at(0), [{ series: imported, remaining: 95 }]);
+    record(db, at(10), [
+      { series: work, remaining: 85 },
+      { series: personal, remaining: 60 },
     ]);
-    record(db, at(1), [
-      { series: live, remaining: 70 },
-      { series: imported, remaining: 70 },
+    record(db, at(12), [
+      { series: work, remaining: 75 },
+      { series: personal, remaining: 50 },
     ]);
 
     const snapshot = await build(db).usage({ range: "24h" });
 
-    expect(snapshot.accounts.map((account) => account.source).sort()).toEqual([
-      "codex-import",
+    // Owner decision: every imported scope merges into the one OpenAI card, in
+    // the existing order, so the two live accounts stay and no third card
+    // appears. Two live accounts still leave the reading's account unproven, so
+    // the merged card claims none of them: it keeps the first account's own
+    // identity, label and hash.
+    expect(snapshot.accounts.map((account) => [account.accountKey, account.source])).toEqual([
+      ["openai:aaaaaa", "opencode-poll"],
+      ["openai:cccccc", "opencode-poll"],
+    ]);
+    const [first, second] = snapshot.accounts;
+    expect(first?.providerLabel).toBe("OpenAI");
+    expect(first?.accountLabel).toBe("OpenAI account aaaaaa");
+    expect(first?.windows).toHaveLength(1);
+    expect(first?.windows[0]?.rowId).toBe(work.rowId);
+    expect(
+      first?.windows[0]?.points.map((point) => [point.source, point.remainingPercent]),
+    ).toEqual([
+      ["codex-import", 95],
+      ["opencode-poll", 85],
+      ["opencode-poll", 75],
+    ]);
+    expect(second?.windows[0]?.points.map((point) => point.source)).toEqual([
+      "opencode-poll",
       "opencode-poll",
     ]);
     for (const account of snapshot.accounts) {
       const interval = account.windows[0]?.intervals[0];
-      expect(interval?.burnPercentPoints).toBe(10);
       expect(interval?.attributedBurnPercentPoints).toBe(0);
-      expect(interval?.unattributedBurnPercentPoints).toBe(10);
+      expect(interval?.unattributedBurnPercentPoints).toBe(interval?.burnPercentPoints);
       expect(interval?.activity).toEqual([]);
     }
     expect(snapshot.models).toEqual([]);
+  });
+
+  /**
+   * Owner decision: "merge all usage into one for now". A second import scope is
+   * the same subscription observed from another login, so its windows join the
+   * one OpenAI card too — by metric, so an identical `named:` Codex limit is one
+   * chart rather than two.
+   */
+  it("merges every imported scope into one OpenAI card, keeping its first scope", async () => {
+    const db = await store();
+    const imported = (
+      cardId: string,
+      rowKey: string,
+      overrides: Partial<UsageSeriesMetadata> = {},
+    ): UsageSeriesMetadata =>
+      series(cardId, rowKey, {
+        providerId: "codex-import",
+        providerLabel: "OpenAI Codex (imported)",
+        source: "codex-import",
+        ...overrides,
+      });
+    const named = {
+      rowKey: "named:codex-152eb009ed2505d4|primary|43200",
+      label: "Codex limit 152eb0 (primary 43200m)",
+      metricJson: JSON.stringify({ kind: "named", name: "codex-152eb009ed2505d4|primary|43200" }),
+    };
+    const firstFiveHour = imported("codex-import:aaaaaa", "window:five_hour", { label: "5h" });
+    const firstNamed = imported("codex-import:aaaaaa", named.rowKey, named);
+    const secondFiveHour = imported("codex-import:bbbbbb", "window:five_hour", { label: "5h" });
+    const secondNamed = imported("codex-import:bbbbbb", named.rowKey, named);
+    record(db, at(0), [
+      { series: firstFiveHour, remaining: 95 },
+      { series: firstNamed, remaining: 40 },
+    ]);
+    record(db, at(10), [
+      { series: secondFiveHour, remaining: 80 },
+      { series: secondNamed, remaining: 30 },
+    ]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    // The first scope in the existing order carries the OpenAI identity and only
+    // its own stored row ids survive; the second scope contributes windows and
+    // readings, never a second card or a second row identity.
+    expect(snapshot.accounts).toHaveLength(1);
+    const [account] = snapshot.accounts;
+    expect(account).toMatchObject({
+      accountKey: "codex-import:aaaaaa",
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      source: "codex-import",
+    });
+    expect(account?.windows.map((window) => window.rowId)).toEqual([
+      firstFiveHour.rowId,
+      firstNamed.rowId,
+    ]);
+    expect(
+      account?.windows.map((window) => window.points.map((point) => point.remainingPercent)),
+    ).toEqual([
+      [95, 80],
+      [40, 30],
+    ]);
+    expect(account?.windows.map((window) => window.totals.observedBurnPercentPoints)).toEqual([
+      15, 10,
+    ]);
+    expect(isUsageSnapshot(snapshot)).toBe(true);
   });
 
   it("keeps each account's own epoch history in current", async () => {
@@ -546,6 +639,321 @@ describe("usage snapshot: deferred attribution (v1.5.0)", () => {
     expect(window?.intervals[0]?.attributedBurnPercentPoints).toBe(0);
     expect(window?.breakdown).toEqual([]);
     expect(snapshot.models).toEqual([]);
+  });
+});
+
+/**
+ * Imported Codex rate limits are OpenAI readings of the OpenAI account, so the
+ * account card the view shows is the provider's, not the importer's: they join
+ * it while the account is not ambiguous, and one semantic window (5h, weekly)
+ * stays one chart over both sources.
+ */
+describe("usage snapshot: imported Codex history in the OpenAI card", () => {
+  const OPENAI = { providerId: "openai", providerLabel: "OpenAI" } as const;
+  const IMPORT = {
+    providerId: "codex-import",
+    providerLabel: "OpenAI Codex (imported)",
+    source: "codex-import",
+  } as const;
+
+  const imported = (
+    cardId: string,
+    rowKey: string,
+    overrides: Partial<UsageSeriesMetadata> = {},
+  ): UsageSeriesMetadata => series(cardId, rowKey, { ...IMPORT, ...overrides });
+
+  it("shows the imported history inside the provider's only OpenAI account", async () => {
+    const db = await store();
+    const liveFiveHour = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const liveWeek = series("openai:aaaaaa", "window:week|quota:percent", {
+      ...OPENAI,
+      label: "Weekly",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const importFiveHour = imported("codex-import:90eb33", "window:five_hour|quota:percent", {
+      label: "5h",
+    });
+    const importWeek = imported("codex-import:90eb33", "window:week|quota:percent", {
+      label: "Week",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    // A Codex window the OpenAI provider itself never reports: it has no
+    // counterpart to join, so it stays its own chart inside the same card.
+    const codexOnly = imported("codex-import:90eb33", "named:codex-ffeedd|primary|43200", {
+      label: "Codex limit ffeedd (primary 43200m)",
+      metricJson: JSON.stringify({ kind: "named", name: "codex-ffeedd|primary|43200" }),
+    });
+
+    // The import covers the hours before the live poll ever observed the account.
+    record(db, at(0), [
+      { series: importFiveHour, remaining: 95 },
+      { series: importWeek, remaining: 60 },
+      { series: codexOnly, remaining: 40 },
+    ]);
+    record(db, at(2), [{ series: importFiveHour, remaining: 90 }]);
+    record(db, at(10), [
+      { series: liveFiveHour, remaining: 85 },
+      { series: liveWeek, remaining: 55 },
+      { series: codexOnly, remaining: 30 },
+    ]);
+    record(db, at(12), [{ series: liveFiveHour, remaining: 75 }]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    expect(snapshot.accounts).toHaveLength(1);
+    const [account] = snapshot.accounts;
+    expect(account).toMatchObject({
+      accountKey: "openai:aaaaaa",
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      source: "opencode-poll",
+    });
+    // One chart per semantic window: the provider's own row keeps its identity
+    // and the imported readings are evidence inside it, never a second chart.
+    expect(account?.windows.map((window) => window.rowId)).toEqual([
+      liveFiveHour.rowId,
+      liveWeek.rowId,
+      codexOnly.rowId,
+    ]);
+    const [fiveHour, week, long] = account?.windows ?? [];
+    expect(fiveHour?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 95],
+      ["codex-import", 90],
+      ["opencode-poll", 85],
+      ["opencode-poll", 75],
+    ]);
+    expect(fiveHour?.totals.observedBurnPercentPoints).toBe(20);
+    expect(week?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 60],
+      ["opencode-poll", 55],
+    ]);
+    expect(week?.totals.observedBurnPercentPoints).toBe(5);
+    expect(long?.rowId).toBe(codexOnly.rowId);
+    expect(long?.label).toBe("Codex limit ffeedd (primary 43200m)");
+    expect(long?.metric).toEqual({ kind: "named", name: "codex-ffeedd|primary|43200" });
+    expect(long?.totals.observedBurnPercentPoints).toBe(10);
+    expect(isUsageSnapshot(snapshot)).toBe(true);
+  });
+
+  /**
+   * The owner's own stored rows, verbatim. The poll appends the row's result
+   * discriminator to the row key (`window:five_hour|rate_limit:percent`) and the
+   * importer stores the bare key (`window:five_hour`), so matching by row-key
+   * text drew the same window twice: two "5h" charts plus "Weekly" and "Week".
+   * One semantic window is one chart whatever either observer calls the row.
+   */
+  it("joins two observers' rows of one window by metric, not by row-key text", async () => {
+    const db = await store();
+    const liveFiveHour = series("openai:aaaaaa", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const liveWeek = series("openai:aaaaaa", "window:week|rate_limit:percent", {
+      ...OPENAI,
+      label: "Weekly",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const importFiveHour = imported("codex-import:90eb33", "window:five_hour", { label: "5h" });
+    const importWeek = imported("codex-import:90eb33", "window:week", {
+      label: "Week",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const codexWindow = imported(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|primary|43200",
+      {
+        label: "Codex limit 152eb0 (primary 43200m)",
+        metricJson: JSON.stringify({ kind: "named", name: "codex-152eb009ed2505d4|primary|43200" }),
+      },
+    );
+
+    // The import covers the hours before the live poll ever observed the account.
+    record(db, at(0), [
+      { series: importFiveHour, remaining: 95 },
+      { series: importWeek, remaining: 60 },
+      { series: codexWindow, remaining: 40 },
+    ]);
+    record(db, at(10), [
+      { series: liveFiveHour, remaining: 85 },
+      { series: liveWeek, remaining: 55 },
+      { series: codexWindow, remaining: 30 },
+    ]);
+    record(db, at(12), [{ series: liveFiveHour, remaining: 80 }]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    expect(snapshot.accounts).toHaveLength(1);
+    const [account] = snapshot.accounts;
+    // Three charts, not five: one per semantic window. The live row keeps the
+    // window's identity, the label the provider gave it and its metric.
+    expect(account?.windows.map((window) => [window.rowId, window.label])).toEqual([
+      [liveFiveHour.rowId, "5h"],
+      [liveWeek.rowId, "Weekly"],
+      [codexWindow.rowId, "Codex limit 152eb0 (primary 43200m)"],
+    ]);
+    const [fiveHour, week] = account?.windows ?? [];
+    expect(fiveHour?.metric).toEqual({ kind: "window", window: "five_hour" });
+    expect(fiveHour?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 95],
+      ["opencode-poll", 85],
+      ["opencode-poll", 80],
+    ]);
+    expect(fiveHour?.totals.observedBurnPercentPoints).toBe(15);
+    expect(week?.metric).toEqual({ kind: "window", window: "week" });
+    expect(week?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 60],
+      ["opencode-poll", 55],
+    ]);
+    expect(isUsageSnapshot(snapshot)).toBe(true);
+  });
+
+  /**
+   * A row stored before its provider declared a metric has nothing but its row
+   * key, so the join falls back to the key without its `<resultType>:<kind>`
+   * discriminator. A named window's own bars (`|primary|43200`) are part of its
+   * name, never a discriminator: two of them stay two charts.
+   */
+  it("falls back to the bare row key when neither observer stored a metric", async () => {
+    const db = await store();
+    const noMetric = { metricJson: undefined };
+    const liveFiveHour = series("openai:aaaaaa", "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+      ...noMetric,
+    });
+    const importFiveHour = imported("codex-import:90eb33", "window:five_hour", {
+      label: "5h",
+      ...noMetric,
+    });
+    const firstNamed = imported(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|primary|43200",
+      { ...noMetric, label: "Codex limit primary" },
+    );
+    const secondNamed = imported(
+      "codex-import:90eb33",
+      "named:codex-152eb009ed2505d4|secondary|10080",
+      { ...noMetric, label: "Codex limit secondary" },
+    );
+    record(db, at(0), [
+      { series: importFiveHour, remaining: 90 },
+      { series: firstNamed, remaining: 40 },
+      { series: secondNamed, remaining: 80 },
+    ]);
+    record(db, at(10), [
+      { series: liveFiveHour, remaining: 80 },
+      { series: firstNamed, remaining: 30 },
+      { series: secondNamed, remaining: 70 },
+    ]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    const [account] = snapshot.accounts;
+    expect(account?.windows.map((window) => window.rowId)).toEqual([
+      liveFiveHour.rowId,
+      firstNamed.rowId,
+      secondNamed.rowId,
+    ]);
+    expect(account?.windows[0]?.points.map((point) => point.source)).toEqual([
+      "codex-import",
+      "opencode-poll",
+    ]);
+  });
+
+  it("presents the imported history as the OpenAI card when no live account exists", async () => {
+    const db = await store();
+    const fiveHour = imported("codex-import:90eb33", "window:five_hour|quota:percent", {
+      label: "5h",
+    });
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(1), [{ series: fiveHour, remaining: 70 }]);
+
+    const snapshot = await build(db).usage({ range: "24h" });
+
+    expect(snapshot.accounts).toHaveLength(1);
+    const [account] = snapshot.accounts;
+    // The normal provider identity, never the importer's label: the mark and
+    // the name are the OpenAI card's. The account label stays the neutral hash
+    // label, because no live card names this account.
+    expect(account).toMatchObject({
+      accountKey: "codex-import:90eb33",
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      accountLabel: "OpenAI account 90eb33",
+      source: "codex-import",
+    });
+    // Presentation only: the stored row keeps its own id and its own source.
+    expect(account?.windows[0]?.rowId).toBe(fiveHour.rowId);
+    expect(account?.windows[0]?.points.map((point) => point.source)).toEqual([
+      "codex-import",
+      "codex-import",
+    ]);
+    expect(account?.windows[0]?.intervals[0]?.burnPercentPoints).toBe(10);
+    expect(isUsageSnapshot(snapshot)).toBe(true);
+  });
+
+  it("keeps a disagreeing imported reading as conflict evidence", async () => {
+    const db = await store();
+    const live = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const importedFiveHour = imported("codex-import:90eb33", "window:five_hour|quota:percent", {
+      label: "5h",
+    });
+    // The poll observed 80% across the span; the import read 40% inside it.
+    record(db, at(0), [{ series: live, remaining: 80 }]);
+    record(db, at(2), [{ series: live, remaining: 80 }]);
+    record(db, at(1), [{ series: importedFiveHour, remaining: 40 }]);
+
+    const snapshot = await build(db).usage({ range: "lifetime" });
+
+    const window = snapshot.accounts[0]?.windows[0];
+    expect(window?.rowId).toBe(live.rowId);
+    // The disagreement is stored evidence the chart marks uncertain, not a
+    // second step and not a measured 40-point consumption.
+    expect(window?.conflicts).toEqual([{ atMs: at(1) }]);
+    expect(window?.points.map((point) => point.source)).toEqual(["opencode-poll"]);
+    expect(window?.totals.observedBurnPercentPoints).toBe(0);
+    expect(window?.intervals[0]).toMatchObject({
+      fromPoint: 0,
+      toPoint: 0,
+      link: "boundary",
+      burnPercentPoints: null,
+      conflictAtMs: at(1),
+    });
+  });
+
+  it("does not duplicate an imported reading the live poll already covered", async () => {
+    const db = await store();
+    const live = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const importedFiveHour = imported("codex-import:90eb33", "window:five_hour|quota:percent", {
+      label: "5h",
+    });
+    record(db, at(0), [{ series: live, remaining: 80 }]);
+    record(db, at(2), [{ series: live, remaining: 80 }]);
+    record(db, at(1), [{ series: importedFiveHour, remaining: 80 }]);
+
+    const snapshot = await build(db).usage({ range: "lifetime" });
+
+    const window = snapshot.accounts[0]?.windows[0];
+    // The same value at an instant the polled run already states is the same
+    // measurement, so it adds neither a point nor a conflict.
+    expect(window?.points).toHaveLength(1);
+    expect(window?.conflicts).toBeUndefined();
+    expect(window?.intervals[0]).toMatchObject({
+      fromPoint: 0,
+      toPoint: 0,
+      link: "observed",
+      burnPercentPoints: 0,
+    });
+    expect(window?.coverage.sampleCount).toBe(2);
   });
 });
 

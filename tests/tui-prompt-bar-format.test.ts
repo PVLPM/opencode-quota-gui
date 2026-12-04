@@ -395,7 +395,7 @@ describe("prompt-bar selection identity", () => {
           group: "OpenAI",
           label: "5h:",
           percentRemaining: 80,
-          runway: { kind: "lasts_past_reset" },
+          runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
         }),
         percentEntry({
           name: "OpenAI Weekly",
@@ -445,14 +445,14 @@ describe("prompt-bar selection identity", () => {
           group: "Claude",
           label: "5h:",
           percentRemaining: 80,
-          runway: { kind: "lasts_past_reset" },
+          runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
         }),
         percentEntry({
           name: "Claude Weekly",
           group: "Claude",
           label: "Weekly:",
           percentRemaining: 40,
-          runway: { kind: "lasts_past_reset" },
+          runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
         }),
         percentEntry({
           name: "Claude Fable Weekly",

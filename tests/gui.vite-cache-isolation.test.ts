@@ -17,7 +17,12 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  *
  * These checks pin the isolation contract the GUI harnesses rely on: every test
  * server owns a distinct temporary cache directory, and closing the server
- * removes it again.
+ * removes it again. They also pin the harness's cost contract, because both
+ * corrections exist to stop parallel setup from spending its whole budget on
+ * repository work: no dependency crawl and no file watcher. Vite starts the
+ * watcher crawl when the module graph is first used, which cost 11-12 s per
+ * server here and pushed eighteen GUI files past their 60 s `beforeAll` budget
+ * under the default worker count.
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -83,5 +88,12 @@ describe("GUI test Vite server caches", () => {
     expect(first.config.cacheDir).not.toBe(second.config.cacheDir);
     expect(path.normalize(first.config.cacheDir)).not.toBe(defaultCacheDir);
     expect(path.normalize(second.config.cacheDir)).not.toBe(defaultCacheDir);
+  });
+
+  it("starts no file watcher and no dependency crawl for a module-only server", async () => {
+    const server = await start(testConfig(repoRoot, "no-background-work"));
+
+    expect(server.config.server.watch).toBeNull();
+    expect(server.config.optimizeDeps.entries).toEqual([]);
   });
 });
