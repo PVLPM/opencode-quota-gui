@@ -93,6 +93,23 @@ export function tokenRateCoverage(rates: CostBuckets, tokens: TokenBucketLike): 
 }
 
 /**
+ * True when positive cache-read tokens are charged at the input rate because
+ * the entry has no cache-read rate of its own. A prompt cache read bills below
+ * fresh input, so a cost computed this way is an upper bound: the owner's own
+ * rule, declared here so every pricing pipeline agrees on it.
+ *
+ * A missing `cache_write` rate is deliberately not part of this rule: those
+ * providers bill cache writes at the input price, so no marker is due.
+ */
+export function cacheReadPricedAtInputRate(rates: CostBuckets, tokens: TokenBucketLike): boolean {
+  return (
+    tokenCount(tokens, "cache_read") > 0 &&
+    rates.cache_read === undefined &&
+    typeof rates.input === "number"
+  );
+}
+
+/**
  * Split token counts into the buckets that can be priced and the buckets that
  * have no applicable rate. Explicit zero rates count as priced; missing rates
  * do not. Consumers that can only report one complete number use this to avoid

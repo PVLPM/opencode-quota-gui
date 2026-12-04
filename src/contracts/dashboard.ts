@@ -191,6 +191,16 @@ export interface CostedTokens extends TokenStack {
    * the priced total and are never counted as unpriced/unknown tokens.
    */
   recordedCostTokens?: number;
+  /**
+   * `apiEquivalentCostUsd` is an upper bound: at least one contributing row
+   * had prompt-cache reads charged at the input rate because its model carries
+   * no catalog cache-read rate. Real cache hits bill at or below input, so the
+   * figure can only be too high — printed as `≤ $x.xx`.
+   *
+   * Absent means every row was priced with its own cache-read rate (or with no
+   * cache reads at all), never that the price is exact.
+   */
+  upperBound?: true;
 }
 
 /** The additive zero of a recorded total: nothing recorded, nothing priced. */
@@ -206,6 +216,17 @@ export function emptyCostedTokens(): CostedTokens {
     unpricedTokens: 0,
     unknownTokens: 0,
   };
+}
+
+/**
+ * Tokens of this total whose price is not included, so its cost can only be a
+ * lower bound. The one completeness rule every surface reads: a partially
+ * priced total is a minimum, never a measured figure.
+ */
+export function hasUnpricedTokens(
+  tokens: Pick<CostedTokens, "unpricedTokens" | "unknownTokens">,
+): boolean {
+  return tokens.unpricedTokens > 0 || tokens.unknownTokens > 0;
 }
 
 /**
@@ -237,6 +258,8 @@ export function addCostedTokens(target: CostedTokens, source: CostedTokens): voi
   if (source.recordedCostTokens !== undefined) {
     target.recordedCostTokens = (target.recordedCostTokens ?? 0) + source.recordedCostTokens;
   }
+  // A sum that carries any upper-bound row can only be an upper bound itself.
+  if (source.upperBound === true) target.upperBound = true;
 }
 
 export interface Bucket {

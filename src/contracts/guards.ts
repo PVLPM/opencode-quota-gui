@@ -54,7 +54,9 @@ export function isCostedTokens(value: unknown): value is CostedTokens {
     isNonNegativeFiniteNumber(value.unpricedTokens) &&
     isNonNegativeFiniteNumber(value.unknownTokens) &&
     (value.recordedCostUsd === undefined || isNonNegativeFiniteNumber(value.recordedCostUsd)) &&
-    (value.recordedCostTokens === undefined || isNonNegativeFiniteNumber(value.recordedCostTokens))
+    (value.recordedCostTokens === undefined ||
+      isNonNegativeFiniteNumber(value.recordedCostTokens)) &&
+    (value.upperBound === undefined || value.upperBound === true)
   );
 }
 

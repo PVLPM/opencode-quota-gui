@@ -19,7 +19,6 @@
 import type {
   AccountingMetric,
   AccountingUnit,
-  CostedTokens,
   DeleteImportedHistoryResult,
 } from "../contracts/dashboard.js";
 import {
@@ -41,8 +40,8 @@ import {
   type WritableSqliteConn,
 } from "./opencode-sqlite.js";
 import { hashQuotaCardIdentity } from "./quota-identity.js";
-import { type PricingResolution, priceTokenBuckets } from "./quota-stats.js";
-import { type TokenBuckets, totalTokenBuckets } from "./token-buckets.js";
+import type { PricingResolution } from "./quota-stats.js";
+import type { TokenBuckets } from "./token-buckets.js";
 import {
   hashUsageImport,
   importedPricingSummary,
@@ -50,6 +49,13 @@ import {
   sanitizeUsageImportModelId,
   type UsageImportTokens,
 } from "./usage-import.js";
+import {
+  addPricedUsageRow,
+  createUsageCostAccumulator,
+  finalizeUsageCost,
+  priceUsageRow,
+  type UsageCostAccumulator,
+} from "./usage-pricing.js";
 
 export const USAGE_HISTORY_SCHEMA_VERSION = 5;
 
@@ -1880,66 +1886,19 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
     });
   }
 
-  interface ImportedActivityAccumulator {
-    input: number;
-    cacheRead: number;
-    cacheWrite: number;
-    /** Anthropic 1h-TTL writes; `finalizeImportedActivity` reports both TTLs. */
-    cacheWrite1h: number;
-    output: number;
-    reasoning: number;
-    costUsd: number;
-    pricedAny: boolean;
-    unpricedTokens: number;
-    unknownTokens: number;
-    stepCount: number;
-    firstAtMs?: number;
-    lastAtMs?: number;
-  }
-
-  type ImportedActivityGroup = ImportedActivityAccumulator & {
+  /**
+   * One harness group's totals: the shared cost accumulator plus the few
+   * fields only an imported transcript records. The 1h-TTL cache-write split
+   * lives in the accumulator, so pricing and the reported total agree.
+   */
+  type ImportedActivityGroup = UsageCostAccumulator & {
     providerId: string;
     modelId: string;
     effort?: string;
+    stepCount: number;
+    firstAtMs?: number;
+    lastAtMs?: number;
   };
-
-  function emptyImportedAccumulator(): ImportedActivityAccumulator {
-    return {
-      input: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      cacheWrite1h: 0,
-      output: 0,
-      reasoning: 0,
-      costUsd: 0,
-      pricedAny: false,
-      unpricedTokens: 0,
-      unknownTokens: 0,
-      stepCount: 0,
-    };
-  }
-
-  function finalizeImportedActivity(accumulator: ImportedActivityAccumulator): CostedTokens {
-    // Both TTLs are cache writes, so one recorded bucket reports their sum; the
-    // split only ever reached pricing, where the two rates differ.
-    const cacheWrite = accumulator.cacheWrite + accumulator.cacheWrite1h;
-    return {
-      input: accumulator.input,
-      cacheRead: accumulator.cacheRead,
-      cacheWrite,
-      output: accumulator.output,
-      reasoning: accumulator.reasoning,
-      total:
-        accumulator.input +
-        accumulator.cacheRead +
-        cacheWrite +
-        accumulator.output +
-        accumulator.reasoning,
-      apiEquivalentCostUsd: accumulator.pricedAny ? accumulator.costUsd : null,
-      unpricedTokens: accumulator.unpricedTokens,
-      unknownTokens: accumulator.unknownTokens,
-    };
-  }
 
   function queryImportedActivity(
     query: UsageActivityQuery,
@@ -2004,10 +1963,11 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
         let accumulator = groups.get(key);
         if (accumulator === undefined) {
           accumulator = {
-            ...emptyImportedAccumulator(),
+            ...createUsageCostAccumulator(),
             providerId,
             modelId: row.model,
             ...(effort === undefined ? {} : { effort }),
+            stepCount: 0,
           };
           groups.set(key, accumulator);
         }
@@ -2019,12 +1979,6 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           reasoning: row.reasoning_tokens,
           ...(row.cache_write_1h_tokens > 0 ? { cache_write_1h: row.cache_write_1h_tokens } : {}),
         };
-        accumulator.input += tokens.input;
-        accumulator.cacheRead += tokens.cache_read;
-        accumulator.cacheWrite += tokens.cache_write;
-        accumulator.cacheWrite1h += tokens.cache_write_1h ?? 0;
-        accumulator.output += tokens.output;
-        accumulator.reasoning += tokens.reasoning;
         accumulator.stepCount += 1;
         accumulator.firstAtMs =
           accumulator.firstAtMs === undefined
@@ -2034,22 +1988,15 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           accumulator.lastAtMs === undefined
             ? row.at_ms
             : Math.max(accumulator.lastAtMs, row.at_ms);
-        const priced = priceTokenBuckets({
-          providerID: providerId,
-          modelID: row.model,
-          tokens,
-          atMs: row.at_ms,
-          cache: pricingCache,
-        });
-        if (priced.status === "priced" || priced.status === "partial") {
-          accumulator.pricedAny = true;
-          accumulator.costUsd += priced.costUsd;
-          if (priced.status === "partial") accumulator.unpricedTokens += priced.unpricedTokens;
-        } else if (priced.status === "unpriced") {
-          accumulator.unpricedTokens += totalTokenBuckets(tokens);
-        } else {
-          accumulator.unknownTokens += totalTokenBuckets(tokens);
-        }
+        // A harness transcript carries its own recorded tokens, never a
+        // recorded cost: no fallback is available here at all.
+        addPricedUsageRow(
+          accumulator,
+          priceUsageRow(
+            { providerID: providerId, modelID: row.model, tokens, atMs: row.at_ms },
+            { cache: pricingCache },
+          ),
+        );
       }
     }
 
@@ -2062,7 +2009,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
             ...(accumulator.effort === undefined ? {} : { effort: accumulator.effort }),
             ...(accumulator.firstAtMs === undefined ? {} : { firstAtMs: accumulator.firstAtMs }),
             ...(accumulator.lastAtMs === undefined ? {} : { lastAtMs: accumulator.lastAtMs }),
-            tokens: finalizeImportedActivity(accumulator),
+            tokens: finalizeUsageCost(accumulator),
             stepCount: accumulator.stepCount,
           }))
           .sort(

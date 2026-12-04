@@ -44,6 +44,7 @@ import type {
   ProviderCard,
   QuotaCardRow,
 } from "../contracts/dashboard.js";
+import { addCostedTokens, hasUnpricedTokens } from "../contracts/dashboard.js";
 import { buildRowKey, type CardId, type RowId } from "../contracts/identity.js";
 import type {
   UsageAccount,
@@ -452,39 +453,12 @@ function groupSeries(
   return { groups: [...groups.values()], cardById };
 }
 
-function optionalSum(left: number | undefined, right: number | undefined): number | undefined {
-  if (left === undefined) return right;
-  if (right === undefined) return left;
-  return left + right;
-}
-
-const COSTED_TOKEN_KEYS = [
-  "input",
-  "output",
-  "reasoning",
-  "cacheRead",
-  "cacheWrite",
-  "total",
-  "unpricedTokens",
-  "unknownTokens",
-] as const;
-
 function combinedTokens(left: CostedTokens, right: CostedTokens): CostedTokens {
+  // The contract's own addition: partial pricing sums every available cost and
+  // reports remaining tokens as unpriced/unknown, `null` stays the "nothing
+  // priced" sentinel, and an upper-bound part keeps the total an upper bound.
   const total = { ...left };
-  for (const key of COSTED_TOKEN_KEYS) total[key] = left[key] + right[key];
-  // Mirror the dashboard's CostedTokens semantics: partial pricing sums every
-  // available cost and reports remaining tokens as unpriced/unknown; `null`
-  // means no row in this total was priced at all.
-  if (left.apiEquivalentCostUsd === null && right.apiEquivalentCostUsd === null) {
-    total.apiEquivalentCostUsd = null;
-  } else {
-    total.apiEquivalentCostUsd =
-      (left.apiEquivalentCostUsd ?? 0) + (right.apiEquivalentCostUsd ?? 0);
-  }
-  const recordedCostUsd = optionalSum(left.recordedCostUsd, right.recordedCostUsd);
-  if (recordedCostUsd !== undefined) total.recordedCostUsd = recordedCostUsd;
-  const recordedCostTokens = optionalSum(left.recordedCostTokens, right.recordedCostTokens);
-  if (recordedCostTokens !== undefined) total.recordedCostTokens = recordedCostTokens;
+  addCostedTokens(total, right);
   return total;
 }
 
@@ -638,8 +612,7 @@ function tokensOfActivity(activity: UsageActivityInterval): {
   const incomplete =
     activity.incomplete ||
     unidentifiedTokens > 0 ||
-    tokens.unpricedTokens > 0 ||
-    tokens.unknownTokens > 0 ||
+    hasUnpricedTokens(tokens) ||
     (tokens.total > 0 && tokens.apiEquivalentCostUsd === null);
   return {
     tokens,

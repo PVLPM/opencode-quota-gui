@@ -44,6 +44,7 @@ import {
   totalTokenBuckets,
 } from "./token-buckets.js";
 import {
+  cacheReadPricedAtInputRate,
   calculateUsdFromTokenBuckets,
   splitTokenBucketsByRate,
   tokenRateCoverage,
@@ -946,7 +947,9 @@ function promptTokenCount(tokens: TokenBuckets): number {
 function calculateKnownCost(
   rates: CostBuckets,
   tokens: TokenBuckets,
-): { ok: true; costUsd: number; unpricedTokens?: number } | { ok: false } {
+):
+  | { ok: true; costUsd: number; unpricedTokens?: number; cacheReadAtInputRate?: true }
+  | { ok: false } {
   const coverage = tokenRateCoverage(rates, tokens);
   if (coverage.pricedTokens === 0 && coverage.unpricedTokens > 0) {
     return { ok: false };
@@ -955,6 +958,7 @@ function calculateKnownCost(
     ok: true,
     costUsd: calculateUsdFromTokenBuckets(rates, tokens),
     ...(coverage.unpricedTokens > 0 ? { unpricedTokens: coverage.unpricedTokens } : {}),
+    ...(cacheReadPricedAtInputRate(rates, tokens) ? { cacheReadAtInputRate: true as const } : {}),
   };
 }
 
@@ -1105,6 +1109,8 @@ export function calculateCostUsd(params: {
       costUsd: number;
       /** Positive tokens whose buckets had no applicable rate; absent when complete. */
       unpricedTokens?: number;
+      /** Cache hits were charged at the input rate, so the cost is an upper bound. */
+      cacheReadAtInputRate?: true;
       contextTierSize?: number;
     }
   | { ok: false; reason?: string } {
@@ -1158,6 +1164,11 @@ export type TokenPricingOutcome =
       status: "priced";
       key: PricedKey;
       costUsd: number;
+      /**
+       * Cache hits priced at the input rate because the model has no
+       * cache-read rate: `costUsd` is an upper bound, never a lower one.
+       */
+      cacheReadAtInputRate?: true;
       /** Present only when a context tier applied. */
       contextTierSize?: number;
     }
@@ -1168,6 +1179,8 @@ export type TokenPricingOutcome =
       costUsd: number;
       /** Positive tokens whose buckets had no applicable rate. */
       unpricedTokens: number;
+      /** Cache hits taxed at the input rate; see the `priced` outcome. */
+      cacheReadAtInputRate?: true;
       /** Present only when a context tier applied to the priced buckets. */
       contextTierSize?: number;
     }
@@ -1226,12 +1239,15 @@ export function priceTokenBuckets(params: {
   if (priced.ok) {
     const contextTier =
       priced.contextTierSize !== undefined ? { contextTierSize: priced.contextTierSize } : {};
+    const upperBound =
+      priced.cacheReadAtInputRate === true ? { cacheReadAtInputRate: true as const } : {};
     if (priced.unpricedTokens !== undefined && priced.unpricedTokens > 0) {
       return {
         status: "partial",
         key,
         costUsd: priced.costUsd,
         unpricedTokens: priced.unpricedTokens,
+        ...upperBound,
         ...contextTier,
       };
     }
@@ -1239,6 +1255,7 @@ export function priceTokenBuckets(params: {
       status: "priced",
       key,
       costUsd: priced.costUsd,
+      ...upperBound,
       ...contextTier,
     };
   }
