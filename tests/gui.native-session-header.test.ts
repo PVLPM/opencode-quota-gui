@@ -1385,17 +1385,23 @@ describe("Native Slot wiring", () => {
     expect(stripSource).toContain("props.card.rings.length > 0");
   });
 
-  it("renders the rings last in the slot row and anchors them at its inline end", () => {
-    // The Slot API's only ordering field; see the `Slot` registry's `order`.
+  it("orders the rings directly before the host's context indicator on the slot row", () => {
+    // The Slot API's only ordering field; see the `Slot` registry's `order`. The
+    // host sorts every contribution ascending and renders them in one row, and
+    // its own context indicator is a contribution too: the builtin `context`
+    // plugin registers it at order 10, above the live meter plugin's 4. Our value
+    // has to land between those two and stay below the indicator's.
     const declared = /const SESSION_HEADER_SLOT_ORDER = (\d+);/u.exec(guiSource)?.[1];
     expect(declared).toBeDefined();
-    expect(Number(declared)).toBeGreaterThan(0);
+    expect(Number(declared)).toBeGreaterThan(4);
+    expect(Number(declared)).toBeLessThan(10);
     expect(guiSource).toContain("order: SESSION_HEADER_SLOT_ORDER");
 
-    // Placement comes from the sheet, so it holds in the host's own layout: an
-    // inline style would not survive a re-render into a new parent.
+    // Nothing in the sheet places the strip: the host's action row is
+    // content-sized, so an auto margin there would take no space and only look
+    // like the anchor it is not. The order above is the whole placement.
     const strip = ruleBody(headerCss, ".qg-slot-strip");
-    expect(strip).toContain("margin-inline-start: auto");
+    expect(strip).not.toContain("margin-inline");
     expect(strip).toContain("flex: none");
     expect(stripSource).not.toContain("margin-inline-start");
     expect(stripSource).not.toContain("marginInlineStart");

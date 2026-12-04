@@ -49,13 +49,15 @@ const PANEL_ID = "dashboard";
 const TAB_ID = "dashboard";
 
 /**
- * `Slot` contents render in ascending `order`. Above the default, the rings
- * render after every other plugin's item and last before the host's own actions,
- * the native context indicator among them. The host publishes no priority field,
- * so this value only has to clear the default and leave room for a plugin that
- * picks a small positive order of its own.
+ * `Slot` contents render in ascending `order`, and the host sorts every plugin's
+ * item into one row: the rings sit between the plugins that should stay on their
+ * left (the default 0, and the live meter at 4) and the host's own context
+ * indicator at 10, which the builtin `context` plugin contributes as a slot item
+ * of its own. Keeping the value just under that one makes the rings the last
+ * plugin item before it; above it, the rings render past the indicator. The host
+ * publishes no anchor or priority field, so this band is the whole lever.
  */
-const SESSION_HEADER_SLOT_ORDER = 100;
+const SESSION_HEADER_SLOT_ORDER = 9;
 
 /** Stable objects: the host re-renders tab labels only when a new object appears. */
 const DASHBOARD_TAB = { id: TAB_ID, title: "Quota & Usage" } as const;

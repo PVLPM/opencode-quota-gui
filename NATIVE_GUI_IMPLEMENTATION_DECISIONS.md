@@ -426,6 +426,19 @@ each provider orders the rings it keeps by its own effective row order rather
 than by a shared window-length rule. A plan allowance that the provider reports
 as spend against a budget is promoted only by that provider's own primary-window
 rule, never by result type alone.
+Placement correction: the rings sit directly left of the header's context
+indicator, and the Slot's `order` alone puts them there. Desktop 2.4.4 renders
+every `session.header` contribution as a direct child of the header's action row,
+sorted ascending by `order ?? 0`, and the context indicator is the builtin
+`context` plugin's own contribution at `order: 10`; ours therefore sits between
+the plugins that belong on its left (default 0, the live meter at 4) and that
+indicator. The host publishes no anchor or priority field, so another
+contribution that picks an order inside that band can still render between the
+two. The action row is content-sized — its only flexible content is the title
+beside it — so an auto margin takes no space in it: an earlier attempt that
+raised our order above the indicator and added `margin-inline-start: auto` put
+the rings past the indicator, and the margin measured zero. The rendered fixture
+now builds the row from the host's sort and the action row's real sizing.
 Reversible: Yes.
 Owner review: owner-directed clarification
 

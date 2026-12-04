@@ -400,28 +400,27 @@ describe("mounted session.header", () => {
     expect(resizeObserver.observed).toContain(third);
   });
 
-  it("keeps the rings last in the host's action row while a sibling's text changes", async () => {
+  it("keeps the strip mounted directly in the host's action row while a sibling's text changes", async () => {
     fixture = mountSlot();
     await waitFor(() => {
       expect(fixture?.root.style.maxWidth).toBe("382px");
       expect(fixture?.root.querySelectorAll(".qg-slot-token").length).toBe(1);
     });
 
-    // The inline-end anchor is the row's own: our root has to be a direct flex
-    // child, because an auto margin can only place the element that carries it.
+    // The row is the host's: the Slot's contribution has to be a direct flex
+    // child of `.session-header-actions`, because the header measures the row it
+    // and the other items share.
     expect(fixture.root.parentElement).toBe(fixture.actions);
-    expect(fixture.actions.lastElementChild).toBe(fixture.root);
     const token = fixture.root.querySelector(".qg-slot-token");
 
     // A sibling plugin item whose text grows and shrinks moves the budget, and
-    // nothing about the rings' place in the row: the same element stays last, so
-    // the anchor keeps applying to it.
+    // nothing about the rings: the same element stays in the same row, so the
+    // measurements it carries keep describing it.
     fixture.first.textContent = "Compacting 128k tokens";
     setWidth(fixture.first, 250);
     resize(fixture.first);
     await waitFor(() => expect(fixture?.root.style.maxWidth).toBe("252px"));
     expect(fixture.root.parentElement).toBe(fixture.actions);
-    expect(fixture.actions.lastElementChild).toBe(fixture.root);
     expect(fixture.root.querySelector(".qg-slot-token")).toBe(token);
 
     fixture.first.textContent = "Share";
