@@ -238,12 +238,44 @@ import {
 import type { OpenCodeMessage } from "../src/lib/opencode-storage.js";
 import {
   aggregateUsage,
+  canonicalModelIdentity,
   getSessionTokenSummary,
   getSessionTreeTokenSummary,
   priceTokenBuckets,
   resolveSessionTree,
   SessionNotFoundError,
 } from "../src/lib/quota-stats.js";
+
+/**
+ * One model, two names: OpenCode records the runtime alias, a transcript
+ * records the full id. The identity a model list groups under comes from the
+ * same alias table the pricing resolver reads, so there is only ever one list
+ * of aliases.
+ */
+describe("canonicalModelIdentity", () => {
+  it("resolves a declared alias to the priced model, for the route that records it", () => {
+    for (const providerId of ["anthropic", "claude-agent"]) {
+      expect(canonicalModelIdentity(providerId, "opus")).toBe("claude-opus-5-5");
+      expect(canonicalModelIdentity(providerId, "sonnet")).toBe("claude-sonnet-5-5");
+      expect(canonicalModelIdentity(providerId, "haiku")).toBe("claude-haiku-5-5");
+    }
+  });
+
+  it("leaves a full model id and an undeclared name untouched", () => {
+    expect(canonicalModelIdentity("anthropic", "claude-opus-5-5")).toBe("claude-opus-5-5");
+    expect(canonicalModelIdentity("claude-agent", "claude-haiku-4-5")).toBe("claude-haiku-4-5");
+    // An alias the table does not declare is never guessed at.
+    expect(canonicalModelIdentity("anthropic", "fable")).toBe("fable");
+    expect(canonicalModelIdentity(undefined, "opus")).toBe("opus");
+    expect(canonicalModelIdentity("opencode", "opus")).toBe("opus");
+  });
+
+  it("keeps a provider's own declared alias mapping", () => {
+    expect(canonicalModelIdentity("opencode-go", "deepseek-v4-flash")).toBe("deepseek-v4.1-flash");
+    // The declared mapping wins over the Claude alias rule for another route.
+    expect(canonicalModelIdentity("opencode-go", "opus")).toBe("opus");
+  });
+});
 
 describe("shared priceTokenBuckets primitive", () => {
   beforeEach(() => {

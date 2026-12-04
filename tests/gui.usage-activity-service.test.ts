@@ -26,7 +26,7 @@ import type {
 } from "../src/contracts/dashboard.js";
 import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-guards.js";
 import type { RowId } from "../src/contracts/identity.js";
-import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
+import { USAGE_HARNESS_QUOTA_PROVIDER, USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
 import { MISTRAL_API_BILLING_CUTOFF_MS } from "../src/gui/usage-attribution.js";
 import {
@@ -1321,6 +1321,138 @@ describe("usage activity enrichment: imported harness activity in the intervals"
     // worker answered — and only for the harness that bills it.
     expect(importer.calls.map((call) => call.intervals)).toContainEqual(worker.calls[0]?.intervals);
     expect(importer.calls.map((call) => call.providerIds)).toContainEqual(["anthropic"]);
+  });
+
+  /**
+   * The owner's card listed `opus` and `claude-opus-5-5` as two models. They are
+   * one model: OpenCode records the runtime alias, the transcript records the
+   * full id, and the alias table the pricing resolver already uses is the only
+   * list of those names. The model list applies it instead of growing a second
+   * table.
+   */
+  it("merges a Claude runtime alias with its full model id into one row", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", CLAUDE);
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const worker = activityReader([
+      {
+        atMs: at(20),
+        providerId: "claude-agent",
+        modelId: "opus",
+        tokenCount: 494_000,
+        costUsd: 4,
+      },
+      {
+        atMs: at(40),
+        providerId: "claude-agent",
+        modelId: "sonnet",
+        tokenCount: 1000,
+        costUsd: 0.1,
+      },
+    ]);
+    const importer = activityReader([
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-opus-5-5",
+        tokenCount: 500_000,
+        costUsd: 5,
+      },
+    ]);
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: enabled("claude-code"),
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    // One row for the model, whichever recorder named it.
+    expect(entry?.models?.map((model) => [model.modelId, model.tokens.total])).toEqual([
+      ["claude-opus-5-5", 994_000],
+      ["claude-sonnet-5-5", 1000],
+    ]);
+    const [interval] = entry?.windows?.[0]?.intervals ?? [];
+    expect(interval?.models?.map((model) => model.modelId).sort()).toEqual([
+      "claude-opus-5-5",
+      "claude-sonnet-5-5",
+    ]);
+    // Nothing was invented: the rows still add up to the card's own total.
+    expect(entry?.models?.reduce((total, model) => total + model.tokens.total, 0)).toBe(
+      entry?.tokens?.total,
+    );
+  });
+
+  /**
+   * Vibe Agent is an OpenCode ACP runtime: OpenCode records its turns itself and
+   * no importer reads Vibe history, so the turns it billed to the Mistral card
+   * are counted once. This pins that no harness is ever billed to that card,
+   * which is what would make them two.
+   */
+  it("never merges an imported harness into a Vibe Agent card", async () => {
+    const db = await store();
+    const fiveHour = series("mistral:aaaaaa", "named:Vibe budget|budget:percent", {
+      providerId: "mistral",
+      providerLabel: "Mistral Vibe",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    // The Mistral row is billed by the OpenCode routes `mistral` and
+    // `vibe-agent`; the ACP turns the owner ran are the `vibe-agent` ones.
+    const worker = activityReader([
+      {
+        atMs: at(20),
+        providerId: "vibe-agent",
+        modelId: "deepseek-v4-1-flash-1017",
+        tokenCount: 27_000_000,
+        costUsd: 27,
+      },
+    ]);
+    // Both harnesses are enabled and answer; neither bills a Vibe Agent card.
+    const importer = activityReader(
+      [
+        {
+          atMs: at(30),
+          providerId: "anthropic",
+          modelId: "claude-opus-5-5",
+          tokenCount: 900_000,
+          costUsd: 9,
+        },
+        {
+          atMs: at(40),
+          providerId: "openai",
+          modelId: "gpt-5.2-codex",
+          tokenCount: 800_000,
+          costUsd: 8,
+        },
+      ],
+      { answerEveryProvider: true },
+    );
+
+    const snapshot = await build(db, {
+      activity: worker.read,
+      importStatus: async () => [
+        { harness: "claude-code", enabled: true, status: "ok" },
+        { harness: "codex", enabled: true, status: "ok" },
+      ],
+      importedActivity: importer.read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "mistral:aaaaaa");
+    // Exactly the local recorder's once-counted turn: no harness contributed.
+    expect(entry?.tokens?.total).toBe(27_000_000);
+    expect(entry?.stepCount).toBe(1);
+    expect(entry?.sources).toEqual(["opencode"]);
+    expect(entry?.models?.map((model) => model.modelId)).toEqual(["deepseek-v4-1-flash-1017"]);
+    // The importer is asked only for the providers a harness prices (anthropic,
+    // openai) and never for this card's routes, so no OpenCode-run turn can
+    // enter it twice.
+    for (const call of importer.calls) {
+      expect(call.providerIds.some((id) => id === "vibe-agent" || id === "mistral")).toBe(false);
+    }
+    expect(Object.keys(USAGE_HARNESS_QUOTA_PROVIDER)).toEqual(["claude-code", "codex"]);
   });
 
   it("keeps the other harness's rows out of a card and totals a Codex-only window", async () => {

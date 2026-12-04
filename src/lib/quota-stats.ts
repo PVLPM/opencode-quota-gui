@@ -276,6 +276,39 @@ const PROVIDER_MODEL_PRICING_ALIASES: Readonly<Record<string, Readonly<Record<st
   },
 };
 
+/** The routes that record a Claude turn, and therefore its bare aliases. */
+const CLAUDE_ALIAS_RECORDING_PROVIDERS: ReadonlySet<string> = new Set([
+  "anthropic",
+  "claude-agent",
+]);
+
+/**
+ * The model identity a recorded row is listed under.
+ *
+ * One model can reach the store under two names: OpenCode's recorder writes the
+ * runtime alias a user picked (`opus`), while a Claude Code transcript writes the
+ * full model id it ran (`claude-opus-5-5`). They are the same model, so a model
+ * list groups them under the priced target instead of printing both. The alias
+ * table above is the only list of those names — this reads it, it never grows a
+ * second one — and a provider that declares no aliases is returned unchanged.
+ */
+export function canonicalModelIdentity(providerID: string | undefined, modelId: string): string {
+  const declared =
+    providerID === undefined ? undefined : PROVIDER_MODEL_PRICING_ALIASES[providerID]?.[modelId];
+  if (declared !== undefined) return declared;
+  // A Claude turn is recorded either by the billed provider itself (`anthropic`)
+  // or by the OpenCode route that bills it (`claude-agent`); both record the
+  // unversioned aliases the Anthropic catalog declares, and neither gets a
+  // second list here. Any other route keeps its own model name untouched.
+  if (
+    CLAUDE_ALIAS_RECORDING_PROVIDERS.has(providerID ?? "") &&
+    isClaudeAgentPricingAlias(modelId)
+  ) {
+    return PROVIDER_MODEL_PRICING_ALIASES.anthropic?.[modelId] ?? modelId;
+  }
+  return modelId;
+}
+
 /**
  * Resolve an explicitly authoritative provider-scoped alias to a priced model.
  * These mappings are deliberate, so they win over catalog presence heuristics.

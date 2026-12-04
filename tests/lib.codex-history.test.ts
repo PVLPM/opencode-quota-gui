@@ -43,6 +43,16 @@ function sessionMeta(): string {
   });
 }
 
+/** A rollout whose session metadata names the client that wrote it. */
+function sessionMetaWrittenBy(meta: Record<string, unknown>): string {
+  return line(START, "session_meta", {
+    id: THREAD_ID,
+    session_id: THREAD_ID,
+    model_provider: "openai",
+    ...meta,
+  });
+}
+
 function turnContext(model = "gpt-5.1-codex", effort = "high"): string {
   return line(SECOND, "turn_context", {
     model,
@@ -227,6 +237,52 @@ describe("readCodexHistory", () => {
     await writeFile(path, content);
     return path;
   }
+
+  /**
+   * OpenCode runs OpenAI through its own API route and records those turns
+   * itself, so a Codex rollout that OpenCode wrote would count one turn twice.
+   * The rollout names its writer; that marker is the proof, and it is read only
+   * to refuse the file.
+   */
+  it("never imports a rollout another harness wrote, whatever its marker", async () => {
+    for (const meta of [
+      { originator: "opencode" },
+      { originator: "OpenCode/1.2.3" },
+      { source: "opencode" },
+      { thread_source: "opencode" },
+      { source: { opencode: { version: "1.2.3" } } },
+    ]) {
+      await writeRollout(
+        [
+          sessionMetaWrittenBy(meta),
+          turnContext(),
+          tokenCount(SECOND, counters(), { ordinal: 1 }),
+        ].join(""),
+      );
+      const batch = await readCodexHistory({ root });
+      expect(batch.available).toBe(true);
+      expect(batch.threads).toEqual([]);
+      await rm(root, { recursive: true, force: true });
+      await mkdir(root, { recursive: true });
+    }
+  });
+
+  it("still imports the clients that are genuinely separate usage", async () => {
+    for (const originator of ["T3 Code", "Codex Desktop", "codex_exec"]) {
+      await writeRollout(
+        [
+          sessionMetaWrittenBy({ originator, source: "vscode", thread_source: "user" }),
+          turnContext(),
+          tokenCount(SECOND, counters(), { ordinal: 1 }),
+        ].join(""),
+      );
+      const batch = await readCodexHistory({ root });
+      expect(batch.threads).toHaveLength(1);
+      expect(batch.threads[0]?.invocations).toHaveLength(1);
+      await rm(root, { recursive: true, force: true });
+      await mkdir(root, { recursive: true });
+    }
+  });
 
   it("clears a previous turn context when a new one carries rejected values", async () => {
     await writeRollout(

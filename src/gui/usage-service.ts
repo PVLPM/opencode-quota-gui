@@ -73,6 +73,7 @@ import {
   getQuotaProviderDisplayLabel,
   hasUnconfirmedUsageAccountContinuity,
 } from "../lib/provider-metadata.js";
+import { canonicalModelIdentity } from "../lib/quota-stats.js";
 import { importedPricingSummary } from "../lib/usage-import.js";
 import {
   openUsageStoreReadOnly,
@@ -687,10 +688,14 @@ function modelsOfActivity(activity: UsageActivityInterval): UsageActivityModelTo
     { modelId: string; providers: Set<string>; tokens: CostedTokens; stepCount: number }
   >();
   for (const entry of activity.entries) {
-    const existing = rows.get(entry.modelId);
+    // One model, whichever name its recorder used: the runtime alias and the
+    // full model id are the same row (the pricing alias table is the only list
+    // of those names).
+    const modelId = canonicalModelIdentity(entry.providerId, entry.modelId);
+    const existing = rows.get(modelId);
     if (existing === undefined) {
-      rows.set(entry.modelId, {
-        modelId: entry.modelId,
+      rows.set(modelId, {
+        modelId,
         providers: new Set([entry.providerId]),
         tokens: { ...entry.tokens },
         stepCount: entry.stepCount,
@@ -1053,12 +1058,14 @@ export function createUsageSnapshotBuilder(
   function importedModels(entries: readonly UsageActivityEntry[]): UsageBreakdownRow[] {
     const models = new Map<string, UsageBreakdownRow>();
     for (const entry of entries) {
-      const modelKey = `${entry.providerId}\u0000${entry.modelId}`;
+      // One model, whichever name its transcript used.
+      const modelId = canonicalModelIdentity(entry.providerId, entry.modelId);
+      const modelKey = `${entry.providerId}\u0000${modelId}`;
       let model = models.get(modelKey);
       if (model === undefined) {
         model = {
           providerId: entry.providerId,
-          modelId: entry.modelId,
+          modelId,
           tokens: { ...ZERO_TOKENS },
           stepCount: 0,
           efforts: [],
