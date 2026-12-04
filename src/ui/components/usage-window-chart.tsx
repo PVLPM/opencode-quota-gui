@@ -112,6 +112,13 @@ export function UsageWindowChart(props: {
   weekSource?: UsageWindowSeries;
   /** The enrichment is revalidating this window's numbers; keep showing them. */
   activityRefreshing?: boolean;
+  /**
+   * The numbers on screen are the last known ones: the payload predates this
+   * plot (a retained snapshot served at once) or this card's own read could not
+   * certify it. They describe this window's last known recorded total, so they
+   * stay — marked busy — instead of going blank while the read catches up.
+   */
+  activityRetained?: boolean;
   /** The chart read is revalidating the latest balance; keep showing it. */
   percentRefreshing?: boolean;
 }): JSX.Element {
@@ -213,6 +220,12 @@ export function UsageWindowChart(props: {
     // the same interval, an interval that does not overlap at all is another
     // read's. A dropped interval makes the total a lower bound, and dropping all
     // of them would print no number for a card that recorded plenty.
+    //
+    // A retained payload is a read from before this plot by definition, so its
+    // own intervals are this window's last known totals even where the grid has
+    // moved since: every one of them counts, including the whole window when
+    // none lines up any more.
+    const retained = props.activityRetained === true;
     let matched = 0;
     let tokens = 0;
     let unidentified = 0;
@@ -223,7 +236,9 @@ export function UsageWindowChart(props: {
     for (const entry of window.intervals) {
       const plotted = props.window.intervals[entry.index];
       if (plotted !== undefined) {
-        if (entry.endMs <= plotted.startMs || entry.startMs >= plotted.endMs) continue;
+        if (!retained && (entry.endMs <= plotted.startMs || entry.startMs >= plotted.endMs)) {
+          continue;
+        }
         matched += 1;
       }
       tokens += entry.tokens.total;
@@ -238,11 +253,11 @@ export function UsageWindowChart(props: {
     }
     // A payload whose intervals match none of the plotted ones describes another
     // read, not a recorded zero, so it contributes no number at all.
-    if (window.intervals.length > 0 && matched === 0) return undefined;
+    if (!retained && window.intervals.length > 0 && matched === 0) return undefined;
     return {
       tokens,
       unidentified,
-      incomplete: incomplete || matched < props.window.intervals.length,
+      incomplete: incomplete || (!retained && matched < props.window.intervals.length),
       ...(priced ? { cost } : {}),
       ...(upperBound ? { upperBound } : {}),
     };
@@ -454,7 +469,7 @@ export function UsageWindowChart(props: {
                   </>
                 )}
               </For>
-              <Show when={props.activityRefreshing === true}>
+              <Show when={props.activityRefreshing === true || props.activityRetained === true}>
                 <InlineBusy
                   label="Updating recorded tokens and cost"
                   class="qg-usage-window__busy"

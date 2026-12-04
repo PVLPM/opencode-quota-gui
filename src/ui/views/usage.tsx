@@ -103,6 +103,7 @@ export function UsageView(props: {
                 activity={activityFor(account.accountKey)}
                 activityFailed={props.activityFailed === true}
                 activityRefreshing={props.activityRefreshing === true}
+                activityStale={activity()?.stale === true}
                 usageRefreshing={props.usageRefreshing === true}
               />
             )}

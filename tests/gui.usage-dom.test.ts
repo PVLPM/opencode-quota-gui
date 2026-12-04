@@ -1065,8 +1065,11 @@ describe("Usage view DOM", () => {
       "gpt-5.2-codex",
     );
 
-    // The uncertified Personal card keeps its charts and shows no numbers.
-    expect(openaiPersonal?.querySelector(".qg-usage-account__sources")).toBeNull();
+    // The uncertified Personal card keeps its charts, prints no tokens and says
+    // its recorded read failed instead of standing silently empty.
+    expect(openaiPersonal?.querySelector(".qg-usage-account__sources")?.textContent).toContain(
+      "Recorded activity unavailable",
+    );
     expect(openaiPersonal?.querySelector("details.qg-usage-breakdown")).toBeNull();
 
     // Claude Code bills the Claude Agent provider, never an OpenAI card.
@@ -1570,8 +1573,95 @@ describe("Usage recorded activity (D13)", () => {
       expect(stats.textContent).toMatch(/Monitored \d+%? usage/);
       expect(stats.textContent).not.toContain("tokens");
     }
-    expect(failed.target.textContent).not.toContain("Recorded activity unavailable");
+    // A failed read is a state, not an empty card: the note says so while the
+    // monitored figure (which needs no enrichment) keeps printing.
+    expect(failed.target.textContent).toContain("Recorded activity unavailable");
     failed.dispose();
+  });
+
+  /** Headers that actually carry recorded tokens, not the monitored figure. */
+  function headersWithTokens(target: HTMLElement): string[] {
+    return [...target.querySelectorAll(".qg-usage-window__stats")]
+      .map((header) => header.textContent ?? "")
+      .filter((text) => text.includes("tokens"));
+  }
+
+  /**
+   * A persisted snapshot is a read from before this page existed, so its
+   * intervals no longer line up with the plot on screen. It still describes the
+   * same windows, and the owner asked for the last known numbers on screen with
+   * a spinner rather than an empty header.
+   */
+  it("prints every recorded card's last known numbers from a retained snapshot", () => {
+    const drift = 30 * DAY_MS;
+    const retained = {
+      ...ACTIVITY,
+      stale: true as const,
+      accounts: ACTIVITY.accounts.map((account) =>
+        account.state !== "recorded"
+          ? account
+          : {
+              ...account,
+              windows: account.windows.map((window) => ({
+                rowId: window.rowId,
+                intervals: window.intervals.map((interval) => ({
+                  ...interval,
+                  startMs: interval.startMs + drift,
+                  endMs: interval.endMs + drift,
+                })),
+              })),
+            },
+      ),
+    };
+    const { target, dispose } = mount("remaining", { activity: retained });
+
+    // Both recorded cards print their numbers at the same moment: one card is
+    // never behind its sibling on the same payload.
+    const windows = ACTIVITY.accounts.reduce(
+      (count, account) => count + (account.state === "recorded" ? account.windows.length : 0),
+      0,
+    );
+    expect(windows).toBeGreaterThan(1);
+    expect(headersWithTokens(target)).toHaveLength(windows);
+    dispose();
+  });
+
+  /**
+   * A card whose own read could not certify is not an empty card: it keeps the
+   * numbers recorded a moment ago, says it is busy, and names what failed.
+   */
+  it("keeps a failed part's last known numbers, marked busy and named", () => {
+    const agent = ACTIVITY.accounts.find((account) => account.providerId === "claude-agent");
+    if (agent === undefined || agent.state !== "recorded") {
+      throw new Error("the usage fixture has no recorded Claude Agent account");
+    }
+    const retained = {
+      ...ACTIVITY,
+      accounts: ACTIVITY.accounts.map((account) =>
+        account.accountKey === agent.accountKey && account.state === "recorded"
+          ? { ...account, retainedAtMs: NOW - HOUR_MS }
+          : account,
+      ),
+    };
+    const { target, dispose } = mount("remaining", { activity: retained });
+
+    const card = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")].find(
+      (node) => node.textContent?.includes("Claude Agent"),
+    );
+    expect(card).toBeDefined();
+    expect(headersWithTokens(card as HTMLElement).length).toBeGreaterThan(0);
+    expect(card?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
+    expect(card?.textContent).toContain("Recorded activity unavailable");
+    dispose();
+  });
+
+  /** A card with no numbers at all says so instead of standing empty. */
+  it("names a card whose recorded read failed instead of leaving it empty", () => {
+    const { target, dispose } = mount("remaining");
+    const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
+    // The fixture's second OpenAI account is the one that could not be read.
+    expect(cards[1]?.textContent).toContain("Recorded activity unavailable");
+    dispose();
   });
 
   it("keeps each header number whole, so a narrow card wraps instead of cutting it", () => {
@@ -1861,12 +1951,15 @@ describe("Usage recorded activity (D13)", () => {
     expect(target.querySelectorAll(".qg-usage-imported")).toHaveLength(0);
     const cards = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")];
     // The recorded cards carry the merged picture, each from its own entry, and
-    // each note names exactly the sources that fed that card.
+    // each note names exactly the sources that fed that card. The uncertified
+    // card names the failed read, because a card that recorded nothing in this
+    // read is never silently empty.
     const notes = cards
       .map((card) => card.querySelector(".qg-usage-account__sources")?.textContent ?? "")
       .filter((text) => text.length > 0);
     expect(notes).toEqual([
       "Includes OpenCode and Codex history",
+      "Recorded activity unavailable",
       "Includes OpenCode and Claude Code history",
     ]);
     dispose();
@@ -2058,6 +2151,36 @@ describe("Usage route", () => {
       activityCalls: () => activityReads,
     };
   }
+
+  /**
+   * The owner's cold open: the host answered from its last known snapshot
+   * before the worker could revalidate it. The numbers paint at once, the
+   * header says they are being updated, and the fresh read replaces them
+   * without blanking the card.
+   */
+  it("paints a retained enrichment at once, marked busy, until the fresh read lands", async () => {
+    const [activityToken, setActivityToken] = createSignal(0);
+    let reads = 0;
+    const fresh = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    const { target } = mountUsageRoute({
+      withQuotaQuery: false,
+      activityReloadToken: activityToken,
+      activity: async () => {
+        reads += 1;
+        return reads === 1 ? { ...fresh, stale: true } : fresh;
+      },
+    });
+
+    await vi.waitFor(() => expect(recordedHeaders(target).length).toBeGreaterThan(0));
+    // Nothing is in flight here: the payload itself is a revalidating one.
+    expect(target.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
+    const retained = recordedHeaders(target);
+
+    setActivityToken(1);
+    await vi.waitFor(() => expect(target.querySelectorAll(".qg-inline-busy")).toHaveLength(0));
+    expect(recordedHeaders(target)).toEqual(retained);
+    document.body.replaceChildren();
+  });
 
   it("shows the runway when /usage is opened directly, from the shared quota query", async () => {
     const { target, quotaCalls } = mountUsageRoute({ cards: [runwayCard()], withQuotaQuery: true });

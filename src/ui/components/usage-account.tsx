@@ -13,6 +13,7 @@ import {
   type QuotaPercentMode,
   type UsageActivityCardState,
   usageActivityCardState,
+  usageActivityStateText,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayKey } from "../usage-runway";
 import { usageWindowKind } from "../usage-step-grid";
@@ -72,8 +73,15 @@ export function UsageAccountCard(props: {
   activity?: UsageAccountActivity;
   /** The enrichment read failed, so absence is a state, not a loading frame. */
   activityFailed: boolean;
-  /** The enrichment is revalidating; the last known numbers stay on screen. */
+  /**
+   * The enrichment is revalidating; the last known numbers stay on screen.
+   */
   activityRefreshing?: boolean;
+  /**
+   * The payload on screen is the host's retained snapshot, so every card's
+   * numbers are last known and a background read is replacing them.
+   */
+  activityStale?: boolean;
   /** The chart read is revalidating its latest balance; it stays on screen. */
   usageRefreshing?: boolean;
 }): JSX.Element {
@@ -106,12 +114,29 @@ export function UsageAccountCard(props: {
     return activity !== undefined && activity.state === "recorded" ? activity : undefined;
   };
   /**
+   * The numbers on screen were recorded earlier than this chart read: either the
+   * whole payload is the host's retained snapshot, or this card was kept from
+   * the last read that could certify it. They stay, marked busy, and their
+   * intervals are the window's own last known totals.
+   */
+  const retained = (): boolean =>
+    props.activityStale === true || recorded()?.retainedAtMs !== undefined;
+  /**
    * The provenance note exists only when the merged picture needs it: a harness
-   * contributed, or one that bills this card could not be read.
+   * contributed, one that bills this card could not be read, or the readings
+   * this card shows are the last known ones because its own read failed.
    */
   const sourceNotes = (): string[] => {
     const activity = recorded();
-    return activity === undefined ? [] : usageSourceNotes(activity);
+    if (activity === undefined) {
+      // A card whose read failed says so instead of standing silently empty; a
+      // card still loading, or one nothing can be recorded for, says nothing.
+      return activityState() === "unavailable" ? [usageActivityStateText("unavailable")] : [];
+    }
+    return [
+      ...usageSourceNotes(activity),
+      ...(activity.retainedAtMs !== undefined ? [usageActivityStateText("unavailable")] : []),
+    ];
   };
   /**
    * The breakdown is the provider's one model list, so it exists exactly when
@@ -173,6 +198,7 @@ export function UsageAccountCard(props: {
                 sessionSource={sessionSource()}
                 weekSource={weekSource()}
                 activityRefreshing={props.activityRefreshing === true}
+                activityRetained={retained()}
                 percentRefreshing={props.usageRefreshing === true}
               />
             )}

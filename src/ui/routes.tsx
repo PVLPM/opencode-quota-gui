@@ -604,7 +604,10 @@ export function UsageRoute(props: UsageRouteProps): JSX.Element {
             cardsStale={cardsStale()}
             activity={displayedActivity()}
             activityFailed={activityQuery.error() !== undefined}
-            activityRefreshing={activityQuery.loading() && displayedActivity() !== undefined}
+            activityRefreshing={
+              (activityQuery.loading() && displayedActivity() !== undefined) ||
+              displayedActivity()?.stale === true
+            }
             usageRefreshing={query.loading() && displayed() !== undefined}
           />
         )}
