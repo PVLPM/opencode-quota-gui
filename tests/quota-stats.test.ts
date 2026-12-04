@@ -120,6 +120,12 @@ vi.mock("../src/lib/cursor-pricing.js", () => ({
 }));
 
 vi.mock("../src/lib/token-cost.js", () => ({
+  // The owner's upper-bound rule: positive cache-read tokens charged at the
+  // input rate because the entry has no cache-read rate of its own.
+  cacheReadPricedAtInputRate: vi.fn(
+    (rates: { input?: number; cache_read?: number }, tokens: { cache_read: number }) =>
+      tokens.cache_read > 0 && rates.cache_read === undefined && typeof rates.input === "number",
+  ),
   tokenRateCoverage: vi.fn(
     (
       rates: {
