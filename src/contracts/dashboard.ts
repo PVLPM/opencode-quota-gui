@@ -463,7 +463,15 @@ export interface QuotaCardRow {
 
 export type RunwayProjection =
   | { kind: "before_reset"; projectedAtIso: string }
-  | { kind: "lasts_past_reset" };
+  | {
+      kind: "lasts_past_reset";
+      /**
+       * Projected remaining percent at the reset, 0..100. The chart draws the
+       * burn's own trajectory toward it; it is never the current level unless
+       * nothing has been spent yet.
+       */
+      projectedRemainingPercent: number;
+    };
 
 /** Approved maximum number of primary quota-window references per card. */
 export const PRIMARY_QUOTA_WINDOW_LIMIT = 3;

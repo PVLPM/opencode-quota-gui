@@ -1,4 +1,4 @@
-import type { TokenStack } from "../contracts/dashboard";
+import type { RunwayProjection, TokenStack } from "../contracts/dashboard";
 
 /**
  * Number and time formatting for the dashboard (design spec §10).
@@ -275,14 +275,16 @@ export function axisRangeCaption(
 }
 
 export function formatRunway(
-  runway:
-    | { kind: "before_reset"; projectedAtIso: string }
-    | { kind: "lasts_past_reset" }
-    | undefined,
+  runway: RunwayProjection | undefined,
   nowMs: number = Date.now(),
 ): string | undefined {
   if (!runway) return undefined;
-  if (runway.kind === "lasts_past_reset") return "Projected to last until reset";
+  if (runway.kind === "lasts_past_reset") {
+    // The level the shared forecast reaches at the reset, so the sentence and
+    // the chart's dashed line describe the same outcome.
+    const left = Math.round(runway.projectedRemainingPercent);
+    return `Projected to last until reset (~${left}% left)`;
+  }
   const projected = Date.parse(runway.projectedAtIso);
   if (!Number.isFinite(projected) || !Number.isFinite(nowMs) || projected <= nowMs)
     return undefined;

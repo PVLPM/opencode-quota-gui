@@ -163,8 +163,11 @@ export function UsageWindowChart(props: {
       ...(props.weekSource === undefined ? {} : { weeks: props.weekSource }),
     }),
   );
-  const geometry = createMemo(() =>
-    buildUsageStepGeometry({
+  const geometry = createMemo(() => {
+    // The dashed line borrows the card's own endpoint: this chart never derives
+    // a rate, so the two surfaces cannot disagree about where the burn lands.
+    const projected = projection();
+    return buildUsageStepGeometry({
       axis: renderAxis(),
       grid: grid(),
       plot: plotRect(size),
@@ -175,20 +178,18 @@ export function UsageWindowChart(props: {
       intervals: props.window.intervals,
       ...(props.window.conflicts !== undefined ? { conflicts: props.window.conflicts } : {}),
       historyEndMs: props.window.axis.endMs,
-      ...(projection() === undefined
+      ...(projected === undefined
         ? {}
         : {
             projection: {
               fromMs: latestPoint()?.endMs ?? props.window.axis.startMs,
               fromRemainingPercent: latestPoint()?.remainingPercent ?? 100,
-              toMs: projection()?.endMs ?? props.window.axis.endMs,
-              ...(projection()?.toRemainingPercent === undefined
-                ? {}
-                : { toRemainingPercent: projection()?.toRemainingPercent }),
+              toMs: projected.endMs,
+              toRemainingPercent: projected.toRemainingPercent,
             },
           }),
-    }),
-  );
+    });
+  });
   /** The window chip uses the Quota severity rule on the used share. */
   const severity = () => {
     const percent = latestPercent();

@@ -241,7 +241,7 @@ function isLabelValueLines(value: unknown): value is { label: string; value: str
 function isRunwayProjection(value: unknown): value is RunwayProjection {
   if (!isRecord(value)) return false;
   if (value.kind === "before_reset") return isText(value.projectedAtIso);
-  return value.kind === "lasts_past_reset";
+  return value.kind === "lasts_past_reset" && isFiniteNumber(value.projectedRemainingPercent);
 }
 
 function isBankedResets(value: unknown): value is BankedResetAvailability {

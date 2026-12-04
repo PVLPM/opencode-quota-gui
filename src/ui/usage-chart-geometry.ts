@@ -106,8 +106,13 @@ export interface UsageProjectionGeometry {
   fromMs: number;
   fromRemainingPercent: number;
   toMs: number;
-  /** Absent for a `lasts_past_reset` projection, which continues at the last reading. */
-  toRemainingPercent?: number;
+  /**
+   * Remaining percent at `toMs`, from the shared forecast: zero where it
+   * exhausts, otherwise the level the average burn reaches at the reset. Always
+   * a real endpoint, so the dashed line slopes instead of flattening onto the
+   * last reading.
+   */
+  toRemainingPercent: number;
 }
 
 export interface UsageStepGeometry {
@@ -557,8 +562,7 @@ export function buildUsageStepGeometry(input: {
       x: xAt(projection.fromMs),
       y: yForPercent(projection.fromRemainingPercent),
     };
-    const endRemaining = projection.toRemainingPercent ?? projection.fromRemainingPercent;
-    projectionEnd = { x: xAt(projection.toMs), y: yForPercent(endRemaining) };
+    projectionEnd = { x: xAt(projection.toMs), y: yForPercent(projection.toRemainingPercent) };
     projectionPath = `M ${coordinate(start.x)} ${coordinate(start.y)} L ${coordinate(projectionEnd.x)} ${coordinate(projectionEnd.y)}`;
   }
 

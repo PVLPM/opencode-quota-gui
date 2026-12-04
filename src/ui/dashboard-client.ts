@@ -474,7 +474,14 @@ function readRunway(value: JsonValue, endpoint: string, detail: string): RunwayP
       projectedAtIso: readText(runway.projectedAtIso, endpoint, `${detail}.projectedAtIso`),
     };
   }
-  return { kind };
+  return {
+    kind,
+    projectedRemainingPercent: readNumber(
+      runway.projectedRemainingPercent,
+      endpoint,
+      `${detail}.projectedRemainingPercent`,
+    ),
+  };
 }
 
 function readBankedResets(
