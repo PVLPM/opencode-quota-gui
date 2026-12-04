@@ -52,10 +52,14 @@ export function formatExactCount(value: number): string {
   return Number.isFinite(value) ? Math.round(value).toLocaleString("en-US") : "—";
 }
 
-/** `≈ $12.34`; an absent price is reported, never rendered as `0`. */
-export function formatApiEquivalentCost(value: number | null): string {
+/**
+ * `≈ $12.34`; an absent price is reported, never rendered as `0`. A figure
+ * whose cache hits were charged at the input price can only overstate the real
+ * cost, so it carries `≤` instead — the one place that marker is declared.
+ */
+export function formatApiEquivalentCost(value: number | null, upperBound = false): string {
   if (value === null || !Number.isFinite(value)) return "≈ $—";
-  return `≈ $${value.toFixed(2)}`;
+  return `${upperBound ? "≤" : "≈"} $${value.toFixed(2)}`;
 }
 
 /**
@@ -64,10 +68,14 @@ export function formatApiEquivalentCost(value: number | null): string {
  * all. Partial numeric estimates still use the same `≈ $x.xx` form and are
  * qualified separately.
  */
-export function formatApiEquivalentCostText(value: number | null, total: number): string {
+export function formatApiEquivalentCostText(
+  value: number | null,
+  total: number,
+  upperBound = false,
+): string {
   if (!(total > 0)) return "—";
   if (value === null || !Number.isFinite(value)) return "Unpriced";
-  return formatApiEquivalentCost(value);
+  return formatApiEquivalentCost(value, upperBound);
 }
 
 /**

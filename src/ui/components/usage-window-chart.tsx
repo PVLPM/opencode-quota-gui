@@ -218,6 +218,7 @@ export function UsageWindowChart(props: {
     let cost = 0;
     let priced = false;
     let incomplete = false;
+    let upperBound = false;
     for (const entry of window.intervals) {
       const plotted = props.window.intervals[entry.index];
       if (plotted !== undefined) {
@@ -227,6 +228,7 @@ export function UsageWindowChart(props: {
       tokens += entry.tokens.total;
       unidentified += entry.unidentifiedTokens ?? 0;
       incomplete ||= entry.incomplete;
+      upperBound ||= entry.tokens.upperBound === true;
       const usd = entry.tokens.apiEquivalentCostUsd;
       if (typeof usd === "number" && Number.isFinite(usd)) {
         cost += usd;
@@ -241,6 +243,7 @@ export function UsageWindowChart(props: {
       unidentified,
       incomplete: incomplete || matched < props.window.intervals.length,
       ...(priced ? { cost } : {}),
+      ...(upperBound ? { upperBound } : {}),
     };
   });
   /**
@@ -677,6 +680,9 @@ export function UsageWindowChart(props: {
                       </Show>
                       <Show when={lines().unidentified}>
                         {(line) => <p class="qg-usage-tooltip__note">{line()}</p>}
+                      </Show>
+                      <Show when={lines().upperBound}>
+                        {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}
                       </Show>
                     </Show>
                   );

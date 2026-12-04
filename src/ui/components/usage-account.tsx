@@ -205,7 +205,11 @@ export function UsageAccountCard(props: {
                     >
                       {formatTokenCount(model.tokens.total)} tokens
                     </span>
-                    <CostValue tokens={model.tokens} class="qg-usage-breakdown__cost" />
+                    <CostValue
+                      tokens={model.tokens}
+                      class="qg-usage-breakdown__cost"
+                      label={model.modelId}
+                    />
                     <span class="qg-usage-breakdown__meta">
                       {formatExactCount(model.stepCount)} steps
                     </span>

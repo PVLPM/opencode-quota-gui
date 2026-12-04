@@ -344,7 +344,11 @@ export function AnalyticsBreakdown(props: {
                       <span class="qg-breakdown__label">{label()}</span>
                     </span>
                     <span class="qg-breakdown__cost">
-                      <CostValue class="qg-breakdown__costvalue" tokens={row.tokens} />
+                      <CostValue
+                        class="qg-breakdown__costvalue"
+                        tokens={row.tokens}
+                        label={label()}
+                      />
                     </span>
                     <span
                       class="qg-breakdown__tokens"
@@ -423,7 +427,15 @@ export function AnalyticsBreakdown(props: {
                               </span>
                             </span>
                             <span class="qg-breakdown__cost">
-                              <CostValue class="qg-breakdown__costvalue" tokens={child.tokens} />
+                              <CostValue
+                                class="qg-breakdown__costvalue"
+                                tokens={child.tokens}
+                                label={disambiguatedIdentityLabel(
+                                  child.identity,
+                                  childDim,
+                                  childPeers(),
+                                )}
+                              />
                             </span>
                             <span
                               class="qg-breakdown__tokens"

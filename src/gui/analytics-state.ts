@@ -42,9 +42,11 @@ export const ANALYTICS_SNAPSHOT_SCHEMA = "ocq-analytics-state";
  * would render without them. 7 places markers by assistant creation time or
  * explicit parent linkage, so 6 payloads can mark a step that was already
  * running when the input arrived. 8 adds project composition buckets and
- * Claude Agent alias pricing provenance; 7 payloads carry neither field.
+ * Claude Agent alias pricing provenance; 7 payloads carry neither field. 9 adds
+ * the upper-bound price flag to cost totals; 8 payloads would print a figure
+ * whose cache hits were charged at the input price as if it were exact.
  */
-export const ANALYTICS_PRESENTATION_VERSION = 8;
+export const ANALYTICS_PRESENTATION_VERSION = 9;
 
 export interface AnalyticsCoverage {
   /** Inclusive start; absent means the lifetime read reached the beginning. */

@@ -10,9 +10,12 @@
  * API-equivalent cost are an observed quantity read separately (D13): they are
  * shown beside the observed change and are never allocated to it.
  */
+
 import type { CostedTokens } from "../contracts/dashboard";
+import { hasUnpricedTokens } from "../contracts/dashboard";
 import type { UsageAccountActivity, UsageActivityIntervalTotals } from "../contracts/usage";
 import { formatTokenCount } from "./format";
+import { upperBoundNote } from "./model-analytics";
 
 export type QuotaPercentMode = "used" | "remaining";
 
@@ -121,7 +124,10 @@ export function activityTokenTotal(
 
 /**
  * One cost for a recorded total. A partial total is never printed as a complete
- * price: unidentified or unpriced tokens make it `>=`, with the reason named.
+ * price: unidentified or unpriced tokens make it `>=`, with the reason named. A
+ * total whose cache hits were charged at the input price can only be too high,
+ * so it prints `<=`; when both apply the lower bound wins and the tooltip names
+ * both, because excluded tokens are the larger unknown.
  */
 export function activityCostText(tokens: CostedTokens, incomplete: boolean): string {
   if (!(tokens.total > 0)) return "—";
@@ -129,7 +135,8 @@ export function activityCostText(tokens: CostedTokens, incomplete: boolean): str
     return "unpriced";
   }
   const amount = `$${tokens.apiEquivalentCostUsd.toFixed(2)}`;
-  return incomplete ? `≥ ${amount}, partly unpriced` : `≈ ${amount}`;
+  if (incomplete) return `≥ ${amount}, partly unpriced`;
+  return tokens.upperBound === true ? `≤ ${amount}` : `≈ ${amount}`;
 }
 
 /** The interval's visible token total, unnamed-model tokens included. */
@@ -154,6 +161,11 @@ export interface IntervalActivityModelLines {
   more?: string;
   /** `unidentified · 120k tokens` when no model id was recorded for some tokens. */
   unidentified?: string;
+  /**
+   * Why the cost above can only be too high, naming the models whose cache
+   * hits were charged at the input price.
+   */
+  upperBound?: string;
 }
 
 /**
@@ -165,8 +177,8 @@ function recordedCostText(tokens: CostedTokens): string {
   return compactActivityCost({
     tokens: tokens.total,
     apiEquivalentCostUsd: tokens.apiEquivalentCostUsd ?? undefined,
-    incomplete:
-      tokens.apiEquivalentCostUsd === null || tokens.unpricedTokens > 0 || tokens.unknownTokens > 0,
+    incomplete: tokens.apiEquivalentCostUsd === null || hasUnpricedTokens(tokens),
+    upperBound: tokens.upperBound === true,
   });
 }
 
@@ -180,6 +192,7 @@ function summarisedCost(rows: readonly { tokens: CostedTokens }[]): string {
   let cost = 0;
   let priced = false;
   let incomplete = false;
+  let upperBound = false;
   for (const row of rows) {
     tokens += row.tokens.total;
     const usd = row.tokens.apiEquivalentCostUsd;
@@ -188,12 +201,14 @@ function summarisedCost(rows: readonly { tokens: CostedTokens }[]): string {
       cost += usd;
       priced = true;
     }
-    if (row.tokens.unpricedTokens > 0 || row.tokens.unknownTokens > 0) incomplete = true;
+    if (hasUnpricedTokens(row.tokens)) incomplete = true;
+    if (row.tokens.upperBound === true) upperBound = true;
   }
   return compactActivityCost({
     tokens,
     apiEquivalentCostUsd: priced ? cost : undefined,
     incomplete,
+    upperBound,
   });
 }
 
@@ -212,6 +227,11 @@ export function activityModelLines(
   const shown = rows.slice(0, limit);
   const rest = rows.slice(limit);
   const unidentified = totals.unidentifiedTokens ?? 0;
+  // The note covers every model in the total, not only the ones the limit kept:
+  // the figure it explains is the whole interval's.
+  const upperBoundModels = rows
+    .filter((row) => row.tokens.upperBound === true)
+    .map((row) => row.modelId);
   return {
     models: shown.map(
       (row) => `${row.modelId} · ${tokenText(row.tokens.total)} · ${recordedCostText(row.tokens)}`,
@@ -224,6 +244,9 @@ export function activityModelLines(
           )} · ${summarisedCost(rest)}`,
         }),
     ...(unidentified > 0 ? { unidentified: `unidentified · ${tokenText(unidentified)}` } : {}),
+    ...(upperBoundModels.length > 0
+      ? { upperBound: upperBoundNote(upperBoundModels.join(", ")) }
+      : {}),
   };
 }
 
@@ -238,12 +261,14 @@ export function compactActivityCost(input: {
   tokens: number;
   apiEquivalentCostUsd: number | undefined;
   incomplete: boolean;
+  /** Cache hits were charged at the input price, so the figure can only be high. */
+  upperBound?: boolean;
 }): string {
   if (!(input.tokens > 0)) return "—";
   const usd = input.apiEquivalentCostUsd;
   if (usd === undefined || !Number.isFinite(usd)) return "Unpriced";
   if (usd === 0) return "Free";
-  return `${input.incomplete ? "≥" : "≈"} $${usd.toFixed(2)}`;
+  return `${input.incomplete ? "≥" : input.upperBound === true ? "≤" : "≈"} $${usd.toFixed(2)}`;
 }
 
 /** Recorded tokens and cost for one window, or `undefined` while its read is open. */
@@ -252,6 +277,8 @@ export interface WindowRecordedTotals {
   unidentified: number;
   cost?: number;
   incomplete: boolean;
+  /** At least one entry's cache hits were charged at the input price. */
+  upperBound?: boolean;
 }
 
 /**
@@ -285,6 +312,7 @@ export function windowHeaderStats(input: {
         tokens: total,
         apiEquivalentCostUsd: recorded.cost,
         incomplete: recorded.incomplete,
+        upperBound: recorded.upperBound,
       }),
     );
   }

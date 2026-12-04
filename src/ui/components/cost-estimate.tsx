@@ -35,13 +35,18 @@ export function CostInfo(): JSX.Element {
  * total prints its lower bound (`>=`). Explanations live in the title, never in
  * a visible badge.
  */
-export function CostValue(props: { tokens: CostBearingTokens; class?: string }): JSX.Element {
+export function CostValue(props: {
+  tokens: CostBearingTokens;
+  class?: string;
+  /** The row's model or provider name, so an upper-bound title can name it. */
+  label?: string;
+}): JSX.Element {
   const unpriced = () => props.tokens.total > 0 && props.tokens.apiEquivalentCostUsd === null;
   return (
     <span
       class={props.class}
       data-cost-status={unpriced() ? "unpriced" : undefined}
-      title={costValueTitle(props.tokens)}
+      title={costValueTitle(props.tokens, props.label)}
     >
       {formatCostText(props.tokens)}
     </span>

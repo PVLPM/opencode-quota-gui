@@ -190,8 +190,8 @@ export function ModelUsageChart(props: {
             tokens === undefined
               ? "No usage in this bucket."
               : tokens.apiEquivalentCostUsd === null || partial
-                ? estimateNoteTitle(tokens)
-                : costValueTitle(tokens),
+                ? estimateNoteTitle(tokens, labelFor(entry))
+                : costValueTitle(tokens, labelFor(entry)),
         };
       })
       .filter((row) => row.total > 0);
