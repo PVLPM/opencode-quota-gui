@@ -48,6 +48,15 @@ import { NativeUiProvider } from "./ui.js";
 const PANEL_ID = "dashboard";
 const TAB_ID = "dashboard";
 
+/**
+ * `Slot` contents render in ascending `order`. Above the default, the rings
+ * render after every other plugin's item and last before the host's own actions,
+ * the native context indicator among them. The host publishes no priority field,
+ * so this value only has to clear the default and leave room for a plugin that
+ * picks a small positive order of its own.
+ */
+const SESSION_HEADER_SLOT_ORDER = 100;
+
 /** Stable objects: the host re-renders tab labels only when a new object appears. */
 const DASHBOARD_TAB = { id: TAB_ID, title: "Quota & Usage" } as const;
 
@@ -184,7 +193,7 @@ export default Plugin.define({
 
     ctx.add(Slot, {
       at: "session.header",
-      order: 0,
+      order: SESSION_HEADER_SLOT_ORDER,
       render: (input) => (
         <NativeSessionHeader input={input} onOpenPanel={(session) => revealPanel(ctx, session)} />
       ),

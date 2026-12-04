@@ -77,6 +77,19 @@ function render(component: unknown, props: unknown): string {
   return renderToString(() => createComponent(component as Component<never>, props as never));
 }
 
+/**
+ * One exact selector's declaration block, whitespace collapsed, so a wrapped
+ * declaration is still read as one claim: the formatter decides where a line
+ * breaks, not what the sheet says. Comments are dropped first: prose may name an
+ * element the sheet must not style.
+ */
+function ruleBody(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const rules = css.replaceAll(/\/\*[\s\S]*?\*\//gu, "");
+  const body = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "u").exec(rules)?.[1] ?? "";
+  return body.replace(/\s+/gu, " ").trim();
+}
+
 /* ---------------------------------------------------------------- fixtures */
 
 function row(cardId: string, key: string, overrides: Partial<QuotaCardRow> = {}): QuotaCardRow {
@@ -1370,6 +1383,43 @@ describe("Native Slot wiring", () => {
     expect(headerCss).toContain('[data-ring-count="0"]');
     expect(stripSource).toContain("data-ring-count={card.rings.length}");
     expect(stripSource).toContain("props.card.rings.length > 0");
+  });
+
+  it("renders the rings last in the slot row and anchors them at its inline end", () => {
+    // The Slot API's only ordering field; see the `Slot` registry's `order`.
+    const declared = /const SESSION_HEADER_SLOT_ORDER = (\d+);/u.exec(guiSource)?.[1];
+    expect(declared).toBeDefined();
+    expect(Number(declared)).toBeGreaterThan(0);
+    expect(guiSource).toContain("order: SESSION_HEADER_SLOT_ORDER");
+
+    // Placement comes from the sheet, so it holds in the host's own layout: an
+    // inline style would not survive a re-render into a new parent.
+    const strip = ruleBody(headerCss, ".qg-slot-strip");
+    expect(strip).toContain("margin-inline-start: auto");
+    expect(strip).toContain("flex: none");
+    expect(stripSource).not.toContain("margin-inline-start");
+    expect(stripSource).not.toContain("marginInlineStart");
+  });
+
+  it("styles no host element and no other plugin's item", () => {
+    // The sheet reaches the document through the `Style` registry, so a selector
+    // for anything but our own classes would restyle the app. The host's header
+    // classes and any structural selector would be exactly that.
+    const rules = headerCss.replaceAll(/\/\*[\s\S]*?\*\//gu, "");
+    expect(rules).not.toMatch(/\.session-header-/u);
+    expect(rules).not.toContain(":has(");
+    expect(rules).not.toContain("[class*=");
+  });
+
+  it("reserves each ring token's box so a new percentage cannot resize the strip", () => {
+    const token = ruleBody(headerCss, ".qg-slot-token");
+    expect(token).toContain("width: 28px");
+    expect(token).toContain("flex: none");
+    // The rings paint inside the fixed token box, so the stroke they carry is
+    // the only thing a percentage update changes.
+    expect(ruleBody(headerCss, ".qg-slot-token__rings")).toContain("position: absolute");
+    expect(ruleBody(headerCss, ".qg-slot-token__svg")).toContain("width: 28px");
+    expect(ruleBody(headerCss, ".qg-slot-overflow")).toContain("flex: none");
   });
 
   it("uses the Desktop data-URL provider mark in the token and preview", () => {

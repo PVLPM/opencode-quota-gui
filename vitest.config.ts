@@ -76,6 +76,7 @@ const BROWSER_PROBE_TESTS = [
   "tests/gui.interactive-popover.test.ts",
   "tests/gui.native-temporal-popover-layout.test.ts",
   "tests/gui.range-control-layout.test.ts",
+  "tests/gui.session-header-slot-anchor.test.ts",
   "tests/gui.session-model-strip.test.ts",
 ];
 

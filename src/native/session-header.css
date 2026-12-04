@@ -7,9 +7,21 @@
  * Nothing here styles the Panel or the browser dashboard.
  */
 
+/*
+ * The host lays `session.header` items out in contribution order inside
+ * `.session-header-actions`, and another plugin's item can change width on every
+ * update. An auto margin on our start side takes the row's slack there, so the
+ * rings stay against the row's inline end — immediately before the host's own
+ * actions, the native context indicator among them — instead of being pushed
+ * along by whatever sits before them. With no slack the margin is 0, so this
+ * only ever moves our own element and never resizes the row. The sheet reaches
+ * the document through the `Style` registry, which is why it names nothing but
+ * our own classes: the host header and other plugins' items stay untouched.
+ */
 .qg-slot-strip {
   display: flex;
   flex: none;
+  margin-inline-start: auto;
   align-items: center;
   gap: 4px;
   height: 28px;
