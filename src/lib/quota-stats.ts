@@ -902,7 +902,7 @@ export function resolveAliasPricingProvenance(source: {
  * cache read/write, so their sum is the request context a context tier measures.
  */
 function promptTokenCount(tokens: TokenBuckets): number {
-  return tokens.input + tokens.cache_read + tokens.cache_write;
+  return tokens.input + tokens.cache_read + tokens.cache_write + (tokens.cache_write_1h ?? 0);
 }
 
 /**

@@ -370,11 +370,13 @@ function tokenCountInvocation(
   if (delta === undefined) return undefined;
 
   const tokens: UsageImportTokens = {
-    // Codex reports cached input inside input_tokens; reasoning is inside output_tokens.
+    // Codex reports cached input inside input_tokens and reasoning inside
+    // output_tokens, so each one is moved out of its parent bucket. Counting
+    // the parent whole and the child again would bill the same tokens twice.
     input: Math.max(0, delta.input - delta.cached),
     cacheRead: delta.cached,
     cacheWrite: delta.cacheWrite,
-    output: delta.output,
+    output: Math.max(0, delta.output - delta.reasoning),
     reasoning: delta.reasoning,
   };
   if (

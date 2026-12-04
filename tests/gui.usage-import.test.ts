@@ -26,7 +26,10 @@ import {
 import { createUsageImporter } from "../src/gui/usage-import-service.js";
 import { createUsageRecorder, type UsageRecorder } from "../src/gui/usage-recorder.js";
 import type { ClaudeCodeImportCursor } from "../src/lib/claude-code-history.js";
-import { openOpenCodeSqliteReadOnly } from "../src/lib/opencode-sqlite.js";
+import {
+  openOpenCodeSqliteReadOnly,
+  openOpenCodeSqliteWritable,
+} from "../src/lib/opencode-sqlite.js";
 import {
   hashUsageImport,
   sanitizeUsageImportModelId,
@@ -152,7 +155,8 @@ interface ClaudeLine {
   sessionId?: string;
   timestamp?: string;
   model?: string;
-  tokens?: Record<string, number>;
+  /** Raw `message.usage`; a cache-creation TTL split nests an object. */
+  tokens?: Record<string, unknown>;
 }
 
 function claudeLine(options: ClaudeLine = {}): string {
@@ -355,24 +359,117 @@ describe("usage import", () => {
     const claude = entries.find((entry) => entry.providerId === "anthropic");
     const codex = entries.find((entry) => entry.providerId === "openai");
     expect(claude).toMatchObject({ modelId: "claude-sonnet-4-5", stepCount: 1 });
-    expect(claude?.tokens).toMatchObject({ input: 10, cacheRead: 100, cacheWrite: 50, output: 20 });
-    expect(claude?.tokens.apiEquivalentCostUsd).not.toBeNull();
-    expect(claude?.tokens.apiEquivalentCostUsd ?? 0).toBeGreaterThan(0);
+    expect(claude?.tokens).toMatchObject({
+      input: 10,
+      cacheRead: 100,
+      cacheWrite: 50,
+      output: 20,
+      total: 180,
+    });
+    // models.dev claude-sonnet-4-5: 3.00 input, 15.00 output, 0.30 cache read,
+    // 3.75 five-minute cache write. 10·3 + 20·15 + 100·0.3 + 50·3.75 = 547.5 µUSD.
+    expect(claude?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.0005475, 12);
+    // Codex reports reasoning inside output_tokens, so two 100-token outputs of
+    // which 20 are reasoning are 160 output + 40 reasoning, never 200 + 40.
     expect(codex).toMatchObject({ modelId: "gpt-5", effort: "high", stepCount: 2 });
     expect(codex?.tokens).toMatchObject({
       input: 1600,
       cacheRead: 400,
-      output: 200,
+      output: 160,
       reasoning: 40,
+      total: 2200,
     });
-    expect(codex?.tokens.apiEquivalentCostUsd).not.toBeNull();
-    expect(codex?.tokens.apiEquivalentCostUsd ?? 0).toBeGreaterThan(0);
+    // models.dev gpt-5: 1.25 input, 0.125 cache read, 10.00 output (reasoning
+    // prices as output). 1600·1.25 + 200·10 + 400·0.125 = 4050 µUSD.
+    expect(codex?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.00405, 12);
 
     const status = await recorder.importStatus();
     expect(status).toEqual([
       { harness: "claude-code", enabled: true, lastImportedAtMs: BASE, status: "ok" },
       { harness: "codex", enabled: true, lastImportedAtMs: BASE, status: "ok" },
     ]);
+  });
+
+  it("prices a one-hour Claude cache write at twice the base input rate", async () => {
+    await writeClaude(
+      claudeLine({
+        tokens: {
+          input_tokens: 10,
+          cache_read_input_tokens: 100,
+          cache_creation_input_tokens: 50,
+          cache_creation: {
+            ephemeral_5m_input_tokens: 30,
+            ephemeral_1h_input_tokens: 20,
+          },
+          output_tokens: 20,
+        },
+      }),
+    );
+    const db = await store();
+    const recorder = makeRecorder({
+      store: db,
+      settings: { claudeCode: true, codex: false },
+      now: () => BASE,
+    });
+
+    recorder.observe(liveSnapshot());
+    await recorder.flush();
+
+    const result = await recorder.queryImportedActivity({
+      intervals: [{ startMs: 0, endMs: BASE + 60 * MINUTE }],
+      providerIds: ["alpha"],
+    });
+    const claude = result.intervals[0]?.entries[0];
+    // Both TTLs are cache writes, so the recorded bucket is their sum.
+    expect(claude?.tokens).toMatchObject({ cacheWrite: 50, total: 180 });
+    // ...but only the 20 one-hour tokens bill at 2× the 3.00 input rate, while
+    // the 30 five-minute tokens keep the catalog's 3.75 cache_write rate:
+    // 10·3 + 20·15 + 100·0.3 + 30·3.75 + 20·6 = 592.5 µUSD.
+    expect(claude?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.0005925, 12);
+  });
+
+  it("re-derives already imported Codex rows on migration and keeps polled history", async () => {
+    const db = await store();
+    const recorder = makeRecorder({
+      store: db,
+      settings: { claudeCode: false, codex: false },
+      now: () => BASE,
+    });
+    recorder.observe(liveSnapshot());
+    await recorder.flush();
+    // The row an earlier build stored: `output_tokens` still contained the
+    // reasoning tokens, which the total and the cost then counted twice.
+    db.recordImportedInvocations("codex", [
+      {
+        atMs: BASE,
+        model: "gpt-5",
+        tokens: { input: 800, cacheRead: 200, cacheWrite: 0, output: 100, reasoning: 20 },
+        dedupeKey: hashUsageImport("codex-invocation", "legacy-row"),
+      },
+    ]);
+    db.close();
+
+    // Put the file back in the shape the previous build left it in: no
+    // 1h-write column, schema version 4.
+    const downgraded = await openOpenCodeSqliteWritable(dbPath);
+    try {
+      downgraded.exec("ALTER TABLE usage_import_invocations DROP COLUMN cache_write_1h_tokens");
+      downgraded.run("UPDATE usage_meta SET value = '4' WHERE key = 'schema_version'");
+    } finally {
+      downgraded.close();
+    }
+
+    const migrated = await store();
+    expect(migrated.historyFacts().schemaVersion).toBe(5);
+    const result = migrated.queryImportedActivity(
+      { intervals: [{ startMs: 0, endMs: BASE + MINUTE }], providerIds: ["alpha"] },
+      ["codex"],
+    );
+    const codex = result.intervals[0]?.entries[0];
+    expect(codex?.tokens).toMatchObject({ output: 80, reasoning: 20, total: 1100 });
+    expect(codex?.tokens.apiEquivalentCostUsd).toBeCloseTo(0.002025, 12);
+    // Polled quota history is not import data and every migration keeps it.
+    expect(migrated.query({ startMs: 0, endMs: BASE + MINUTE }).runs).toHaveLength(1);
   });
 
   it("imports only appended history on the next opportunity", async () => {

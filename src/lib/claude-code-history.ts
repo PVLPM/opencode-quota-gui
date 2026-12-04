@@ -191,11 +191,18 @@ function mergeCandidate(
 }
 
 function tokensFromUsage(usage: TranscriptUsage): UsageImportTokens {
+  // A one-hour cache write bills at 2× base input and a five-minute write at the
+  // catalog rate, so the TTL split has to survive into pricing. When a
+  // transcript records only the total, it is the five-minute bucket: that is
+  // the TTL Claude Code uses unless the caller asked for the long one.
+  const oneHour = usage.oneHour ?? 0;
+  const fiveMinute = usage.fiveMinute ?? Math.max(0, (usage.write ?? 0) - oneHour);
   return {
     // Claude reports cache reads/writes beside input_tokens, not inside it.
     input: usage.input ?? 0,
     cacheRead: usage.read ?? 0,
-    cacheWrite: usage.write ?? 0,
+    cacheWrite: fiveMinute,
+    cacheWrite1h: oneHour,
     output: usage.output ?? 0,
     reasoning: 0,
   };

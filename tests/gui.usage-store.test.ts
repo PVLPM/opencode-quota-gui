@@ -203,7 +203,7 @@ describe("usage store: series identity and run compression", () => {
 
   it("answers diagnostics facts with the schema version and the recorded span only", async () => {
     const db = await store();
-    expect(db.historyFacts()).toEqual({ engine: "sqlite", schemaVersion: 4, seriesCount: 0 });
+    expect(db.historyFacts()).toEqual({ engine: "sqlite", schemaVersion: 5, seriesCount: 0 });
 
     db.recordCycle(observation([sample(ROW_A, BASE, 50), sample(ROW_B, BASE, 25)]));
     db.recordCycle(
@@ -216,7 +216,7 @@ describe("usage store: series identity and run compression", () => {
     const facts = db.historyFacts();
     expect(facts).toEqual({
       engine: "sqlite",
-      schemaVersion: 4,
+      schemaVersion: 5,
       seriesCount: 2,
       oldestReadingMs: BASE,
       newestReadingMs: BASE + 5 * MINUTE,

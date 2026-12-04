@@ -11,6 +11,12 @@ export interface UsageImportTokens {
   input: number;
   cacheRead: number;
   cacheWrite: number;
+  /**
+   * Anthropic cache writes that keep the one-hour TTL. Kept apart from
+   * `cacheWrite`, which holds only the five-minute writes, because the two TTLs
+   * price differently; recorded totals report their sum.
+   */
+  cacheWrite1h?: number;
   output: number;
   reasoning: number;
 }

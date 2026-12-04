@@ -292,18 +292,20 @@ describe("readCodexHistory", () => {
     expect(batch.available).toBe(true);
     const thread = batch.threads[0];
     expect(thread?.invocations).toHaveLength(3);
+    // `output_tokens` contains the reasoning tokens, so each row reports the
+    // output that is not reasoning plus the reasoning bucket, counted once.
     expect(thread?.invocations[0]?.tokens).toEqual({
       input: 600,
       cacheRead: 400,
       cacheWrite: 200,
-      output: 300,
+      output: 200,
       reasoning: 100,
     });
     expect(thread?.invocations[1]?.tokens).toEqual({
       input: 300,
       cacheRead: 200,
       cacheWrite: 50,
-      output: 150,
+      output: 100,
       reasoning: 50,
     });
     expect(thread?.invocations[1]?.model).toBe("gpt-5.1-codex");
@@ -341,7 +343,7 @@ describe("readCodexHistory", () => {
       input: 90,
       cacheRead: 0,
       cacheWrite: 0,
-      output: 20,
+      output: 15,
       reasoning: 5,
     });
   });

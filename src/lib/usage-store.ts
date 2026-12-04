@@ -51,7 +51,7 @@ import {
   type UsageImportTokens,
 } from "./usage-import.js";
 
-export const USAGE_HISTORY_SCHEMA_VERSION = 4;
+export const USAGE_HISTORY_SCHEMA_VERSION = 5;
 
 const MIGRATIONS: readonly string[] = [
   `
@@ -160,6 +160,21 @@ const MIGRATIONS: readonly string[] = [
   CREATE UNIQUE INDEX usage_conflicts_unique ON usage_conflicts(series_id, at_ms, remaining_percent);
   CREATE INDEX usage_conflicts_series_time ON usage_conflicts(series_id, at_ms);
   CREATE INDEX usage_conflicts_time ON usage_conflicts(at_ms);
+  `,
+  `
+  -- Anthropic cache writes keep their TTL apart: a one-hour write bills at 2×
+  -- base input and a five-minute write at the catalog rate, so the combined
+  -- counter is not enough to price a row. Additive: no imported row is lost.
+  ALTER TABLE usage_import_invocations ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;
+
+  -- Codex reports reasoning inside output_tokens and the importer used to store
+  -- both, so every row an earlier build wrote counted that reasoning twice in
+  -- the token total and in the cost. Re-derive those rows: they can only have
+  -- been written in that shape, and the subtraction is the inverse of it.
+  -- Polled quota history is not import data and is never matched here.
+  UPDATE usage_import_invocations
+     SET output_tokens = MAX(0, output_tokens - reasoning_tokens)
+   WHERE harness = 'codex';
   `,
 ];
 
@@ -1538,9 +1553,10 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
       conn.run(
         `INSERT INTO usage_import_invocations (
            harness, dedupe_key, at_ms, model, effort,
-           input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
+           input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+           output_tokens, reasoning_tokens,
            session_key, thread_key, account_hint
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(harness, dedupe_key) DO UPDATE SET
            at_ms = MIN(usage_import_invocations.at_ms, excluded.at_ms),
            model = CASE
@@ -1552,6 +1568,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
            input_tokens = MAX(usage_import_invocations.input_tokens, excluded.input_tokens),
            cache_read_tokens = MAX(usage_import_invocations.cache_read_tokens, excluded.cache_read_tokens),
            cache_write_tokens = MAX(usage_import_invocations.cache_write_tokens, excluded.cache_write_tokens),
+           cache_write_1h_tokens = MAX(usage_import_invocations.cache_write_1h_tokens, excluded.cache_write_1h_tokens),
            output_tokens = MAX(usage_import_invocations.output_tokens, excluded.output_tokens),
            reasoning_tokens = MAX(usage_import_invocations.reasoning_tokens, excluded.reasoning_tokens),
            session_key = COALESCE(usage_import_invocations.session_key, excluded.session_key),
@@ -1566,6 +1583,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           counter(tokens.input),
           counter(tokens.cacheRead),
           counter(tokens.cacheWrite),
+          counter(tokens.cacheWrite1h ?? 0),
           counter(tokens.output),
           counter(tokens.reasoning),
           invocation.nativeSessionKey ?? null,
@@ -1830,6 +1848,8 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
     input: number;
     cacheRead: number;
     cacheWrite: number;
+    /** Anthropic 1h-TTL writes; `finalizeImportedActivity` reports both TTLs. */
+    cacheWrite1h: number;
     output: number;
     reasoning: number;
     costUsd: number;
@@ -1852,6 +1872,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
       input: 0,
       cacheRead: 0,
       cacheWrite: 0,
+      cacheWrite1h: 0,
       output: 0,
       reasoning: 0,
       costUsd: 0,
@@ -1863,16 +1884,19 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
   }
 
   function finalizeImportedActivity(accumulator: ImportedActivityAccumulator): CostedTokens {
+    // Both TTLs are cache writes, so one recorded bucket reports their sum; the
+    // split only ever reached pricing, where the two rates differ.
+    const cacheWrite = accumulator.cacheWrite + accumulator.cacheWrite1h;
     return {
       input: accumulator.input,
       cacheRead: accumulator.cacheRead,
-      cacheWrite: accumulator.cacheWrite,
+      cacheWrite,
       output: accumulator.output,
       reasoning: accumulator.reasoning,
       total:
         accumulator.input +
         accumulator.cacheRead +
-        accumulator.cacheWrite +
+        cacheWrite +
         accumulator.output +
         accumulator.reasoning,
       apiEquivalentCostUsd: accumulator.pricedAny ? accumulator.costUsd : null,
@@ -1905,12 +1929,13 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
         input_tokens: number;
         cache_read_tokens: number;
         cache_write_tokens: number;
+        cache_write_1h_tokens: number;
         output_tokens: number;
         reasoning_tokens: number;
       }>(
         `SELECT i.harness, i.model, i.effort, i.at_ms,
                 i.input_tokens, i.cache_read_tokens, i.cache_write_tokens,
-                i.output_tokens, i.reasoning_tokens
+                i.cache_write_1h_tokens, i.output_tokens, i.reasoning_tokens
          FROM usage_import_invocations i
          WHERE i.at_ms > ? AND i.at_ms <= ?
            AND i.harness IN (${placeholders(active.length)})
@@ -1956,10 +1981,12 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           cache_write: row.cache_write_tokens,
           output: row.output_tokens,
           reasoning: row.reasoning_tokens,
+          ...(row.cache_write_1h_tokens > 0 ? { cache_write_1h: row.cache_write_1h_tokens } : {}),
         };
         accumulator.input += tokens.input;
         accumulator.cacheRead += tokens.cache_read;
         accumulator.cacheWrite += tokens.cache_write;
+        accumulator.cacheWrite1h += tokens.cache_write_1h ?? 0;
         accumulator.output += tokens.output;
         accumulator.reasoning += tokens.reasoning;
         accumulator.stepCount += 1;

@@ -143,10 +143,13 @@ describe("readClaudeCodeHistory", () => {
     const batch = await readClaudeCodeHistory({ root });
     expect(batch.available).toBe(true);
     expect(batch.invocations).toHaveLength(1);
+    // The creation total splits into its TTLs: 30 minutes-based writes and 20
+    // that keep the one-hour TTL, which price at different rates.
     expect(batch.invocations[0]?.tokens).toEqual({
       input: 10,
       cacheRead: 120,
-      cacheWrite: 50,
+      cacheWrite: 30,
+      cacheWrite1h: 20,
       output: 20,
       reasoning: 0,
     });
