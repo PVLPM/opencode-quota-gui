@@ -31,6 +31,7 @@ interface AssistantOptions {
   isSidechain?: boolean;
   isApiErrorMessage?: boolean;
   usage?: Record<string, unknown>;
+  entrypoint?: string;
 }
 
 function usage(over: Record<string, unknown> = {}): Record<string, unknown> {
@@ -53,6 +54,7 @@ function assistant(options: AssistantOptions = {}): string {
     timestamp: options.timestamp ?? START,
     isSidechain: options.isSidechain ?? false,
     isApiErrorMessage: options.isApiErrorMessage ?? false,
+    ...(options.entrypoint === undefined ? {} : { entrypoint: options.entrypoint }),
     cwd: SECRET_PATH,
     message: {
       id: options.id ?? MESSAGE_ID,
@@ -109,6 +111,19 @@ describe("parseClaudeCodeLine", () => {
       expect(parsed?.model).toBe("unknown");
       expect(JSON.stringify(parsed)).not.toContain(model);
     }
+  });
+
+  it("marks a response another harness wrote as an OpenCode run, never an invocation", () => {
+    // OpenCode's Claude Agent integration writes these transcripts itself, so
+    // importing them would count one turn twice.
+    const parsed = parseClaudeCodeLine(assistant({ entrypoint: "opencode" }).trim());
+    expect(parsed?.openCodeRun).toBe(true);
+    expect(parsed?.dedupeKey).toMatch(/^[0-9a-f]{64}$/);
+    // The other entrypoints are genuine Claude Code / SDK clients.
+    for (const entrypoint of ["cli", "sdk-ts", "claude-desktop", "sdk-cli", "t3-code"]) {
+      expect(parseClaudeCodeLine(assistant({ entrypoint }).trim())?.openCodeRun).toBe(false);
+    }
+    expect(parseClaudeCodeLine(assistant().trim())?.openCodeRun).toBe(false);
   });
 });
 
@@ -264,8 +279,47 @@ describe("readClaudeCodeHistory", () => {
     expect(second.invocations[0]?.dedupeKey).toBe(originalKeys[0]);
   });
 
+  it("never imports a Claude Agent turn OpenCode wrote, and reports it for retirement", async () => {
+    await writeTranscript(
+      assistant({ entrypoint: "opencode" }) +
+        assistant({
+          id: "msg-sdk",
+          requestId: "req-sdk",
+          uuid: "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+          timestamp: SECOND,
+          entrypoint: "sdk-ts",
+        }),
+    );
+    const batch = await readClaudeCodeHistory({ root });
+    // Only the SDK client's own response is imported.
+    expect(batch.invocations).toHaveLength(1);
+    expect(batch.invocations[0]?.tokens.input).toBe(10);
+    // The skipped one is named by its hashed invocation key, so the rows an
+    // earlier import already stored can be retired without reading the
+    // transcript again and without exposing raw ids.
+    expect(batch.openCodeRunKeys).toHaveLength(1);
+    expect(batch.openCodeRunKeys[0]).toMatch(/^[0-9a-f]{64}$/);
+    expect(batch.invocations.some((one) => one.dedupeKey === batch.openCodeRunKeys[0])).toBe(false);
+  });
+
+  it("sweeps the whole transcript again for a cursor the older reader wrote", async () => {
+    const path = await writeTranscript(assistant({ entrypoint: "opencode" }));
+    const first = await readClaudeCodeHistory({ root });
+    expect(Object.values(first.cursor.files)[0]?.byteOffset).toBe((await stat(path)).size);
+
+    // A cursor written before the OpenCode-run skip advanced past the record,
+    // so only a full re-read can name the rows that must stop counting.
+    const legacy = {
+      ...first.cursor,
+      version: 1,
+    } as unknown as ClaudeCodeImportCursor;
+    const swept = await readClaudeCodeHistory({ root, cursor: legacy });
+    expect(swept.openCodeRunKeys).toHaveLength(1);
+    expect(swept.invocations).toEqual([]);
+  });
+
   it("reports unavailable without touching a missing root and keeps the supplied cursor", async () => {
-    const cursor: ClaudeCodeImportCursor = { version: 1, files: {}, parentReplayKeys: [] };
+    const cursor: ClaudeCodeImportCursor = { version: 2, files: {}, parentReplayKeys: [] };
     const batch = await readClaudeCodeHistory({ root: join(root, "missing"), cursor });
     expect(batch.available).toBe(false);
     expect(batch.invocations).toEqual([]);

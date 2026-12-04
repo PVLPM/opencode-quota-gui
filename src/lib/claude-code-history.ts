@@ -43,6 +43,13 @@ export interface ClaudeCodeImportedInvocation {
   nativeMessageKeys: string[];
 }
 
+/**
+ * Cursor schema. Bumped to 2 when the reader started skipping the transcripts
+ * OpenCode itself writes: an older cursor advanced past those records, and only
+ * a full re-read can name the imported rows that have to stop counting.
+ */
+const CURSOR_VERSION = 2;
+
 export interface ClaudeCodeFileCursor {
   size: number;
   mtimeMs: number;
@@ -50,7 +57,7 @@ export interface ClaudeCodeFileCursor {
 }
 
 export interface ClaudeCodeImportCursor {
-  version: 1;
+  version: typeof CURSOR_VERSION;
   files: Record<string, ClaudeCodeFileCursor>;
   /** Hashes of non-sidechain response identities already seen, for replay rejection. */
   parentReplayKeys: string[];
@@ -60,6 +67,13 @@ export interface ClaudeCodeImportBatch {
   /** False when the configured Claude config directory is missing or is not a directory. */
   available: boolean;
   invocations: ClaudeCodeImportedInvocation[];
+  /**
+   * Invocation keys of responses another harness wrote (`entrypoint:
+   * "opencode"`) and this import therefore never counts. The importer retires
+   * the rows an earlier import already stored for them; the hashes are the same
+   * domain-separated `dedupe_key` values, so no raw id leaves the parser.
+   */
+  openCodeRunKeys: string[];
   cursor: ClaudeCodeImportCursor;
 }
 
@@ -79,6 +93,11 @@ export interface ClaudeCodeParsedLine {
   model: string;
   usage: TranscriptUsage;
   sidechain: boolean;
+  /**
+   * The transcript names another harness as the writer, so OpenCode already
+   * recorded this turn itself: importing it would count it twice.
+   */
+  openCodeRun: boolean;
   nativeSessionKey?: string;
   nativeMessageKeys: string[];
 }
@@ -142,6 +161,11 @@ export function parseClaudeCodeLine(line: string): ClaudeCodeParsedLine | undefi
     model: sanitizeUsageImportModelId(rawModel) ?? "unknown",
     usage,
     sidechain: record.isSidechain === true,
+    // OpenCode's Claude Agent integration writes its own Claude Code
+    // transcripts, so a record it wrote is already counted by OpenCode's
+    // recorder and must never be imported a second time. The field is compared
+    // and dropped; nothing about it is stored.
+    openCodeRun: record.entrypoint === "opencode",
     ...(nativeSessionKey === undefined ? {} : { nativeSessionKey }),
     nativeMessageKeys: uuid === undefined ? [] : [claudeCodeMessageUuidKey(uuid)],
   };
@@ -154,6 +178,7 @@ interface ClaudeCandidate {
   model: string;
   usage: TranscriptUsage;
   sidechain: boolean;
+  openCodeRun: boolean;
   nativeSessionKey?: string;
   nativeMessageKeys: Set<string>;
 }
@@ -171,6 +196,7 @@ function mergeCandidate(
       model: parsed.model,
       usage: parsed.usage,
       sidechain: parsed.sidechain,
+      openCodeRun: parsed.openCodeRun,
       ...(parsed.nativeSessionKey === undefined
         ? {}
         : { nativeSessionKey: parsed.nativeSessionKey }),
@@ -181,6 +207,9 @@ function mergeCandidate(
   existing.atMs = Math.min(existing.atMs, parsed.atMs);
   existing.model = existing.model === "unknown" ? parsed.model : existing.model;
   existing.usage = mergeTranscriptUsage(existing.usage, parsed.usage);
+  // One response is one writer's work: a copy another harness did not write
+  // makes the whole group importable.
+  existing.openCodeRun = existing.openCodeRun && parsed.openCodeRun;
   // A parent line and a sidechain line for the same key describe one response.
   if (existing.sidechain && !parsed.sidechain) {
     existing.replayKey = parsed.replayKey;
@@ -219,20 +248,24 @@ export function resolveClaudeCodeConfigDir(
  * Reads only bytes appended since the previous cursor. A truncated or rewritten
  * file is read again from the start; stable dedupe keys make repeated records
  * idempotent.
+ *
+ * A cursor written by a reader that predates the OpenCode-run skip advanced past
+ * records it imported, so it is discarded and every transcript is read once
+ * more: that sweep names the rows that must stop counting.
  */
 export async function readClaudeCodeHistory(
   input: ClaudeHistoryReadInput = {},
 ): Promise<ClaudeCodeImportBatch> {
-  const previous =
-    input.cursor?.version === 1
+  const previous: ClaudeCodeImportCursor =
+    input.cursor?.version === CURSOR_VERSION
       ? input.cursor
-      : { version: 1 as const, files: {}, parentReplayKeys: [] };
+      : { version: CURSOR_VERSION, files: {}, parentReplayKeys: [] };
   if (input.root === undefined) {
-    return { available: false, invocations: [], cursor: previous };
+    return { available: false, invocations: [], openCodeRunKeys: [], cursor: previous };
   }
   const rootStats = await stat(input.root).catch(() => undefined);
   if (rootStats === undefined || !rootStats.isDirectory()) {
-    return { available: false, invocations: [], cursor: previous };
+    return { available: false, invocations: [], openCodeRunKeys: [], cursor: previous };
   }
 
   const paths = (await listJsonlFiles(join(input.root, "projects"))) ?? [];
@@ -265,7 +298,14 @@ export async function readClaudeCodeHistory(
   }
 
   const invocations: ClaudeCodeImportedInvocation[] = [];
+  const openCodeRunKeys: string[] = [];
   for (const candidate of candidates.values()) {
+    // Never counted: OpenCode recorded the same turn with its own recorder, so
+    // importing it again would double the card's tokens and its cost.
+    if (candidate.openCodeRun) {
+      openCodeRunKeys.push(candidate.dedupeKey);
+      continue;
+    }
     if (candidate.sidechain && parentReplayKeys.has(candidate.replayKey)) continue;
     invocations.push({
       atMs: candidate.atMs,
@@ -285,8 +325,9 @@ export async function readClaudeCodeHistory(
   return {
     available: true,
     invocations,
+    openCodeRunKeys: openCodeRunKeys.sort(),
     cursor: {
-      version: 1,
+      version: CURSOR_VERSION,
       files: nextFiles,
       parentReplayKeys: [...parentReplayKeys].sort(),
     },

@@ -364,6 +364,14 @@ export interface UsageImportedCodexRateLimit {
 export interface UsageImportChunk {
   harness: UsageImportHarness;
   invocations?: readonly UsageImportedInvocation[];
+  /**
+   * Responses this scan refuses because another harness already recorded them.
+   * Their imported rows are retired in the same transaction, so a turn an
+   * earlier reader imported twice stops counting instead of staying in the
+   * total. Only `usage_import_invocations` and their dedupe keys are matched;
+   * polled quota history carries no import provenance and is never touched.
+   */
+  openCodeRunKeys?: readonly string[];
   /** Codex only: the readings become `codex-import` series in the same commit. */
   codexRateLimits?: readonly UsageImportedCodexRateLimit[];
   /** New cursor and outcome; omitted when the scan only reports unavailability. */
@@ -519,6 +527,9 @@ const RUN_COLUMNS = `${RUN_READ_COLUMNS}, attempted_at_ms, collector_run_id, col
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
 }
+
+/** Dedupe keys bound in one retirement statement; well inside SQLite's limit. */
+const IMPORT_DEDUPE_KEY_CHUNK = 400;
 
 function seriesRowToInfo(row: SeriesRow): UsageSeriesInfo {
   return {
@@ -1691,11 +1702,36 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
         ? codexImportCycle(chunk.codexRateLimits)
         : undefined;
     return fencedImportWrite(chunk.harness, chunk.expectedGeneration, () => {
+      if (chunk.openCodeRunKeys !== undefined) {
+        retireImportInvocations(chunk.harness, chunk.openCodeRunKeys);
+      }
       if (chunk.invocations !== undefined) writeInvocations(chunk.harness, chunk.invocations);
       if (cycle !== undefined) writeCycleBody(cycle);
       if (chunk.state !== undefined) writeImportStateRow(chunk.harness, chunk.state);
       return cycle?.collectorRunId;
     });
+  }
+
+  /**
+   * Removes one harness's imported rows for responses another harness already
+   * recorded. Matching is on the import's own dedupe keys inside the harness,
+   * so no polled series, import cursor or other harness is reachable from here.
+   * SQLite binds a limited number of parameters, so the keys are chunked.
+   */
+  function retireImportInvocations(harness: UsageImportHarness, keys: readonly string[]): void {
+    const unique = [...new Set(keys.filter((key) => key.length > 0))];
+    for (let start = 0; start < unique.length; start += IMPORT_DEDUPE_KEY_CHUNK) {
+      const chunk = unique.slice(start, start + IMPORT_DEDUPE_KEY_CHUNK);
+      const marks = placeholders(chunk.length);
+      conn.run(
+        `DELETE FROM usage_import_invocation_keys WHERE harness = ? AND dedupe_key IN (${marks})`,
+        [harness, ...chunk],
+      );
+      conn.run(
+        `DELETE FROM usage_import_invocations WHERE harness = ? AND dedupe_key IN (${marks})`,
+        [harness, ...chunk],
+      );
+    }
   }
 
   function addImportExclusionKeys(keys: readonly string[]): void {

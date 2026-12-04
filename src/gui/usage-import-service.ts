@@ -241,10 +241,13 @@ export function createUsageImporter(options: UsageImporterOptions): UsageImporte
       return;
     }
     // Rows and cursor land in one fenced transaction: a deletion committed
-    // while this scan awaited transcript I/O supersedes both.
+    // while this scan awaited transcript I/O supersedes both. The responses
+    // another harness wrote are retired in that same transaction, so a turn an
+    // earlier import counted twice stops counting instead of lingering.
     const outcome = store.commitImportChunk({
       harness: "claude-code",
       invocations: batch.invocations,
+      openCodeRunKeys: batch.openCodeRunKeys,
       state: {
         enabled: true,
         status: "ok",

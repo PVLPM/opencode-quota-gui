@@ -1189,6 +1189,51 @@ describe("usage store: import generation fence across hosts", () => {
     expect(db.deleteImportedHistory("claude-code")).toEqual({ invocations: 0, rateLimitSeries: 0 });
     expect(db.getImportGeneration("claude-code")).toBe(3);
   });
+
+  /**
+   * The importer now refuses the transcripts OpenCode itself writes. Rows an
+   * earlier import already stored for them have to stop counting, and they are
+   * retired in the same fenced transaction as the scan's own rows.
+   */
+  it("retires the imported rows an OpenCode-written transcript left behind", async () => {
+    const db = await store();
+    db.recordCycle(observation([sample("row-live", BASE + 1_000, 40)]));
+    db.commitImportChunk({
+      harness: "claude-code",
+      invocations: [
+        importedClaude(BASE + 1_000, "opencode-run"),
+        importedClaude(BASE + 2_000, "claude-client"),
+      ],
+    });
+
+    expect(
+      db.commitImportChunk({
+        harness: "claude-code",
+        openCodeRunKeys: ["claude-opencode-run"],
+        state: { enabled: true, status: "ok", cursor: '{"offset":7}' },
+      }),
+    ).toBe("recorded");
+
+    const reader = await openOpenCodeSqliteReadOnly(path);
+    try {
+      const remaining = reader.all<{ dedupe_key: string }>(
+        "SELECT dedupe_key FROM usage_import_invocations WHERE harness = ?",
+        ["claude-code"],
+      );
+      expect(remaining.map((row) => row.dedupe_key)).toEqual(["claude-claude-client"]);
+      // The dedupe-key rows go with them, so no stale key can resurrect a count.
+      expect(
+        reader.all<{ total: number }>(
+          "SELECT COUNT(*) AS total FROM usage_import_invocation_keys WHERE harness = ?",
+          ["claude-code"],
+        )[0]?.total,
+      ).toBe(0);
+    } finally {
+      reader.close();
+    }
+    // Polled quota history is never matched by an import retirement.
+    expect(db.query(SPAN).runs).toHaveLength(1);
+  });
 });
 
 describe("usage store: imported Codex account isolation", () => {
