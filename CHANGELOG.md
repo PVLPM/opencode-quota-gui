@@ -2,6 +2,41 @@
 
 User-facing release notes for OpenCode Quota GUI.
 
+## 1.4.0
+
+### Added
+
+- **Usage view.** A new tab beside Quota, in the Native panel and in the browser dashboard: one card per account, and one chart per quota window, stacked. Ranges are **Current**, **24h**, **7d**, **30d** and **Lifetime**, and each chart follows the Remaining/Used setting.
+- **Local quota history.** The readings the plugin already polls are now stored in a private `usage-history.sqlite` (WAL journal) under the state directory. It adds no provider requests and uploads nothing. Budget rows are recorded only when the provider reports a scheduled reset.
+- **Recorded activity beside the quota.** Each card and each inspected interval shows recorded tokens and an API-equivalent cost, from a read that starts after the charts. Which tokens caused which quota change stays deferred to v1.5.0.
+- **Opt-in Claude Code and Codex import** (both off by default). Only timestamps, models, effort and token counts are imported, identifiers are hashed, and each harness can be deleted on its own from Settings. Imported Codex history lands inside the OpenAI card.
+- **Mistral Vibe and the official Antigravity CLI** as quota providers, with golden row-id, visibility and notification tests. The session header rings both: Antigravity rings every window it reports up to three, and only its two five-hour windows when it reports four or more.
+
+### Improved
+
+- **Analytics on SQLite.** The Analytics index and the warm presentation cache now live in `analytics.sqlite`. Two hosts writing at once reconcile the differences between their indexes instead of rewriting the whole index: on a 253K-row index, ten alternating rounds wrote 0.39 MB, against 940 MB of full rewrites on the old path.
+- **Charts you can read at a glance.** One continuous line with a dot at each measured reading, a crosshair that follows the pointer, and time steps that fit the window: a long window steps by the card's own five-hour sessions, a long history by weeks and months, and each step is marked instead of every reading.
+- **Tooltips that price what they list.** Each model line in the interval tooltip carries its API-equivalent cost, and a cache-read fallback price is marked as an upper bound rather than a settled rate. Quota row amounts moved into the value badge tooltip.
+- **One Mistral card per billing organization.** Every saved login is read, and keys of one organization share a card through a presentation-only link while card ids, rows and history stay separate. Rows are named **Vibe** and **Studio**, and Settings keeps two keys of one organization distinguishable.
+- **Diagnostics you can paste.** Copied diagnostics include the server build, the runtime, usage store facts and import facts. A refused Claude Agent usage request now names its category: a confirmed 429 with the retry time when known, a cooldown skip, a timeout, an unreadable response, a server error, another status, or no response. Only a numeric status is kept, and no response body reaches those fields.
+
+### Fixed
+
+- **One turn counted once.** A turn is no longer counted twice, a model no longer appears twice in the interval tooltip, and imported Claude Code activity never duplicates turns OpenCode already recorded.
+- **Pricing.** Codex reasoning effort is billed once, a one-hour cache write at twice the input rate, and every usage row is priced through one helper and one accumulator instead of per-surface copies.
+- **Deleted imported history stays deleted.** The deletion is fenced on every path: the foreground action, background derivation, the failure fallback and both clients.
+- **A provider card survives a failed read.** A measured card keeps its numbers through transient failures, a rejected credential drops that login's measurements, and a login change drops reads still running for the old login.
+- **Range controls.** The selected label is centred on the segment that carries it, and the control's fit follows the type scale instead of fixed breakpoints.
+- **OpenAI windows.** A 2592000-second window reads as monthly.
+
+### Compatibility
+
+- **Analytics migrates itself.** On the first start without a SQLite index, a valid `analytics-v3.json` and its sidecar are imported, then removed once the database holds a committed index and a presentation. Migration is idempotent and resumable, and the presentation cache moves to version 9.
+- **Usage history is the irreplaceable store.** `usage-history.sqlite` holds the recorded quota readings, so deleting it loses them. The Analytics store never opens, rebuilds or removes it.
+- **Imports stay off until you enable them.** Both switches live in Settings, and each harness's imported history can be deleted with a confirmation.
+- **The browser dashboard is deprecated.** It is removed in v1.5.0; v1.4.0 is the last release that ships it.
+- **OpenCode support unchanged.** The `@opencode/plugin` peer range remains `>=2.0.16 <2.5.0`; the full Native integration requires OpenCode Desktop 2.2.1 or newer, with Node.js 22.13+ or 23.4+.
+
 ## 1.3.3
 
 ### Improved
