@@ -415,12 +415,23 @@
 
 /* A range control is sized by its own labels, never by a fixed width the
    pending-ring slot and the longer Analytics labels overrun. It never scrolls:
-   an x-scroller clips the last label and shows a scrollbar in the Native panel. */
+   an x-scroller clips the last label and shows a scrollbar in the Native panel.
+
+   The trailing pixel is the library's own measuring error, held inside the
+   track. It draws the selected pill from `offsetLeft` and `offsetWidth`, which
+   are whole pixels, so each edge of the pill can land up to a pixel outside the
+   segment it covers. Only the last segment's trailing edge reaches the track's
+   own edge, so only that side needs room: without it the pill ends up to a pixel
+   past the track — painted outside the control, and a pixel of scrollable
+   overflow inside it — on every face whose labels round that last fraction up
+   (Linux, "Lifetime" at 360px). A pixel of padding-inline-end is exactly that
+   allowance on any font stack, and it spends none of the leading fit budget. */
 .qg-range[data-slot="segmented-control-v2"] {
   width: auto;
   min-width: 0;
   max-width: 100%;
   overflow: visible;
+  padding-inline-end: 1px;
 }
 /* The ring's slot, the gap that separates it from the label, and the segment's
    own inline padding are the three numbers the graded scale below moves. They
