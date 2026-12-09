@@ -138,6 +138,10 @@ Native notifications cover low quota, exhausted quota, quota reset, and provider
 
 **Usage** is the second tab of the Quota area: beside **Quota** in the Native panel, and behind the same tabs in the browser dashboard at `/usage`. It reads the quota history the existing provider poll already records, so opening it makes no provider request, and nothing it shows leaves this machine.
 
+<p align="center">
+  <img src="images/opencode-quota-gui_usage.png" alt="Usage view: OpenCode Go and Claude Agent cards with per-window charts, runway forecasts and recorded cost" width="640" />
+</p>
+
 Every account card stacks one chart per quota window, in the order the Quota card lists its rows. The range selector offers **Current**, `24h`, `7d`, `30d`, and `Lifetime`. **Current** charts each row from its latest uninterrupted observation run; the other ranges share one span across every card. Charts and tooltips follow the remaining or used setting.
 
 What one dot means follows the window it belongs to. A five-hour window steps once per stored reading, a weekly window once per five-hour session, and a monthly window once per week, so a week never collapses into a month. A row that is not a single window steps by whichever of a five-hour session, a week, or a month still leaves room for a mark. The tooltip names the interval, the balance it read and how much the allowance changed, then its recorded tokens and cost, and says when a stretch went unobserved.
