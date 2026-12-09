@@ -18,6 +18,7 @@ User-facing release notes for OpenCode Quota GUI.
 - **Charts you can read at a glance.** One continuous line with a dot at each measured reading, a crosshair that follows the pointer, and time steps that fit the window: a long window steps by the card's own five-hour sessions, a long history by weeks and months, and each step is marked instead of every reading.
 - **Tooltips that price what they list.** Each model line in the interval tooltip carries its API-equivalent cost, and a cache-read fallback price is marked as an upper bound rather than a settled rate. Quota row amounts moved into the value badge tooltip.
 - **One Mistral card per billing organization.** Every saved login is read, and keys of one organization share a card through a presentation-only link while card ids, rows and history stay separate. Rows are named **Vibe** and **Studio**, and Settings keeps two keys of one organization distinguishable.
+- **OpenCode Go runway forecast.** OpenCode Go quotas now show the runway forecast: the five-hour and weekly windows from their fixed lengths, and the monthly window only when the Console reports when it started.
 - **Diagnostics you can paste.** Copied diagnostics include the server build, the runtime, usage store facts and import facts. A refused Claude Agent usage request now names its category: a confirmed 429 with the retry time when known, a cooldown skip, a timeout, an unreadable response, a server error, another status, or no response. Only a numeric status is kept, and no response body reaches those fields.
 
 ### Fixed
