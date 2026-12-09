@@ -30,10 +30,26 @@ In OpenCode Desktop 2.2.x, open the plugin's page in OpenCode Settings. Alternat
 | Display | `percentDisplayMode` (remaining or used) and `percentLabelStyle` (full or bare). |
 | Advanced | Provider selection, minimum refresh interval, Claude Agent polling interval, request timeout, and accounting detail. |
 | Temporal pricing | Shows or hides live peak and off-peak status per provider. Presentation only. |
+| Usage history import | `usageImport.claudeCode` and `usageImport.codex`; both off by default. See [Usage history import](#usage-history-import). |
 | Visibility | Shows or hides cards and rows, and reorders cards. Presentation only. |
 | Dashboard | Read-only address, the canonical file path, configuration issues, and build details. |
 
 Saving Settings writes to the canonical file atomically. If the file changed elsewhere, the save returns a conflict and keeps your draft. The Desktop Settings page includes the web dashboard switch; changing it requires an OpenCode restart. You can also use the manual recovery edit under [Web dashboard](#web-dashboard).
+
+### Usage history import
+
+`usageImport.claudeCode` and `usageImport.codex` are both off by default. A switch turned on adds the tokens recorded in that harness's local transcript files on this computer to the [Usage view](../../README.md#usage-view) only; Quota, Analytics, and Models keep reading OpenCode's own records. The importer reads timestamps, models, effort and token counts (Codex also contributes its quota readings); prompts, responses and paths are not stored, and nothing is uploaded.
+
+```jsonc
+{
+  "usageImport": {
+    "claudeCode": true,
+    "codex": false
+  }
+}
+```
+
+OpenCode writes Claude Code transcripts through its Claude Agent integration, so a Claude Code invocation those keys identify is skipped and one turn is counted once. Turning a switch back off keeps what was already imported. Each harness has its own **Delete** action beside its switch: it removes the imported rows and keeps the quota history this plugin observed itself, and a harness left enabled imports again on a later refresh.
 
 ### Auto-resume on quota recovery
 
