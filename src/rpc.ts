@@ -17,6 +17,7 @@ import {
 import {
   isAnalyticsGroupSnapshot,
   isDashboardHealth,
+  isDashboardServerFacts,
   isDeleteImportedHistoryResult,
   isHomeSnapshot,
   isImportPreview,
@@ -244,7 +245,8 @@ export type DashboardRpcCacheObserverEvent =
     }
   | {
       /**
-       * One completed Claude Agent invocation whose cache writes were observed as 1-hour-only.
+       * One completed Claude Agent invocation in a session whose cache writes were all observed
+       * as 1-hour-only.
        * Carries no transcript content, path or native id.
        */
       type: "session.cache.ttl";
@@ -497,6 +499,11 @@ export const DashboardRpc = {
     health: {
       input: NO_INPUT,
       output: output(isDashboardHealth),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    diagnostics: {
+      input: NO_INPUT,
+      output: output(isDashboardServerFacts),
       errors: DASHBOARD_RPC_ERRORS,
     },
     quota: {

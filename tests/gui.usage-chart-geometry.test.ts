@@ -1,15 +1,33 @@
 import { describe, expect, it } from "vitest";
 import type { UsageInterval, UsageLink, UsagePoint } from "../src/contracts/usage.js";
-import { buildUsageStepGeometry } from "../src/ui/usage-chart-geometry.js";
+import {
+  buildUsageStepGeometry,
+  USAGE_MEASUREMENT_DOT_RADIUS,
+} from "../src/ui/usage-chart-geometry.js";
 
 /**
- * Usage step geometry: the requested axis is always full, stored runs keep
- * their flat width, a monitoring gap is dashed, and a boundary disconnects the
- * line at a marker instead of joining incomparable endpoints.
+ * Usage step geometry: the requested axis is always full, stored runs keep their
+ * flat width, one line crosses observed and unobserved spans alike, and a
+ * boundary disconnects it at a marker instead of joining incomparable
+ * endpoints. Marks and inspection are counted in time steps: one mark per step
+ * that holds a reading, on the reading that closes it. A reading grid makes each
+ * stored reading its own step, so nothing is merged or averaged away.
  */
 
 const PLOT = { left: 0, top: 0, width: 100, height: 100, right: 100, bottom: 100 };
 const AXIS = { startMs: 0, endMs: 1_000 };
+const UTC = "UTC";
+/** The grid a window of a day or less carries: its steps are the readings. */
+const READING_GRID = { kind: "reading" as const, lengthMs: 0, spans: [] };
+
+const MINUTE_MS = 60_000;
+const HOUR_MS = 60 * MINUTE_MS;
+const DAY_MS = 24 * HOUR_MS;
+
+/** The window chart's own plot box, so a step's pixel width is the shipped one. */
+const CHART_PLOT = { left: 34, top: 8, width: 850, height: 104, right: 884, bottom: 112 };
+const FIVE_HOURS_START = Date.UTC(2026, 11, 1);
+const FIVE_HOURS_AXIS = { startMs: FIVE_HOURS_START, endMs: FIVE_HOURS_START + 5 * HOUR_MS };
 
 function point(startMs: number, endMs: number, remainingPercent: number): UsagePoint {
   return { startMs, endMs, remainingPercent, sampleCount: 1, source: "opencode-poll" };
@@ -52,6 +70,7 @@ describe("usage chart geometry", () => {
       axis: AXIS,
       plot: PLOT,
       mode: "remaining",
+      timeZone: UTC,
       points: POINTS,
       links: LINKS,
       intervals: [],
@@ -60,96 +79,533 @@ describe("usage chart geometry", () => {
       axis: AXIS,
       plot: PLOT,
       mode: "used",
+      timeZone: UTC,
       points: POINTS,
       links: LINKS,
       intervals: [],
     });
 
-    // 80% remaining sits high; the same reading as 20% used sits low.
-    expect(remaining.yForPercent(80)).toBeCloseTo(20);
-    expect(used.yForPercent(80)).toBeCloseTo(80);
-    expect(remaining.yForPercent(40)).toBeCloseTo(60);
-    // 40% remaining is 60% used, which sits low on the used-mode axis.
-    expect(used.yForPercent(40)).toBeCloseTo(40);
-    expect(remaining.yForPercent(100)).toBeCloseTo(0);
-    expect(used.yForPercent(100)).toBeCloseTo(100);
+    expect(remaining.yForPercent(80)).toBe(20);
+    expect(used.yForPercent(80)).toBe(80);
+    expect(remaining.yForPercent(-10)).toBe(100);
+    expect(remaining.yForPercent(140)).toBe(0);
   });
 
-  it("keeps the full requested axis and marks history missing at both ends", () => {
+  it("joins observed and unobserved spans in one line and breaks it at a boundary", () => {
     const geometry = buildUsageStepGeometry({
       axis: AXIS,
       plot: PLOT,
       mode: "remaining",
+      timeZone: UTC,
       points: POINTS,
       links: LINKS,
       intervals: [],
     });
 
-    expect(geometry.unavailable).toEqual([
-      { startMs: 0, endMs: 100 },
-      { startMs: 800, endMs: 1_000 },
-    ]);
-    // The first solid path starts at the first sample, never at the axis edge.
-    expect(geometry.solidPaths[0]).toMatch(/^M 10\.00 /);
-  });
-
-  it("draws a dashed connector for an unobserved gap and disconnects a boundary", () => {
-    const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
-      mode: "remaining",
-      points: POINTS,
-      links: LINKS,
-      intervals: [],
-    });
-
-    expect(geometry.solidPaths).toHaveLength(3);
-    expect(geometry.unobservedPaths).toHaveLength(1);
-    expect(geometry.unobservedPaths[0]).toBe("M 20.00 20.00 L 30.00 30.00");
-    // The unknown span is shaded between the same two stored endpoints.
+    // p0 [100,200] 80 and p1 [300,400] 70 are one epoch, so the unobserved link
+    // joins them instead of cutting the run into a dashed span.
+    expect(geometry.linePaths).toHaveLength(2);
+    const joined = geometry.linePaths[0] as string;
+    expect(joined.startsWith("M 10.00 20.00")).toBe(true);
+    expect(joined.endsWith("40.00 30.00")).toBe(true);
+    // Plateau corners eased together: one continuous line, no dash.
+    expect(joined.match(/ C /g)).toHaveLength(3);
+    // The gap is still reported for inspection, never shaded or banded.
     expect(geometry.gapBands).toEqual([{ startMs: 200, endMs: 300 }]);
     expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "reset", between: false }]);
-    // A boundary ends the run instead of drawing across the incomparable jump.
-    expect(geometry.solidPaths[1]).not.toContain("L 60.00");
-    // A monitoring gap is a straight dash, never part of a smoothed run.
-    for (const path of geometry.solidPaths) expect(path).toContain("C ");
+    // A boundary starts a new path instead of drawing across the jump.
+    expect(geometry.linePaths[1]).toBe("M 60.00 60.00 C 66.67 60.00 73.33 60.00 80.00 60.00");
+    // One step holds all three readings, so its closing reading carries the
+    // mark, and the break keeps both of its own. The first reading carries none:
+    // it is the line's own start, not a step's balance. Each mark sits on the
+    // reading's last stored instant.
+    expect(geometry.measurementDots).toEqual([
+      { x: 40, y: 30 },
+      { x: 80, y: 60 },
+    ]);
   });
 
-  it("places an unknown reset marker between the observations", () => {
+  it("places one mark per step, on the reading that closes it", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
     const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
       mode: "remaining",
-      points: POINTS,
-      links: [{ kind: "boundary", boundary: "replenished" }, { kind: "observed" }],
+      timeZone: UTC,
+      points: [point(at(20), at(20), 90), point(at(50), at(50), 84), point(at(130), at(130), 70)],
+      links: [{ kind: "observed" }, { kind: "observed" }],
       intervals: [],
     });
 
-    expect(geometry.markers).toEqual([{ x: 25, boundary: "replenished", between: true }]);
+    // Five hours over an 850-unit plot: a quarter hour per step, so the marks
+    // are evenly spaced however irregularly the readings arrived.
+    expect(geometry.timeStepMs).toBe(15 * MINUTE_MS);
+    expect(geometry.timeSteps).toHaveLength(3);
+    expect(geometry.timeSteps.map((step) => step.anchorMs)).toEqual([at(20), at(50), at(130)]);
+    expect(geometry.timeSteps.map((step) => step.readings)).toEqual([[0], [1], [2]]);
+    // One dot per step, and no dot on the seventeen empty steps between them.
+    expect(geometry.measurementDots).toHaveLength(3);
+    const xs = geometry.measurementDots.map((dot) => dot.x);
+    expect(xs[0]).toBeCloseTo(34 + (20 / 60) * 170, 6);
+    expect(xs[1]).toBeCloseTo(34 + (50 / 60) * 170, 6);
+    expect(xs[2]).toBeCloseTo(34 + (130 / 60) * 170, 6);
   });
 
-  it("smooths one continuous run through every stored corner without dropping one", () => {
-    const points = [point(10, 20, 90), point(30, 40, 80), point(50, 60, 70), point(70, 80, 60)];
+  it("gives every reading its own step, however close two of them land", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const readings = 8;
+    // Eight polls a minute apart on a five-hour axis: they land 2.8 units apart,
+    // closer than a dot is wide, so their marks have to thin — but no reading may
+    // be merged, averaged or dropped.
+    const points = Array.from({ length: readings }, (_, index) =>
+      point(at(index), at(index), 90 - index),
+    );
     const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
       mode: "remaining",
+      timeZone: UTC,
+      points,
+      links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+      grid: READING_GRID,
+    });
+
+    // One step per stored reading, in the readings' own order: the newest poll is
+    // never merged into an earlier one, and none is invented between them.
+    expect(geometry.stepKind).toBe("reading");
+    expect(geometry.timeSteps).toHaveLength(readings);
+    expect(geometry.timeSteps.map((step) => step.readings)).toEqual(
+      points.map((_, index) => [index]),
+    );
+    expect(geometry.timeSteps.map((step) => step.startMs)).toEqual(
+      points.map((entry) => entry.startMs),
+    );
+    expect(geometry.timeSteps.at(-1)?.anchorMs).toBe(at(readings - 1));
+    // Each step reports the change since the reading before it.
+    expect(geometry.timeSteps.map((step) => step.burnPercentPoints)).toEqual([
+      0, 1, 1, 1, 1, 1, 1, 1,
+    ]);
+
+    // The dots thin where they would touch; the steps and the inspection stops do
+    // not, so every reading stays reachable by pointer and by keyboard.
+    expect(geometry.measurementDots.length).toBeLessThan(readings);
+    for (let index = 0; index < readings; index += 1) {
+      expect(geometry.stepAtX(geometry.xForMs(at(index)))).toBe(index);
+    }
+  });
+
+  it("carries each step's change from the reading before it, partitioning the burn", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(at(20), at(20), 90), point(at(50), at(50), 84), point(at(130), at(130), 70)],
+      links: [{ kind: "observed" }, { kind: "observed" }],
+      intervals: [],
+    });
+
+    // The first step has no reading before it, so it reports no change; the
+    // steps after it report what their closing reading measured.
+    expect(geometry.timeSteps.map((step) => step.burnPercentPoints)).toEqual([0, 6, 14]);
+    const observed = geometry.timeSteps.reduce(
+      (sum, step) => sum + (step.burnPercentPoints ?? 0),
+      0,
+    );
+    expect(observed).toBe(20);
+    expect(geometry.timeSteps.every((step) => step.kind === "observed")).toBe(true);
+  });
+
+  it("names a monitoring gap and a reset on the step that meets them", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const gap = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(at(20), at(20), 90), point(at(50), at(50), 70)],
+      links: [{ kind: "unobserved" }],
+      intervals: [],
+    });
+    // A gap is crossed by the line, but the step it belongs to says so, and the
+    // change across it is still reported as the difference of two readings.
+    expect(gap.timeSteps.map((step) => step.kind)).toEqual(["unobserved", "unobserved"]);
+    expect(gap.timeSteps[1]?.burnPercentPoints).toBe(20);
+
+    const at500 = at(500);
+    const reset = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(at(20), at(20), 20), point(at(50), at(50), 100)],
+      links: [{ kind: "boundary", boundary: "reset", atMs: at500 }],
+      intervals: [],
+    });
+    // The boundary sits after the first step's span, so only the step that opens
+    // on the reset names it, and no change is claimed across it.
+    expect(reset.timeSteps[0]?.kind).toBe("observed");
+    expect(reset.timeSteps[1]?.kind).toBe("boundary");
+    expect(reset.timeSteps[1]?.boundary).toBe("reset");
+    expect(reset.timeSteps[1]?.boundaryAtMs).toBe(at500);
+    expect(reset.timeSteps[1]?.burnPercentPoints).toBeNull();
+  });
+
+  it("marks a conflicting step uncertain instead of printing a change", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const conflicted: UsageInterval = {
+      ...interval(0, 0, at(20), at(26), "boundary", 80, 80),
+      burnPercentPoints: null,
+      conflictAtMs: at(23),
+    };
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(at(20), at(26), 80), point(at(50), at(50), 70)],
+      links: [{ kind: "observed" }],
+      intervals: [conflicted],
+    });
+
+    expect(geometry.timeSteps[0]?.kind).toBe("boundary");
+    expect(geometry.timeSteps[0]?.boundary).toBe("uncertain");
+    expect(geometry.timeSteps[0]?.burnPercentPoints).toBeNull();
+    // The reading is never lost: its mark marks the step it closes.
+    expect(geometry.measurementDots).toHaveLength(2);
+  });
+
+  it("keeps a mark on the reading's own instant, even when the value is held past it", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      // One value confirmed at 00:20 and held to 01:40, across six steps.
+      points: [point(at(20), at(100), 80)],
+      links: [],
+      intervals: [interval(0, 0, at(20), at(100), "observed", 80, 80)],
+    });
+
+    // One reading is one step, however many steps its flat plateau covers, and
+    // its mark sits where the value was last confirmed — never at an instant no
+    // reading reached, and never as a second mark on the same plateau.
+    expect(geometry.timeSteps).toHaveLength(1);
+    expect(geometry.timeSteps[0]?.startMs).toBe(at(15));
+    expect(geometry.timeSteps[0]?.anchorMs).toBe(at(100));
+    expect(geometry.measurementDots).toEqual([
+      { x: geometry.xForMs(at(100)), y: geometry.yForPercent(80) },
+    ]);
+  });
+
+  it("sums the intervals that close inside the inspected step", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const intervals = [
+      interval(0, 0, at(20), at(20), "observed", 90, 90),
+      interval(0, 1, at(20), at(50), "observed", 90, 84),
+      interval(1, 1, at(50), at(50), "observed", 84, 84),
+      interval(1, 2, at(50), at(130), "observed", 84, 70),
+      interval(2, 2, at(130), at(130), "observed", 70, 70),
+    ];
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(at(20), at(20), 90), point(at(50), at(50), 84), point(at(130), at(130), 70)],
+      links: [{ kind: "observed" }, { kind: "observed" }],
+      intervals,
+    });
+
+    // Every interval closes on exactly one reading, so the step totals add up
+    // to the window's intervals without double counting any of them.
+    expect(geometry.timeSteps.map((step) => step.intervalIndexes)).toEqual([[0], [1, 2], [3, 4]]);
+    const assigned = geometry.timeSteps.flatMap((step) => step.intervalIndexes);
+    expect(assigned.length).toBe(intervals.length);
+    expect(new Set(assigned).size).toBe(assigned.length);
+  });
+
+  it("keeps a densely polled 30-day axis to one mark per week", () => {
+    // The owner's Vibe window: a 30-day axis and a day and a half of polling —
+    // every reading its own value — compressed into the first forty units. A
+    // mark per reading painted a band over the line; a mark per session would
+    // still touch at this width, so the plot steps by week.
+    const start = Date.UTC(2026, 11, 1);
+    const readings = 48;
+    const at = (index: number): number => start + (0.2 + (index / (readings - 1)) * 1.3) * DAY_MS;
+    const points = Array.from({ length: readings }, (_, index) =>
+      point(at(index), at(index), 100 - (index / (readings - 1)) * 17),
+    );
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: start, endMs: start + 31 * DAY_MS },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points,
+      links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+    });
+
+    // A month of axis gives one session less room than a painted mark, so the
+    // ladder steps up to the calendar week: the day and a half of polling is one
+    // week, not forty-eight readings and not a bead chain of sessions.
+    expect(geometry.timeStepMs).toBe(7 * DAY_MS);
+    expect(geometry.stepKind).toBe("week");
+    // One path, drawn from the first reading and never cut.
+    expect(geometry.linePaths).toHaveLength(1);
+    expect(geometry.linePaths[0]?.startsWith("M 39.48 ")).toBe(true);
+
+    const dots = geometry.measurementDots;
+    // Every reading falls inside the first calendar week, so the plot marks that
+    // one week once: the 48 readings below it are carried by the line.
+    expect(dots).toHaveLength(1);
+    expect(geometry.timeSteps).toHaveLength(1);
+    expect(dots[0]).toEqual(geometry.latest);
+    // A step is wider than twice the painted mark, so no two marks can crowd.
+    const paintedDiameter = USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1;
+    expect((CHART_PLOT.width * 7 * DAY_MS) / (31 * DAY_MS)).toBeGreaterThan(paintedDiameter * 2);
+  });
+
+  it("reads a two-year history in months, one mark per month that recorded a value", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const at = (days: number): number => start + days * DAY_MS;
+    // One reading a month for two years: the axis is far too long for sessions or
+    // weeks to paint a mark each, so the ladder stops at the calendar month.
+    const points = Array.from({ length: 24 }, (_, index) =>
+      point(at(index * 30 + 3), at(index * 30 + 3), 100 - index),
+    );
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: start, endMs: at(730) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points,
+      links: points.slice(0, -1).map(() => ({ kind: "observed" as const })),
+      intervals: [],
+    });
+
+    expect(geometry.stepKind).toBe("month");
+    expect(geometry.timeStepMs).toBe(30 * DAY_MS);
+    // One mark per month that a reading falls in — a 30-day stride sometimes puts
+    // two readings in one calendar month — and none of them crowd: a month is 35
+    // units wide here.
+    expect(geometry.timeSteps.length).toBeLessThanOrEqual(24);
+    expect(geometry.measurementDots).toHaveLength(geometry.timeSteps.length);
+    const dots = geometry.measurementDots;
+    for (let index = 1; index < dots.length; index += 1) {
+      const previous = dots[index - 1] as { x: number; y: number };
+      const dot = dots[index] as { x: number; y: number };
+      expect(dot.x - previous.x).toBeGreaterThanOrEqual(USAGE_MEASUREMENT_DOT_RADIUS * 2 + 1);
+    }
+  });
+
+  it("marks only the five-hour sessions that happened, never the idle stretch", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const at = (ms: number): number => start + ms;
+    const sessions = {
+      kind: "session" as const,
+      lengthMs: 5 * HOUR_MS,
+      spans: [
+        { startMs: at(0), endMs: at(5 * HOUR_MS) },
+        { startMs: at(3 * DAY_MS), endMs: at(3 * DAY_MS + 5 * HOUR_MS) },
+      ],
+    };
+    const points = [
+      point(at(10 * MINUTE_MS), at(20 * MINUTE_MS), 90),
+      point(at(4 * HOUR_MS), at(4.5 * HOUR_MS), 80),
+      // Polled in the idle stretch between two sessions: no session covers it.
+      point(at(DAY_MS + 10 * MINUTE_MS), at(DAY_MS + 20 * MINUTE_MS), 75),
+      point(at(3 * DAY_MS + 10 * MINUTE_MS), at(3 * DAY_MS + 20 * MINUTE_MS), 70),
+    ];
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: at(0), endMs: at(7 * DAY_MS) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
       points,
       links: [{ kind: "observed" }, { kind: "observed" }, { kind: "observed" }],
+      intervals: [
+        interval(0, 1, at(20 * MINUTE_MS), at(4 * HOUR_MS), "observed", 90, 80),
+        interval(1, 2, at(4.5 * HOUR_MS), at(DAY_MS + 10 * MINUTE_MS), "observed", 80, 75),
+        interval(
+          2,
+          3,
+          at(DAY_MS + 20 * MINUTE_MS),
+          at(3 * DAY_MS + 10 * MINUTE_MS),
+          "observed",
+          75,
+          70,
+        ),
+      ],
+      grid: sessions,
+    });
+
+    // The idle day produces no step at all, so nothing can be inspected there.
+    expect(geometry.timeSteps.map((step) => [step.startMs, step.endMs])).toEqual([
+      [at(0), at(5 * HOUR_MS)],
+      [at(3 * DAY_MS), at(3 * DAY_MS + 5 * HOUR_MS)],
+    ]);
+    expect(geometry.stepKind).toBe("session");
+    // Both readings of the first session collapse into its one mark, drawn on
+    // the reading that closed it; the idle reading carries no mark of its own.
+    expect(geometry.timeSteps[0]?.readings).toEqual([0, 1]);
+    expect(geometry.measurementDots).toHaveLength(2);
+    expect(geometry.measurementDots[0]).toEqual({
+      x: geometry.xForMs(at(4.5 * HOUR_MS)),
+      y: geometry.yForPercent(80),
+    });
+    // A session's change of allowance is measured from the reading before it,
+    // so the stretch between two sessions is owned by the later one instead of
+    // being dropped from the window's burn.
+    expect(geometry.timeSteps[1]?.burnPercentPoints).toBe(5);
+    // The interval that closed inside the idle stretch belongs to no step, which
+    // is the only honest place for activity nothing observed the end of.
+    expect(geometry.timeSteps.map((step) => step.intervalIndexes)).toEqual([[0], [2]]);
+  });
+
+  it("keeps a reset between two sessions exact and names it on the later step", () => {
+    const start = Date.UTC(2026, 11, 1);
+    const at = (ms: number): number => start + ms;
+    const resetAtMs = at(22 * HOUR_MS);
+    const geometry = buildUsageStepGeometry({
+      axis: { startMs: at(0), endMs: at(7 * DAY_MS) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [
+        point(at(10 * MINUTE_MS), at(20 * MINUTE_MS), 90),
+        point(at(4 * HOUR_MS), at(4.5 * HOUR_MS), 80),
+        point(at(DAY_MS + 10 * MINUTE_MS), at(DAY_MS + 20 * MINUTE_MS), 100),
+      ],
+      links: [{ kind: "observed" }, { kind: "boundary", boundary: "reset", atMs: resetAtMs }],
+      intervals: [],
+      grid: {
+        kind: "session",
+        lengthMs: 5 * HOUR_MS,
+        spans: [
+          { startMs: at(0), endMs: at(5 * HOUR_MS) },
+          { startMs: at(DAY_MS), endMs: at(DAY_MS + 5 * HOUR_MS) },
+        ],
+      },
+    });
+
+    // The marker keeps the provider's own instant, unsnapped to any step.
+    expect(geometry.markers).toEqual([
+      { x: geometry.xForMs(resetAtMs), atMs: resetAtMs, boundary: "reset", between: false },
+    ]);
+    // The break is named by the session it followed and by the one it opened,
+    // because the idle stretch between the two belongs to no step: the first
+    // still reports the change it measured before the reset, the second has no
+    // comparable reading to measure from.
+    expect(geometry.timeSteps[0]).toMatchObject({ kind: "boundary", boundary: "reset" });
+    expect(geometry.timeSteps[0]?.burnPercentPoints).toBe(10);
+    expect(geometry.timeSteps[1]).toMatchObject({ kind: "boundary", boundary: "reset" });
+    expect(geometry.timeSteps[1]?.burnPercentPoints).toBeNull();
+  });
+
+  it("snaps inspection to the step's own mark, including the newest one", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(at(20), at(20), 90), point(at(50), at(50), 84), point(at(130), at(130), 70)],
+      links: [{ kind: "observed" }, { kind: "observed" }],
       intervals: [],
     });
 
-    expect(geometry.solidPaths).toHaveLength(1);
-    const path = geometry.solidPaths[0] as string;
-    // Two plateau corners per stored run, joined by one cubic each: no drop.
-    expect(path.match(/M /g)).toHaveLength(1);
-    expect(path.match(/ C /g)).toHaveLength(points.length * 2 - 1);
-    expect(path.startsWith("M 1.00 10.00")).toBe(true);
-    expect(path.endsWith("8.00 40.00")).toBe(true);
-    // Each stored plateau keeps its exact width: (1,2) (3,4) (5,6) (7,8) in x.
-    for (const x of [1, 2, 3, 4, 5, 6, 7, 8]) {
-      expect(path).toContain(` ${x}.00 `);
-    }
+    expect(geometry.stepAtX(geometry.xForMs(at(50)))).toBe(1);
+    // A pointer past the newest mark still inspects the newest step.
+    expect(geometry.stepAtX(geometry.xForMs(at(300)))).toBe(2);
+    expect(geometry.stepAtX(geometry.xForMs(at(26)))).toBe(0);
+    // The newest reading is reachable exactly on its dot.
+    expect(geometry.latest).toEqual({
+      x: geometry.xForMs(at(130)),
+      y: geometry.yForPercent(70),
+    });
+    expect(geometry.measurementDots.at(-1)?.x).toBe(geometry.latest?.x);
+  });
+
+  it("draws a dashed projection from the latest reading without inventing points", () => {
+    const geometry = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: POINTS,
+      links: LINKS,
+      intervals: [],
+      historyEndMs: 800,
+      projection: {
+        fromMs: 800,
+        fromRemainingPercent: 40,
+        toMs: 1_000,
+        toRemainingPercent: 0,
+      },
+    });
+
+    expect(geometry.projectionPath).toBe("M 80.00 60.00 L 100.00 100.00");
+    expect(geometry.projectionEnd).toEqual({ x: 100, y: 100 });
+    // The future span is a projection, never marked as missing history.
+    expect(geometry.unavailable).toEqual([{ startMs: 0, endMs: 100 }]);
+  });
+
+  it("slopes the 5h line from the reading to the level the forecast reaches at the reset", () => {
+    const readingMs = FIVE_HOURS_START + 3.25 * HOUR_MS;
+    const geometry = buildUsageStepGeometry({
+      axis: FIVE_HOURS_AXIS,
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(readingMs - MINUTE_MS, readingMs, 53)],
+      links: [],
+      intervals: [],
+      historyEndMs: readingMs,
+      projection: {
+        fromMs: readingMs,
+        fromRemainingPercent: 53,
+        toMs: FIVE_HOURS_AXIS.endMs,
+        toRemainingPercent: 27.69,
+      },
+    });
+
+    const startX = geometry.xForMs(readingMs).toFixed(2);
+    const startY = geometry.yForPercent(53).toFixed(2);
+    expect(geometry.projectionPath).toBe(
+      `M ${startX} ${startY} L ${geometry.xForMs(FIVE_HOURS_AXIS.endMs).toFixed(2)} ${geometry.yForPercent(27.69).toFixed(2)}`,
+    );
+    expect(geometry.projectionEnd).toEqual({
+      x: geometry.xForMs(FIVE_HOURS_AXIS.endMs),
+      y: geometry.yForPercent(27.69),
+    });
+    // The burn keeps spending up to the reset, so the dashed line falls instead
+    // of sitting at the reading it starts from.
+    expect(geometry.projectionEnd?.y).toBeGreaterThan(geometry.yForPercent(53));
+  });
+
+  it("marks and inspects a zero-duration conflicted run from series evidence", () => {
+    const geometry = buildUsageStepGeometry({
+      axis: AXIS,
+      plot: PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [point(500, 500, 80)],
+      links: [],
+      intervals: [{ ...interval(0, 0, 500, 500, "observed", 80, 80), burnPercentPoints: 0 }],
+      conflicts: [{ atMs: 500 }],
+    });
+
+    // Series-level conflicts mark the point even though the zero-duration
+    // interval carries no `conflictAtMs` of its own.
+    expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "uncertain", between: false }]);
+    expect(geometry.timeSteps).toHaveLength(1);
+    expect(geometry.timeSteps[0]?.kind).toBe("boundary");
+    expect(geometry.timeSteps[0]?.boundary).toBe("uncertain");
+    expect(geometry.measurementDots).toEqual([{ x: 50, y: 20 }]);
   });
 
   it("never overshoots a stored value while smoothing", () => {
@@ -158,11 +614,12 @@ describe("usage chart geometry", () => {
       axis: AXIS,
       plot: PLOT,
       mode: "remaining",
+      timeZone: UTC,
       points,
       links: [{ kind: "observed" }, { kind: "observed" }],
       intervals: [],
     });
-    const path = geometry.solidPaths[0] as string;
+    const path = geometry.linePaths[0] as string;
     const stored = points.map((entry) => geometry.yForPercent(entry.remainingPercent));
     const lowest = Math.min(...stored);
     const highest = Math.max(...stored);
@@ -198,119 +655,5 @@ describe("usage chart geometry", () => {
       }
       previous = { x: x as number, y: y as number };
     }
-  });
-
-  it("breaks a conflicted flat run without drawing a solid span", () => {
-    const points = [point(100, 300, 80)];
-    const conflicted: UsageInterval = {
-      ...interval(0, 0, 100, 300, "boundary", 80, 80),
-      burnPercentPoints: null,
-      conflictAtMs: 200,
-    };
-    const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
-      mode: "remaining",
-      points,
-      links: [],
-      intervals: [conflicted],
-    });
-
-    expect(geometry.solidPaths).toEqual([]);
-    expect(geometry.markers).toEqual([{ x: 20, atMs: 200, boundary: "uncertain", between: false }]);
-    // Measured endpoints remain visible as marks.
-    expect(geometry.isolated).toEqual([
-      { x: 10, y: 20 },
-      { x: 30, y: 20 },
-    ]);
-  });
-
-  it("marks and inspects a zero-duration conflicted run from series evidence", () => {
-    const zero: UsageInterval = {
-      ...interval(0, 0, 500, 500, "observed", 80, 80),
-      burnPercentPoints: 0,
-    };
-    const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
-      mode: "remaining",
-      points: [point(500, 500, 80)],
-      links: [],
-      intervals: [zero],
-      conflicts: [{ atMs: 500 }],
-    });
-
-    // Series-level conflicts mark the point even though the zero-duration
-    // interval carries no `conflictAtMs` of its own.
-    expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "uncertain", between: false }]);
-    expect(geometry.units).toEqual([
-      { intervalIndex: 0, startMs: 500, endMs: 500, anchorMs: 500, kind: "observed" },
-    ]);
-    expect(geometry.unitAtX(50)).toBe(0);
-  });
-
-  it("snaps inspection to the measured endpoint, including the latest dot", () => {
-    const intervals = [
-      interval(0, 0, 100, 400, "observed", 80, 70),
-      interval(1, 1, 400, 800, "observed", 70, 40),
-    ];
-    const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
-      mode: "remaining",
-      points: POINTS,
-      links: LINKS,
-      intervals,
-    });
-
-    expect(geometry.units.map((unit) => unit.anchorMs)).toEqual([400, 800]);
-    // The latest reading is reachable exactly on its dot, not between dots.
-    expect(geometry.unitAtX(geometry.xForMs(800))).toBe(1);
-    expect(geometry.unitAtX(geometry.xForMs(400))).toBe(0);
-    expect(geometry.latest).toEqual({ x: 80, y: 60 });
-  });
-
-  it("draws a dashed projection from the latest reading without inventing points", () => {
-    const projectionAxis = { startMs: 0, endMs: 1_000 };
-    const geometry = buildUsageStepGeometry({
-      axis: projectionAxis,
-      plot: PLOT,
-      mode: "remaining",
-      points: POINTS,
-      links: LINKS,
-      intervals: [],
-      historyEndMs: 800,
-      projection: {
-        fromMs: 800,
-        fromRemainingPercent: 40,
-        toMs: 1_000,
-        toRemainingPercent: 0,
-      },
-    });
-
-    expect(geometry.projectionPath).toBe("M 80.00 60.00 L 100.00 100.00");
-    expect(geometry.projectionEnd).toEqual({ x: 100, y: 100 });
-    // The future span is a projection, never marked as missing history.
-    expect(geometry.unavailable).toEqual([{ startMs: 0, endMs: 100 }]);
-  });
-
-  it("inspects the server intervals in chronological order", () => {
-    const intervals = [
-      interval(0, 1, 200, 300, "unobserved", 80, 70),
-      interval(0, 0, 100, 200, "observed", 80, 80),
-      interval(1, 2, 400, 600, "boundary", 70, 40),
-    ];
-    const geometry = buildUsageStepGeometry({
-      axis: AXIS,
-      plot: PLOT,
-      mode: "remaining",
-      points: POINTS,
-      links: LINKS,
-      intervals,
-    });
-
-    expect(geometry.units.map((unit) => unit.intervalIndex)).toEqual([1, 0, 2]);
-    expect(geometry.unitAtX(15)).toBe(0);
-    expect(geometry.unitAtX(65)).toBe(2);
   });
 });

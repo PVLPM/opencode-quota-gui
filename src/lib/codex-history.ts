@@ -125,6 +125,12 @@ export type CodexRolloutLine =
       threadKey: string;
       /** sha256 of `creator_account_id` when recorded. */
       accountHint?: string;
+      /**
+       * The rollout names a harness that records its own runtime's turns, so
+       * this file is that harness's copy of usage it already counts. Read only
+       * to refuse the rollout; the marker itself never leaves the parser.
+       */
+      foreignHarness?: true;
     }
   | {
       kind: "turn-context";
@@ -172,6 +178,31 @@ function parseTokenCounters(value: unknown): CodexTokenCounters | undefined {
     reasoning: reasoning ?? 0,
     total: total ?? resolvedInput + resolvedOutput,
   };
+}
+
+/**
+ * The rollout's own account of who wrote it: a client name, a source tag or a
+ * nested source object. OpenCode records its OpenAI turns itself, so a rollout
+ * it wrote would count the same tokens twice; the marker is compared here and
+ * never stored.
+ */
+function namesRivalRecorder(payload: Record<string, unknown>): boolean {
+  for (const field of ["originator", "source", "thread_source"] as const) {
+    const value = payload[field];
+    if (typeof value === "string" && isRivalRecorderName(value)) return true;
+    const record = asRecord(value);
+    if (record === undefined) continue;
+    for (const key of Object.keys(record)) {
+      if (isRivalRecorderName(key)) return true;
+    }
+  }
+  return false;
+}
+
+/** `opencode`, `OpenCode/1.2.3`, `opencode-go` — the plugin's own runtime. */
+function isRivalRecorderName(value: string): boolean {
+  const normalized = value.trim().toLowerCase();
+  return normalized === "opencode" || /^opencode[/:-]/.test(normalized);
 }
 
 function parseRateLimitWindow(value: unknown): CodexRateLimitWindow | undefined {
@@ -233,6 +264,7 @@ export function parseCodexRolloutLine(line: string): CodexRolloutLine | undefine
       ...(accountId === undefined
         ? {}
         : { accountHint: hashUsageImport("codex-account", accountId) }),
+      ...(namesRivalRecorder(payload) ? { foreignHarness: true as const } : {}),
     };
   }
 
@@ -370,11 +402,13 @@ function tokenCountInvocation(
   if (delta === undefined) return undefined;
 
   const tokens: UsageImportTokens = {
-    // Codex reports cached input inside input_tokens; reasoning is inside output_tokens.
+    // Codex reports cached input inside input_tokens and reasoning inside
+    // output_tokens, so each one is moved out of its parent bucket. Counting
+    // the parent whole and the child again would bill the same tokens twice.
     input: Math.max(0, delta.input - delta.cached),
     cacheRead: delta.cached,
     cacheWrite: delta.cacheWrite,
-    output: delta.output,
+    output: Math.max(0, delta.output - delta.reasoning),
     reasoning: delta.reasoning,
   };
   if (
@@ -441,6 +475,14 @@ function applyCodexLine(line: string, state: CodexParseState, sink: CodexBatchSi
   const parsed = parseCodexRolloutLine(line);
   if (parsed === undefined) return;
   if (parsed.kind === "session-meta") {
+    // Another harness's rollout is its own copy of usage that harness already
+    // counts. Without a thread key nothing after this line is recorded, so the
+    // file contributes no invocation and no rate-limit reading.
+    if (parsed.foreignHarness === true) {
+      state.threadKey = undefined;
+      state.accountHint = undefined;
+      return;
+    }
     state.threadKey = parsed.threadKey;
     if (parsed.accountHint !== undefined) state.accountHint = parsed.accountHint;
     return;

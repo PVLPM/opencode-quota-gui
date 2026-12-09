@@ -1,16 +1,19 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { createComponent } from "solid-js";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { buildProviderCards } from "../src/gui/provider-cards.js";
 import { parseOAuthUsageResponse } from "../src/lib/anthropic.js";
 import { anthropicProvider } from "../src/providers/anthropic.js";
 import { claudeAgentProvider } from "../src/providers/claude-agent.js";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
-import type { TestListener, TestNode } from "./fixtures/gui-test-renderer.js";
+import { QuotaCardView } from "../src/ui/components/quota-card.js";
+import {
+  createTestRoot,
+  elementsNamed,
+  listenerOf,
+  mountTestTree,
+  type TestNode,
+  textOf,
+} from "./fixtures/gui-test-renderer.js";
 import { NOW, percentRow, providerCard } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 vi.mock("../src/lib/anthropic.js", async (importOriginal) => ({
   // The real parser stays in place so the copied rows come from the provider's own parsing.
@@ -25,84 +28,12 @@ vi.mock("../src/lib/opencode-auth.js", async (importOriginal) => ({
   readCredentialRows: vi.fn().mockResolvedValue([]),
 }));
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const rendererPath = fileURLToPath(new URL("./fixtures/gui-test-renderer.ts", import.meta.url));
-const webShim = fileURLToPath(new URL("./fixtures/gui-solid-web.ts", import.meta.url));
-let server: ViteDevServer;
-let cardView: unknown;
-let graph: {
-  createComponent: (component: unknown, props: unknown) => unknown;
-  mount: (code: () => unknown, root: TestNode) => () => void;
-  createTestRoot: () => TestNode;
-  elementsNamed: (root: TestNode, tag: string) => TestNode[];
-  listenerOf: (node: TestNode, name: string) => TestListener | undefined;
-  textOf: (node: TestNode) => string;
-};
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// these assertions read the card's own controls underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
-beforeAll(async () => {
-  server = await createIsolatedViteServer({
-    configFile: false,
-    root: rootDir,
-    plugins: [
-      {
-        name: "tooltip-render-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({
-        include: [...SOLID_JSX_SOURCES],
-        solid: { generate: "universal", moduleName: "@gui-test-renderer" },
-      }),
-    ],
-    resolve: {
-      alias: [
-        { find: "@gui-test-renderer", replacement: rendererPath },
-        {
-          find: /^solid-js$/,
-          replacement: path.join(rootDir, "node_modules/solid-js/dist/solid.js"),
-        },
-        { find: /^solid-js\/web$/, replacement: webShim },
-        {
-          find: /^solid-js\/store$/,
-          replacement: path.join(rootDir, "node_modules/solid-js/store/dist/store.js"),
-        },
-      ],
-    },
-    ssr: {
-      noExternal: [
-        "solid-js",
-        "solid-js/universal",
-        "@opencode/ui",
-        "@kobalte/core",
-        "@kobalte/utils",
-        "@kitlangton/solid-motion",
-        "@solid-primitives/props",
-        "@solid-primitives/resize-observer",
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  const core = await server.ssrLoadModule("solid-js");
-  const renderer = await server.ssrLoadModule(rendererPath);
-  cardView = (await server.ssrLoadModule(path.join(rootDir, "src/ui/components/quota-card.tsx")))
-    .QuotaCardView;
-  graph = {
-    createComponent: core.createComponent,
-    mount: renderer.mountTestTree,
-    createTestRoot: renderer.createTestRoot,
-    elementsNamed: renderer.elementsNamed,
-    listenerOf: renderer.listenerOf,
-    textOf: renderer.textOf,
-  };
-}, 60_000);
-afterAll(async () => {
-  await server?.close();
-});
 afterEach(() => vi.unstubAllGlobals());
 
 describe("quota card clipboard", () => {
@@ -132,18 +63,18 @@ describe("quota card clipboard", () => {
     });
     // The fixture normally reuses one row ID; make only the second row hidden.
     hiddenRow.rowId = "hidden-row" as typeof hiddenRow.rowId;
-    const root = graph.createTestRoot();
-    const preferences = { percentMode: "remaining", showRunway: false, detailed: false };
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const preferences = { percentMode: "remaining", showRunway: false, detailed: false } as const;
+    const dispose = mountTestTree(
       () => [
-        graph.createComponent(cardView, {
+        createComponent(QuotaCardView, {
           card: first,
           preferences,
           hiddenRows: [hiddenRow.rowId],
           stale: false,
           timeZone: "UTC",
         }),
-        graph.createComponent(cardView, {
+        createComponent(QuotaCardView, {
           card: second,
           preferences,
           hiddenRows: [],
@@ -154,17 +85,17 @@ describe("quota card clipboard", () => {
       root,
     );
     try {
-      const buttons = graph
-        .elementsNamed(root, "button")
-        .filter((node) => node.props.class === "qg-card__copy");
+      const buttons = elementsNamed(root, "button").filter(
+        (node) => node.props.class === "qg-card__copy",
+      );
       expect(buttons).toHaveLength(2);
-      graph.listenerOf(buttons[0]!, "onClick")?.({});
+      listenerOf(buttons[0]!, "onClick")?.({});
       await Promise.resolve();
       expect(writeText).toHaveBeenCalledExactlyOnceWith(
         "Synthetic Provider · Alice\nPrivate error\nsecret error text\nFirst quota: 62% remaining · Resets in 1h",
       );
-      expect(graph.textOf(root)).toContain("Quota summary copied.");
-      graph.listenerOf(buttons[1]!, "onClick")?.({});
+      expect(textOf(root)).toContain("Quota summary copied.");
+      listenerOf(buttons[1]!, "onClick")?.({});
       await Promise.resolve();
       expect(writeText).toHaveBeenLastCalledWith(
         "Synthetic Provider · Bob\nBob quota: 62% remaining",
@@ -178,10 +109,10 @@ describe("quota card clipboard", () => {
     vi.stubGlobal("navigator", {
       clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
     });
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(cardView, {
+        createComponent(QuotaCardView, {
           card: providerCard(),
           preferences: { percentMode: "used", showRunway: false, detailed: false },
           hiddenRows: [],
@@ -191,13 +122,13 @@ describe("quota card clipboard", () => {
       root,
     );
     try {
-      const button = graph
-        .elementsNamed(root, "button")
-        .find((node) => node.props.class === "qg-card__copy");
+      const button = elementsNamed(root, "button").find(
+        (node) => node.props.class === "qg-card__copy",
+      );
       expect(button).toBeDefined();
-      graph.listenerOf(button!, "onClick")?.({});
+      listenerOf(button!, "onClick")?.({});
       await Promise.resolve();
-      expect(graph.textOf(root)).toContain("Could not copy quota summary.");
+      expect(textOf(root)).toContain("Could not copy quota summary.");
     } finally {
       dispose();
     }
@@ -217,10 +148,10 @@ describe("quota card clipboard runway and banked resets", () => {
   ): Promise<string> {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal("navigator", { clipboard: { writeText } });
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(cardView, {
+        createComponent(QuotaCardView, {
           card,
           preferences: { percentMode: "remaining", showRunway: true, detailed: false },
           hiddenRows: [],
@@ -230,11 +161,11 @@ describe("quota card clipboard runway and banked resets", () => {
       root,
     );
     try {
-      const button = graph
-        .elementsNamed(root, "button")
-        .find((node) => node.props.class === "qg-card__copy");
+      const button = elementsNamed(root, "button").find(
+        (node) => node.props.class === "qg-card__copy",
+      );
       expect(button).toBeDefined();
-      graph.listenerOf(button!, "onClick")?.({});
+      listenerOf(button!, "onClick")?.({});
       await Promise.resolve();
       expect(writeText).toHaveBeenCalledOnce();
       return writeText.mock.calls[0]?.[0] as string;
@@ -312,7 +243,7 @@ describe("quota card clipboard runway and banked resets", () => {
     const cases: Array<{ resetAtIso: string | undefined; expected: string[] }> = [
       {
         resetAtIso: new Date(NOW + 2_000).toISOString(),
-        expected: ["Quota: 62% remaining · Projected to last until reset"],
+        expected: ["Quota: 62% remaining · Projected to last until reset (~30% left)"],
       },
       { resetAtIso: undefined, expected: ["Quota: 62% remaining"] },
       { resetAtIso: "invalid", expected: ["Quota: 62% remaining"] },
@@ -327,7 +258,7 @@ describe("quota card clipboard runway and banked resets", () => {
               label: "Quota",
               countdown: undefined,
               resetAtIso,
-              runway: { kind: "lasts_past_reset" },
+              runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
             }),
           ],
         }),
@@ -451,7 +382,7 @@ describe("quota card clipboard runway and banked resets", () => {
     expect(card).toBeDefined();
     expect(rowLines(await copiedSummary(card!))).toEqual([
       "5h: 40% remaining · Resets in 3h0m · Runs out in ~1h 20m",
-      "Weekly: 72% remaining · Resets in 3d0h0m · Projected to last until reset",
+      "Weekly: 72% remaining · Resets in 3d0h0m · Projected to last until reset (~51% left)",
       "Fable: 98% remaining · Resets in 3d0h0m",
     ]);
   });
@@ -505,10 +436,10 @@ describe("quota card clipboard runway and banked resets", () => {
     expect(copied.split("\n")[0]).toBe("Claude Agent · Max");
     expect(rowLines(copied)).toEqual(["5h: 50% remaining"]);
 
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(cardView, {
+        createComponent(QuotaCardView, {
           card: claudeCodeCard!,
           preferences: { percentMode: "remaining", showRunway: false, detailed: false },
           hiddenRows: [],
@@ -525,12 +456,12 @@ describe("quota card clipboard runway and banked resets", () => {
   });
 
   /** The rendered identity line (provider · plan · account), with separator spacing normalized. */
-  function headerText(root: ReturnType<typeof graph.createTestRoot>): string {
-    const identity = graph
-      .elementsNamed(root, "div")
-      .find((node) => node.props.class === "qg-card__identity");
+  function headerText(root: ReturnType<typeof createTestRoot>): string {
+    const identity = elementsNamed(root, "div").find(
+      (node) => node.props.class === "qg-card__identity",
+    );
     expect(identity).toBeDefined();
-    return graph.textOf(identity!).replace(/\s*·\s*/g, " · ");
+    return textOf(identity!).replace(/\s*·\s*/g, " · ");
   }
 
   it.each([
@@ -566,10 +497,10 @@ describe("quota card clipboard runway and banked resets", () => {
     expect(copied.split("\n")[0]).toBe(expectedIdentity);
     expect(rowLines(copied)).toEqual(["5h: 50% remaining"]);
 
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(cardView, {
+        createComponent(QuotaCardView, {
           card: card!,
           preferences: { percentMode: "remaining", showRunway: false, detailed: false },
           hiddenRows: [],

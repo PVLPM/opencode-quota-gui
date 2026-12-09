@@ -127,19 +127,23 @@ describe("Antigravity CLI row identity (golden)", () => {
     }
   });
 
-  it("rings all three reported windows, five-hour outermost", () => {
+  it("rings all three reported windows in the card's own row order", () => {
     const built = card();
-    // Three reported buckets: every one rings, shortest window outermost. The
-    // Claude/GPT 5h window is the outer track, Gemini Weekly the middle one and
-    // Claude/GPT Weekly the inner one; the unobserved Gemini five-hour bucket
-    // leaves no empty track behind it.
+    // Three reported buckets: every one rings, and the tracks follow the row
+    // order the card shows (model group, then shorter window first) rather than
+    // window length. This account has no Gemini five-hour bucket, so — under the
+    // owner's "row order decides the ring order" decision — Gemini Weekly is the
+    // outer ring, Claude/GPT 5h the middle one and Claude/GPT Weekly the inner
+    // one. The previous shortest-window-outermost rule put Claude/GPT 5h outside
+    // and Gemini Weekly in the middle; that flip is the contract change, not a
+    // regression.
     expect(built?.primaryQuotaWindows).toEqual([
       {
-        rowId: `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
+        rowId: `${GOLDEN_CARD_ID}#named:gemini-weekly|quota:percent`,
         slot: 0,
       },
       {
-        rowId: `${GOLDEN_CARD_ID}#named:gemini-weekly|quota:percent`,
+        rowId: `${GOLDEN_CARD_ID}#named:3p-5h|quota:percent`,
         slot: 1,
       },
       {

@@ -3,8 +3,6 @@ import { createMemo, For, Show } from "solid-js";
 import type {
   UsageActivityIntervalTotals,
   UsageActivityWindowTotals,
-  UsageInterval,
-  UsageLink,
   UsageRangeKey,
   UsageWindowSeries,
 } from "../../contracts/usage";
@@ -19,25 +17,40 @@ import {
   formatPercentExact,
 } from "../format";
 import { plotRect } from "../plot-rect";
+import { quotaSeverity } from "../quota-semantics";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
-import { buildUsageStepGeometry } from "../usage-chart-geometry";
+import { mergeUsageIntervalActivity } from "../usage-chart-activity";
+import { buildUsageStepGeometry, type UsageTimeStep } from "../usage-chart-geometry";
+import { USAGE_MEASUREMENT_DOT_RADIUS } from "../usage-mark";
 import {
   activityCostText,
   activityIntervalTokens,
+  activityModelLines,
   activityTokenTotal,
   displayPercent,
   observedChangeText,
   percentModeLabel,
   type QuotaPercentMode,
+  USAGE_MONITORED_LEGEND_ID,
+  USAGE_MONITORED_LEGEND_TEXT,
   type UsageActivityCardState,
   usageActivityStateText,
+  windowHeaderStats,
 } from "../usage-model";
 import { type UsageRunwayHint, usageRunwayProjection } from "../usage-runway";
+import {
+  buildUsageChartGrid,
+  usageStepNoun,
+  usageStepText,
+  usageWindowStepRule,
+} from "../usage-step-grid";
+import { InlineBusy } from "./busy";
 
 /**
  * One compact quota-window plot. The header carries the few numbers the view
- * needs; the chart keeps only observed runs, gaps, boundaries and the runway
- * projection. Caveat prose lives in the view's single info popover.
+ * needs; the chart keeps one continuous line per epoch, one dot per time step
+ * that holds a reading, the boundaries and the runway projection. Caveat prose
+ * lives in the view's single info popover.
  */
 const WINDOW_CHART_SIZE: ChartSize = {
   width: 900,
@@ -53,30 +66,18 @@ function axisTickLabel(ms: number, span: number, timeZone: string): string {
   return span <= TIME_ONLY_SPAN_MS ? formatClock(ms, timeZone) : formatDay(ms, timeZone);
 }
 
-function inspectionTimes(
-  startMs: number,
-  endMs: number,
-  axisSpanMs: number,
-  timeZone: string,
-): string {
-  const longAxis = axisSpanMs > TIME_ONLY_SPAN_MS;
-  const startDay = formatDay(startMs, timeZone);
-  const endDay = formatDay(endMs, timeZone);
-  const sameClock = formatClock(startMs, timeZone) === formatClock(endMs, timeZone);
-  const datePrefix = longAxis || startDay !== endDay;
-  const start = `${datePrefix ? `${startDay} ` : ""}${formatClock(startMs, timeZone)}`;
-  if (sameClock) return start;
-  const end = `${startDay !== endDay ? `${endDay} ` : ""}${formatClock(endMs, timeZone)}`;
-  return `${start}–${end}`;
-}
-
-/** The short reason a boundary or gap shows; never a sentence. */
-function stateLabel(link: UsageLink | undefined): string | undefined {
-  if (link?.kind === "unobserved") return "Monitoring gap";
-  if (link?.kind !== "boundary") return undefined;
-  switch (link.boundary) {
+/**
+ * The short reason a step carries; never a sentence. A step names the strongest
+ * relation that reaches it — a boundary or a conflict ends the honest change it
+ * can report, and a monitoring gap says the trajectory in between was not
+ * observed — so one look at the tooltip explains why a number is missing.
+ */
+function stepStateText(step: UsageTimeStep): string | undefined {
+  if (step.kind === "observed") return undefined;
+  if (step.kind === "unobserved") return "Monitoring gap";
+  switch (step.boundary) {
     case "reset":
-      return link.atMs === undefined ? "Reset time unknown" : "Reset";
+      return step.boundaryAtMs === undefined ? "Reset time unknown" : "Reset";
     case "replenished":
       return "Replenished";
     case "identity-change":
@@ -84,28 +85,6 @@ function stateLabel(link: UsageLink | undefined): string | undefined {
     default:
       return "Uncertain boundary";
   }
-}
-
-/** The stored interval a pointer or key is inspecting; a measured point otherwise. */
-interface ActiveView {
-  startMs: number;
-  endMs: number;
-  remaining: number;
-  burnPercentPoints: number | null;
-  linkKind: UsageLink["kind"];
-  /** Boundary link for this interval, when one exists. */
-  link: UsageLink | undefined;
-}
-
-function viewFromInterval(interval: UsageInterval, link: UsageLink | undefined): ActiveView {
-  return {
-    startMs: interval.startMs,
-    endMs: interval.endMs,
-    remaining: interval.currentRemainingPercent,
-    burnPercentPoints: interval.burnPercentPoints,
-    linkKind: interval.link,
-    link,
-  };
 }
 
 export function UsageWindowChart(props: {
@@ -120,6 +99,28 @@ export function UsageWindowChart(props: {
   /** Recorded totals for this window's intervals; absent until the read lands. */
   activityWindow?: UsageActivityWindowTotals;
   activityState: UsageActivityCardState;
+  /**
+   * The card's own five-hour window, when it reports one. Its recorded sessions
+   * are the steps of a longer plot, so a mark there is one session that happened;
+   * absent means the fixed five-hour clock steps.
+   */
+  sessionSource?: UsageWindowSeries;
+  /**
+   * The card's own weekly window, when it reports one: a history too long for
+   * session steps reads in its recorded weeks, else in calendar weeks.
+   */
+  weekSource?: UsageWindowSeries;
+  /** The enrichment is revalidating this window's numbers; keep showing them. */
+  activityRefreshing?: boolean;
+  /**
+   * The numbers on screen are the last known ones: the payload predates this
+   * plot (a retained snapshot served at once) or this card's own read could not
+   * certify it. They describe this window's last known recorded total, so they
+   * stay — marked busy — instead of going blank while the read catches up.
+   */
+  activityRetained?: boolean;
+  /** The chart read is revalidating the latest balance; keep showing it. */
+  percentRefreshing?: boolean;
 }): JSX.Element {
   const inspection = createChartInspection();
   const active = inspection.active;
@@ -151,103 +152,154 @@ export function UsageWindowChart(props: {
   });
   const axisSpanMs = () => renderAxis().endMs - renderAxis().startMs;
 
-  const geometry = createMemo(() =>
-    buildUsageStepGeometry({
+  /**
+   * The steps this plot is read in, decided by the window itself: per stored
+   * reading on a window of a day or less — the polls are the detail that plot
+   * exists to show — then one five-hour session per step on a weekly window and
+   * one week on a monthly one, taken from the card's own 5h and weekly windows so
+   * the plots line up. Only a row that is not one quota window falls back on the
+   * width-driven ladder.
+   */
+  const grid = createMemo(() =>
+    buildUsageChartGrid({
       axis: renderAxis(),
+      plotWidth: plotRect(size).width,
+      timeZone: props.timeZone,
+      rule: usageWindowStepRule(props.window),
+      ...(props.sessionSource === undefined ? {} : { sessions: props.sessionSource }),
+      ...(props.weekSource === undefined ? {} : { weeks: props.weekSource }),
+    }),
+  );
+  const geometry = createMemo(() => {
+    // The dashed line borrows the card's own endpoint: this chart never derives
+    // a rate, so the two surfaces cannot disagree about where the burn lands.
+    const projected = projection();
+    return buildUsageStepGeometry({
+      axis: renderAxis(),
+      grid: grid(),
       plot: plotRect(size),
       mode: props.mode,
+      timeZone: props.timeZone,
       points: props.window.points,
       links: props.window.links,
       intervals: props.window.intervals,
       ...(props.window.conflicts !== undefined ? { conflicts: props.window.conflicts } : {}),
       historyEndMs: props.window.axis.endMs,
-      ...(projection() === undefined
+      ...(projected === undefined
         ? {}
         : {
             projection: {
               fromMs: latestPoint()?.endMs ?? props.window.axis.startMs,
               fromRemainingPercent: latestPoint()?.remainingPercent ?? 100,
-              toMs: projection()?.endMs ?? props.window.axis.endMs,
-              ...(projection()?.toRemainingPercent === undefined
-                ? {}
-                : { toRemainingPercent: projection()?.toRemainingPercent }),
+              toMs: projected.endMs,
+              toRemainingPercent: projected.toRemainingPercent,
             },
           }),
-    }),
-  );
-  /**
-   * Both kinds of skipped time are the same opaque span, and differ only in how
-   * strongly they read: an unobserved span inside the data vs the axis ends
-   * outside the stored history.
-   */
-  const skippedBands = createMemo(() =>
-    [
-      ...geometry().unavailable.map((band) => ({ band, className: "qg-usage-chart__unavailable" })),
-      ...geometry().gapBands.map((band) => ({ band, className: "qg-usage-chart__gap-band" })),
-    ].map(({ band, className }) => {
-      const x = geometry().xForMs(band.startMs);
-      return { className, x, width: Math.max(0, geometry().xForMs(band.endMs) - x) };
-    }),
-  );
-  const activeUnit = () => {
-    const index = active();
-    return index === undefined ? undefined : geometry().units[index];
+    });
+  });
+  /** The window chip uses the Quota severity rule on the used share. */
+  const severity = () => {
+    const percent = latestPercent();
+    if (percent === undefined) return "healthy";
+    return quotaSeverity(props.mode === "remaining" ? 100 - percent : percent);
   };
   /**
-   * The crosshair sits on the selected unit's measured instant. It is read
-   * inside the render bindings, not once when the selection first appears:
-   * Solid runs a `Show` child untracked, so a local `const x` would freeze at
-   * the first inspected observation while the pointer kept selecting others.
+   * This window only: recorded tokens and their API-equivalent cost summed over
+   * the window's own elementary intervals, which never overlap. A card-wide
+   * total would be wrong here. `undefined` means the enrichment read has not
+   * answered for this window at all, which is not the same as a recorded zero.
+   */
+  const recordedTotals = createMemo(() => {
+    const window = props.activityWindow;
+    if (window === undefined) return undefined;
+    // Only an interval that still describes the plotted one contributes: a
+    // payload whose list shifted since the chart read is not this window's
+    // numbers. The two reads carry their own clock, and a finite range clips
+    // each interval to `[now - duration, now]`, so an interval at the axis edge
+    // legitimately moves by the milliseconds between them: overlapping spans are
+    // the same interval, an interval that does not overlap at all is another
+    // read's. A dropped interval makes the total a lower bound, and dropping all
+    // of them would print no number for a card that recorded plenty.
+    //
+    // A retained payload is a read from before this plot by definition, so its
+    // own intervals are this window's last known totals even where the grid has
+    // moved since: every one of them counts, including the whole window when
+    // none lines up any more.
+    const retained = props.activityRetained === true;
+    let matched = 0;
+    let tokens = 0;
+    let unidentified = 0;
+    let cost = 0;
+    let priced = false;
+    let incomplete = false;
+    let upperBound = false;
+    for (const entry of window.intervals) {
+      const plotted = props.window.intervals[entry.index];
+      if (plotted !== undefined) {
+        if (!retained && (entry.endMs <= plotted.startMs || entry.startMs >= plotted.endMs)) {
+          continue;
+        }
+        matched += 1;
+      }
+      tokens += entry.tokens.total;
+      unidentified += entry.unidentifiedTokens ?? 0;
+      incomplete ||= entry.incomplete;
+      upperBound ||= entry.tokens.upperBound === true;
+      const usd = entry.tokens.apiEquivalentCostUsd;
+      if (typeof usd === "number" && Number.isFinite(usd)) {
+        cost += usd;
+        priced = true;
+      }
+    }
+    // A payload whose intervals match none of the plotted ones describes another
+    // read, not a recorded zero, so it contributes no number at all.
+    if (!retained && window.intervals.length > 0 && matched === 0) return undefined;
+    return {
+      tokens,
+      unidentified,
+      incomplete: incomplete || (!retained && matched < props.window.intervals.length),
+      ...(priced ? { cost } : {}),
+      ...(upperBound ? { upperBound } : {}),
+    };
+  });
+  /**
+   * The header's right side, one number per entry. Monitored usage comes from
+   * the quota history and never waits for enrichment; tokens and cost are
+   * appended only once that read has answered for this window, and an absent
+   * answer adds no number at all instead of a zero.
+   */
+  const windowStats = createMemo(() =>
+    windowHeaderStats({
+      observedBurnPercentPoints: props.window.totals.observedBurnPercentPoints,
+      recorded: recordedTotals(),
+    }),
+  );
+  /** The time step the pointer or the keyboard is inspecting. */
+  const activeStep = (): UsageTimeStep | undefined => {
+    const index = active();
+    return index === undefined ? undefined : geometry().timeSteps[index];
+  };
+  /**
+   * The crosshair sits on the step's own mark. It is read inside the render
+   * bindings, not once when the selection first appears: Solid runs a `Show`
+   * child untracked, so a local `const x` would freeze at the first inspected
+   * step while the pointer kept selecting others.
    */
   const activeX = (): number => {
-    const unit = activeUnit();
-    return unit === undefined ? 0 : geometry().xForMs(unit.anchorMs);
-  };
-
-  const activeView = (): ActiveView | undefined => {
-    const unit = activeUnit();
-    if (unit === undefined) return undefined;
-    const interval = props.window.intervals[unit.intervalIndex];
-    if (interval !== undefined) {
-      return viewFromInterval(interval, props.window.links[interval.fromPoint]);
-    }
-    const point = props.window.points[unit.intervalIndex];
-    if (point !== undefined) {
-      return {
-        startMs: point.startMs,
-        endMs: point.endMs,
-        remaining: point.remainingPercent,
-        burnPercentPoints: 0,
-        linkKind: "observed",
-        link: undefined,
-      };
-    }
-    const linkIndex = unit.intervalIndex - props.window.points.length;
-    const link = props.window.links[linkIndex];
-    const from = props.window.points[linkIndex];
-    const to = props.window.points[linkIndex + 1];
-    if (link === undefined || from === undefined || to === undefined) return undefined;
-    return {
-      startMs: Math.max(from.endMs, props.window.axis.startMs),
-      endMs: Math.min(to.startMs, props.window.axis.endMs),
-      remaining: to.remainingPercent,
-      burnPercentPoints:
-        link.kind === "boundary" ? null : Math.max(0, from.remainingPercent - to.remainingPercent),
-      linkKind: link.kind,
-      link,
-    };
+    const step = activeStep();
+    return step === undefined ? 0 : geometry().xForMs(step.anchorMs);
   };
 
   const tooltipLayout = createChartTooltipLayout(
     () => {
-      const unit = activeUnit();
-      if (unit === undefined) return 0;
-      return geometry().xForMs(unit.anchorMs) / size.width;
+      const step = activeStep();
+      if (step === undefined) return 0;
+      return geometry().xForMs(step.anchorMs) / size.width;
     },
     undefined,
     () => {
-      const view = activeView();
-      return view === undefined ? 0 : geometry().yForPercent(view.remaining);
+      const step = activeStep();
+      return step === undefined ? 0 : geometry().yForPercent(step.remainingPercent);
     },
   );
   const tooltipStyle = (): JSX.CSSProperties =>
@@ -260,32 +312,41 @@ export function UsageWindowChart(props: {
   });
 
   /**
-   * Recorded tokens for the inspected interval, read from the separate
-   * enrichment payload by ordinal. The boundaries must match this chart's own
-   * interval: a list that shifted between the two reads is never presented as
-   * this interval's tokens.
+   * Recorded activity of the inspected step: its intervals' totals, summed.
+   * Entries are matched by the plotted interval's own bounds first, because the
+   * chart and the enrichment are two reads generated moments apart — a list that
+   * shifted between them proves nothing about what this step recorded.
    */
-  const activeIntervalActivity = (): UsageActivityIntervalTotals | undefined => {
-    const unit = activeUnit();
-    const view = activeView();
+  const activeStepActivity = (): UsageActivityIntervalTotals | undefined => {
+    const step = activeStep();
+    const index = active();
     const window = props.activityWindow;
-    if (unit === undefined || view === undefined || window === undefined) return undefined;
-    const totals = window.intervals.find((entry) => entry.index === unit.intervalIndex);
-    if (totals === undefined) return undefined;
-    return totals.startMs === view.startMs && totals.endMs === view.endMs ? totals : undefined;
+    if (step === undefined || index === undefined || window === undefined) return undefined;
+    const entries: UsageActivityIntervalTotals[] = [];
+    for (const ordinal of step.intervalIndexes) {
+      const totals = window.intervals.find((entry) => entry.index === ordinal);
+      if (totals === undefined) continue;
+      const plotted = props.window.intervals[ordinal];
+      if (plotted === undefined) continue;
+      if (plotted.startMs !== totals.startMs || plotted.endMs !== totals.endMs) continue;
+      entries.push(totals);
+    }
+    return mergeUsageIntervalActivity({ entries, span: step, index });
   };
-  const activeIntervalHasActivity = (totals: UsageActivityIntervalTotals): boolean =>
+  const stepHasActivity = (totals: UsageActivityIntervalTotals): boolean =>
     totals.stepCount > 0 || activityTokenTotal(totals.tokens, totals.unidentifiedTokens) > 0;
   /**
-   * What the tooltip says when it has no matching interval totals. A state of
+   * What the tooltip says when this step matched no interval totals. A state of
    * the read is named; a payload that lists no totals for this window (its row
-   * has no verified billing link) says nothing; a payload whose interval does
-   * not match this chart's own is never "no activity", because the mismatch
-   * proves nothing about the interval.
+   * has no verified billing link) says nothing; a payload whose intervals do not
+   * match this chart's own is never "no activity", because the mismatch proves
+   * nothing about the step.
    */
-  const activityNote = (): string | undefined => {
+  const stepActivityNote = (): string | undefined => {
     if (props.activityState !== "recorded") return usageActivityStateText(props.activityState);
-    return props.activityWindow === undefined ? undefined : usageActivityStateText("unavailable");
+    const window = props.activityWindow;
+    if (window === undefined || window.intervals.length === 0) return undefined;
+    return usageActivityStateText("unavailable");
   };
 
   const latestRemaining = () => latestPoint()?.remainingPercent;
@@ -297,30 +358,30 @@ export function UsageWindowChart(props: {
     latestPercent() === undefined ? "No history" : formatPercent(latestPercent());
 
   const stateNote = (): string | undefined => {
-    const view = activeView();
-    if (view === undefined || view.linkKind === "observed") return undefined;
-    return stateLabel(view.link);
+    const step = activeStep();
+    return step === undefined ? undefined : stepStateText(step);
   };
 
-  const intervalTime = (): string => {
-    const view = activeView();
-    return view === undefined
-      ? ""
-      : inspectionTimes(view.startMs, view.endMs, axisSpanMs(), props.timeZone);
+  /** A session, week or month step names what it stands for, then its span. */
+  const stepTime = (): string => {
+    const step = activeStep();
+    if (step === undefined) return "";
+    return usageStepText(geometry().stepKind, step, props.timeZone, geometry().timeStepMs);
   };
 
   const ariaText = (): string => {
-    const view = activeView();
-    const unit = activeUnit();
-    if (view === undefined || unit === undefined) return "No usage intervals in this range";
+    const step = activeStep();
+    if (step === undefined) return "No usage measurements in this range";
     const parts = [
       props.window.label,
-      inspectionTimes(view.startMs, view.endMs, axisSpanMs(), props.timeZone),
-      `${percentModeLabel(props.mode)} ${formatPercentExact(displayPercent(view.remaining, props.mode))}`,
+      usageStepText(geometry().stepKind, step, props.timeZone, geometry().timeStepMs, "long"),
+      `${percentModeLabel(props.mode)} ${formatPercentExact(
+        displayPercent(step.remainingPercent, props.mode),
+      )}`,
     ];
-    if (view.burnPercentPoints !== null && view.burnPercentPoints > 0) {
+    if (step.burnPercentPoints !== null && step.burnPercentPoints > 0) {
       parts.push(
-        `observed change ${observedChangeText(view.burnPercentPoints, props.mode)} of the allowance`,
+        `observed change ${observedChangeText(step.burnPercentPoints, props.mode)} of the allowance`,
       );
     }
     const note = stateNote();
@@ -331,17 +392,24 @@ export function UsageWindowChart(props: {
   const chartAriaLabel = (): string => {
     const axis = renderAxis();
     const estimate = projection() === undefined ? "" : " An amber dashed line projects runway.";
-    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. Dashed connectors mark monitoring gaps; shaded bands have no history.${estimate}`;
+    const readings = geometry().timeSteps.length;
+    const stepping =
+      geometry().stepKind === "reading"
+        ? `Each of its ${readings} stored ${readings === 1 ? "reading" : "readings"} is its own mark and its own inspection stop`
+        : geometry().stepKind === "time"
+          ? `The axis steps by ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)}; one dot marks each step's latest stored measurement`
+          : `One dot per ${usageStepNoun(geometry().stepKind, geometry().timeStepMs)} marks that step's latest stored measurement`;
+    return `${props.accountLabel} ${props.window.label}: ${percentModeLabel(props.mode).toLowerCase()} percent from ${formatDay(axis.startMs, props.timeZone)} to ${formatDay(axis.endMs, props.timeZone)}. ${stepping}, and time outside the stored history stays empty.${estimate}`;
   };
 
   const pointerAt = (event: PointerEvent): void => {
     const x = pointerPlotX(event, geometry().plot);
     if (x === undefined) return;
-    inspection.inspectPointer(geometry().unitAtX(x));
+    inspection.inspectPointer(geometry().stepAtX(x));
   };
 
   const keyAt = (event: KeyboardEvent): void => {
-    const next = nextInspectionIndex(event, geometry().units.length, active() ?? 0);
+    const next = nextInspectionIndex(event, geometry().timeSteps.length, active() ?? 0);
     if (next === undefined) return;
     event.preventDefault();
     inspection.clearPointer();
@@ -351,39 +419,65 @@ export function UsageWindowChart(props: {
   return (
     <section class="qg-usage-window" aria-labelledby={props.headingId}>
       <header class="qg-usage-window__head">
-        <h3 class="qg-usage-window__title" id={props.headingId}>
-          {props.window.label}
-          <Show when={props.window.measurement === "locally-estimated"}>
-            <span
-              class="qg-usage-window__estimate-tag"
-              title="Locally estimated, not a provider measurement"
-            >
-              est.
-            </span>
-          </Show>
-        </h3>
-        <div class="qg-usage-window__stats">
-          <span class="qg-usage-window__value" title="Latest observed balance">
-            {latestText()}
-            <Show when={latestPercent() !== undefined}>
-              <span class="qg-usage-window__mode">
-                {" "}
-                {percentModeLabel(props.mode).toLowerCase()}
+        <div class="qg-usage-window__ident">
+          <h3 class="qg-usage-window__title" id={props.headingId}>
+            {props.window.label}
+            <Show when={props.window.measurement === "locally-estimated"}>
+              <span
+                class="qg-usage-window__estimate-tag"
+                title="Locally estimated, not a provider measurement"
+              >
+                est.
               </span>
             </Show>
-          </span>
-          {/*
-            Consumed, not the balance: this adds up every observed decrease in
-            the range, so it keeps growing after a reset while the balance above
-            starts over. Both are shares of the window's allowance.
-          */}
-          <span
-            class="qg-usage-window__change"
-            title="Consumed across this range, counted across every reset and gap in it. Not a change in the latest balance above."
-          >
-            {`${observedChangeText(props.window.totals.observedBurnPercentPoints, props.mode)} of the allowance`}
-          </span>
+          </h3>
+          <Show when={latestPercent() !== undefined}>
+            {/* The Quota card chip as-is: same classes, same text, same severity colours. */}
+            <span
+              class="qg-row qg-usage-window__badge"
+              data-kind="percent"
+              data-severity={severity()}
+            >
+              <span class="qg-row__value qg-usage-window__value" title="Latest observed balance">
+                {latestText()} {percentModeLabel(props.mode).toLowerCase()}
+              </span>
+              <Show when={props.percentRefreshing === true}>
+                <InlineBusy
+                  label="Updating the latest observed balance"
+                  class="qg-usage-window__busy"
+                />
+              </Show>
+            </span>
+          </Show>
         </div>
+        <Show when={windowStats()}>
+          {(stats) => (
+            <span class="qg-usage-window__stats" aria-describedby={USAGE_MONITORED_LEGEND_ID}>
+              <For each={stats()}>
+                {(part, index) => (
+                  <>
+                    <Show when={index() > 0}>{" · "}</Show>
+                    {/* The first atom is the monitored burn by contract, so the
+                        legend's own sentence is its tooltip; no marker glyph is
+                        needed to carry a definition the header already names. */}
+                    <span
+                      class="qg-usage-window__stat"
+                      title={index() === 0 ? USAGE_MONITORED_LEGEND_TEXT : undefined}
+                    >
+                      {part}
+                    </span>
+                  </>
+                )}
+              </For>
+              <Show when={props.activityRefreshing === true || props.activityRetained === true}>
+                <InlineBusy
+                  label="Updating recorded tokens and cost"
+                  class="qg-usage-window__busy"
+                />
+              </Show>
+            </span>
+          )}
+        </Show>
       </header>
 
       <div
@@ -392,6 +486,9 @@ export function UsageWindowChart(props: {
           tooltipLayout.chartRef(element);
         }}
         class="qg-chart qg-usage-chart"
+        data-usage-latest-x={geometry().latest?.x}
+        data-usage-step-ms={geometry().timeStepMs > 0 ? geometry().timeStepMs : undefined}
+        data-usage-step-kind={geometry().stepKind}
       >
         <svg
           class="qg-usage-chart__plot"
@@ -406,18 +503,6 @@ export function UsageWindowChart(props: {
             width={geometry().plot.width}
             height={geometry().plot.height}
           />
-
-          <For each={skippedBands()}>
-            {(band) => (
-              <rect
-                class={band.className}
-                x={band.x}
-                y={geometry().plot.top}
-                width={band.width}
-                height={geometry().plot.height}
-              />
-            )}
-          </For>
 
           <For each={PERCENT_TICKS}>
             {(value) => {
@@ -457,37 +542,12 @@ export function UsageWindowChart(props: {
             )}
           </For>
 
-          <For each={geometry().solidPaths}>
+          <For each={geometry().linePaths}>
             {(path) => <path class="qg-usage-chart__line" d={path} />}
-          </For>
-          <For each={geometry().unobservedPaths}>
-            {(path) => <path class="qg-usage-chart__gap" d={path} />}
-          </For>
-          <For each={geometry().isolated}>
-            {(point) => <circle class="qg-usage-chart__sample" cx={point.x} cy={point.y} r="2.2" />}
           </For>
 
           <Show when={geometry().projectionPath}>
             {(path) => <path class="qg-usage-chart__projection" d={path()} />}
-          </Show>
-
-          <Show when={geometry().latest}>
-            {(point) => (
-              <circle class="qg-usage-chart__latest" cx={point().x} cy={point().y} r="3.2" />
-            )}
-          </Show>
-
-          <Show when={geometry().projectionEnd}>
-            {(point) => (
-              <Show when={projection()?.toRemainingPercent !== undefined}>
-                <circle
-                  class="qg-usage-chart__projection-end"
-                  cx={point().x}
-                  cy={point().y}
-                  r="2"
-                />
-              </Show>
-            )}
           </Show>
 
           <For each={geometry().markers}>
@@ -512,8 +572,25 @@ export function UsageWindowChart(props: {
             )}
           </For>
 
-          <Show when={activeView()}>
-            {(view) => (
+          {/* Every time step that holds a reading keeps one dot, so a mark says
+              how much time it stands for — one reading's own instant on a short
+              window, one session or one week on a long one. A reading whose dot
+              would touch its neighbour loses only the dot: it stays a hover and
+              keyboard stop, and a break keeps its marks even where they crowd.
+              Drawn above the line and the projection, below the crosshair. */}
+          <For each={geometry().measurementDots}>
+            {(dot) => (
+              <circle
+                class="qg-usage-chart__dot"
+                cx={dot.x}
+                cy={dot.y}
+                r={USAGE_MEASUREMENT_DOT_RADIUS}
+              />
+            )}
+          </For>
+
+          <Show when={activeStep()}>
+            {(step) => (
               <>
                 <line
                   class="qg-chart__cursor"
@@ -525,7 +602,7 @@ export function UsageWindowChart(props: {
                 <circle
                   class="qg-usage-chart__active-point"
                   cx={activeX()}
-                  cy={geometry().yForPercent(view().remaining)}
+                  cy={geometry().yForPercent(step().remainingPercent)}
                   r="3.4"
                 />
               </>
@@ -544,7 +621,7 @@ export function UsageWindowChart(props: {
           aria-label={`Inspect ${props.accountLabel} ${props.window.label} usage`}
           aria-orientation="horizontal"
           aria-valuemin={1}
-          aria-valuemax={Math.max(1, geometry().units.length)}
+          aria-valuemax={Math.max(1, geometry().timeSteps.length)}
           aria-valuenow={(active() ?? 0) + 1}
           aria-valuetext={ariaText()}
           style={plotInsetStyle(geometry().plot, size)}
@@ -555,53 +632,77 @@ export function UsageWindowChart(props: {
           onKeyDown={keyAt}
         />
 
-        <Show when={activeView()}>
-          {(view) => (
+        <Show when={activeStep()}>
+          {(step) => (
             <output
               ref={tooltipLayout.tooltipRef}
               class="qg-tooltip qg-usage-chart__tooltip"
               style={tooltipStyle()}
             >
-              <div class="qg-usage-tooltip__time">{intervalTime()}</div>
+              <div class="qg-usage-tooltip__time">{stepTime()}</div>
               <div class="qg-usage-tooltip__row">
                 <span>{percentModeLabel(props.mode)}</span>
-                <span>{formatPercentExact(displayPercent(view().remaining, props.mode))}</span>
+                <span>
+                  {formatPercentExact(displayPercent(step().remainingPercent, props.mode))}
+                </span>
               </div>
-              <Show when={view().burnPercentPoints !== null && (view().burnPercentPoints ?? 0) > 0}>
+              <Show when={step().burnPercentPoints !== null && (step().burnPercentPoints ?? 0) > 0}>
                 <div class="qg-usage-tooltip__row">
                   <span>Change of allowance</span>
-                  <span>{observedChangeText(view().burnPercentPoints as number, props.mode)}</span>
+                  <span>{observedChangeText(step().burnPercentPoints as number, props.mode)}</span>
                 </div>
               </Show>
               <Show
-                when={activeIntervalActivity()}
+                when={activeStepActivity()}
                 fallback={
-                  <Show when={activityNote()}>
+                  <Show when={stepActivityNote()}>
                     {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}
                   </Show>
                 }
               >
-                {(totals) => (
-                  <Show
-                    when={activeIntervalHasActivity(totals())}
-                    fallback={<p class="qg-usage-tooltip__note">No recorded activity</p>}
-                  >
-                    <div class="qg-usage-tooltip__row">
-                      <span>Recorded tokens</span>
-                      <span
-                        title={formatExactCount(
-                          activityTokenTotal(totals().tokens, totals().unidentifiedTokens),
-                        )}
-                      >
-                        {activityIntervalTokens(totals())}
-                      </span>
-                    </div>
-                    <div class="qg-usage-tooltip__row">
-                      <span>API equivalent</span>
-                      <span>{activityCostText(totals().tokens, totals().incomplete)}</span>
-                    </div>
-                  </Show>
-                )}
+                {(totals) => {
+                  // One shape for the step's per-model lines: the heaviest
+                  // models, then what the limit left out, then tokens whose
+                  // model was never recorded.
+                  const lines = () => activityModelLines(totals());
+                  return (
+                    <Show
+                      when={stepHasActivity(totals())}
+                      fallback={<p class="qg-usage-tooltip__note">No recorded activity</p>}
+                    >
+                      <div class="qg-usage-tooltip__row">
+                        <span>Recorded tokens</span>
+                        <span
+                          title={formatExactCount(
+                            activityTokenTotal(totals().tokens, totals().unidentifiedTokens),
+                          )}
+                        >
+                          {activityIntervalTokens(totals())}
+                        </span>
+                      </div>
+                      <div class="qg-usage-tooltip__row">
+                        <span>API equivalent</span>
+                        <span>{activityCostText(totals().tokens, totals().incomplete)}</span>
+                      </div>
+                      <Show when={lines().models.length > 0}>
+                        <div class="qg-usage-tooltip__models">
+                          <For each={lines().models}>
+                            {(line) => <div class="qg-usage-tooltip__model">{line}</div>}
+                          </For>
+                        </div>
+                      </Show>
+                      <Show when={lines().more}>
+                        {(more) => <p class="qg-usage-tooltip__note">{more()}</p>}
+                      </Show>
+                      <Show when={lines().unidentified}>
+                        {(line) => <p class="qg-usage-tooltip__note">{line()}</p>}
+                      </Show>
+                      <Show when={lines().upperBound}>
+                        {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}
+                      </Show>
+                    </Show>
+                  );
+                }}
               </Show>
               <Show when={stateNote()}>
                 {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}

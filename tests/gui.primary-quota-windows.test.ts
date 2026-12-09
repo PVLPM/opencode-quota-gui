@@ -1,8 +1,8 @@
 /**
  * Stage 6 projection: primary quota-window references for the native
  * `session.header` tokens. The server names existing percent rows and packs
- * their tracks from the outermost one inward; clients never infer rings from
- * labels, array position or ordinal.
+ * their tracks from the outermost one inward in the effective Quota row order;
+ * clients never infer rings from labels, array position or ordinal.
  */
 import { describe, expect, it } from "vitest";
 import type { PrimaryQuotaWindowRef, ProviderCard } from "../src/contracts/dashboard.js";
@@ -365,14 +365,15 @@ describe("primary quota-window projection", () => {
     expect(cardFor("opencode", [zenBudget])).not.toHaveProperty("primaryQuotaWindows");
   });
 
-  it("rings every Antigravity window a three-window account reports, 5h outermost", () => {
+  it("rings the Antigravity windows in the effective row order", () => {
     const geminiFiveHour = percentEntry({ rowKey: "named:gemini-5h", name: "Gemini 5h" });
     const geminiWeekly = percentEntry({ rowKey: "named:gemini-weekly", name: "Gemini weekly" });
     const thirdPartyWeekly = percentEntry({ rowKey: "named:3p-weekly", name: "3P weekly" });
     const thirdPartyFiveHour = percentEntry({ rowKey: "named:3p-5h", name: "3P 5h" });
-    // Four reported buckets ring exactly two: Gemini 5h on the outer track and
-    // Claude/GPT 5h on the inner one. A weekly window never substitutes for the
-    // missing five-hour bucket. Emission order is not slot order.
+    // Four reported buckets ring exactly two: only the five-hour windows are
+    // members, and their tracks follow the row order this fixture emits, which
+    // deliberately starts with the Claude/GPT 5h bucket. A weekly window never
+    // substitutes for the missing five-hour bucket.
     const card = cardFor("antigravity-cli", [
       thirdPartyFiveHour,
       geminiWeekly,
@@ -386,13 +387,14 @@ describe("primary quota-window projection", () => {
       rowIdForEntry(card.cardId, thirdPartyWeekly),
     );
     expect(card.primaryQuotaWindows).toEqual([
-      expectedWindow(card, geminiFiveHour, 0),
-      expectedWindow(card, thirdPartyFiveHour, 1),
+      expectedWindow(card, thirdPartyFiveHour, 0),
+      expectedWindow(card, geminiFiveHour, 1),
     ]);
     expectValidPrimaryReferences(card);
 
-    // The account observed so far reports three buckets, so all three ring:
-    // Claude/GPT 5h outer, Gemini Weekly middle, Claude/GPT Weekly inner.
+    // The account observed so far reports three buckets, so all three ring in
+    // the same row order: Claude/GPT 5h outer, Gemini Weekly middle,
+    // Claude/GPT Weekly inner.
     const threeWindows = cardFor("antigravity-cli", [
       thirdPartyFiveHour,
       geminiWeekly,
@@ -405,11 +407,12 @@ describe("primary quota-window projection", () => {
     ]);
     expectValidPrimaryReferences(threeWindows);
 
-    // Two windows keep the same order and pack outward-in.
+    // Two windows keep the same rule and pack outward-in, so the row emitted
+    // first is the outer ring.
     const twoWindows = cardFor("antigravity-cli", [thirdPartyWeekly, geminiWeekly]);
     expect(twoWindows.primaryQuotaWindows).toEqual([
-      expectedWindow(twoWindows, geminiWeekly, 0),
-      expectedWindow(twoWindows, thirdPartyWeekly, 1),
+      expectedWindow(twoWindows, thirdPartyWeekly, 0),
+      expectedWindow(twoWindows, geminiWeekly, 1),
     ]);
 
     const undeclared = percentEntry({ rowKey: "named:gemini-daily", name: "Gemini daily" });
@@ -515,20 +518,65 @@ describe("primary quota-window projection", () => {
     ]);
   });
 
-  it("orders the packed rings by window length, shortest outermost, not by emission", () => {
+  it("orders the packed rings by the effective row order, not by window length", () => {
     const fiveHour = percentEntry({ rowKey: "window:five_hour", name: "5h" });
     const weekly = percentEntry({ rowKey: "window:week", name: "Weekly" });
     const monthly = percentEntry({ rowKey: "window:month", name: "Monthly" });
 
-    // Emission order is deliberately long-window first: the window length the
-    // provider declared decides the track, so the shortest window is outer.
+    // Emission order is deliberately long-window first. With no saved row order
+    // the effective order *is* emission order, so the monthly window takes the
+    // outer ring: the retired rule picked the track by window length instead.
     const card = cardFor("openai", [monthly, weekly, fiveHour]);
     expect(card.primaryQuotaWindows).toEqual([
-      expectedWindow(card, fiveHour, 0),
+      expectedWindow(card, monthly, 0),
       expectedWindow(card, weekly, 1),
-      expectedWindow(card, monthly, 2),
+      expectedWindow(card, fiveHour, 2),
     ]);
     expectValidPrimaryReferences(card);
+  });
+
+  it("moves the outer ring to whichever row the user put first", () => {
+    const fiveHour = percentEntry({ rowKey: "window:five_hour", name: "5h" });
+    const weekly = percentEntry({ rowKey: "window:week", name: "Weekly" });
+    const monthly = percentEntry({ rowKey: "window:month", name: "Monthly" });
+    const entries = [fiveHour, weekly, monthly];
+
+    const unordered = cardFor("openai", entries);
+    // Nothing saved: the rings follow emission order, so the 5h window is outer.
+    expect(unordered.primaryQuotaWindows).toEqual([
+      expectedWindow(unordered, fiveHour, 0),
+      expectedWindow(unordered, weekly, 1),
+      expectedWindow(unordered, monthly, 2),
+    ]);
+
+    const withSavedOrder = (saved: RowId[]): ProviderCard => {
+      const [card] = buildProviderCards({
+        probes: [probe("openai", result({ entries }))],
+        preferences: {
+          accountingDetail: "summary",
+          rowOrder: { [unordered.cardId]: saved },
+        },
+        nowMs: NOW,
+      });
+      if (!card) throw new Error("expected an openai card");
+      return card;
+    };
+
+    // Saving Monthly first and 5h second makes Monthly the outermost ring and
+    // pushes Weekly — a row the saved order does not list — behind both of them
+    // in its emission position.
+    const reordered = withSavedOrder([
+      rowIdForEntry(unordered.cardId, monthly),
+      rowIdForEntry(unordered.cardId, fiveHour),
+    ]);
+    expect(reordered.primaryQuotaWindows).toEqual([
+      expectedWindow(reordered, monthly, 0),
+      expectedWindow(reordered, fiveHour, 1),
+      expectedWindow(reordered, weekly, 2),
+    ]);
+    // Identity is untouched by the presentation order.
+    expect(reordered.rows.map((row) => row.rowId)).toEqual(unordered.rows.map((row) => row.rowId));
+    expectValidPrimaryReferences(reordered);
   });
 
   it("uses outer slot 0 for each single-window card family", () => {

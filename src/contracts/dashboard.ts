@@ -30,6 +30,76 @@ export interface DashboardHealth {
 /** Contract revision advertised by `DashboardDataSource.health()`. */
 export const DASHBOARD_CONTRACT_VERSION = 2;
 
+/** Closed outcome kinds for the host's analytics worker. */
+export const ANALYTICS_WORKER_STATES = ["ready", "failed", "disabled", "unknown"] as const;
+export type AnalyticsWorkerState = (typeof ANALYTICS_WORKER_STATES)[number];
+
+/** How the host loaded this plugin's server entry: the kind only, never a path. */
+export const PLUGIN_LOAD_MODES = ["local", "package", "unknown"] as const;
+export type PluginLoadMode = (typeof PLUGIN_LOAD_MODES)[number];
+
+/** Storage engine behind the usage history; one closed name per implementation. */
+export const USAGE_STORE_ENGINES = ["sqlite", "json", "unknown"] as const;
+export type UsageStoreEngine = (typeof USAGE_STORE_ENGINES)[number];
+
+/**
+ * One harness's last import outcome. `unknown` is the ambiguous case: two
+ * outcomes were reported for the same harness, so neither can be current.
+ */
+export const USAGE_HISTORY_IMPORT_STATUSES = [
+  "ok",
+  "unavailable",
+  "error",
+  "disabled",
+  "unknown",
+] as const;
+export type UsageHistoryImportStatus = (typeof USAGE_HISTORY_IMPORT_STATUSES)[number];
+
+/**
+ * Server-side debug facts for "Copy diagnostics": what the Node side of this
+ * plugin sees, so a stale webview and a stale server build are distinguishable.
+ *
+ * Every field is a closed name, a count or a bounded literal. There are
+ * deliberately no paths, usernames, account labels, ids, hashes, tokens,
+ * prompts or session ids: a diagnostics read must be safe to paste. Additive
+ * fields are optional so an older server still answers a newer client.
+ */
+export interface DashboardServerFacts {
+  app: "opencode-quota-gui";
+  /** Contract revision of the server bundle that produced these facts. */
+  contractVersion: number;
+  /** Package version and build stamp the server bundle was stamped with. */
+  version?: string;
+  build?: string;
+  runtime?: {
+    /** `process.platform` (`win32`, `darwin`, `linux`). */
+    platform?: string;
+    /** Kernel release (`os.release()`), never a filesystem path. */
+    release?: string;
+    /** `process.arch`. */
+    arch?: string;
+    /** Node version (`process.version`). */
+    node?: string;
+    /** OpenCode host version the server already resolved at startup. */
+    hostVersion?: string;
+    loadMode?: PluginLoadMode;
+  };
+  usageHistory?: {
+    engine: UsageStoreEngine;
+    schemaVersion?: number;
+    seriesCount?: number;
+    /** Date the oldest reading was recorded. Date only, never a clock time. */
+    oldestReadingDate?: string;
+    newestReadingDate?: string;
+  };
+  imports?: readonly {
+    harness: UsageImportHarness;
+    enabled: boolean;
+    status: UsageHistoryImportStatus;
+  }[];
+  analyticsWorker?: AnalyticsWorkerState;
+}
+
 /** Values a settings payload may carry across the JSON boundary (`null` clears). */
 export type JsonValue =
   | string
@@ -121,6 +191,75 @@ export interface CostedTokens extends TokenStack {
    * the priced total and are never counted as unpriced/unknown tokens.
    */
   recordedCostTokens?: number;
+  /**
+   * `apiEquivalentCostUsd` is an upper bound: at least one contributing row
+   * had prompt-cache reads charged at the input rate because its model carries
+   * no catalog cache-read rate. Real cache hits bill at or below input, so the
+   * figure can only be too high — printed as `≤ $x.xx`.
+   *
+   * Absent means every row was priced with its own cache-read rate (or with no
+   * cache reads at all), never that the price is exact.
+   */
+  upperBound?: true;
+}
+
+/** The additive zero of a recorded total: nothing recorded, nothing priced. */
+export function emptyCostedTokens(): CostedTokens {
+  return {
+    input: 0,
+    cacheRead: 0,
+    cacheWrite: 0,
+    output: 0,
+    reasoning: 0,
+    total: 0,
+    apiEquivalentCostUsd: null,
+    unpricedTokens: 0,
+    unknownTokens: 0,
+  };
+}
+
+/**
+ * Tokens of this total whose price is not included, so its cost can only be a
+ * lower bound. The one completeness rule every surface reads: a partially
+ * priced total is a minimum, never a measured figure.
+ */
+export function hasUnpricedTokens(
+  tokens: Pick<CostedTokens, "unpricedTokens" | "unknownTokens">,
+): boolean {
+  return tokens.unpricedTokens > 0 || tokens.unknownTokens > 0;
+}
+
+/**
+ * Adds one recorded token total into another. Both sides are recorded
+ * quantities, so the categories and their total add up; a price survives only
+ * as the sum of the prices that exist, and a total with no price stays unpriced
+ * rather than claiming a measured zero.
+ *
+ * Shared by the host's attribution read and the Usage view's per-step sum: the
+ * browser may not import `src/gui`, so the arithmetic lives here, where both
+ * sides may use it.
+ */
+export function addCostedTokens(target: CostedTokens, source: CostedTokens): void {
+  target.input += source.input;
+  target.cacheRead += source.cacheRead;
+  target.cacheWrite += source.cacheWrite;
+  target.output += source.output;
+  target.reasoning += source.reasoning;
+  target.total += source.total;
+  target.unpricedTokens += source.unpricedTokens;
+  target.unknownTokens += source.unknownTokens;
+  const usd = source.apiEquivalentCostUsd;
+  if (usd !== null && Number.isFinite(usd)) {
+    target.apiEquivalentCostUsd = (target.apiEquivalentCostUsd ?? 0) + usd;
+  }
+  if (source.recordedCostUsd !== undefined) {
+    target.recordedCostUsd = (target.recordedCostUsd ?? 0) + source.recordedCostUsd;
+  }
+  if (source.recordedCostTokens !== undefined) {
+    target.recordedCostTokens = (target.recordedCostTokens ?? 0) + source.recordedCostTokens;
+  }
+  // A sum that carries any upper-bound row can only be an upper bound itself.
+  if (source.upperBound === true) target.upperBound = true;
 }
 
 export interface Bucket {
@@ -324,7 +463,15 @@ export interface QuotaCardRow {
 
 export type RunwayProjection =
   | { kind: "before_reset"; projectedAtIso: string }
-  | { kind: "lasts_past_reset" };
+  | {
+      kind: "lasts_past_reset";
+      /**
+       * Projected remaining percent at the reset, 0..100. The chart draws the
+       * burn's own trajectory toward it; it is never the current level unless
+       * nothing has been spent yet.
+       */
+      projectedRemainingPercent: number;
+    };
 
 /** Approved maximum number of primary quota-window references per card. */
 export const PRIMARY_QUOTA_WINDOW_LIMIT = 3;
@@ -353,13 +500,17 @@ export function isPrimaryQuotaWindowResultType(resultType: AccountingResultType)
 /**
  * Painted ring track: 0 outermost, 1 middle, 2 innermost.
  *
- * Slots are packed per card: the referenced windows are ordered by the provider
- * rule's window ranks (shortest window outermost, then the provider's model
- * group order) and the surviving rings start at track 0 with no gap between
- * them, so one or two ring windows always occupy the outer tracks. The track is
- * assigned from the card's own set of reported windows, never from current
- * utilization. A window the user hides is a client display choice and leaves
- * its track empty instead of moving the other rings.
+ * Which reported rows may ring is the provider rule's membership decision: its
+ * window ranks, result types and `ringAllAtMost` cap select the candidates, and
+ * a shared rank dedupes two identities into one ring. The order those rings
+ * take is the card's effective Quota row order, so a saved row order decides
+ * which ring is outermost, and the provider's shortest-window preference is
+ * only the fallback for a row the caller placed nowhere. The surviving rings
+ * start at track 0 with no gap between them, so one or two ring windows always
+ * occupy the outer tracks. The track is assigned from the card's own set of
+ * reported windows, never from current utilization. A window the user hides is
+ * a client display choice: the client closes the hole, so the remaining rings
+ * keep the outer tracks and the hidden window holds none.
  */
 export type PrimaryQuotaWindowSlot = 0 | 1 | 2;
 

@@ -371,6 +371,22 @@ describe("analytics read service", () => {
     await service.close();
   });
 
+  it("reports a closed worker state without starting the worker", async () => {
+    const trace: TransportTrace = { init: 0, calls: [], closed: 0 };
+    const createTransport = vi.fn(() => fakeTransport(trace));
+    const service = createAnalyticsReadService({ createTransport });
+
+    // Never started: asking for the state must not construct a transport.
+    expect(service.state()).toBe("disabled");
+    expect(createTransport).not.toHaveBeenCalled();
+
+    await service.home({ range: "24h" });
+    expect(service.state()).toBe("ready");
+
+    await service.close();
+    expect(service.state()).toBe("disabled");
+  });
+
   it("initializes the transport once for simultaneous first callers", async () => {
     let initCalls = 0;
     let releaseInit: (() => void) | undefined;

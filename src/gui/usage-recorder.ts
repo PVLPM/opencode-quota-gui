@@ -6,6 +6,8 @@
  * replays and retained/error/cooldown cards produce evidence, never samples.
  * Writes are serialized on one chain and never block or reject the quota read.
  */
+import { existsSync } from "node:fs";
+
 import type {
   DeleteImportedHistoryResult,
   ProviderCard,
@@ -22,9 +24,12 @@ import { sanitizeSingleLineDisplayText } from "../lib/display-sanitize.js";
 import { getGuiPrivateStatePath } from "../lib/private-state-paths.js";
 import {
   openUsageStore,
+  openUsageStoreReadOnly,
   type UsageCycleInterruption,
   type UsageCycleObservation,
   type UsageCycleSample,
+  type UsageHistoryFacts,
+  type UsageReadStore,
   type UsageSeriesMetadata,
   type UsageStore,
 } from "../lib/usage-store.js";
@@ -76,6 +81,11 @@ export interface UsageRecorder {
   recordClaudeOwnership(sessionId: string, messageId: string): void;
   /** Enabled/disabled and last outcome for the Usage snapshot builder. */
   importStatus(): Promise<UsageImportStatus[]>;
+  /**
+   * Store-level facts for a diagnostics copy. Never creates history: an absent
+   * or locked database answers `undefined`, and nothing is written.
+   */
+  historyFacts(): Promise<UsageHistoryFacts | undefined>;
   /** Priced imported Claude Code / Codex activity for the enabled harnesses. */
   queryImportedActivity(query: UsageActivityQuery): Promise<UsageActivityResult>;
   /**
@@ -400,6 +410,15 @@ export function createUsageRecorder(options: UsageRecorderOptions = {}): UsageRe
     return observation.intervalMs;
   }
 
+  /** One store read that never throws into a diagnostics copy. */
+  function readFacts(target: UsageReadStore): UsageHistoryFacts | undefined {
+    try {
+      return target.historyFacts();
+    } catch {
+      return undefined;
+    }
+  }
+
   return {
     observe(snapshot, capturedEpoch) {
       if (closed) return;
@@ -439,6 +458,32 @@ export function createUsageRecorder(options: UsageRecorderOptions = {}): UsageRe
         );
       }
       return importer.status();
+    },
+
+    async historyFacts() {
+      if (closed) return undefined;
+      // A copy button never creates history. An injected store or an already
+      // open one answers directly; otherwise read the existing file read-only,
+      // and report nothing when this host has not written history yet.
+      if (options.store !== undefined) return readFacts(options.store);
+      const opened = storePromise;
+      if (opened !== undefined) {
+        try {
+          return readFacts(await opened);
+        } catch {
+          return undefined;
+        }
+      }
+      if (!existsSync(path)) return undefined;
+      let reader: UsageReadStore | undefined;
+      try {
+        reader = await openUsageStoreReadOnly(path);
+        return readFacts(reader);
+      } catch {
+        return undefined;
+      } finally {
+        reader?.close();
+      }
     },
 
     queryImportedActivity(query) {

@@ -23,6 +23,7 @@ const PHASES = [
   "historicalPayloadRead",
   "changedPayloadRead",
   "modelUpdate",
+  "activityModelUpdate",
   "dtoAggregation",
   "persistenceWrite",
 ] as const;

@@ -171,6 +171,107 @@ describe("Mistral billing duplicate detection", () => {
     expect(pairs([organization, customer])).toEqual([]);
   });
 
+  it("joins the single organization that reported its customer id", () => {
+    const studio = candidate(
+      { key: "key-studio", source: "opencode.db", sourceId: "studio-row" },
+      success({ identity: { organizationId: ORGANIZATION_ID, customerId: CUSTOMER_ID } }),
+    );
+    const vibe = candidate(
+      { key: "key-vibe", source: "env", sourceId: "vibe-env" },
+      success({ identity: { customerId: CUSTOMER_ID } }),
+    );
+
+    // The customer-only Vibe key is the same billing account as the studio key.
+    expect(pairs([studio, vibe])).toEqual([["studio-row", "vibe-env"]]);
+  });
+
+  it("never merges two known organizations that both claim one customer", () => {
+    const firstOrganization = candidate(
+      { key: "key-a", source: "opencode.db", sourceId: "studio-a" },
+      success({ identity: { organizationId: ORGANIZATION_ID, customerId: CUSTOMER_ID } }),
+    );
+    const secondOrganization = candidate(
+      { key: "key-b", source: "opencode.db", sourceId: "studio-b" },
+      success({ identity: { organizationId: OTHER_ORGANIZATION_ID, customerId: CUSTOMER_ID } }),
+    );
+    const firstCustomerOnly = candidate(
+      { key: "key-c", source: "env", sourceId: "vibe-env" },
+      success({ identity: { customerId: CUSTOMER_ID } }),
+    );
+    const secondCustomerOnly = candidate(
+      { key: "key-d", source: "vibe_dotenv", sourceId: "vibe-dotenv" },
+      success({ identity: { customerId: CUSTOMER_ID } }),
+    );
+
+    // Neither organization absorbs the customer-only keys, and the two
+    // organizations never meet; the customer-only pair keeps its own fallback.
+    expect(
+      pairs([firstOrganization, secondOrganization, firstCustomerOnly, secondCustomerOnly]),
+    ).toEqual([["vibe-dotenv", "vibe-env"]]);
+  });
+
+  it("never links two organizations through one customer-only credential", () => {
+    const withCustomer = candidate(
+      { key: "key-a", source: "opencode.db", sourceId: "studio-a" },
+      success({ identity: { organizationId: ORGANIZATION_ID, customerId: CUSTOMER_ID } }),
+    );
+    const otherOrganization = candidate(
+      { key: "key-b", source: "opencode.db", sourceId: "studio-b" },
+      success({ identity: { organizationId: OTHER_ORGANIZATION_ID } }),
+    );
+    const customerOnly = candidate(
+      { key: "key-c", source: "env", sourceId: "vibe-env" },
+      success({ identity: { customerId: CUSTOMER_ID } }),
+    );
+
+    // The customer-only key joins the one organization that proved the link,
+    // and the organization-only key stays its own account.
+    expect(pairs([withCustomer, otherOrganization, customerOnly])).toEqual([
+      ["studio-a", "vibe-env"],
+    ]);
+  });
+
+  it("is order-independent and resolves every association before assigning any", () => {
+    const studio = candidate(
+      { key: "key-a", source: "opencode.db", sourceId: "studio-a" },
+      success({ identity: { organizationId: ORGANIZATION_ID, customerId: CUSTOMER_ID } }),
+    );
+    const vibe = candidate(
+      { key: "key-b", source: "env", sourceId: "vibe-env" },
+      success({ identity: { customerId: CUSTOMER_ID } }),
+    );
+    const organizationOnly = candidate(
+      { key: "key-c", source: "vibe_dotenv", sourceId: "vibe-dotenv" },
+      success({ identity: { organizationId: ORGANIZATION_ID } }),
+    );
+
+    const expected = pairs([studio, vibe, organizationOnly]);
+    expect(expected).toHaveLength(2);
+    for (const order of [
+      [studio, vibe, organizationOnly],
+      [studio, organizationOnly, vibe],
+      [vibe, studio, organizationOnly],
+      [vibe, organizationOnly, studio],
+      [organizationOnly, studio, vibe],
+      [organizationOnly, vibe, studio],
+    ]) {
+      expect(pairs(order)).toEqual(expected);
+    }
+  });
+
+  it("keeps a customer-only credential without a known organization on its own key", () => {
+    const first = candidate(
+      { key: "key-a", source: "env", sourceId: "vibe-env" },
+      success({ identity: { customerId: CUSTOMER_ID } }),
+    );
+    const second = candidate(
+      { key: "key-b", source: "opencode.db", sourceId: "credential-row-1" },
+      success({ identity: { organizationId: ORGANIZATION_ID } }),
+    );
+
+    expect(pairs([first, second])).toEqual([]);
+  });
+
   it("leaves a failed credential as its own account and never shows it", () => {
     // The environment slot would win the tie-break, but it has no measurement
     // and no identity of its own.

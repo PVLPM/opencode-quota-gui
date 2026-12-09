@@ -23,6 +23,7 @@
 import type {
   AnalyticsGroupQuery,
   AnalyticsGroupSnapshot,
+  AnalyticsWorkerState,
   DashboardDataSource,
   HomeSnapshot,
   ProjectSnapshot,
@@ -78,6 +79,8 @@ import {
   readBundledTemporalCatalog,
 } from "./temporal-status.js";
 import { resolveHostTimeZone } from "./time-zone.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
+import { createUsageActivityRetention } from "./usage-activity-retention.js";
 import type { UsageImportStatus } from "./usage-import-service.js";
 import { createUsageSnapshotBuilder } from "./usage-service.js";
 
@@ -144,6 +147,11 @@ export interface DashboardReadSourceOptions {
   /** Recorder import seams; absent reports imports disabled. */
   usageImportStatus?: () => Promise<UsageImportStatus[]>;
   usageImportedActivity?: (query: UsageActivityQuery) => Promise<UsageActivityResult>;
+  /**
+   * Last known recorded-activity snapshot per range; defaults to this product's
+   * private derived-state file. A test seam can point it at a temporary path.
+   */
+  retainedActivity?: UsageActivityRetention;
 }
 
 export type DashboardReadSource = Pick<
@@ -163,8 +171,18 @@ export type DashboardReadSource = Pick<
    * the analytics worker; `usage` above never does (D7.2, D13).
    */
   usageActivity?: DashboardDataSource["usageActivity"];
+  /**
+   * The last known recorded-activity snapshot per range this source produced.
+   * The snapshot service serves it before a cold open's own read can answer.
+   */
+  retainedActivity?: Pick<UsageActivityRetention, "read">;
   /** One shared analytics refresh per transport tick, if the service loaded. */
   refreshAnalytics?(): Promise<void>;
+  /**
+   * Closed analytics worker state for diagnostics. Never starts the worker: a
+   * service that was never loaded answers `disabled`.
+   */
+  analyticsState?(): AnalyticsWorkerState;
   /** Worker background-generation notifications (lazy; never starts analytics). */
   subscribeAnalytics?(listener: () => void): () => void;
   /** Final host-dispose cleanup; closes the analytics worker. */
@@ -391,12 +409,17 @@ export function createDashboardReadSource(
 ): DashboardReadSource {
   const now = options.now ?? Date.now;
   const timeZone = options.timeZone ?? resolveHostTimeZone();
+  // Lazy: constructing this store touches no disk, so a host that never opens
+  // Usage never reads or writes the derived file.
+  const retainedActivity = options.retainedActivity ?? createUsageActivityRetention();
 
   // -------------------------------------------------------------------------
   // Lazy analytics service
   // -------------------------------------------------------------------------
 
   let analyticsPromise: Promise<DashboardAnalyticsService> | undefined;
+  /** The resolved service, so a diagnostics read never waits on the worker. */
+  let analyticsServiceReady: DashboardAnalyticsService | undefined;
   const analyticsEventListeners = new Set<() => void>();
   let analyticsUnsubscribe: (() => void) | undefined;
 
@@ -492,6 +515,9 @@ export function createDashboardReadSource(
         };
       },
       // The in-memory dataset is rebuilt per request; there is no worker.
+      state() {
+        return "disabled";
+      },
       async refresh() {},
       subscribe() {
         return () => {};
@@ -517,6 +543,7 @@ export function createDashboardReadSource(
       return Promise.reject(error);
     }
     analyticsPromise = created.then((service) => {
+      analyticsServiceReady = service;
       attachAnalyticsEvents(service);
       return service;
     });
@@ -888,6 +915,9 @@ export function createDashboardReadSource(
       : {}),
     // The analytics worker seam: reached only by `activity()`.
     activity,
+    // The enrichment records what it derived and keeps a card's last known
+    // numbers when this read cannot certify that card.
+    retention: retainedActivity,
     now,
     timeZone,
     latestQuotaCards: () => lastQuotaSnapshot?.providers.cards,
@@ -906,6 +936,13 @@ export function createDashboardReadSource(
     if (!analyticsPromise) return;
     const service = await analyticsPromise;
     await service.refresh?.();
+  }
+
+  function analyticsState(): AnalyticsWorkerState {
+    // A quota-only dashboard never loaded analytics; asking must not start it.
+    if (!analyticsPromise) return "disabled";
+    // Still starting, or a legacy in-memory service with no state seam.
+    return analyticsServiceReady?.state?.() ?? "unknown";
   }
 
   function subscribeAnalytics(listener: () => void): () => void {
@@ -927,6 +964,7 @@ export function createDashboardReadSource(
   async function close(): Promise<void> {
     const pending = analyticsPromise;
     analyticsPromise = undefined;
+    analyticsServiceReady = undefined;
     analyticsEventListeners.clear();
     if (analyticsUnsubscribe) {
       analyticsUnsubscribe();
@@ -946,7 +984,9 @@ export function createDashboardReadSource(
     activity,
     usage,
     usageActivity,
+    retainedActivity,
     refreshAnalytics,
+    analyticsState,
     subscribeAnalytics,
     close,
   };

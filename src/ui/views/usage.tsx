@@ -5,40 +5,22 @@ import type { UsageActivitySnapshot, UsageSnapshot } from "../../contracts/usage
 import type { DisplayPreferences } from "../components/quota-card";
 import { EmptyNotice, Skeleton } from "../components/states";
 import { UsageAccountCard } from "../components/usage-account";
-import { UsageImportedSection } from "../components/usage-imported";
-import { Icon, Tooltip } from "../opencode-ui";
+import { standaloneImportedActivity, UsageImportedSection } from "../components/usage-imported";
+import { USAGE_MONITORED_LEGEND_ID, USAGE_MONITORED_LEGEND_TEXT } from "../usage-model";
 import { usageRunwayIndex } from "../usage-runway";
 
-/** The view's one caveat trigger; it seats in the first account header. */
-function UsageInfo(): JSX.Element {
+/** The view's one caveat legend; it sits below every provider card. */
+function UsageLegend(): JSX.Element {
   return (
-    <Tooltip
-      class="qg-usage-info"
-      value={
-        <span class="qg-usage-caveats__body">
-          <span>Dashed grey is a monitoring gap.</span>
-          <span>Amber dashes are the quota card's projected runway.</span>
-          <span>Green is a reset: the window's capacity was restored.</span>
-          <span>
-            The balance is the latest reading. The change adds up every observed decrease in the
-            range, so it keeps counting across resets: both are shares of the window's allowance,
-            not a relative change.
-          </span>
-          <span>
-            Recorded tokens and API-equivalent cost come from a separate activity read. They are
-            observed beside the change, never allocated to it.
-          </span>
-        </span>
-      }
-      triggerTabIndex={0}
-      appearance="large"
-      contentClass="qg-usage-caveats"
-    >
-      <span class="sr-only">About usage history</span>
-      <span class="qg-usage-info__icon" aria-hidden="true">
-        <Icon name="info" size="small" />
-      </span>
-    </Tooltip>
+    <footer class="qg-usage-legend">
+      <p id={USAGE_MONITORED_LEGEND_ID}>{USAGE_MONITORED_LEGEND_TEXT}</p>
+      <p>Tokens and cost are recorded provider activity; API-equivalent cost is not the charge.</p>
+      <p>
+        Dots mark each step's latest reading — one per five-hour session, week or month on a long
+        window — the tooltip names a monitoring gap, amber dashes project runway, green marks a
+        reset.
+      </p>
+    </footer>
   );
 }
 
@@ -46,8 +28,16 @@ function UsageInfo(): JSX.Element {
  * Usage is a Quota-area view, not Analytics: it reads the stored observation
  * history the existing poll collected, so opening it performs no provider
  * request. One compact card per account; the tab already names the view, so the
- * page keeps no heading, counts, legend or footer prose. Everything a reader
- * needs to interpret the plots lives in the one info popover.
+ * page keeps no heading and no counts. What the plots and their numbers mean is
+ * explained once, in the shared legend below every card, never once per card.
+ *
+ * Imported harness activity is grouped into the provider card that bills it:
+ * the host snapshot builder already merged each card's span of it into the
+ * card's own recorded total and its one Usage breakdown, so the view renders a
+ * section on its own only when no card of that harness's provider exists at
+ * all (`standaloneImportedActivity`) — the import stays visible instead of
+ * being dropped. Nothing here names a billing association the payload never
+ * recorded.
  */
 export function UsageView(props: {
   snapshot: UsageSnapshot;
@@ -63,6 +53,13 @@ export function UsageView(props: {
   activity?: UsageActivitySnapshot;
   /** The enrichment read failed, so its absence is a state and not a frame. */
   activityFailed?: boolean;
+  /**
+   * The enrichment is revalidating the payload already on screen. Every card
+   * keeps its last known numbers and shows a small spinner beside them.
+   */
+  activityRefreshing?: boolean;
+  /** The chart read is revalidating its latest balance; it keeps showing it. */
+  usageRefreshing?: boolean;
 }): JSX.Element {
   const runway = createMemo(() => usageRunwayIndex(props.cards, { stale: props.cardsStale }));
   /** An enrichment payload from another range is not this range's activity. */
@@ -72,6 +69,10 @@ export function UsageView(props: {
       : undefined;
   const activityFor = (accountKey: string) =>
     activity()?.accounts.find((entry) => entry.accountKey === accountKey);
+  /** A section stands alone only when no card of its provider exists for it. */
+  const standalone = createMemo(() =>
+    standaloneImportedActivity(activity()?.importedActivity ?? [], props.snapshot.accounts),
+  );
 
   return (
     <section class="qg-section qg-usage-view" aria-label="Usage">
@@ -99,9 +100,11 @@ export function UsageView(props: {
                 nowMs={props.snapshot.generatedAtMs}
                 runwayIndex={runway()}
                 index={index()}
-                info={index() === 0 ? <UsageInfo /> : undefined}
                 activity={activityFor(account.accountKey)}
                 activityFailed={props.activityFailed === true}
+                activityRefreshing={props.activityRefreshing === true}
+                activityStale={activity()?.stale === true}
+                usageRefreshing={props.usageRefreshing === true}
               />
             )}
           </For>
@@ -109,12 +112,16 @@ export function UsageView(props: {
       </Show>
 
       <div class="qg-usage-imported-activity">
-        <For each={activity()?.importedActivity ?? []}>
+        <For each={standalone()}>
           {(section) => (
             <UsageImportedSection activity={section} timeZone={props.snapshot.timeZone} />
           )}
         </For>
       </div>
+
+      <Show when={props.snapshot.accounts.length > 0}>
+        <UsageLegend />
+      </Show>
     </section>
   );
 }

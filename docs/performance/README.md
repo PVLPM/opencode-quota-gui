@@ -81,7 +81,11 @@ message, project, and model values are generated in a disposable SQLite file.
   a dependent failure.
 - `GET /` and `GET /api/v1/health` are sampled into **separate** arrays, so
   their p50/p95/max values are never conflated. Both are real loopback HTTP
-  probes against the dashboard server.
+  probes against the dashboard server. The probes fire every 20 ms for the whole
+  run, so one stalled or refused sample among thousands is a blip, not an
+  outage: `httpIndexNoFailures` and `httpHealthNoFailures` fail only on **three
+  or more consecutive** failed probes on the same endpoint. Isolated misses stay
+  visible in the `failures` total and in `maxConsecutiveFailures`.
 - Host and worker memory before/after/peak. Host peak values are the maximum of
   **25 ms samples**, not a true process peak. Worker `rss` is process-wide on
   Node worker threads; heap/external/arrayBuffers are per-isolate samples
@@ -118,6 +122,34 @@ Useful environment overrides:
 - `ANALYTICS_BENCH_SESSIONS` / `ANALYTICS_BENCH_STEPS` — legacy dense override
   (`rows = sessions * steps`).
 - `OCQ_BENCH_TMP_DIR` — benchmark temp parent (default `<tmp>/opencode`).
+
+## Comparing two builds
+
+The suite measures whichever build `--dist-root <dir>` points at (a directory
+containing `dist/`), so one suite version can measure a baseline copy and a
+candidate identically. Persistence metrics are storage-agnostic: the
+footprint counts the JSON index and sidecar, or `analytics.sqlite` with its
+WAL/SHM (see `storage.md`). Each delta scenario also reports `writeBytes`, the
+process write volume from the refresh until queued persistence settles
+(Windows `WriteTransferCount`, Linux `/proc/self/io`; `null` elsewhere). It
+covers every file the process writes, so it is an upper bound for persistence.
+
+```sh
+# Keep a baseline build outside dist/ (ignored), then build the candidate.
+git worktree add ../baseline <baseline-sha>   # or copy its dist/
+node scripts/benchmark-analytics.mjs --dist-root ../baseline --label baseline
+
+# Alternating A/B/B/A runs with min/p50/p90/max per metric.
+node scripts/benchmark-analytics-ab.mjs --a ../baseline --b . --runs 5 \
+  --runtime bun --out docs/performance/local/runs/ab -- --profile all
+```
+
+Both builds price with their own bundled `dist/data` snapshot because the
+suite isolates every XDG directory. Check that the two snapshots are
+byte-identical before comparing costs. OpenCode runs the dashboard and its
+analytics worker in Bun, so prefer `--runtime bun` for decisions and use Node
+for cross-checks. On Windows, set `BUN_BINARY` to the real `bun.exe`, because
+an npm `bun.cmd` shim cannot be spawned without a shell.
 
 ## Query-plan diagnostic
 
@@ -222,7 +254,7 @@ JSON object is stable (`schemaVersion: 1`). Per profile:
   25 ms, not true peaks.
 - `persistence` — snapshot and presentation sidecar byte sizes.
 - `payload` — JSON sizes for cold/lifetime/tree DTOs.
-- `checks` — correctness, cold-resume, and memory-bound checks.
+- `checks` — correctness, cold-resume, HTTP liveness, and memory-bound checks.
 
 Default output is a concise human table. `--json` writes stable JSON to stdout
 and the table to stderr. `--json-out` writes the same JSON to a path with mode

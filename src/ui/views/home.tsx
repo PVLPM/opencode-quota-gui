@@ -246,6 +246,7 @@ export function HomeView(props: { snapshot: HomeSnapshot; range: RangeKey }): JS
           usage={props.snapshot.usage}
           headingId="qg-home-usage"
           composition={composition()}
+          compositionSlot
           onCompositionPointerChange={onChartPointerChange}
           onCompositionFocusChange={onChartFocusChange}
         />

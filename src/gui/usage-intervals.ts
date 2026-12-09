@@ -6,6 +6,12 @@
  * points, links, intervals and coverage. Attribution is intentionally empty:
  * workstreams C/F fill activity, estimates and breakdown rows.
  *
+ * Runs of several series may be passed together when they describe the same
+ * window recorded by different observers (the live poll and imported readings).
+ * Sorting puts them in time order, each point keeps the `source` that recorded
+ * it, and only one observer's capacity keys are ever compared: two observers
+ * hash different inputs for the same plan, so their keys never prove a change.
+ *
  * Axis choice: `current` starts at the latest epoch's known start — a proven
  * exact provider reset, otherwise the first point of that epoch — and ends at
  * `now`, extended to the latest known reset time when that is still in the
@@ -47,6 +53,12 @@ export interface UsageSamplePoint {
   linked: boolean;
   /** Normalized identity: quantity unit and/or percent capacity + plan. */
   unitKey?: string;
+  /**
+   * The observer that recorded this run. Absent means the whole series has one
+   * source (`UsageSeriesInput.source`). A window that combines series carries
+   * one value per run, so each point keeps its own provenance.
+   */
+  source?: UsageSource;
 }
 
 /** Conflicting-sample evidence: the stored run cannot be trusted at `atMs`. */
@@ -83,6 +95,7 @@ export interface UsageAxisInput {
 /** Store runs to the pure input shape; capacity/unit become identity keys. */
 export function usagePointsFromRuns(
   runs: readonly UsageStoredRunWithPrecision[],
+  source?: UsageSource,
 ): UsageSamplePoint[] {
   return runs.map((run) => {
     const identity = [
@@ -100,6 +113,7 @@ export function usagePointsFromRuns(
         : {}),
       linked: run.linked,
       ...(identity.length > 0 ? { unitKey: identity.join("|") } : {}),
+      ...(source !== undefined ? { source } : {}),
     };
   });
 }
@@ -168,7 +182,12 @@ function boundaryBetween(
   if (reset !== undefined) {
     return { kind: "reset", ...(reset.atMs !== undefined ? { atMs: reset.atMs } : {}) };
   }
-  if (previous.unitKey !== current.unitKey) return { kind: "identity-change" };
+  // A capacity key names the capacity one observer recorded, and two observers
+  // hash different inputs for the same plan. Only the same observer's keys are
+  // comparable, so a combined window never reports their difference as a change.
+  if (previous.source === current.source && previous.unitKey !== current.unitKey) {
+    return { kind: "identity-change" };
+  }
   // The earlier epoch's known boundary is already in the past, but the later
   // observation carries no reset evidence at all: whether it still belongs to
   // that window cannot be established, so the change between them is never a
@@ -444,7 +463,7 @@ export function buildUsageWindowSeries(
     remainingPercent: point.remainingPercent,
     sampleCount: point.sampleCount,
     ...(point.resetAtMs !== undefined ? { resetAtMs: point.resetAtMs } : {}),
-    source: input.source ?? "opencode-poll",
+    source: point.source ?? input.source ?? "opencode-poll",
   }));
 
   const links: UsageLink[] = [];

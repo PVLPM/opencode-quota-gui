@@ -1,13 +1,13 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import type { QuotaCardRow } from "../src/contracts/dashboard.js";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
+import { type Component, createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { describe, expect, it, vi } from "vitest";
+import * as busyModule from "../src/ui/components/busy.js";
+import type { DisplayPreferences } from "../src/ui/components/quota-card.js";
+import * as quotaModule from "../src/ui/components/quota-card.js";
 import { percentRow } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Focused quota-progress and foreground-loading contract.
@@ -18,6 +18,12 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * Loading/Updating analytics copy and border-only motion.
  */
 
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// this file asserts only what renders underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
+
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const styles = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
 const appSource = readFileSync(path.join(repoRoot, "src/ui/app.tsx"), "utf8");
@@ -25,88 +31,10 @@ const appSource = readFileSync(path.join(repoRoot, "src/ui/app.tsx"), "utf8");
 // module both the browser shell and the native panel render.
 const routesSource = readFileSync(path.join(repoRoot, "src/ui/routes.tsx"), "utf8");
 
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (modulePath: string) => Promise<Record<string, unknown>>;
-}
-
-interface QuotaModule {
-  QuotaBar: unknown;
-  quotaUsedPercent: (row: QuotaCardRow) => number | undefined;
-  quotaSeverity: (usedPercent: number | undefined) => "healthy" | "warning" | "critical";
-  rowPercent: (row: QuotaCardRow, preferences: DisplayPreferences) => number | undefined;
-}
-
-interface BusyModule {
-  BUSY_DELAY_MS: number;
-  BusyOverlay: unknown;
-  createBusyIndicator: (delayMs?: number) => {
-    visible: () => boolean;
-    hasData: () => boolean;
-    elapsedSeconds: () => number;
-    update: (state: { active: boolean; hasData: boolean }) => void;
-    dispose: () => void;
-  };
-}
-
-interface DisplayPreferences {
-  percentMode: "used" | "remaining";
-  percentLabelStyle?: "full" | "bare";
-  showRunway: boolean;
-  detailed: boolean;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-let quotaModule: QuotaModule;
-let busyModule: BusyModule;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: path.join(repoRoot, "src/ui"),
-    plugins: [
-      // The quota card imports the public tooltip, whose client portal is not
-      // part of this string-render check.
-      {
-        name: "tooltip-ssr-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({ include: [...SOLID_JSX_SOURCES], ssr: true }),
-    ],
-    resolve: { dedupe: ["solid-js", "solid-js/web", "solid-js/store"] },
-    ssr: { noExternal: ["@opencode/ui"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-  quotaModule = (await graph.load("/components/quota-card.tsx")) as unknown as QuotaModule;
-  busyModule = (await graph.load("/components/busy.tsx")) as unknown as BusyModule;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
-
 function render(component: unknown, props: unknown): string {
-  return graph.renderToString(() => graph.createComponent(component, props));
+  // SAFETY: every caller passes a shipped component and the props it reads; the
+  // helper only needs the markup, so the pair stays component-agnostic here.
+  return renderToString(() => createComponent(component as Component<never>, props as never));
 }
 
 /** First CSS rule body whose selector is a complete list entry. */

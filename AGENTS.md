@@ -35,6 +35,12 @@
 - Preserve user files, active worktrees, and unrelated changes. Keep parallel agent workstreams in separate approved scopes.
 - Do not rewrite history, force-push, merge, tag, release, or publish without authorization.
 
+## Writing tests
+
+- Run component and UI tests inside the Vitest projects in `vitest.config.ts`; never start a private Vite or dev server in a test file. `tests/gui.test-harness-policy.test.ts` fails on a file that does, unless the owner has justified it there.
+- Never synchronize on wall-clock time, tick counts (`setTimeout(…, 0)` as "still in progress"), sleeps, or ratios of elapsed time. Control time (`vi.useFakeTimers`, a clock spy, an injected clock) or wait for an explicit signal or event.
+- `pnpm verify` must pass at default parallelism. Never answer a flaky or slow test with worker caps, environment tweaks or longer timeouts; fix its cause.
+
 ## Verification and review
 
 - Run focused tests during implementation and `pnpm verify` for relevant completed changes. Run Windows-specific checks when required by the change or task.

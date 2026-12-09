@@ -1,7 +1,16 @@
 import {
+  ANALYTICS_WORKER_STATES,
+  type DashboardServerFacts,
+  PLUGIN_LOAD_MODES,
+  USAGE_HISTORY_IMPORT_STATUSES,
+  USAGE_STORE_ENGINES,
+} from "../contracts/dashboard.js";
+import {
   PROVIDER_FAILURE_CATEGORIES,
   type ProviderFailureCategory,
 } from "../contracts/provider-failure.js";
+import { serverFactText, usageHistoryFacts } from "../contracts/server-facts.js";
+import { isUsageImportHarness, type UsageImportHarness } from "../contracts/usage.js";
 import { getQuotaProviderRegistration } from "../lib/provider-metadata.js";
 import type { CanonicalQuotaProviderId } from "../lib/provider-registration.js";
 
@@ -32,6 +41,18 @@ interface NativeSettingsCopyProviderSummary {
 export interface NativeSettingsCopyDiagnosticsInput {
   readonly appVersion?: string | null;
   readonly hostVersion?: string | null;
+  /** Build stamp of this page's bundle; same charset the build runner stamps. */
+  readonly build?: string | null;
+  /** Contract revision embedded in this page (`DASHBOARD_CONTRACT_VERSION`). */
+  readonly dashboardContractVersion?: number | null;
+  /**
+   * Usage-import switches, only from settings values the page already holds.
+   * Both flags must be present; a partial record is not trustworthy.
+   */
+  readonly usageImports?: {
+    readonly claudeCode?: boolean;
+    readonly codex?: boolean;
+  } | null;
   readonly providerAvailability?: {
     readonly enabledCount?: number;
     readonly availableCount?: number;
@@ -65,12 +86,24 @@ export interface NativeSettingsCopyDiagnosticsInput {
       readonly phase?: NativeSettingsCopyTemporalPhase;
     }[];
   };
+  /**
+   * Server-side facts from the `diagnostics` RPC, or `null` when the read was
+   * attempted and failed. Omitted means the caller never asked: a read that was
+   * not attempted prints no server lines at all.
+   */
+  readonly server?: DashboardServerFacts | null;
 }
 
 export interface NativeSettingsCopyDiagnostics {
   readonly schemaVersion: 1;
   readonly appVersion?: string;
   readonly hostVersion?: string;
+  readonly build?: string;
+  readonly dashboardContractVersion?: number;
+  readonly usageImports?: {
+    readonly claudeCode: boolean;
+    readonly codex: boolean;
+  };
   readonly providers?: {
     readonly enabledCount?: number;
     readonly availableCount?: number;
@@ -101,11 +134,15 @@ export interface NativeSettingsCopyDiagnostics {
     readonly discoveredCount: number;
     readonly phases: Readonly<Record<NativeSettingsCopyTemporalPhase, number>>;
   };
+  /** Sanitized server facts, or the marker that the read returned nothing. */
+  readonly server?: DashboardServerFacts | "unavailable";
 }
 
 const MAX_COUNT = 1_000_000;
 const MAX_TEMPORAL_PROVIDERS = 10_000;
 const VERSION_RE = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
+/** Matches `BUILD_PATTERN` in scripts/build-identity.mjs: hex sha, optional -dirty. */
+const BUILD_RE = /^[a-f0-9]{7,40}(?:-dirty)?$/;
 
 const PROBE_STATUSES: readonly NativeSettingsCopyProbeStatus[] = [
   "success",
@@ -135,6 +172,21 @@ const MAX_PROVIDER_STATUS_ENTRIES = 256;
 
 type UnknownRecord = Record<string, unknown>;
 type Mutable<T> = { -readonly [K in keyof T]: T[K] };
+/** Writable working copy of the closed DTO, built field-by-field. */
+type NativeSettingsCopyDiagnosticsDraft = {
+  schemaVersion: 1;
+  appVersion?: string;
+  hostVersion?: string;
+  build?: string;
+  dashboardContractVersion?: number;
+  usageImports?: NativeSettingsCopyDiagnostics["usageImports"];
+  providers?: NativeSettingsCopyDiagnostics["providers"];
+  quota?: NativeSettingsCopyDiagnostics["quota"];
+  configuration?: NativeSettingsCopyDiagnostics["configuration"];
+  pricing?: NativeSettingsCopyDiagnostics["pricing"];
+  temporal?: NativeSettingsCopyDiagnostics["temporal"];
+  server?: NativeSettingsCopyDiagnostics["server"];
+};
 
 function asRecord(value: unknown): UnknownRecord | undefined {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -154,6 +206,56 @@ function validCount(value: unknown): value is number {
 
 function validVersion(value: unknown): value is string {
   return typeof value === "string" && value.length <= 32 && VERSION_RE.test(value);
+}
+
+function validBuild(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 48 && BUILD_RE.test(value);
+}
+
+function validContractVersion(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= 9999;
+}
+
+function projectUsageImports(value: unknown): NativeSettingsCopyDiagnostics["usageImports"] {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  const claudeCode = input.claudeCode;
+  const codex = input.codex;
+  // All-or-nothing: one switch without the other is not a state worth copying.
+  if (typeof claudeCode !== "boolean" || typeof codex !== "boolean") return undefined;
+  return { claudeCode, codex };
+}
+
+/**
+ * Identity facts validated identically at both DTO boundaries: projection from
+ * backend input and re-validation inside the formatter's sanitizer.
+ */
+function projectHeaderFacts(input: UnknownRecord): {
+  appVersion?: string;
+  hostVersion?: string;
+  build?: string;
+  dashboardContractVersion?: number;
+  usageImports?: NativeSettingsCopyDiagnostics["usageImports"];
+} {
+  const appVersion = input.appVersion;
+  const hostVersion = input.hostVersion;
+  const build = input.build;
+  const dashboardContractVersion = input.dashboardContractVersion;
+  const usageImports = projectUsageImports(input.usageImports);
+  const projected: {
+    appVersion?: string;
+    hostVersion?: string;
+    build?: string;
+    dashboardContractVersion?: number;
+    usageImports?: NativeSettingsCopyDiagnostics["usageImports"];
+  } = {};
+  if (validVersion(appVersion)) projected.appVersion = appVersion;
+  if (validVersion(hostVersion)) projected.hostVersion = hostVersion;
+  if (validBuild(build)) projected.build = build;
+  if (validContractVersion(dashboardContractVersion))
+    projected.dashboardContractVersion = dashboardContractVersion;
+  if (usageImports !== undefined) projected.usageImports = usageImports;
+  return projected;
 }
 
 function canonicalProviderId(value: unknown): CanonicalQuotaProviderId | undefined {
@@ -361,6 +463,122 @@ function projectTemporal(value: unknown): NativeSettingsCopyDiagnostics["tempora
   };
 }
 
+const MAX_SERVER_IMPORT_ENTRIES = 8;
+
+function projectServerRuntime(value: unknown): DashboardServerFacts["runtime"] {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  const platform = serverFactText(input.platform, "platform");
+  const release = serverFactText(input.release, "release");
+  const arch = serverFactText(input.arch, "arch");
+  const node = serverFactText(input.node, "node");
+  const hostVersion = serverFactText(input.hostVersion, "hostVersion");
+  const loadMode = isOneOf(input.loadMode, PLUGIN_LOAD_MODES) ? input.loadMode : undefined;
+  const projected: Mutable<NonNullable<DashboardServerFacts["runtime"]>> = {};
+  if (platform !== undefined) projected.platform = platform;
+  if (release !== undefined) projected.release = release;
+  if (arch !== undefined) projected.arch = arch;
+  if (node !== undefined) projected.node = node;
+  if (hostVersion !== undefined) projected.hostVersion = hostVersion;
+  if (loadMode !== undefined) projected.loadMode = loadMode;
+  return Object.keys(projected).length > 0 ? projected : undefined;
+}
+
+function projectServerUsageHistory(value: unknown): DashboardServerFacts["usageHistory"] {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  const engine = isOneOf(input.engine, USAGE_STORE_ENGINES) ? input.engine : undefined;
+  if (engine === undefined) return undefined;
+  return usageHistoryFacts({
+    engine,
+    schemaVersion: validCount(input.schemaVersion) ? input.schemaVersion : undefined,
+    seriesCount: validCount(input.seriesCount) ? input.seriesCount : undefined,
+    oldestReadingDate: projectReadingDate(input.oldestReadingDate),
+    newestReadingDate: projectReadingDate(input.newestReadingDate),
+  });
+}
+
+/** A UTC calendar day (`YYYY-MM-DD`); a diagnostics copy carries no clock time. */
+function projectReadingDate(value: unknown): string | undefined {
+  return serverFactText(value, "date");
+}
+
+function projectServerImports(
+  value: unknown,
+): NonNullable<DashboardServerFacts["imports"]> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const byHarness = new Map<
+    UsageImportHarness,
+    {
+      harness: UsageImportHarness;
+      enabled: boolean;
+      status: (typeof USAGE_HISTORY_IMPORT_STATUSES)[number];
+    }
+  >();
+  for (const rawEntry of value.slice(0, MAX_SERVER_IMPORT_ENTRIES)) {
+    const entry = asRecord(rawEntry);
+    if (!entry) continue;
+    const harness = isUsageImportHarness(entry.harness) ? entry.harness : undefined;
+    const status = isOneOf(entry.status, USAGE_HISTORY_IMPORT_STATUSES) ? entry.status : undefined;
+    if (harness === undefined || status === undefined) continue;
+    if (byHarness.has(harness)) {
+      // Two outcomes for one harness cannot both be current: report neither.
+      byHarness.set(harness, { harness, enabled: false, status: "unknown" });
+      continue;
+    }
+    byHarness.set(harness, { harness, enabled: entry.enabled === true, status });
+  }
+  if (byHarness.size === 0) return undefined;
+  return [...byHarness.values()].sort((left, right) =>
+    left.harness < right.harness ? -1 : left.harness > right.harness ? 1 : 0,
+  );
+}
+
+/**
+ * Project a server-facts payload into the same closed shape the transport
+ * guard accepts. Every field is re-validated against its own charset here: the
+ * clipboard is the last boundary, so nothing unproven survives it.
+ */
+function projectServerFacts(value: unknown): DashboardServerFacts | undefined {
+  const input = asRecord(value);
+  if (!input) return undefined;
+  if (input.app !== "opencode-quota-gui") return undefined;
+  const contractVersion = validContractVersion(input.contractVersion)
+    ? input.contractVersion
+    : undefined;
+  if (contractVersion === undefined) return undefined;
+  const version = serverFactText(input.version, "version");
+  const build = serverFactText(input.build, "build");
+  const runtime = projectServerRuntime(input.runtime);
+  const usageHistory = projectServerUsageHistory(input.usageHistory);
+  const imports = projectServerImports(input.imports);
+  const analyticsWorker = isOneOf(input.analyticsWorker, ANALYTICS_WORKER_STATES)
+    ? input.analyticsWorker
+    : undefined;
+  return {
+    app: "opencode-quota-gui",
+    contractVersion,
+    ...(version !== undefined ? { version } : {}),
+    ...(build !== undefined ? { build } : {}),
+    ...(runtime !== undefined ? { runtime } : {}),
+    ...(usageHistory !== undefined ? { usageHistory } : {}),
+    ...(imports !== undefined ? { imports } : {}),
+    ...(analyticsWorker !== undefined ? { analyticsWorker } : {}),
+  };
+}
+
+/**
+ * The server section of a diagnostics copy: the facts, or the single marker
+ * that the read failed. A missing value is never a reason to hide the section.
+ */
+function projectServerSection(value: unknown): DashboardServerFacts | "unavailable" | undefined {
+  if (value === null || value === "unavailable") return "unavailable";
+  if (value === undefined) return undefined;
+  const facts = projectServerFacts(value);
+  // An unreadable payload is as usable as a failed read, and says so.
+  return facts ?? "unavailable";
+}
+
 /**
  * Project backend diagnostics into a fresh, closed, privacy-safe DTO. Unknown
  * properties are never enumerated or copied; malformed source data is omitted.
@@ -368,30 +586,18 @@ function projectTemporal(value: unknown): NativeSettingsCopyDiagnostics["tempora
 export function projectNativeSettingsCopyDiagnostics(
   source: NativeSettingsCopyDiagnosticsInput,
 ): NativeSettingsCopyDiagnostics {
-  const projected: {
-    schemaVersion: 1;
-    appVersion?: string;
-    hostVersion?: string;
-    providers?: NativeSettingsCopyDiagnostics["providers"];
-    quota?: NativeSettingsCopyDiagnostics["quota"];
-    configuration?: NativeSettingsCopyDiagnostics["configuration"];
-    pricing?: NativeSettingsCopyDiagnostics["pricing"];
-    temporal?: NativeSettingsCopyDiagnostics["temporal"];
-  } = { schemaVersion: 1 };
+  const projected: NativeSettingsCopyDiagnosticsDraft = { schemaVersion: 1 };
 
   try {
     const input = asRecord(source);
     if (!input) return projected;
-    const appVersion = input.appVersion;
-    const hostVersion = input.hostVersion;
+    Object.assign(projected, projectHeaderFacts(input));
     const providerAvailability = input.providerAvailability;
     const providerStatusesValue = input.providerStatuses;
     const quotaValue = input.quota;
     const configurationValue = input.configuration;
     const pricingValue = input.pricing;
     const temporalValue = input.temporal;
-    if (validVersion(appVersion)) projected.appVersion = appVersion;
-    if (validVersion(hostVersion)) projected.hostVersion = hostVersion;
     const providerAvailabilitySummary = projectProviders(providerAvailability);
     const providerStatuses = projectProviderStatuses(providerStatusesValue);
     const providers =
@@ -410,6 +616,8 @@ export function projectNativeSettingsCopyDiagnostics(
     if (configuration !== undefined) projected.configuration = configuration;
     if (pricing !== undefined) projected.pricing = pricing;
     if (temporal !== undefined) projected.temporal = temporal;
+    const server = projectServerSection(input.server);
+    if (server !== undefined) projected.server = server;
     return projected;
   } catch {
     // A hostile or broken getter is not diagnostic content. Fail closed without
@@ -425,26 +633,14 @@ function sanitizeDto(value: unknown): NativeSettingsCopyDiagnostics {
     if (!input) return empty;
     const schemaVersion = input.schemaVersion;
     if (schemaVersion !== 1) return empty;
-    const appVersion = input.appVersion;
-    const hostVersion = input.hostVersion;
     const providersValue = input.providers;
     const quotaValue = input.quota;
     const configurationValue = input.configuration;
     const pricingValue = input.pricing;
     const temporalValue = input.temporal;
-    const safe: {
-      schemaVersion: 1;
-      appVersion?: string;
-      hostVersion?: string;
-      providers?: NativeSettingsCopyDiagnostics["providers"];
-      quota?: NativeSettingsCopyDiagnostics["quota"];
-      configuration?: NativeSettingsCopyDiagnostics["configuration"];
-      pricing?: NativeSettingsCopyDiagnostics["pricing"];
-      temporal?: NativeSettingsCopyDiagnostics["temporal"];
-    } = { schemaVersion: 1 };
+    const safe: NativeSettingsCopyDiagnosticsDraft = { schemaVersion: 1 };
 
-    if (validVersion(appVersion)) safe.appVersion = appVersion;
-    if (validVersion(hostVersion)) safe.hostVersion = hostVersion;
+    Object.assign(safe, projectHeaderFacts(input));
     const providers = projectProviders(providersValue);
     const quota = projectQuota(quotaValue);
     const configuration = projectConfiguration(configurationValue);
@@ -453,6 +649,9 @@ function sanitizeDto(value: unknown): NativeSettingsCopyDiagnostics {
     if (quota !== undefined) safe.quota = quota;
     if (configuration !== undefined) safe.configuration = configuration;
     if (pricing !== undefined) safe.pricing = pricing;
+
+    const server = projectServerSection(input.server);
+    if (server !== undefined) safe.server = server;
 
     const temporal = asRecord(temporalValue);
     const rawStatus = temporal?.status;
@@ -507,6 +706,74 @@ function plural(count: number, singular: string, pluralForm = `${singular}s`): s
   return `${count} ${count === 1 ? singular : pluralForm}`;
 }
 
+/** `unknown` for a value the server could not prove; a line is never dropped for it. */
+function text(value: string | undefined): string {
+  return value ?? "unknown";
+}
+
+function countText(value: number | undefined): string {
+  return value === undefined ? "unknown" : String(value);
+}
+
+function importLine(entry: NonNullable<DashboardServerFacts["imports"]>[number]): string {
+  const harness = entry.harness === "claude-code" ? "Claude Code" : "Codex";
+  if (entry.status === "unknown") return `${harness} unknown`;
+  return entry.enabled ? `${harness} enabled, last import ${entry.status}` : `${harness} disabled`;
+}
+
+/** Both build stamps, so a stale webview and a stale server are told apart. */
+function buildMatchLine(webview: string | undefined, server: string | undefined): string {
+  if (webview === undefined || server === undefined) {
+    return `Build match: unknown (webview ${text(webview)}, server ${text(server)})`;
+  }
+  return webview === server
+    ? `Build match: same (${webview})`
+    : `Build match: mismatch (webview ${webview}, server ${server})`;
+}
+
+function contractMatchLine(webview: number | undefined, server: number): string {
+  if (webview === undefined) {
+    return `Contract match: unknown (webview unknown, server ${server})`;
+  }
+  return webview === server
+    ? `Contract match: same (${server})`
+    : `Contract match: mismatch (webview ${webview}, server ${server})`;
+}
+
+/** What the Node side sees, printed next to the webview's own identity lines. */
+function serverLines(server: DashboardServerFacts | "unavailable", lines: string[]): void {
+  if (server === "unavailable") {
+    lines.push("Server facts: unavailable");
+    return;
+  }
+  const runtime = server.runtime;
+  const usageHistory = server.usageHistory;
+  const imports = server.imports ?? [];
+  lines.push(
+    `Server build: ${text(server.version)} (${text(server.build)})`,
+    `Server contract: ${server.contractVersion}`,
+    `Server runtime: ${[
+      `platform ${text(runtime?.platform)}`,
+      `release ${text(runtime?.release)}`,
+      `arch ${text(runtime?.arch)}`,
+      `Node ${text(runtime?.node)}`,
+      `OpenCode ${text(runtime?.hostVersion)}`,
+      `load mode ${text(runtime?.loadMode)}`,
+    ].join("; ")}`,
+    `Usage history: ${[
+      `engine ${text(usageHistory?.engine)}`,
+      `schema ${countText(usageHistory?.schemaVersion)}`,
+      `series ${countText(usageHistory?.seriesCount)}`,
+      `oldest reading ${text(usageHistory?.oldestReadingDate)}`,
+      `newest reading ${text(usageHistory?.newestReadingDate)}`,
+    ].join("; ")}`,
+    imports.length === 0
+      ? "Import status: unknown"
+      : `Import status: ${imports.map(importLine).join("; ")}`,
+    `Analytics worker: ${text(server.analyticsWorker)}`,
+  );
+}
+
 /** Format only the closed DTO, using fixed labels and controlled enum values. */
 export function formatNativeSettingsCopyDiagnostics(
   diagnostics: NativeSettingsCopyDiagnostics,
@@ -515,6 +782,26 @@ export function formatNativeSettingsCopyDiagnostics(
   const lines = ["Native Settings diagnostics"];
   if (safe.appVersion !== undefined) lines.push(`Application version: ${safe.appVersion}`);
   if (safe.hostVersion !== undefined) lines.push(`Host version: ${safe.hostVersion}`);
+  if (safe.build !== undefined) lines.push(`Build: ${safe.build}`);
+  if (safe.dashboardContractVersion !== undefined)
+    lines.push(`Dashboard contract: ${safe.dashboardContractVersion}`);
+  if (safe.usageImports !== undefined)
+    lines.push(
+      `Usage imports: Claude Code ${safe.usageImports.claudeCode ? "on" : "off"}, Codex ${
+        safe.usageImports.codex ? "on" : "off"
+      }`,
+    );
+
+  const server = safe.server;
+  if (server !== undefined) {
+    serverLines(server, lines);
+    if (server !== "unavailable") {
+      lines.push(
+        buildMatchLine(safe.build, server.build),
+        contractMatchLine(safe.dashboardContractVersion, server.contractVersion),
+      );
+    }
+  }
 
   const providers = safe.providers;
   if (providers) {

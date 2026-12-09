@@ -44,6 +44,7 @@ import {
   totalTokenBuckets,
 } from "./token-buckets.js";
 import {
+  cacheReadPricedAtInputRate,
   calculateUsdFromTokenBuckets,
   splitTokenBucketsByRate,
   tokenRateCoverage,
@@ -275,6 +276,39 @@ const PROVIDER_MODEL_PRICING_ALIASES: Readonly<Record<string, Readonly<Record<st
     "deepseek-v4-flash": "deepseek-v4.1-flash",
   },
 };
+
+/** The routes that record a Claude turn, and therefore its bare aliases. */
+const CLAUDE_ALIAS_RECORDING_PROVIDERS: ReadonlySet<string> = new Set([
+  "anthropic",
+  "claude-agent",
+]);
+
+/**
+ * The model identity a recorded row is listed under.
+ *
+ * One model can reach the store under two names: OpenCode's recorder writes the
+ * runtime alias a user picked (`opus`), while a Claude Code transcript writes the
+ * full model id it ran (`claude-opus-5-5`). They are the same model, so a model
+ * list groups them under the priced target instead of printing both. The alias
+ * table above is the only list of those names — this reads it, it never grows a
+ * second one — and a provider that declares no aliases is returned unchanged.
+ */
+export function canonicalModelIdentity(providerID: string | undefined, modelId: string): string {
+  const declared =
+    providerID === undefined ? undefined : PROVIDER_MODEL_PRICING_ALIASES[providerID]?.[modelId];
+  if (declared !== undefined) return declared;
+  // A Claude turn is recorded either by the billed provider itself (`anthropic`)
+  // or by the OpenCode route that bills it (`claude-agent`); both record the
+  // unversioned aliases the Anthropic catalog declares, and neither gets a
+  // second list here. Any other route keeps its own model name untouched.
+  if (
+    CLAUDE_ALIAS_RECORDING_PROVIDERS.has(providerID ?? "") &&
+    isClaudeAgentPricingAlias(modelId)
+  ) {
+    return PROVIDER_MODEL_PRICING_ALIASES.anthropic?.[modelId] ?? modelId;
+  }
+  return modelId;
+}
 
 /**
  * Resolve an explicitly authoritative provider-scoped alias to a priced model.
@@ -902,7 +936,7 @@ export function resolveAliasPricingProvenance(source: {
  * cache read/write, so their sum is the request context a context tier measures.
  */
 function promptTokenCount(tokens: TokenBuckets): number {
-  return tokens.input + tokens.cache_read + tokens.cache_write;
+  return tokens.input + tokens.cache_read + tokens.cache_write + (tokens.cache_write_1h ?? 0);
 }
 
 /**
@@ -913,7 +947,9 @@ function promptTokenCount(tokens: TokenBuckets): number {
 function calculateKnownCost(
   rates: CostBuckets,
   tokens: TokenBuckets,
-): { ok: true; costUsd: number; unpricedTokens?: number } | { ok: false } {
+):
+  | { ok: true; costUsd: number; unpricedTokens?: number; cacheReadAtInputRate?: true }
+  | { ok: false } {
   const coverage = tokenRateCoverage(rates, tokens);
   if (coverage.pricedTokens === 0 && coverage.unpricedTokens > 0) {
     return { ok: false };
@@ -922,6 +958,7 @@ function calculateKnownCost(
     ok: true,
     costUsd: calculateUsdFromTokenBuckets(rates, tokens),
     ...(coverage.unpricedTokens > 0 ? { unpricedTokens: coverage.unpricedTokens } : {}),
+    ...(cacheReadPricedAtInputRate(rates, tokens) ? { cacheReadAtInputRate: true as const } : {}),
   };
 }
 
@@ -1072,6 +1109,8 @@ export function calculateCostUsd(params: {
       costUsd: number;
       /** Positive tokens whose buckets had no applicable rate; absent when complete. */
       unpricedTokens?: number;
+      /** Cache hits were charged at the input rate, so the cost is an upper bound. */
+      cacheReadAtInputRate?: true;
       contextTierSize?: number;
     }
   | { ok: false; reason?: string } {
@@ -1125,6 +1164,11 @@ export type TokenPricingOutcome =
       status: "priced";
       key: PricedKey;
       costUsd: number;
+      /**
+       * Cache hits priced at the input rate because the model has no
+       * cache-read rate: `costUsd` is an upper bound, never a lower one.
+       */
+      cacheReadAtInputRate?: true;
       /** Present only when a context tier applied. */
       contextTierSize?: number;
     }
@@ -1135,6 +1179,8 @@ export type TokenPricingOutcome =
       costUsd: number;
       /** Positive tokens whose buckets had no applicable rate. */
       unpricedTokens: number;
+      /** Cache hits taxed at the input rate; see the `priced` outcome. */
+      cacheReadAtInputRate?: true;
       /** Present only when a context tier applied to the priced buckets. */
       contextTierSize?: number;
     }
@@ -1193,12 +1239,15 @@ export function priceTokenBuckets(params: {
   if (priced.ok) {
     const contextTier =
       priced.contextTierSize !== undefined ? { contextTierSize: priced.contextTierSize } : {};
+    const upperBound =
+      priced.cacheReadAtInputRate === true ? { cacheReadAtInputRate: true as const } : {};
     if (priced.unpricedTokens !== undefined && priced.unpricedTokens > 0) {
       return {
         status: "partial",
         key,
         costUsd: priced.costUsd,
         unpricedTokens: priced.unpricedTokens,
+        ...upperBound,
         ...contextTier,
       };
     }
@@ -1206,6 +1255,7 @@ export function priceTokenBuckets(params: {
       status: "priced",
       key,
       costUsd: priced.costUsd,
+      ...upperBound,
       ...contextTier,
     };
   }

@@ -1,17 +1,21 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createComponent } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
+import { BUILD_IDENTITY } from "../src/contracts/build-identity.js";
 import {
   DASHBOARD_CONTRACT_VERSION,
   type DashboardEvent,
   type DashboardHealth,
 } from "../src/contracts/dashboard";
 import type { UsageRangeKey } from "../src/contracts/usage";
+import { App } from "../src/ui/app.js";
 import type { DashboardClient } from "../src/ui/dashboard-client";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
-import type { TestNode } from "./fixtures/gui-test-renderer.js";
+import {
+  createTestRoot,
+  elementsNamed,
+  mountTestTree,
+  type TestNode,
+  textOf,
+} from "./fixtures/gui-test-renderer.js";
 import {
   homeSnapshot,
   projectSnapshot,
@@ -19,7 +23,6 @@ import {
   settingsSnapshot,
 } from "./fixtures/gui-ui-fixtures.js";
 import { validUsageSnapshot } from "./helpers/dashboard-dto-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Build identity in the shell (design spec §7, §10).
@@ -34,108 +37,32 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * build-only difference.
  */
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const rendererPath = fileURLToPath(new URL("./fixtures/gui-test-renderer.ts", import.meta.url));
-const solidWebShimPath = fileURLToPath(new URL("./fixtures/gui-solid-web.ts", import.meta.url));
+/**
+ * The build-time value Vite substitutes in both the product build and this rig.
+ * `vi.hoisted` puts it on the global scope before any module reads it, which is
+ * what the build's textual substitution does at compile time.
+ */
+const { BROWSER_IDENTITY } = vi.hoisted(() => {
+  const identity: { version: string; build: string } = {
+    version: "1.0.0",
+    build: "a1b2c3d4e5f6-dirty",
+  };
+  vi.stubGlobal("__OPENCODE_QUOTA_BUILD_IDENTITY__", identity);
+  return { BROWSER_IDENTITY: identity };
+});
 
-/** The build-time value Vite substitutes in both the product build and this rig. */
-const BROWSER_IDENTITY = { version: "1.0.0", build: "a1b2c3d4e5f6-dirty" } as const;
+// The public tooltip imports Kobalte's client-only portal at module load. These
+// tests never assert tooltip content, so the boundary keeps the shipped app
+// graph loadable without a DOM.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
+
 const MISMATCH = "Build mismatch · restart OpenCode";
 
-interface RenderGraph {
-  app: (props: { client: DashboardClient }) => TestNode;
-  identity: () => { version: string; build: string };
-  createTestRoot: () => TestNode;
-  mount: (code: () => TestNode, root: TestNode) => () => void;
-  textOf: (node: TestNode) => string;
-  elementsNamed: (node: TestNode, tag: string) => TestNode[];
+function app(props: { client: DashboardClient }) {
+  return createComponent(App, props);
 }
-
-let server: ViteDevServer | undefined;
-let graph: RenderGraph;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    plugins: [
-      // The public tooltip imports Kobalte's client-only portal at module load.
-      // These tests never assert tooltip content, so the boundary keeps the
-      // shipped app graph loadable without a DOM.
-      {
-        name: "tooltip-render-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({
-        include: [...SOLID_JSX_SOURCES],
-        // `universal` writes the tree through the fixture renderer rather than the
-        // DOM; the components themselves are the shipped ones.
-        solid: { generate: "universal", moduleName: "@gui-test-renderer" },
-      }),
-    ],
-    define: { __OPENCODE_QUOTA_BUILD_IDENTITY__: JSON.stringify(BROWSER_IDENTITY) },
-    resolve: {
-      alias: [
-        { find: "@gui-test-renderer", replacement: rendererPath },
-        // The client build of the reactive core. Under the node condition the
-        // signals would be the server's inert ones and the shell would not update.
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "dist", "solid.js"),
-        },
-        // Kobalte's `Dynamic` needs a DOM-free body on this rig; the shim keeps
-        // the real controls while the output stays plain objects.
-        { find: /^solid-js\/web$/, replacement: solidWebShimPath },
-        {
-          find: /^solid-js\/store$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "store", "dist", "store.js"),
-        },
-      ],
-    },
-    // The settings controls pull Kobalte and its Solid helpers through
-    // `@opencode/ui`; they have to run on the same client runtime as the shell.
-    ssr: {
-      noExternal: [
-        "solid-js",
-        "solid-js/universal",
-        "@opencode/ui",
-        "@kobalte/core",
-        "@kobalte/utils",
-        "@kitlangton/solid-motion",
-        "@solid-primitives/props",
-        "@solid-primitives/resize-observer",
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-
-  const renderCore = await created.ssrLoadModule("solid-js");
-  const renderer = await created.ssrLoadModule(rendererPath);
-  const appModule = await created.ssrLoadModule(path.join(repoRoot, "src/ui/app.tsx"));
-  const identityModule = await created.ssrLoadModule(
-    path.join(repoRoot, "src/contracts/build-identity.ts"),
-  );
-
-  graph = {
-    app: (props) => renderCore.createComponent(appModule.App, props),
-    identity: () => identityModule.BUILD_IDENTITY,
-    createTestRoot: renderer.createTestRoot,
-    mount: renderer.mountTestTree,
-    textOf: renderer.textOf,
-    elementsNamed: renderer.elementsNamed,
-  } satisfies RenderGraph;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
 
 /** Browser surface only as wide as the shell actually reads. */
 function browserStub(initialPath = "/quota") {
@@ -197,11 +124,11 @@ function mountApp(
   overrides: Partial<DashboardClient> = {},
 ) {
   vi.stubGlobal("window", browserStub(initialPath));
-  const root = graph.createTestRoot();
-  const stop = graph.mount(() => graph.app({ client: makeClient(health, overrides) }), root);
+  const root = createTestRoot();
+  const stop = mountTestTree(() => app({ client: makeClient(health, overrides) }), root);
   return {
     root,
-    text: () => graph.textOf(root),
+    text: () => textOf(root),
     dispose: () => {
       stop();
       vi.unstubAllGlobals();
@@ -220,12 +147,12 @@ function matchingHealth(): DashboardHealth {
 }
 
 function statusNodes(root: TestNode): TestNode[] {
-  return graph.elementsNamed(root, "output").filter((node) => node.props.class === "qg-badge");
+  return elementsNamed(root, "output").filter((node) => node.props.class === "qg-badge");
 }
 
 describe("build mismatch status", () => {
   it("reads the same build-time identity the bundle was stamped with", () => {
-    expect(graph.identity()).toEqual(BROWSER_IDENTITY);
+    expect(BUILD_IDENTITY).toEqual(BROWSER_IDENTITY);
   });
 
   it("stays quiet when the running server has the same build", async () => {
@@ -245,7 +172,7 @@ describe("build mismatch status", () => {
       await settle();
       const status = statusNodes(app.root);
       expect(status).toHaveLength(1);
-      expect(graph.textOf(status[0] as TestNode)).toBe(MISMATCH);
+      expect(textOf(status[0] as TestNode)).toBe(MISMATCH);
       expect(status[0]?.props.title).toContain("Restart OpenCode");
       expect(app.text()).not.toContain("Restart dashboard");
       expect(app.text()).toContain("Five hour window");
@@ -263,7 +190,7 @@ describe("build mismatch status", () => {
       await settle();
       const status = statusNodes(app.root);
       expect(status).toHaveLength(1);
-      expect(graph.textOf(status[0] as TestNode)).toBe(MISMATCH);
+      expect(textOf(status[0] as TestNode)).toBe(MISMATCH);
       expect(app.text()).toContain("Five hour window");
     } finally {
       app.dispose();
@@ -315,27 +242,27 @@ describe("About section", () => {
     const app = mountApp(async () => matchingHealth(), "/settings");
     try {
       await settle();
-      const scroll = graph
-        .elementsNamed(app.root, "div")
-        .find((node) => node.props.class === "qg-form qg-settings__scroll");
+      const scroll = elementsNamed(app.root, "div").find(
+        (node) => node.props.class === "qg-form qg-settings__scroll",
+      );
       expect(scroll).toBeDefined();
       if (!scroll) throw new Error("probe: the Settings scroll container is missing");
 
-      const sections = graph.elementsNamed(scroll, "section");
+      const sections = elementsNamed(scroll, "section");
       const about = sections.find((node) => node.props["aria-labelledby"] === "qg-settings-about");
       expect(about).toBeDefined();
       expect(sections.at(-1)).toBe(about);
       if (!about) throw new Error("probe: the About section is missing");
 
-      const identity = graph.identity();
-      const aboutText = graph.textOf(about).replace(/\s+/g, " ").trim();
+      const identity = BUILD_IDENTITY;
+      const aboutText = textOf(about).replace(/\s+/g, " ").trim();
       expect(aboutText).toContain("About OpenCode Quota GUI");
       expect(aboutText).toContain(
         `Version ${identity.version} · Build ${identity.build} · Contract ${DASHBOARD_CONTRACT_VERSION}`,
       );
       // Restrained: no action, image, or decorative card inside the section.
-      expect(graph.elementsNamed(about, "button")).toHaveLength(0);
-      expect(graph.elementsNamed(about, "img")).toHaveLength(0);
+      expect(elementsNamed(about, "button")).toHaveLength(0);
+      expect(elementsNamed(about, "img")).toHaveLength(0);
     } finally {
       app.dispose();
     }

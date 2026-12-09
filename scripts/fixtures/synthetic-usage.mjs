@@ -507,12 +507,49 @@ const ACTIVITY_TOTALS = {
 };
 
 /**
+ * The same intervals split per model, heaviest first. They add up to
+ * `ACTIVITY_TOTALS` exactly, because a model row is a recorded count and never
+ * a share of the observed change.
+ */
+const ACTIVITY_MODELS = {
+  provider: [
+    {
+      modelId: "gpt-5.2-codex",
+      providerId: "openai",
+      tokens: totals(21_000_000, 12.5),
+      stepCount: 26,
+    },
+    { modelId: "gpt-5.2", providerId: "openai", tokens: totals(8_200_000, 4.8), stepCount: 11 },
+    {
+      modelId: "gpt-5.1-codex-mini",
+      providerId: "openai",
+      tokens: totals(2_000_000, 1.3),
+      stepCount: 5,
+    },
+  ],
+  accountPartial: [
+    {
+      modelId: "claude-sonnet-4-5",
+      providerId: "anthropic",
+      tokens: totals(9_800_000, 6.2),
+      stepCount: 7,
+    },
+    {
+      modelId: "claude-haiku-4-5",
+      providerId: "anthropic",
+      tokens: totals(3_500_000, 2.22, 900_000),
+      stepCount: 4,
+    },
+  ],
+};
+
+/**
  * Interval totals for one synthetic window. Every third interval records
  * nothing, so "no recorded activity in this interval" has a reviewed shape
  * beside the intervals that do carry tokens. The reported boundaries are the
  * chart's own, so the tooltip can match them exactly.
  */
-function intervalTotals(window, totalsFor) {
+function intervalTotals(window, totalsFor, models = []) {
   return window.intervals.map((interval, index) => {
     const empty = index % 3 === 2;
     return {
@@ -522,8 +559,61 @@ function intervalTotals(window, totalsFor) {
       tokens: empty ? totals(0, null) : totalsFor,
       stepCount: empty ? 0 : index + 1,
       incomplete: !empty && totalsFor.unpricedTokens + totalsFor.unknownTokens > 0,
+      ...(empty ? {} : { models: models.map((model) => ({ ...model })) }),
     };
   });
+}
+
+/** Two recorded token stacks as one, exactly as the host's totals merge them. */
+function sumTokens(left, right) {
+  const total = { ...left };
+  for (const key of [
+    "input",
+    "output",
+    "reasoning",
+    "cacheRead",
+    "cacheWrite",
+    "total",
+    "unpricedTokens",
+    "unknownTokens",
+  ]) {
+    total[key] = left[key] + right[key];
+  }
+  total.apiEquivalentCostUsd =
+    left.apiEquivalentCostUsd === null && right.apiEquivalentCostUsd === null
+      ? null
+      : (left.apiEquivalentCostUsd ?? 0) + (right.apiEquivalentCostUsd ?? 0);
+  return total;
+}
+
+/**
+ * One model list for a card: the local recorder's rows merged with the imported
+ * harness rows by model identity, heaviest first, no effort children — the
+ * shape the host's card breakdown reports.
+ */
+function mergeModelRows(models, imported) {
+  const rows = [];
+  const merge = (model) => {
+    const existing = rows.find((row) => row.modelId === model.modelId);
+    if (existing === undefined) {
+      rows.push({
+        modelId: model.modelId,
+        providerId: model.providerId,
+        tokens: { ...model.tokens },
+        stepCount: model.stepCount,
+      });
+      return;
+    }
+    existing.tokens = sumTokens(existing.tokens, model.tokens);
+    existing.stepCount += model.stepCount;
+    if (existing.providerId !== model.providerId) delete existing.providerId;
+  };
+  for (const model of models) merge(model);
+  for (const model of imported) merge(model);
+  return rows.sort(
+    (left, right) =>
+      right.tokens.total - left.tokens.total || (left.modelId < right.modelId ? -1 : 1),
+  );
 }
 
 /**
@@ -537,7 +627,10 @@ function intervalTotals(window, totalsFor) {
  *   a recorded step's credential to a card.
  * - unavailable: the second OpenAI card's read is not certified, which is a
  *   state of its own and never zero activity.
- * - imported harness activity stays in its own two sections.
+ * - each recorded card merges the harness activity its provider bills into its
+ *   own total and model list (Codex into the OpenAI cards, Claude Code into the
+ *   Claude Agent card), so the imported sections stay only as the view's
+ *   standalone candidates.
  */
 export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayLink }) {
   const finite = axisFor(range, nowMs, 5 * HOUR_MS);
@@ -547,6 +640,10 @@ export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayL
   const openaiWork = usage.accounts[0];
   const openaiPersonal = usage.accounts[1];
   const claudeAgent = usage.accounts[2];
+  // The harness activity each recorded card's provider bills, merged into that
+  // card's own total and model list exactly as the host snapshot builder does.
+  const codex = usage.importedActivity.find((section) => section.harness === "codex");
+  const claudeCode = usage.importedActivity.find((section) => section.harness === "claude-code");
 
   return {
     generatedAtMs: nowMs,
@@ -559,12 +656,14 @@ export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayL
         providerId: openaiWork.providerId,
         state: "recorded",
         scope: "provider",
-        tokens: ACTIVITY_TOTALS.provider,
-        stepCount: 42,
+        sources: ["opencode", "codex"],
+        tokens: sumTokens(ACTIVITY_TOTALS.provider, codex.totals),
+        stepCount: 42 + codex.stepCount,
         incomplete: false,
+        models: mergeModelRows(ACTIVITY_MODELS.provider, codex.models),
         windows: openaiWork.windows.map((window) => ({
           rowId: window.rowId,
-          intervals: intervalTotals(window, ACTIVITY_TOTALS.provider),
+          intervals: intervalTotals(window, ACTIVITY_TOTALS.provider, ACTIVITY_MODELS.provider),
         })),
       },
       {
@@ -577,12 +676,18 @@ export function buildSyntheticUsageActivity({ range, nowMs = Date.now(), runwayL
         providerId: claudeAgent.providerId,
         state: "recorded",
         scope: "provider",
-        tokens: ACTIVITY_TOTALS.accountPartial,
-        stepCount: 11,
+        sources: ["opencode", "claude-code"],
+        tokens: sumTokens(ACTIVITY_TOTALS.accountPartial, claudeCode.totals),
+        stepCount: 11 + claudeCode.stepCount,
         incomplete: true,
+        models: mergeModelRows(ACTIVITY_MODELS.accountPartial, claudeCode.models),
         windows: claudeAgent.windows.map((window) => ({
           rowId: window.rowId,
-          intervals: intervalTotals(window, ACTIVITY_TOTALS.accountPartial),
+          intervals: intervalTotals(
+            window,
+            ACTIVITY_TOTALS.accountPartial,
+            ACTIVITY_MODELS.accountPartial,
+          ),
         })),
       },
     ],

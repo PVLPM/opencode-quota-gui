@@ -73,7 +73,7 @@ describe("quota runway tooltips", () => {
       path.resolve(testDirectory, "../node_modules/@opencode/ui/src/overlays/tooltip/tooltip.css"),
       "utf8",
     );
-    const { target, dispose } = mount({ kind: "lasts_past_reset" });
+    const { target, dispose } = mount({ kind: "lasts_past_reset", projectedRemainingPercent: 30 });
     const trigger = target.querySelector<HTMLElement>(".qg-row__bar-tip");
 
     expect(trigger?.dataset.component).toBe("tooltip-v2-trigger");
@@ -176,19 +176,19 @@ describe("quota runway tooltips", () => {
   });
 
   it("offers the same last-until-reset message on both targets", () => {
-    const { target, dispose } = mount({ kind: "lasts_past_reset" });
+    const { target, dispose } = mount({ kind: "lasts_past_reset", projectedRemainingPercent: 30 });
     for (const trigger of target.querySelectorAll<HTMLElement>(
       ".qg-row__value-tip, .qg-row__bar-tip",
     )) {
       trigger.focus();
-      expect(tooltipText(trigger)).toBe("Projected to last until reset");
+      expect(tooltipText(trigger)).toBe("Projected to last until reset (~30% left)");
     }
     dispose();
   });
 
   it("suppresses all runway messages on stale snapshots", () => {
     for (const runway of [
-      { kind: "lasts_past_reset" as const },
+      { kind: "lasts_past_reset" as const, projectedRemainingPercent: 30 },
       { kind: "before_reset" as const, projectedAtIso: new Date(NOW + 60_000).toISOString() },
     ]) {
       const { target, dispose } = mount(runway, { stale: true });
@@ -199,12 +199,15 @@ describe("quota runway tooltips", () => {
 
   it("requires a valid future reset for lasts-past-reset projections", () => {
     for (const resetAtIso of [null, "invalid", new Date(NOW - 1).toISOString()]) {
-      const { target, dispose } = mount({ kind: "lasts_past_reset" }, { resetAtIso });
+      const { target, dispose } = mount(
+        { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
+        { resetAtIso },
+      );
       expect(target.querySelector(".qg-row__value-tip, .qg-row__bar-tip")).toBeNull();
       dispose();
     }
     const { target, dispose } = mount(
-      { kind: "lasts_past_reset" },
+      { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
       {
         resetAtIso: new Date(NOW + 2_000).toISOString(),
       },

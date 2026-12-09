@@ -43,6 +43,8 @@ import {
 } from "../src/lib/quota-render-data.js";
 import { __resetQuotaStateForTests } from "../src/lib/quota-state.js";
 import { DEFAULT_CONFIG, type QuotaToastConfig } from "../src/lib/types.js";
+import { antigravityCliProvider } from "../src/providers/antigravity-cli.js";
+import { googleAgyProvider } from "../src/providers/google-agy.js";
 import { opencodeZenProvider } from "../src/providers/opencode-zen.js";
 
 function renderConfig(overrides: Partial<QuotaToastConfig> = {}): QuotaToastConfig {
@@ -509,6 +511,28 @@ describe("collectQuotaRenderData shared quota state", () => {
         currentProviderID: "minimax-cn-coding-plan",
       }),
     ).toBe(true);
+  });
+
+  it("routes the providers that spawn `agy` to the Antigravity CLI card", () => {
+    for (const currentProviderID of ["agy", "agy-cli"]) {
+      expect(
+        matchesQuotaProviderCurrentSelection({
+          provider: antigravityCliProvider,
+          currentProviderID,
+          currentModel: `${currentProviderID}/antigravity`,
+        }),
+        currentProviderID,
+      ).toBe(true);
+      // The Google AGY companion is a different quota source and claims neither id.
+      expect(
+        matchesQuotaProviderCurrentSelection({
+          provider: googleAgyProvider,
+          currentProviderID,
+          currentModel: `${currentProviderID}/antigravity`,
+        }),
+        currentProviderID,
+      ).toBe(false);
+    }
   });
 
   it("selects an explicit OpenAI provider for an unprefixed OpenAI model", () => {

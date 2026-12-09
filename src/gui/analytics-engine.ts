@@ -62,14 +62,16 @@ import {
   defaultAnalyticsPresentationPath,
   defaultAnalyticsSnapshotPath,
   fingerprintOf,
-  loadAnalyticsPresentation,
-  loadAnalyticsSnapshot,
   type Occurrence,
   rowFromFingerprint,
-  saveAnalyticsPresentation,
-  saveAnalyticsSnapshot,
   type WarmAnalyticsPresentation,
 } from "./analytics-state.js";
+import {
+  type AnalyticsPersistDelta,
+  type AnalyticsStore,
+  createAnalyticsPersistDelta,
+  createAnalyticsStore,
+} from "./analytics-store.js";
 import { resolveHostTimeZone } from "./time-zone.js";
 
 export const ANALYTICS_REFRESH_INTERVAL_MS = 600_000;
@@ -83,6 +85,8 @@ const MAX_PROJECT_CACHE = 12;
 const MAX_GROUP_CACHE = 24;
 const PRESENTATION_SAVE_INTERVAL_MS = 60_000;
 const DAY_MS = 24 * 60 * 60_000;
+/** The analytics model's hour bucket width (epoch-aligned). */
+const ACTIVITY_HOUR_MS = 60 * 60_000;
 const HOME_PRECOMPUTE_RANGES: readonly RangeKey[] = ["24h", "7d", "30d"];
 
 /**
@@ -96,6 +100,8 @@ const HOME_PRECOMPUTE_RANGES: readonly RangeKey[] = ["24h", "7d", "30d"];
  *   global extent windows, scoped project/tree reads, and compaction markers.
  * - `changedPayloadRead`: `messageIDs`-keyed payload reads after revision diffs.
  * - `modelUpdate`: model clear/setMetadata/apply work, including hydration.
+ * - `activityModelUpdate`: building, extending or updating the completion-
+ *   bounded activity model that answers activity reads without the full model.
  * - `dtoAggregation`: model home/project derivation and session DTO assembly;
  *   `ensureModel()` is excluded and counted under `modelUpdate` instead.
  * - `persistenceWrite`: each awaited snapshot/presentation save.
@@ -112,6 +118,7 @@ const PHASE_LABELS = [
   "historicalPayloadRead",
   "changedPayloadRead",
   "modelUpdate",
+  "activityModelUpdate",
   "dtoAggregation",
   "persistenceWrite",
 ] as const;
@@ -126,7 +133,17 @@ export interface AnalyticsEngineOptions {
   /** Testable override for the persisted full-reconciliation cadence. */
   fullRepairIntervalMs?: number;
   loadSnapshot?: (path: string) => Promise<AnalyticsState | undefined>;
-  saveSnapshot?: (path: string, state: AnalyticsState, savedAtMs: number) => Promise<boolean>;
+  /**
+   * `delta` carries the occurrence changes since the last durable write; an
+   * incremental store takes it synchronously inside its write transaction and
+   * restores it on failure. Whole-state writers may ignore it.
+   */
+  saveSnapshot?: (
+    path: string,
+    state: AnalyticsState,
+    savedAtMs: number,
+    delta?: AnalyticsPersistDelta,
+  ) => Promise<boolean>;
   loadPresentation?: (path: string) => Promise<WarmAnalyticsPresentation | undefined>;
   savePresentation?: (path: string, state: AnalyticsState, savedAtMs: number) => Promise<boolean>;
   /** Host calendar zone; defaults to the machine running the worker. */
@@ -139,6 +156,8 @@ export interface AnalyticsEngineOptions {
   onGeneration?: (generation: number) => void;
   /** Bound on draining queued persistence during close. */
   closeWriteTimeoutMs?: number;
+  /** Persistence for the defaults above (SQLite beside `snapshotPath`). */
+  store?: AnalyticsStore;
 }
 
 export interface AnalyticsWorkerMemory {
@@ -364,14 +383,31 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     options.fullRepairIntervalMs !== undefined && Number.isFinite(options.fullRepairIntervalMs)
       ? Math.max(0, options.fullRepairIntervalMs)
       : ANALYTICS_FULL_REPAIR_INTERVAL_MS;
-  const loadSnapshot = options.loadSnapshot ?? loadAnalyticsSnapshot;
-  const saveSnapshot = options.saveSnapshot ?? saveAnalyticsSnapshot;
+  // The SQLite store opens lazily, and only when a default persistence path is
+  // used: injected test persistence never creates a database file.
+  let ownedStore: AnalyticsStore | undefined;
+  const store = (): AnalyticsStore => {
+    if (options.store) return options.store;
+    ownedStore ??= createAnalyticsStore({ snapshotPath });
+    return ownedStore;
+  };
+  const loadSnapshot = options.loadSnapshot ?? ((_path: string) => store().loadSnapshot());
+  const saveSnapshot =
+    options.saveSnapshot ??
+    ((_path: string, value: AnalyticsState, savedAtMs: number, delta?: AnalyticsPersistDelta) =>
+      store().saveSnapshot(value, savedAtMs, delta));
   const presentationPath =
     options.snapshotPath === undefined
       ? defaultAnalyticsPresentationPath(snapshotPath)
       : `${snapshotPath}.presentation.json`;
-  const loadPresentation = options.loadPresentation ?? loadAnalyticsPresentation;
-  const savePresentation = options.savePresentation ?? saveAnalyticsPresentation;
+  const loadPresentation =
+    options.loadPresentation ?? ((_path: string) => store().loadPresentation());
+  const savePresentation =
+    options.savePresentation ??
+    ((_path: string, value: AnalyticsState, savedAtMs: number) =>
+      store().savePresentation(value, savedAtMs));
+  /** Occurrence changes not yet in a committed index checkpoint. */
+  const persistDelta = createAnalyticsPersistDelta();
 
   // Instrumentation-only accounting; it never affects control flow or results.
   const phaseTotals = new Map<PhaseLabel, { count: number; totalMs: number }>();
@@ -436,6 +472,15 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
   let closePromise: Promise<void> | undefined;
   let modelHydrated = false;
   let modelDirty = true;
+  /**
+   * Answers activity reads while the full model is not hydrated: the positive
+   * steps that completed at or after `sinceMs`. A fingerprint includes the
+   * completion time, so every fork copy of a step completed at the same instant
+   * and a completion bound never splits an ownership group. For any interval
+   * after `sinceMs` this model therefore owns, prices and groups exactly the
+   * steps the full model would, without building the rest of the history.
+   */
+  let activityModel: { model: AnalyticsModel; sinceMs: number } | undefined;
   /** Exact combined pricing fingerprint the model and derived DTOs were built from. */
   let pricingRevision = getAnalyticsPricingFingerprint();
   let lastPresentationSaveAtMs = 0;
@@ -529,6 +574,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     if (row.agent !== undefined) occurrence.agent = row.agent;
     if (row.variant !== undefined) occurrence.variant = row.variant;
     state.occurrences.set(row.messageID, occurrence);
+    persistDelta.markChanged(row.messageID);
     indexes.upsert(occurrence);
   }
 
@@ -635,6 +681,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
       if (persisted) {
         state = persisted;
+        persistDelta.reset();
         coverageTrusted = true;
         const persistedIdentity = persisted.sourceIdentity;
         const warmIdentity = warmPresentation?.sourceIdentity;
@@ -709,6 +756,52 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     });
     modelHydrated = true;
     modelDirty = false;
+    // The full model now answers activity reads; keep one copy of the steps.
+    activityModel = undefined;
+  }
+
+  /** Positive-token rows completed in `[sinceMs, beforeMs)`, in index order. */
+  function positiveRowsCompletedIn(sinceMs: number, beforeMs: number): OpenCodeRawAssistantRow[] {
+    const rows: OpenCodeRawAssistantRow[] = [];
+    for (const occurrence of state.occurrences.values()) {
+      const fingerprint = state.fingerprints[occurrence.fingerprintIndex];
+      if (!fingerprint) continue;
+      const completedAtMs = fingerprint[1];
+      if (completedAtMs < sinceMs || completedAtMs >= beforeMs) continue;
+      const row = rowFromFingerprint(fingerprint, occurrence);
+      if (rawAssistantRowHasTokenUsage(row)) rows.push(row);
+    }
+    return rows;
+  }
+
+  /**
+   * The model that answers an activity read starting at `sinceMs`: the full
+   * model when it is current, otherwise the activity model, built or extended
+   * back to `sinceMs` from the compact index. Extending adds only rows older
+   * than the current bound, which form whole ownership groups of their own.
+   * The bound is the start of the model's hour bucket, so every bucket holds
+   * all of its rows in index order, exactly as a full hydration would, and
+   * the per-hour sums are added in the same order.
+   */
+  function activityModelFor(requestedSinceMs: number): AnalyticsModel {
+    if (modelHydrated && !modelDirty) {
+      activityModel = undefined;
+      return model;
+    }
+    const sinceMs = Math.floor(requestedSinceMs / ACTIVITY_HOUR_MS) * ACTIVITY_HOUR_MS;
+    const current = activityModel;
+    if (current !== undefined && current.sinceMs <= sinceMs) return current.model;
+    return measureSync("activityModelUpdate", () => {
+      if (current === undefined) {
+        const scoped = createAnalyticsModel({ timeZone });
+        scoped.apply(positiveRowsCompletedIn(sinceMs, Number.POSITIVE_INFINITY), []);
+        activityModel = { model: scoped, sinceMs };
+        return scoped;
+      }
+      current.model.apply(positiveRowsCompletedIn(sinceMs, current.sinceMs), []);
+      current.sinceMs = sinceMs;
+      return current.model;
+    });
   }
 
   /**
@@ -1040,7 +1133,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       if (snapshotJob) {
         const writtenRevision = snapshotJob.revision;
         const saved = await measureAsync("persistenceWrite", () =>
-          saveSnapshot(snapshotPath, state, snapshotJob.atMs).catch(() => false),
+          saveSnapshot(snapshotPath, state, snapshotJob.atMs, persistDelta).catch(() => false),
         );
         if (saved && compactRevision === writtenRevision) {
           compactDirty = false;
@@ -1354,8 +1447,12 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     warmIdentityVerifiedGeneration = -1;
     sidecarNewerThanIndex = false;
     lastPresentationSaveAtMs = 0;
+    // Release the old-rate steps now: an activity read may build a scoped
+    // model before anything rehydrates this one.
+    model.clear();
     modelHydrated = false;
     modelDirty = true;
+    activityModel = undefined;
     invalidateGroupSnapshots();
   }
 
@@ -2380,6 +2477,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     // Apply synchronously after the transaction has returned.
     if (candidate.replaced) {
       state.occurrences.clear();
+      persistDelta.markReplaced();
       state.fingerprints = [];
       state.fingerprintIndex.clear();
       state.extent = undefined;
@@ -2406,6 +2504,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       measureSync("modelUpdate", () => model.clear());
       modelHydrated = false;
       modelDirty = true;
+      activityModel = undefined;
       scopedLifetimeReadAtMs = undefined;
     }
 
@@ -2451,6 +2550,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
       if (updatedAtMs !== occurrence.updatedAtMs) {
         occurrence.updatedAtMs = updatedAtMs;
+        persistDelta.markChanged(key);
         updatedAtChanged = true;
       }
       // Agent and reasoning effort are detail-only metadata projected by the
@@ -2467,7 +2567,10 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         else occurrence.agent = row.agent;
         if (row.variant === undefined) delete occurrence.variant;
         else occurrence.variant = row.variant;
-        if (nextVariantChanged) variantChanged = true;
+        if (nextVariantChanged) {
+          variantChanged = true;
+          persistDelta.markChanged(key);
+        }
         agentUpserts.push(row);
         if (wasKnown || !sourceUnchanged) agentAffectedSessionIds.add(row.sessionID);
       }
@@ -2490,6 +2593,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       const row = rowOf(occurrence);
       if (row) removals.push(row);
       state.occurrences.delete(key);
+      persistDelta.markRemoved(key);
       indexes.remove(key);
       occurrenceRemoved = true;
     }
@@ -2623,11 +2727,11 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       if (dataChanged || candidate.extentChanged) invalidateGroupSnapshots();
     }
 
+    const modelUpserts = (agentUpserts.length > 0 ? [...upserts, ...agentUpserts] : upserts).filter(
+      rawAssistantRowHasTokenUsage,
+    );
+    const modelRemovals = removals.filter(rawAssistantRowHasTokenUsage);
     if (modelHydrated) {
-      const modelUpserts = (
-        agentUpserts.length > 0 ? [...upserts, ...agentUpserts] : upserts
-      ).filter(rawAssistantRowHasTokenUsage);
-      const modelRemovals = removals.filter(rawAssistantRowHasTokenUsage);
       if (
         modelRemovals.length > 0 ||
         modelUpserts.length > 0 ||
@@ -2645,6 +2749,18 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
     } else {
       modelDirty = true;
+    }
+    const scoped = activityModel;
+    if (scoped !== undefined) {
+      // The same changes, bounded like the activity model itself. A row that
+      // moved across the bound is removed by its old copy or added by its new.
+      const inScope = (row: OpenCodeRawAssistantRow): boolean =>
+        row.completedAtMs >= scoped.sinceMs;
+      const scopedUpserts = modelUpserts.filter(inScope);
+      const scopedRemovals = modelRemovals.filter(inScope);
+      if (scopedUpserts.length > 0 || scopedRemovals.length > 0) {
+        measureSync("activityModelUpdate", () => scoped.model.apply(scopedUpserts, scopedRemovals));
+      }
     }
     if (removals.length > 0 && state.fingerprints.length > state.occurrences.size + 32) {
       pruneFingerprints();
@@ -2932,18 +3048,23 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       const { coverage, refreshNow } = activityCoverage(span, atMs);
       if (span !== undefined && (!coverage.complete || coverage.stale)) {
         // Same bounded background path as a Home/group read: it never scans in
-        // the foreground, and an already scheduled refresh is merged.
+        // the foreground, and an already scheduled refresh is merged. A
+        // presentation saved after the index (every restart after a close)
+        // cannot certify coverage, so the first global attempt starts now;
+        // once one has started (running or failed), the usual interval applies.
         requestBackground(
           {
             globalRange: activityRange(span.sinceMs, atMs),
             detailSessionIds: [],
             projectScopes: [],
           },
-          refreshNow,
+          refreshNow || (sidecarNewerThanIndex && lastGlobalAttemptAtMs === 0),
         );
       }
-      ensureModel();
-      const result = measureSync("dtoAggregation", () => model.activity(query));
+      // An activity read never hydrates the full model: it uses the full model
+      // only when that is already current.
+      const source = span === undefined ? model : activityModelFor(span.sinceMs);
+      const result = measureSync("dtoAggregation", () => source.activity(query));
       return { ...result, coverage };
     },
 
@@ -2955,6 +3076,24 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       ensurePricingRevision();
       const atMs = now();
       lastProjectScopes.set(projectId, widerRange(lastProjectScopes.get(projectId), range));
+      // Both project paths make the same staleness decision and schedule the same
+      // scoped read. An index-derived window is certified by nothing, so the
+      // derived first frame stays stale here until the scheduled scoped read
+      // lands.
+      const projectStale = (certified: number | undefined): boolean => {
+        const stale =
+          sidecarNewerThanIndex ||
+          certified === undefined ||
+          unavailable ||
+          atMs - certified >= refreshIntervalMs;
+        if (stale) {
+          requestBackground(
+            { detailSessionIds: [], projectScopes: [{ projectId, range }] },
+            sidecarNewerThanIndex || certified === undefined,
+          );
+        }
+        return stale;
+      };
       const cached = cachedProject(projectId, range);
       if (cached && (await warmCacheAllowed())) {
         let current = cached;
@@ -2976,17 +3115,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           }
         }
         if (!expired) {
-          const stale =
-            sidecarNewerThanIndex ||
-            certified === undefined ||
-            unavailable ||
-            atMs - certified >= refreshIntervalMs;
-          if (stale) {
-            requestBackground(
-              { detailSessionIds: [], projectScopes: [{ projectId, range }] },
-              sidecarNewerThanIndex || certified === undefined,
-            );
-          }
+          const stale = projectStale(certified);
           return projectSnapshotWithStaleness(current, stale);
         }
       }
@@ -2995,24 +3124,38 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       const certifiedBefore = projectCertifiedSyncAtMs(projectId, range, atMs);
       const covered = certifiedBefore !== undefined;
       if (!covered || !stateHasProject(projectId)) {
-        await requestRefresh({
-          detailSessionIds: [],
-          projectScopes: [{ projectId, range }],
-        });
+        // The scoped read does two jobs: it certifies the window and it discovers
+        // the external fork owners a project aggregate has to deduplicate against.
+        // For a real project it walks every message row of every session in the
+        // project (124 s measured on this checkout), and awaiting it in front of
+        // the first frame is what made opening - and reopening - a project cost a
+        // scan. So when the loaded index can already answer, the read still runs,
+        // but behind a stale answer instead of in front of it. Nothing here
+        // certifies: the answer below reports `stale` until that read lands, and
+        // no Home or other range is advanced.
+        //
+        // A loaded extent that starts after the requested window is the index
+        // saying it is missing rows the aggregate cannot see, so that case still
+        // reads first; an absent extent is not such a claim, and the scoped read
+        // that establishes coverage runs right behind this frame.
+        const windowSinceMs = rangeWindow(range, atMs).sinceMs;
+        const indexMissesWindow =
+          state.extent !== undefined && !coversSince(windowSinceMs, state.extent);
+        const deriveFromIndex =
+          stateHasProject(projectId) &&
+          !unavailable &&
+          state.occurrences.size > 0 &&
+          !indexMissesWindow;
+        if (!deriveFromIndex) {
+          await requestRefresh({
+            detailSessionIds: [],
+            projectScopes: [{ projectId, range }],
+          });
+        }
       }
       if (!stateHasProject(projectId)) throw new AnalyticsLookupError("project-not-found");
       const certified = projectCertifiedSyncAtMs(projectId, range, atMs);
-      const stale =
-        sidecarNewerThanIndex ||
-        certified === undefined ||
-        unavailable ||
-        atMs - certified >= refreshIntervalMs;
-      if (stale) {
-        requestBackground(
-          { detailSessionIds: [], projectScopes: [{ projectId, range }] },
-          sidecarNewerThanIndex || certified === undefined,
-        );
-      }
+      const stale = projectStale(certified);
       ensureModel();
       const result = measureSync("dtoAggregation", (): ProjectSnapshot => {
         const snapshot = model.project(
@@ -3159,6 +3302,8 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           });
         });
         closed = true;
+        activityModel = undefined;
+        ownedStore?.close();
         lastDetailSessionIds.clear();
         lastProjectScopes.clear();
         detailSignatures.clear();

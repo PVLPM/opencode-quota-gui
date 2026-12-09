@@ -26,6 +26,17 @@
  *   group key is kind-prefixed, so the two namespaces cannot collide.
  * - The organization id wins when both are reported; the billing customer is the
  *   documented fallback for a credential whose organization is not exposed.
+ * - A credential that reports only a billing customer joins an organization when
+ *   that organization's own read reported the same customer id in this cycle,
+ *   and no other organization claims it. The link is the platform's own
+ *   statement that this customer sits inside that organization; it is never a
+ *   guess from a shared plan, a shared budget or a matching label. When two
+ *   known organizations claim one customer, or the customer belongs to none,
+ *   the credential keeps its own `billing:` group.
+ * - Grouping never chains: a group key is always an id a credential itself
+ *   reported as its organization, or the single organization the platform
+ *   associated with that customer. Two known organizations therefore never
+ *   merge, directly or through a customer-only credential.
  * - One group shows exactly one card, chosen deterministically by
  *   `mistralBillingPreference`: the most complete and reliable measurement first
  *   (a read that succeeded, then one that reports the Studio API budget),
@@ -52,12 +63,15 @@ export interface MistralBillingCandidate {
 }
 
 /**
- * The kind-prefixed billing group a credential belongs to, or `undefined` when
- * the platform proved none.
+ * The kind-prefixed key a credential's *own* identity states, or `undefined`
+ * when the platform proved none.
  *
- * Prefixing is what keeps the organization and billing-customer namespaces
- * apart: two platform ids that happen to be equal strings in different roles can
- * never be read as one group.
+ * This is the credential's own claim, not necessarily the group it is shown in:
+ * a credential that reports only a billing customer can join the single
+ * organization the platform associated with that customer (see
+ * `mistralBillingResolvedGroupKey`). Prefixing is what keeps the organization
+ * and billing-customer namespaces apart: two platform ids that happen to be
+ * equal strings in different roles can never be read as one group.
  */
 export function mistralBillingGroupKey(
   identity: MistralVibeAccountIdentity | undefined,
@@ -155,16 +169,66 @@ function siblingReporting(
 }
 
 /**
+ * The organizations each billing customer was proven to belong to, taken only
+ * from credentials whose own read reported both ids: the platform said that
+ * customer sits inside that organization, in that same response.
+ */
+function provenCustomerOrganizations(
+  candidates: readonly MistralBillingCandidate[],
+): Map<string, Set<string>> {
+  const proven = new Map<string, Set<string>>();
+  for (const candidate of candidates) {
+    if (!candidate.result.success) continue;
+    const organizationId = candidate.result.identity?.organizationId;
+    const customerId = candidate.result.identity?.customerId;
+    if (!organizationId || !customerId) continue;
+    const organizations = proven.get(customerId);
+    if (organizations === undefined) proven.set(customerId, new Set([organizationId]));
+    else organizations.add(organizationId);
+  }
+  return proven;
+}
+
+/**
+ * The group one proven identity resolves to.
+ *
+ * A credential that reports an organization is always its own organization's
+ * group. A credential that reports only a billing customer joins the single
+ * organization the platform associated with that customer; when no known
+ * organization claims it, or more than one does, it keeps its own `billing:`
+ * group. Because an organization group key only ever comes from an
+ * organization id a credential itself reported, this can never merge two known
+ * organizations, directly or through a customer-only credential.
+ */
+export function mistralBillingResolvedGroupKey(
+  identity: MistralVibeAccountIdentity | undefined,
+  proven: ReadonlyMap<string, ReadonlySet<string>>,
+): string | undefined {
+  if (identity?.organizationId) return mistralBillingGroupKey(identity);
+  const customerId = identity?.customerId;
+  if (!customerId) return undefined;
+  const organizations = proven.get(customerId);
+  if (organizations?.size === 1) {
+    const [organizationId] = organizations;
+    if (organizationId !== undefined) return `org:${organizationId}`;
+  }
+  return `billing:${customerId}`;
+}
+
+/**
  * Which card each billing group shows, which cards stand behind it, and which
  * budget kinds the shown card takes from a sibling.
  */
 export function mistralBillingConsolidation(
   candidates: readonly MistralBillingCandidate[],
 ): MistralBillingConsolidation {
+  // Resolve every association before assigning any credential, so neither the
+  // input order nor a lone later candidate can decide a conflict.
+  const proven = provenCustomerOrganizations(candidates);
   const groups = new Map<string, MistralBillingCandidate[]>();
   for (const candidate of candidates) {
     if (!candidate.result.success) continue;
-    const key = mistralBillingGroupKey(candidate.result.identity);
+    const key = mistralBillingResolvedGroupKey(candidate.result.identity, proven);
     if (!key) continue;
     const group = groups.get(key);
     if (group === undefined) groups.set(key, [candidate]);

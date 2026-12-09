@@ -25,6 +25,7 @@ import type {
   Bucket,
   ClaudeAgentAliasPricingProvenance,
   DashboardHealth,
+  DashboardServerFacts,
   DeleteImportedHistoryResult,
   HomeSnapshot,
   ImportPreview,
@@ -44,7 +45,14 @@ import type {
   StepPoint,
   Usage,
 } from "./dashboard.js";
-import { isPrimaryQuotaWindowResultType, PRIMARY_QUOTA_WINDOW_LIMIT } from "./dashboard.js";
+import {
+  ANALYTICS_WORKER_STATES,
+  isPrimaryQuotaWindowResultType,
+  PLUGIN_LOAD_MODES,
+  PRIMARY_QUOTA_WINDOW_LIMIT,
+  USAGE_HISTORY_IMPORT_STATUSES,
+  USAGE_STORE_ENGINES,
+} from "./dashboard.js";
 import { isCostedTokens, isTokenStack } from "./guards.js";
 import type { BankedResetAvailability } from "./openai-quota.js";
 import {
@@ -54,6 +62,7 @@ import {
   type QuotaAttemptOutcome,
 } from "./provider-failure.js";
 import { type BucketUnit, isRangeKey, type RangeWindow } from "./ranges.js";
+import { type ServerFactTextKind, serverFactText } from "./server-facts.js";
 import type {
   TemporalEffect,
   TemporalModelInterval,
@@ -65,12 +74,15 @@ import type {
   TemporalWeeklyWindow,
 } from "./temporal.js";
 import {
+  isUsageImportHarness,
   isUsageRangeKey,
   USAGE_IMPORT_HARNESSES,
   type UsageAccountActivity,
   type UsageActivity,
   type UsageActivityIntervalTotals,
+  type UsageActivityModelTotals,
   type UsageActivitySnapshot,
+  type UsageActivitySource,
   type UsageActivityWindowTotals,
   type UsageBoundaryKind,
   type UsageBreakdownRow,
@@ -229,7 +241,7 @@ function isLabelValueLines(value: unknown): value is { label: string; value: str
 function isRunwayProjection(value: unknown): value is RunwayProjection {
   if (!isRecord(value)) return false;
   if (value.kind === "before_reset") return isText(value.projectedAtIso);
-  return value.kind === "lasts_past_reset";
+  return value.kind === "lasts_past_reset" && isFiniteNumber(value.projectedRemainingPercent);
 }
 
 function isBankedResets(value: unknown): value is BankedResetAvailability {
@@ -560,6 +572,61 @@ export function isDashboardHealth(value: unknown): value is DashboardHealth {
   );
 }
 
+function isServerFact(kind: ServerFactTextKind): (value: unknown) => boolean {
+  return (value) => serverFactText(value, kind) !== undefined;
+}
+
+function isServerRuntimeFacts(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    isOptional(value.platform, isServerFact("platform")) &&
+    isOptional(value.release, isServerFact("release")) &&
+    isOptional(value.arch, isServerFact("arch")) &&
+    isOptional(value.node, isServerFact("node")) &&
+    isOptional(value.hostVersion, isServerFact("hostVersion")) &&
+    isOptional(value.loadMode, (entry) => isOneOf(entry, PLUGIN_LOAD_MODES))
+  );
+}
+
+function isServerUsageHistoryFacts(value: unknown): boolean {
+  if (!isRecord(value)) return false;
+  return (
+    isOneOf(value.engine, USAGE_STORE_ENGINES) &&
+    isOptional(value.schemaVersion, (entry) => isIntegerBetween(entry, 0, 9999)) &&
+    isOptional(value.seriesCount, (entry) => isIntegerBetween(entry, 0, 1_000_000)) &&
+    isOptional(value.oldestReadingDate, isServerFact("date")) &&
+    isOptional(value.newestReadingDate, isServerFact("date"))
+  );
+}
+
+function isServerImportFacts(value: unknown): boolean {
+  return (
+    isRecord(value) &&
+    isUsageImportHarness(value.harness) &&
+    isBoolean(value.enabled) &&
+    isOneOf(value.status, USAGE_HISTORY_IMPORT_STATUSES)
+  );
+}
+
+/**
+ * Structural guard for the server-facts payload. It bounds every literal the
+ * transport accepts; the copy formatter re-validates each field against its own
+ * closed projection, so a forged payload can never reach the clipboard verbatim.
+ */
+export function isDashboardServerFacts(value: unknown): value is DashboardServerFacts {
+  return (
+    isRecord(value) &&
+    value.app === "opencode-quota-gui" &&
+    isFiniteNumber(value.contractVersion) &&
+    isOptional(value.version, isServerFact("version")) &&
+    isOptional(value.build, isServerFact("build")) &&
+    isOptional(value.runtime, isServerRuntimeFacts) &&
+    isOptional(value.usageHistory, isServerUsageHistoryFacts) &&
+    isOptional(value.imports, (entry) => isArrayOf(entry, isServerImportFacts)) &&
+    isOptional(value.analyticsWorker, (entry) => isOneOf(entry, ANALYTICS_WORKER_STATES))
+  );
+}
+
 export function isQuotaSnapshot(value: unknown): value is QuotaSnapshot {
   return (
     isRecord(value) &&
@@ -577,6 +644,11 @@ const USAGE_ACTIVITY_SOURCES = [
   "codex-import",
   "claude-code-import",
 ] as const satisfies readonly UsageActivity["source"][];
+/** The recorders a card total can count: the local one plus the import harnesses. */
+const USAGE_ACTIVITY_SOURCE_IDS = [
+  "opencode",
+  ...USAGE_IMPORT_HARNESSES,
+] as const satisfies readonly UsageActivitySource[];
 const USAGE_MEASUREMENT_KINDS = [
   "provider-observed",
   "locally-estimated",
@@ -828,6 +900,17 @@ export function isUsageSnapshot(value: unknown): value is UsageSnapshot {
   return isArrayOf(value.accounts, (entry) => isUsageAccount(entry, modelCount));
 }
 
+/** One model's recorded tokens inside an interval. */
+function isUsageActivityModelTotals(value: unknown): value is UsageActivityModelTotals {
+  return (
+    isRecord(value) &&
+    isText(value.modelId) &&
+    isOptional(value.providerId, isText) &&
+    isCostedTokens(value.tokens) &&
+    isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER)
+  );
+}
+
 /** One interval's recorded tokens; `index` addresses the chart's interval list. */
 function isUsageActivityIntervalTotals(value: unknown): value is UsageActivityIntervalTotals {
   return (
@@ -840,7 +923,8 @@ function isUsageActivityIntervalTotals(value: unknown): value is UsageActivityIn
     isBoolean(value.incomplete) &&
     isOptional(value.unidentifiedTokens, (entry) =>
       isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER),
-    )
+    ) &&
+    isOptional(value.models, (entries) => isArrayOf(entries, isUsageActivityModelTotals))
   );
 }
 
@@ -857,12 +941,16 @@ function isUsageAccountActivity(value: unknown): value is UsageAccountActivity {
   if (value.state === "recorded") {
     return (
       (value.scope === "account" || value.scope === "provider") &&
+      isArrayOf(value.sources, (entry) => isOneOf(entry, USAGE_ACTIVITY_SOURCE_IDS)) &&
       isCostedTokens(value.tokens) &&
       isOptional(value.unidentifiedTokens, (entry) =>
         isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER),
       ) &&
       isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
       isBoolean(value.incomplete) &&
+      isOptional(value.models, (entries) => isArrayOf(entries, isUsageActivityModelTotals)) &&
+      isOptional(value.unavailableHarnesses, (entry) => isOneOf(entry, USAGE_IMPORT_HARNESSES)) &&
+      isOptional(value.retainedAtMs, isFiniteNumber) &&
       isArrayOf(value.windows, isUsageActivityWindowTotals)
     );
   }
@@ -879,7 +967,8 @@ export function isUsageActivitySnapshot(value: unknown): value is UsageActivityS
     !isArrayOf(value.accounts, isUsageAccountActivity) ||
     !isArrayOf(value.imports, isUsageImport) ||
     !isArrayOf(value.importedActivity, isUsageImportedActivity) ||
-    !isUsageSpan(value.span)
+    !isUsageSpan(value.span) ||
+    (value.stale !== undefined && value.stale !== true)
   ) {
     return false;
   }

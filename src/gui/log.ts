@@ -7,6 +7,7 @@
  * Raw exception messages are never the reason: callers pass controlled codes.
  */
 
+import { redactAbsolutePaths } from "../lib/display-sanitize.js";
 import { scrubCredentialErrorText } from "../lib/opencode-auth.js";
 
 export type GuiLogLevel = "info" | "warn" | "error";
@@ -23,18 +24,6 @@ export interface GuiLoggerOptions {
 }
 
 export const GUI_LOG_PREFIX = "[opencode-quota-gui]";
-
-const WINDOWS_PATH_RE = /\b[A-Za-z]:\\[^\s"']*/g;
-const UNC_PATH_RE = /\\\\[^\s"']+/g;
-const POSIX_PATH_RE = /(^|[\s(])\/(?:[^\s/]+\/)+[^\s"')]*/g;
-
-/** Absolute paths never belong in a log line (spec §9): rewrite them. */
-function redactAbsolutePaths(text: string): string {
-  return text
-    .replace(WINDOWS_PATH_RE, "[path]")
-    .replace(UNC_PATH_RE, "[path]")
-    .replace(POSIX_PATH_RE, "$1[path]");
-}
 
 /** Credential-scrubbed, path-redacted, one-line reason text (defense in depth). */
 export function scrubLogReason(reason: string): string {

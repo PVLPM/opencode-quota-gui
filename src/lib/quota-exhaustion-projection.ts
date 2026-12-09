@@ -64,6 +64,26 @@ export function buildFixedWindowEvidence(params: {
   };
 }
 
+/**
+ * A window whose average burn does not exhaust it before the reset. The burn is
+ * still consuming quota until the reset, so the projection carries the level it
+ * reaches there; a `lasts_past_reset` with no level to draw read as "no further
+ * spend" on a chart. Clamped because a float product can land a hair outside the
+ * axis, never to invent headroom.
+ */
+function lastsPastReset(projectedRemainingPercent: number): QuotaRunwayProjection {
+  return {
+    kind: "lasts_past_reset",
+    projectedRemainingPercent: Math.max(0, Math.min(100, projectedRemainingPercent)),
+  };
+}
+
+/**
+ * The one quota forecast: average burn since the fixed window began, carried
+ * forward from the observation. Every surface — quota cards, the Usage chart,
+ * the TUI bars, the toast and `/quota` — reads this result, and none recomputes
+ * a rate of its own.
+ */
 export function projectQuotaRunway(params: {
   percentRemaining: number;
   fixedWindow?: FixedWindowProjectionEvidence;
@@ -82,7 +102,7 @@ export function projectQuotaRunway(params: {
   const remaining = params.percentRemaining;
   const used = 100 - remaining;
   if (used < 0) return null;
-  if (used === 0) return { kind: "lasts_past_reset" };
+  if (used === 0) return lastsPastReset(remaining);
 
   const elapsed = observedAt - startedAt;
   if (!(elapsed > 0)) return null;
@@ -92,7 +112,7 @@ export function projectQuotaRunway(params: {
   const runwayMs = remaining / rate;
   const projectedAt = observedAt + runwayMs;
   if (!Number.isFinite(projectedAt)) return null;
-  if (projectedAt >= endsAt) return { kind: "lasts_past_reset" };
+  if (projectedAt >= endsAt) return lastsPastReset(remaining - rate * (endsAt - observedAt));
 
   return {
     kind: "before_reset",

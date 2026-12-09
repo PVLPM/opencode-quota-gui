@@ -566,7 +566,7 @@ describe("formatQuotaCommand", () => {
           right: "42/300",
           percentRemaining: 86,
           resetTimeIso: "2026-01-16T00:00:00.000Z",
-          runway: { kind: "lasts_past_reset" as const },
+          runway: { kind: "lasts_past_reset" as const, projectedRemainingPercent: 30 },
         },
         {
           accounting: accounting("usage"),

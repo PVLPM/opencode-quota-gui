@@ -142,6 +142,12 @@ function claudeShimReportingAccount(email: string, orgId: string): string {
 describe.runIf(process.platform === "win32")(
   "Claude CLI Windows cmd.exe bridge (real spawn)",
   () => {
+    // Every probe here runs a real cmd.exe shim that answers immediately; the
+    // product's 3 s CLI budget is a scheduling race on a loaded machine, where
+    // spawning cmd.exe alone can outlive it and fail an assertion about the
+    // CLI's answer. Widen the budget for those probes. The one test that
+    // classifies a probe exceeding the budget keeps the default on purpose.
+    const relaxedProbe = { commandTimeoutMs: 10_000 } as const;
     let root: string;
     let spacedBin: string;
     let pathBin: string;
@@ -180,6 +186,7 @@ describe.runIf(process.platform === "win32")(
 
       const diagnostics = await getAnthropicDiagnostics({
         binaryPath: shim,
+        ...relaxedProbe,
       });
 
       expect(diagnostics.installed).toBe(true);
@@ -214,6 +221,7 @@ describe.runIf(process.platform === "win32")(
           binaryPath: shim,
           onlyCurrentModel: false,
           runtimeDetected: false,
+          ...relaxedProbe,
         };
 
         const first = await resolveClaudeAgentAccountIdentity(options);
@@ -234,7 +242,7 @@ describe.runIf(process.platform === "win32")(
     it("resolves the default bare claude command through PATH inside cmd.exe", async () => {
       process.env.PATH = `${pathBin};${originalPath ?? ""}`;
 
-      const diagnostics = await getAnthropicDiagnostics();
+      const diagnostics = await getAnthropicDiagnostics({ ...relaxedProbe });
 
       expect(diagnostics.installed).toBe(true);
       expect(diagnostics.version).toBe("1.0.0");
@@ -246,6 +254,7 @@ describe.runIf(process.platform === "win32")(
 
       const diagnostics = await getAnthropicDiagnostics({
         binaryPath: join(spacedBin, "claude.cmd"),
+        ...relaxedProbe,
       });
 
       expect(diagnostics.version).toBe("9.9.9");
@@ -280,6 +289,7 @@ describe.runIf(process.platform === "win32")(
         binaryPath: join(shimDirectory, "claude.cmd"),
         onlyCurrentModel: false,
         runtimeDetected: false,
+        ...relaxedProbe,
       });
 
       expect(deriveResolvedAuthIdentity).toHaveBeenCalledWith(
@@ -306,6 +316,7 @@ describe.runIf(process.platform === "win32")(
         binaryPath: join(shimDirectory, "claude.cmd"),
         onlyCurrentModel: false,
         runtimeDetected: false,
+        ...relaxedProbe,
       });
       expect(deriveResolvedAuthIdentity).not.toHaveBeenCalledWith(
         expect.objectContaining({ providerId: "anthropic:claude-cli-account" }),
@@ -334,6 +345,7 @@ describe.runIf(process.platform === "win32")(
         binaryPath: join(shimDirectory, "claude.cmd"),
         onlyCurrentModel: false,
         runtimeDetected: false,
+        ...relaxedProbe,
       });
 
       expect(deriveResolvedAuthIdentity).toHaveBeenCalledWith(
@@ -354,11 +366,15 @@ describe.runIf(process.platform === "win32")(
       const shim = join(freshBin, "claude.cmd");
       await writeFile(shim, claudeShim("9.9.9", false));
 
-      await expect(hasAnthropicCredentialsConfigured({ binaryPath: shim })).resolves.toBe(false);
+      await expect(
+        hasAnthropicCredentialsConfigured({ binaryPath: shim, ...relaxedProbe }),
+      ).resolves.toBe(false);
 
       await writeFile(shim, claudeShim("9.9.9", true));
 
-      await expect(hasAnthropicCredentialsConfigured({ binaryPath: shim })).resolves.toBe(true);
+      await expect(
+        hasAnthropicCredentialsConfigured({ binaryPath: shim, ...relaxedProbe }),
+      ).resolves.toBe(true);
     });
   },
 );

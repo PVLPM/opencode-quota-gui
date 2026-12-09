@@ -1,4 +1,4 @@
-import type { TokenStack } from "../contracts/dashboard";
+import type { RunwayProjection, TokenStack } from "../contracts/dashboard";
 
 /**
  * Number and time formatting for the dashboard (design spec §10).
@@ -52,10 +52,14 @@ export function formatExactCount(value: number): string {
   return Number.isFinite(value) ? Math.round(value).toLocaleString("en-US") : "—";
 }
 
-/** `≈ $12.34`; an absent price is reported, never rendered as `0`. */
-export function formatApiEquivalentCost(value: number | null): string {
+/**
+ * `≈ $12.34`; an absent price is reported, never rendered as `0`. A figure
+ * whose cache hits were charged at the input price can only overstate the real
+ * cost, so it carries `≤` instead — the one place that marker is declared.
+ */
+export function formatApiEquivalentCost(value: number | null, upperBound = false): string {
   if (value === null || !Number.isFinite(value)) return "≈ $—";
-  return `≈ $${value.toFixed(2)}`;
+  return `${upperBound ? "≤" : "≈"} $${value.toFixed(2)}`;
 }
 
 /**
@@ -64,10 +68,14 @@ export function formatApiEquivalentCost(value: number | null): string {
  * all. Partial numeric estimates still use the same `≈ $x.xx` form and are
  * qualified separately.
  */
-export function formatApiEquivalentCostText(value: number | null, total: number): string {
+export function formatApiEquivalentCostText(
+  value: number | null,
+  total: number,
+  upperBound = false,
+): string {
   if (!(total > 0)) return "—";
   if (value === null || !Number.isFinite(value)) return "Unpriced";
-  return formatApiEquivalentCost(value);
+  return formatApiEquivalentCost(value, upperBound);
 }
 
 /**
@@ -203,6 +211,15 @@ export function formatDay(ms: number, timeZone: string): string {
   });
 }
 
+/** `Dec 2026`: the calendar month one step of a long history plot stands for. */
+export function formatMonth(ms: number, timeZone: string): string {
+  return new Date(ms).toLocaleDateString("en-GB", {
+    timeZone,
+    month: "short",
+    year: "numeric",
+  });
+}
+
 /** Bucket ticks follow the bucket unit the server reported (R28–R30). */
 export function formatBucketTick(ms: number, unit: "hour" | "day", timeZone: string): string {
   return unit === "hour" ? formatClock(ms, timeZone) : formatDay(ms, timeZone);
@@ -258,14 +275,16 @@ export function axisRangeCaption(
 }
 
 export function formatRunway(
-  runway:
-    | { kind: "before_reset"; projectedAtIso: string }
-    | { kind: "lasts_past_reset" }
-    | undefined,
+  runway: RunwayProjection | undefined,
   nowMs: number = Date.now(),
 ): string | undefined {
   if (!runway) return undefined;
-  if (runway.kind === "lasts_past_reset") return "Projected to last until reset";
+  if (runway.kind === "lasts_past_reset") {
+    // The level the shared forecast reaches at the reset, so the sentence and
+    // the chart's dashed line describe the same outcome.
+    const left = Math.round(runway.projectedRemainingPercent);
+    return `Projected to last until reset (~${left}% left)`;
+  }
   const projected = Date.parse(runway.projectedAtIso);
   if (!Number.isFinite(projected) || !Number.isFinite(nowMs) || projected <= nowMs)
     return undefined;

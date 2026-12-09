@@ -37,6 +37,20 @@ export type UsageSource = "opencode-poll" | "codex-import";
 export const USAGE_IMPORT_HARNESSES = ["claude-code", "codex"] as const;
 export type UsageImportHarness = (typeof USAGE_IMPORT_HARNESSES)[number];
 
+/**
+ * The quota provider whose card one harness's own recorded activity bills: a
+ * Claude Code transcript is billed by the Claude Agent subscription, a Codex
+ * rollout by the OpenAI plan. It is the reviewed billing association in
+ * `src/gui/usage-attribution.ts` (`claude-agent` owns `claude-code`, `openai`
+ * owns `codex`), and it is not the provider that *prices* an imported row
+ * (`USAGE_IMPORT_PROVIDER_IDS` in `src/lib/usage-store.ts`: `anthropic`,
+ * `openai`), which answers a different question.
+ */
+export const USAGE_HARNESS_QUOTA_PROVIDER: Readonly<Record<UsageImportHarness, string>> = {
+  "claude-code": "claude-agent",
+  codex: "openai",
+};
+
 const USAGE_IMPORT_HARNESS_NAMES: ReadonlySet<unknown> = new Set<unknown>(USAGE_IMPORT_HARNESSES);
 
 export function isUsageImportHarness(value: unknown): value is UsageImportHarness {
@@ -266,11 +280,35 @@ export interface UsageSnapshot {
  *
  * Totals are per account card (or per provider scope when the card cannot prove
  * it was the provider's only account), computed once over the union of that
- * provider's window axes, so overlapping quota windows are never summed.
- * Imported harness activity is reported in its own section and is never added
- * to a card total.
+ * provider's window axes, so overlapping quota windows are never summed. The
+ * card total groups the provider's usage: the local recorder's activity and the
+ * imported harness activity that bills the same provider are one total, while
+ * an import no card of that provider exists for stays in its own harness
+ * section.
  */
 export type UsageActivityScope = "account" | "provider";
+
+/**
+ * One recorder whose activity a card total counts. The Usage view groups usage
+ * per provider, not per harness (owner decision), so the plugin's own recorder
+ * and the imported harness that bills the same provider merge into one number;
+ * a harness is named only when its imported history actually contributed inside
+ * that card's own span.
+ */
+export type UsageActivitySource = "opencode" | UsageImportHarness;
+
+/**
+ * One model's recorded tokens inside an interval. A recorded quantity, never a
+ * share of the observed change: model attribution is deferred (D7.2), so these
+ * rows list what was recorded beside the burn and never explain it.
+ */
+export interface UsageActivityModelTotals {
+  modelId: string;
+  /** The billing provider, omitted when the model was recorded under several. */
+  providerId?: string;
+  tokens: CostedTokens;
+  stepCount: number;
+}
 
 /** Recorded activity of one interval of one quota window. */
 export interface UsageActivityIntervalTotals {
@@ -287,6 +325,12 @@ export interface UsageActivityIntervalTotals {
    * They are included in `tokens.total` and cannot be priced.
    */
   unidentifiedTokens?: number;
+  /**
+   * The same interval's recorded tokens per model, heaviest first, models with
+   * no tokens omitted. `tokens.total` sums these rows exactly once; tokens
+   * whose model id was never recorded stay in `unidentifiedTokens`.
+   */
+  models?: UsageActivityModelTotals[];
 }
 
 /** One quota window's interval totals, for the chart tooltip. */
@@ -304,6 +348,13 @@ export interface UsageAccountActivityRecorded {
    * the whole span; otherwise `provider`, whose totals cover every account.
    */
   scope: UsageActivityScope;
+  /**
+   * Every recorder whose activity `tokens` counts, in a stable order: the local
+   * recorder first, then the imported harnesses. Usage groups per provider, so
+   * the harness that bills this card's provider is part of the same total, and
+   * only sources that actually contributed inside this card's span are named.
+   */
+  sources: UsageActivitySource[];
   /** Recorded activity over the range, counted once. Never a quota allocation. */
   tokens: CostedTokens;
   /**
@@ -315,6 +366,27 @@ export interface UsageAccountActivityRecorded {
   stepCount: number;
   /** Some tokens are unpriced or unidentified, so any cost is partial. */
   incomplete: boolean;
+  /**
+   * The provider's one model list: models merged across every contributing
+   * source by model identity, heaviest first, with tokens and API-equivalent
+   * cost per row. Absent when no model recorded tokens; `unidentifiedTokens`
+   * carries the rest of the total. Never a quota share (D7.2).
+   */
+  models?: UsageActivityModelTotals[];
+  /**
+   * An enabled harness that bills this card whose imported read failed or did
+   * not align. The total then counts only the sources that answered, and this
+   * field lets the card say so instead of falling silent.
+   */
+  unavailableHarnesses?: UsageImportHarness[];
+  /**
+   * The numbers are the last known ones, recorded at this instant by an earlier
+   * read: this read could not certify this card (its worker answer failed, or
+   * its span was not covered), so it keeps what was recorded instead of going
+   * blank. The card marks them busy and names the failure; the next read that
+   * certifies the card replaces them.
+   */
+  retainedAtMs?: number;
   windows: UsageActivityWindowTotals[];
 }
 
@@ -342,6 +414,18 @@ export interface UsageActivitySnapshot {
   accounts: UsageAccountActivity[];
   /** Imported harness switches and last outcome, carried for the section header. */
   imports: UsageSnapshot["imports"];
-  /** Imported Claude Code / Codex activity: its own harness scope, never merged. */
+  /**
+   * Imported Claude Code / Codex activity over the read's span. A card of the
+   * harness's quota provider already counts its span's share inside its own
+   * total, so a section the view still renders is the one no such card exists
+   * for — the import stays visible instead of being dropped.
+   */
   importedActivity: UsageImportedActivity[];
+  /**
+   * Served from the host's persisted last-known snapshot before this range's
+   * own read could answer: the first paint is the previous visit's numbers, and
+   * a background revalidation replaces them. It is last-good, never fresh — a
+   * card keeps its values and marks them busy while the read runs.
+   */
+  stale?: true;
 }

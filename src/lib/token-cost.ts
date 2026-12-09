@@ -1,14 +1,41 @@
 import type { CostBuckets } from "./modelsdev-pricing.js";
 
+/**
+ * Anthropic bills a cache write that keeps the one-hour TTL at 2× the model's
+ * base input rate, while the catalog's single `cache_write` rate is the
+ * five-minute price (1.25× input for the current Claude models).
+ * https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+ */
+const CACHE_WRITE_1H_INPUT_MULTIPLIER = 2;
+
 export interface TokenBucketLike {
   input: number;
   output: number;
   reasoning: number;
   cache_read: number;
   cache_write: number;
+  /**
+   * Anthropic cache writes that keep the one-hour TTL. Kept apart from
+   * `cache_write`, which holds the five-minute writes, because the two price
+   * differently.
+   */
+  cache_write_1h?: number;
 }
 
 type TokenBucketKey = keyof TokenBucketLike;
+
+const TOKEN_BUCKET_KEYS = [
+  "input",
+  "output",
+  "cache_read",
+  "cache_write",
+  "cache_write_1h",
+  "reasoning",
+] as const;
+
+function tokenCount(tokens: TokenBucketLike, bucket: TokenBucketKey): number {
+  return tokens[bucket] ?? 0;
+}
 
 function perToken(usdPer1M?: number): number {
   return typeof usdPer1M === "number" ? usdPer1M / 1_000_000 : 0;
@@ -29,6 +56,11 @@ export function rateForTokenBucket(rates: CostBuckets, bucket: TokenBucketKey): 
       return rates.cache_read ?? rates.input;
     case "cache_write":
       return rates.cache_write ?? rates.input;
+    case "cache_write_1h":
+      // Never the catalog `cache_write`: that rate is the five-minute price.
+      return typeof rates.input === "number"
+        ? rates.input * CACHE_WRITE_1H_INPUT_MULTIPLIER
+        : undefined;
     case "reasoning":
       return rates.reasoning ?? rates.output;
   }
@@ -48,8 +80,8 @@ export type TokenRateCoverage = {
 export function tokenRateCoverage(rates: CostBuckets, tokens: TokenBucketLike): TokenRateCoverage {
   let pricedTokens = 0;
   let unpricedTokens = 0;
-  for (const bucket of ["input", "output", "cache_read", "cache_write", "reasoning"] as const) {
-    const count = tokens[bucket];
+  for (const bucket of TOKEN_BUCKET_KEYS) {
+    const count = tokenCount(tokens, bucket);
     if (!(count > 0)) continue;
     if (typeof rateForTokenBucket(rates, bucket) === "number") {
       pricedTokens += count;
@@ -58,6 +90,23 @@ export function tokenRateCoverage(rates: CostBuckets, tokens: TokenBucketLike): 
     }
   }
   return { pricedTokens, unpricedTokens };
+}
+
+/**
+ * True when positive cache-read tokens are charged at the input rate because
+ * the entry has no cache-read rate of its own. A prompt cache read bills below
+ * fresh input, so a cost computed this way is an upper bound: the owner's own
+ * rule, declared here so every pricing pipeline agrees on it.
+ *
+ * A missing `cache_write` rate is deliberately not part of this rule: those
+ * providers bill cache writes at the input price, so no marker is due.
+ */
+export function cacheReadPricedAtInputRate(rates: CostBuckets, tokens: TokenBucketLike): boolean {
+  return (
+    tokenCount(tokens, "cache_read") > 0 &&
+    rates.cache_read === undefined &&
+    typeof rates.input === "number"
+  );
 }
 
 /**
@@ -85,8 +134,8 @@ export function splitTokenBucketsByRate(
     cache_write: 0,
   };
 
-  for (const bucket of ["input", "output", "cache_read", "cache_write", "reasoning"] as const) {
-    const count = tokens[bucket];
+  for (const bucket of TOKEN_BUCKET_KEYS) {
+    const count = tokenCount(tokens, bucket);
     if (!(count > 0)) continue;
     if (typeof rateForTokenBucket(rates, bucket) === "number") {
       priced[bucket] = count;
@@ -104,6 +153,7 @@ export function calculateUsdFromTokenBuckets(rates: CostBuckets, tokens: TokenBu
     tokens.output * perToken(rateForTokenBucket(rates, "output")) +
     tokens.cache_read * perToken(rateForTokenBucket(rates, "cache_read")) +
     tokens.cache_write * perToken(rateForTokenBucket(rates, "cache_write")) +
+    tokenCount(tokens, "cache_write_1h") * perToken(rateForTokenBucket(rates, "cache_write_1h")) +
     tokens.reasoning * perToken(rateForTokenBucket(rates, "reasoning"))
   );
 }

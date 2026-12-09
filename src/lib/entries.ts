@@ -141,7 +141,14 @@ export interface FixedWindowProjectionEvidence {
 
 export type QuotaRunwayProjection =
   | { kind: "before_reset"; projectedAtIso: string }
-  | { kind: "lasts_past_reset" };
+  | {
+      kind: "lasts_past_reset";
+      /**
+       * Projected remaining percent at the reset, 0..100: the same average burn
+       * that would have exhausted the window, carried to the end of it.
+       */
+      projectedRemainingPercent: number;
+    };
 
 export interface GroupedQuotaEntryMeta {
   /** Required provider-neutral accounting semantics for this row. */

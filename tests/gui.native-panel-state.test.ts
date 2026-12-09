@@ -1,7 +1,5 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createRoot, createSignal } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   DashboardEvent,
   DashboardHealth,
@@ -10,8 +8,8 @@ import type {
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import type { NativeDashboardConnection } from "../src/native/dashboard-client.js";
 import type { DashboardPanelClient, DashboardPanelState } from "../src/native/panel-state.js";
+import { createDashboardPanelState } from "../src/native/panel-state.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Native dashboard panel lifecycle (Stage 5).
@@ -23,62 +21,9 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * no timers and no polling.
  *
  * Solid's Node export is the inert server build, so the controller and the
- * signals around it are loaded through a Vite server aliased to the client
- * runtime; otherwise no effect would ever run and the assertions would be
- * meaningless.
+ * signals around it run on the client build in the `gui-client` project;
+ * otherwise no effect would ever run and the assertions would be meaningless.
  */
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-type CreateRoot = (callback: (dispose: () => void) => void) => () => void;
-type CreateSignal = <T>(value: T) => [() => T, (next: T) => T];
-
-let server: ViteDevServer | undefined;
-let createRoot: CreateRoot;
-let createSignal: CreateSignal;
-let createDashboardPanelState: (options: {
-  client: DashboardPanelClient;
-  visible: () => boolean;
-  hostConnected?: () => boolean;
-}) => DashboardPanelState;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    resolve: {
-      alias: [
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules/solid-js/dist/solid.js"),
-        },
-      ],
-    },
-    ssr: { noExternal: ["solid-js"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  // SAFETY: the Vite alias above resolves `solid-js` to the client build, whose
-  // `CreateRoot` and `CreateSignal` shapes are the ones this file declares.
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createRoot: CreateRoot;
-    createSignal: CreateSignal;
-  };
-  createRoot = core.createRoot;
-  createSignal = core.createSignal;
-  // SAFETY: this is the module the assertions below drive; a missing export
-  // makes the cast undefined and every test fail immediately.
-  const stateModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/panel-state.ts"),
-  )) as { createDashboardPanelState: typeof createDashboardPanelState };
-  createDashboardPanelState = stateModule.createDashboardPanelState;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));

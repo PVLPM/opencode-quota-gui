@@ -3,7 +3,9 @@
  *
  * Browser-safe: uses `Intl` only. Callers pass the zone explicitly; production
  * passes the zone resolved once on the Node host, so the browser never falls
- * back to its own default zone.
+ * back to its own default zone. A unit is an hour, a calendar day, a calendar
+ * week starting Monday 00:00 local, or a calendar month. A week and a month
+ * start at a local midnight like a day, so they share its DST handling.
  *
  * A wall-clock label is resolved to every matching UTC instant: zero in a DST
  * gap, one normally, two in a DST overlap. Flooring then picks the occurrence
@@ -15,7 +17,7 @@ const HOUR_MS = 3_600_000;
 const DAY_MS = 24 * HOUR_MS;
 const MINUTE_MS = 60_000;
 
-export type ZonedUnit = "hour" | "day";
+export type ZonedUnit = "hour" | "day" | "week" | "month";
 
 interface ZonedParts {
   year: number;
@@ -90,6 +92,19 @@ function offsetAt(ms: number, timeZone: string): number {
 }
 
 function labelFor(parts: ZonedParts, unit: ZonedUnit): WallLabel {
+  if (unit === "month") return { year: parts.year, month: parts.month, day: 1, hour: 0 };
+  if (unit === "week") {
+    // Monday first: a local Sunday belongs to the week that opened six days
+    // earlier. The weekday of a calendar date is the same in every zone.
+    const weekday = new Date(Date.UTC(parts.year, parts.month - 1, parts.day)).getUTCDay();
+    const monday = new Date(Date.UTC(parts.year, parts.month - 1, parts.day - ((weekday + 6) % 7)));
+    return {
+      year: monday.getUTCFullYear(),
+      month: monday.getUTCMonth() + 1,
+      day: monday.getUTCDate(),
+      hour: 0,
+    };
+  }
   return {
     year: parts.year,
     month: parts.month,
@@ -157,7 +172,9 @@ function firstInstantOfLocalDate(label: WallLabel, timeZone: string): number | u
 function firstInstantInGap(ms: number, unit: ZonedUnit, timeZone: string): number {
   const parts = zonedParts(ms, timeZone);
   const label = labelFor(parts, unit);
-  if (unit === "day") {
+  // A week and a month open at a local midnight, so a skipped midnight is the
+  // same case as a skipped day start.
+  if (unit !== "hour") {
     // A skipped local midnight: the day starts at the transition instant, which
     // can sit several UTC hours after the naive wall label (e.g. America/Santiago).
     // `ms` itself is on that local date, so a match always exists.
@@ -189,7 +206,11 @@ function shiftLabel(label: WallLabel, unit: ZonedUnit): WallLabel {
       hour: next.getUTCHours(),
     };
   }
-  const next = new Date(Date.UTC(label.year, label.month - 1, label.day + 1));
+  const days = unit === "week" ? 7 : 1;
+  const next =
+    unit === "month"
+      ? new Date(Date.UTC(label.year, label.month, 1))
+      : new Date(Date.UTC(label.year, label.month - 1, label.day + days));
   return {
     year: next.getUTCFullYear(),
     month: next.getUTCMonth() + 1,
@@ -213,7 +234,7 @@ export function startOfZonedUnit(ms: number, unit: ZonedUnit, timeZone: string):
   const candidates = candidatesFor(labelFor(zonedParts(ms, timeZone), unit), timeZone);
   const before = candidates.filter((candidate) => candidate <= ms);
   if (before.length > 0) {
-    return unit === "day" ? (before[0] as number) : (before[before.length - 1] as number);
+    return unit === "hour" ? (before[before.length - 1] as number) : (before[0] as number);
   }
   return firstInstantInGap(ms, unit, timeZone);
 }
@@ -232,7 +253,7 @@ export function nextZonedUnitStart(startMs: number, unit: ZonedUnit, timeZone: s
   const limit = unit === "hour" ? 72 : 800;
   for (let step = 0; step < limit; step += 1) {
     const candidates = candidatesFor(label, timeZone);
-    if (unit === "day") {
+    if (unit !== "hour") {
       // A date whose midnight is skipped still starts at its first real instant;
       // a date that is skipped entirely (a date-line jump) has none and is skipped.
       const next = candidates[0] ?? firstInstantOfLocalDate(label, timeZone);

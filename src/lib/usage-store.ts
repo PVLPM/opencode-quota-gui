@@ -19,7 +19,6 @@
 import type {
   AccountingMetric,
   AccountingUnit,
-  CostedTokens,
   DeleteImportedHistoryResult,
 } from "../contracts/dashboard.js";
 import {
@@ -41,16 +40,24 @@ import {
   type WritableSqliteConn,
 } from "./opencode-sqlite.js";
 import { hashQuotaCardIdentity } from "./quota-identity.js";
-import { type PricingResolution, priceTokenBuckets } from "./quota-stats.js";
-import { type TokenBuckets, totalTokenBuckets } from "./token-buckets.js";
+import type { PricingResolution } from "./quota-stats.js";
+import type { TokenBuckets } from "./token-buckets.js";
 import {
   hashUsageImport,
+  importedPricingSummary,
   sanitizeUsageImportEffort,
   sanitizeUsageImportModelId,
   type UsageImportTokens,
 } from "./usage-import.js";
+import {
+  addPricedUsageRow,
+  createUsageCostAccumulator,
+  finalizeUsageCost,
+  priceUsageRow,
+  type UsageCostAccumulator,
+} from "./usage-pricing.js";
 
-export const USAGE_HISTORY_SCHEMA_VERSION = 4;
+export const USAGE_HISTORY_SCHEMA_VERSION = 5;
 
 const MIGRATIONS: readonly string[] = [
   `
@@ -159,6 +166,21 @@ const MIGRATIONS: readonly string[] = [
   CREATE UNIQUE INDEX usage_conflicts_unique ON usage_conflicts(series_id, at_ms, remaining_percent);
   CREATE INDEX usage_conflicts_series_time ON usage_conflicts(series_id, at_ms);
   CREATE INDEX usage_conflicts_time ON usage_conflicts(at_ms);
+  `,
+  `
+  -- Anthropic cache writes keep their TTL apart: a one-hour write bills at 2×
+  -- base input and a five-minute write at the catalog rate, so the combined
+  -- counter is not enough to price a row. Additive: no imported row is lost.
+  ALTER TABLE usage_import_invocations ADD COLUMN cache_write_1h_tokens INTEGER NOT NULL DEFAULT 0;
+
+  -- Codex reports reasoning inside output_tokens and the importer used to store
+  -- both, so every row an earlier build wrote counted that reasoning twice in
+  -- the token total and in the cost. Re-derive those rows: they can only have
+  -- been written in that shape, and the subtraction is the inverse of it.
+  -- Polled quota history is not import data and is never matched here.
+  UPDATE usage_import_invocations
+     SET output_tokens = MAX(0, output_tokens - reasoning_tokens)
+   WHERE harness = 'codex';
   `,
 ];
 
@@ -348,6 +370,14 @@ export interface UsageImportedCodexRateLimit {
 export interface UsageImportChunk {
   harness: UsageImportHarness;
   invocations?: readonly UsageImportedInvocation[];
+  /**
+   * Responses this scan refuses because another harness already recorded them.
+   * Their imported rows are retired in the same transaction, so a turn an
+   * earlier reader imported twice stops counting instead of staying in the
+   * total. Only `usage_import_invocations` and their dedupe keys are matched;
+   * polled quota history carries no import provenance and is never touched.
+   */
+  openCodeRunKeys?: readonly string[];
   /** Codex only: the readings become `codex-import` series in the same commit. */
   codexRateLimits?: readonly UsageImportedCodexRateLimit[];
   /** New cursor and outcome; omitted when the scan only reports unavailability. */
@@ -359,8 +389,24 @@ export interface UsageImportChunk {
   expectedGeneration?: number;
 }
 
+/**
+ * Store-level facts for a diagnostics copy: bounded counts and the recorded
+ * span. Deliberately no series labels, account hints or ids, and no clock time
+ * beyond the epoch milliseconds the store already holds.
+ */
+export interface UsageHistoryFacts {
+  engine: "sqlite";
+  /** On-disk schema version, not the version this build would migrate to. */
+  schemaVersion: number;
+  seriesCount: number;
+  oldestReadingMs?: number;
+  newestReadingMs?: number;
+}
+
 export interface UsageReadStore {
   query(span: { startMs: number; endMs: number }): UsageHistorySlice;
+  /** One aggregate: series count and the newest/oldest reading it holds. */
+  historyFacts(): UsageHistoryFacts;
   /**
    * Only the latest reset/identity epoch of every series: the walks back from
    * the newest run through `usage_runs_series_time`, never a full scan. The run
@@ -487,6 +533,9 @@ const RUN_COLUMNS = `${RUN_READ_COLUMNS}, attempted_at_ms, collector_run_id, col
 function placeholders(count: number): string {
   return Array.from({ length: count }, () => "?").join(", ");
 }
+
+/** Dedupe keys bound in one retirement statement; well inside SQLite's limit. */
+const IMPORT_DEDUPE_KEY_CHUNK = 400;
 
 function seriesRowToInfo(row: SeriesRow): UsageSeriesInfo {
   return {
@@ -652,7 +701,7 @@ function sameMeasurement(run: RunRow, sample: UsageCycleSample, intervalMs: numb
   );
 }
 
-function readSchemaVersion(conn: WritableSqliteConn): number {
+function readSchemaVersion(conn: SqliteConn): number {
   const row = conn.get<{ value: string }>(
     "SELECT value FROM usage_meta WHERE key = 'schema_version'",
   );
@@ -988,9 +1037,38 @@ function createReader(conn: SqliteConn): UsageReadStore {
     });
   }
 
+  /**
+   * One aggregate over `usage_series`, never over `usage_runs`: the table holds
+   * one row per collected window, so a diagnostics read stays proportional to
+   * cards × windows rather than to polls. A missing or foreign database throws
+   * here; the caller reports the facts it cannot prove as unknown.
+   */
+  function historyFacts(): UsageHistoryFacts {
+    const row = conn.get<{ series: number | null; oldest: number | null; newest: number | null }>(
+      `SELECT COUNT(*) AS series,
+              MIN(first_at_ms) AS oldest,
+              MAX(last_at_ms) AS newest
+       FROM usage_series`,
+    );
+    const schemaVersion = readSchemaVersion(conn);
+    const seriesCount = row?.series ?? 0;
+    return {
+      engine: "sqlite",
+      schemaVersion: Number.isSafeInteger(schemaVersion) ? schemaVersion : 0,
+      seriesCount: Number.isSafeInteger(seriesCount) && seriesCount >= 0 ? seriesCount : 0,
+      ...(typeof row?.oldest === "number" && Number.isFinite(row.oldest)
+        ? { oldestReadingMs: row.oldest }
+        : {}),
+      ...(typeof row?.newest === "number" && Number.isFinite(row.newest)
+        ? { newestReadingMs: row.newest }
+        : {}),
+    };
+  }
+
   return {
     query,
     queryLatestEpochs,
+    historyFacts,
     close() {
       conn.close();
     },
@@ -1492,9 +1570,10 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
       conn.run(
         `INSERT INTO usage_import_invocations (
            harness, dedupe_key, at_ms, model, effort,
-           input_tokens, cache_read_tokens, cache_write_tokens, output_tokens, reasoning_tokens,
+           input_tokens, cache_read_tokens, cache_write_tokens, cache_write_1h_tokens,
+           output_tokens, reasoning_tokens,
            session_key, thread_key, account_hint
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(harness, dedupe_key) DO UPDATE SET
            at_ms = MIN(usage_import_invocations.at_ms, excluded.at_ms),
            model = CASE
@@ -1506,6 +1585,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
            input_tokens = MAX(usage_import_invocations.input_tokens, excluded.input_tokens),
            cache_read_tokens = MAX(usage_import_invocations.cache_read_tokens, excluded.cache_read_tokens),
            cache_write_tokens = MAX(usage_import_invocations.cache_write_tokens, excluded.cache_write_tokens),
+           cache_write_1h_tokens = MAX(usage_import_invocations.cache_write_1h_tokens, excluded.cache_write_1h_tokens),
            output_tokens = MAX(usage_import_invocations.output_tokens, excluded.output_tokens),
            reasoning_tokens = MAX(usage_import_invocations.reasoning_tokens, excluded.reasoning_tokens),
            session_key = COALESCE(usage_import_invocations.session_key, excluded.session_key),
@@ -1520,6 +1600,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           counter(tokens.input),
           counter(tokens.cacheRead),
           counter(tokens.cacheWrite),
+          counter(tokens.cacheWrite1h ?? 0),
           counter(tokens.output),
           counter(tokens.reasoning),
           invocation.nativeSessionKey ?? null,
@@ -1627,11 +1708,36 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
         ? codexImportCycle(chunk.codexRateLimits)
         : undefined;
     return fencedImportWrite(chunk.harness, chunk.expectedGeneration, () => {
+      if (chunk.openCodeRunKeys !== undefined) {
+        retireImportInvocations(chunk.harness, chunk.openCodeRunKeys);
+      }
       if (chunk.invocations !== undefined) writeInvocations(chunk.harness, chunk.invocations);
       if (cycle !== undefined) writeCycleBody(cycle);
       if (chunk.state !== undefined) writeImportStateRow(chunk.harness, chunk.state);
       return cycle?.collectorRunId;
     });
+  }
+
+  /**
+   * Removes one harness's imported rows for responses another harness already
+   * recorded. Matching is on the import's own dedupe keys inside the harness,
+   * so no polled series, import cursor or other harness is reachable from here.
+   * SQLite binds a limited number of parameters, so the keys are chunked.
+   */
+  function retireImportInvocations(harness: UsageImportHarness, keys: readonly string[]): void {
+    const unique = [...new Set(keys.filter((key) => key.length > 0))];
+    for (let start = 0; start < unique.length; start += IMPORT_DEDUPE_KEY_CHUNK) {
+      const chunk = unique.slice(start, start + IMPORT_DEDUPE_KEY_CHUNK);
+      const marks = placeholders(chunk.length);
+      conn.run(
+        `DELETE FROM usage_import_invocation_keys WHERE harness = ? AND dedupe_key IN (${marks})`,
+        [harness, ...chunk],
+      );
+      conn.run(
+        `DELETE FROM usage_import_invocations WHERE harness = ? AND dedupe_key IN (${marks})`,
+        [harness, ...chunk],
+      );
+    }
   }
 
   function addImportExclusionKeys(keys: readonly string[]): void {
@@ -1780,60 +1886,19 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
     });
   }
 
-  interface ImportedActivityAccumulator {
-    input: number;
-    cacheRead: number;
-    cacheWrite: number;
-    output: number;
-    reasoning: number;
-    costUsd: number;
-    pricedAny: boolean;
-    unpricedTokens: number;
-    unknownTokens: number;
-    stepCount: number;
-    firstAtMs?: number;
-    lastAtMs?: number;
-  }
-
-  type ImportedActivityGroup = ImportedActivityAccumulator & {
+  /**
+   * One harness group's totals: the shared cost accumulator plus the few
+   * fields only an imported transcript records. The 1h-TTL cache-write split
+   * lives in the accumulator, so pricing and the reported total agree.
+   */
+  type ImportedActivityGroup = UsageCostAccumulator & {
     providerId: string;
     modelId: string;
     effort?: string;
+    stepCount: number;
+    firstAtMs?: number;
+    lastAtMs?: number;
   };
-
-  function emptyImportedAccumulator(): ImportedActivityAccumulator {
-    return {
-      input: 0,
-      cacheRead: 0,
-      cacheWrite: 0,
-      output: 0,
-      reasoning: 0,
-      costUsd: 0,
-      pricedAny: false,
-      unpricedTokens: 0,
-      unknownTokens: 0,
-      stepCount: 0,
-    };
-  }
-
-  function finalizeImportedActivity(accumulator: ImportedActivityAccumulator): CostedTokens {
-    return {
-      input: accumulator.input,
-      cacheRead: accumulator.cacheRead,
-      cacheWrite: accumulator.cacheWrite,
-      output: accumulator.output,
-      reasoning: accumulator.reasoning,
-      total:
-        accumulator.input +
-        accumulator.cacheRead +
-        accumulator.cacheWrite +
-        accumulator.output +
-        accumulator.reasoning,
-      apiEquivalentCostUsd: accumulator.pricedAny ? accumulator.costUsd : null,
-      unpricedTokens: accumulator.unpricedTokens,
-      unknownTokens: accumulator.unknownTokens,
-    };
-  }
 
   function queryImportedActivity(
     query: UsageActivityQuery,
@@ -1859,12 +1924,13 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
         input_tokens: number;
         cache_read_tokens: number;
         cache_write_tokens: number;
+        cache_write_1h_tokens: number;
         output_tokens: number;
         reasoning_tokens: number;
       }>(
         `SELECT i.harness, i.model, i.effort, i.at_ms,
                 i.input_tokens, i.cache_read_tokens, i.cache_write_tokens,
-                i.output_tokens, i.reasoning_tokens
+                i.cache_write_1h_tokens, i.output_tokens, i.reasoning_tokens
          FROM usage_import_invocations i
          WHERE i.at_ms > ? AND i.at_ms <= ?
            AND i.harness IN (${placeholders(active.length)})
@@ -1897,10 +1963,11 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
         let accumulator = groups.get(key);
         if (accumulator === undefined) {
           accumulator = {
-            ...emptyImportedAccumulator(),
+            ...createUsageCostAccumulator(),
             providerId,
             modelId: row.model,
             ...(effort === undefined ? {} : { effort }),
+            stepCount: 0,
           };
           groups.set(key, accumulator);
         }
@@ -1910,12 +1977,8 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           cache_write: row.cache_write_tokens,
           output: row.output_tokens,
           reasoning: row.reasoning_tokens,
+          ...(row.cache_write_1h_tokens > 0 ? { cache_write_1h: row.cache_write_1h_tokens } : {}),
         };
-        accumulator.input += tokens.input;
-        accumulator.cacheRead += tokens.cache_read;
-        accumulator.cacheWrite += tokens.cache_write;
-        accumulator.output += tokens.output;
-        accumulator.reasoning += tokens.reasoning;
         accumulator.stepCount += 1;
         accumulator.firstAtMs =
           accumulator.firstAtMs === undefined
@@ -1925,22 +1988,15 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
           accumulator.lastAtMs === undefined
             ? row.at_ms
             : Math.max(accumulator.lastAtMs, row.at_ms);
-        const priced = priceTokenBuckets({
-          providerID: providerId,
-          modelID: row.model,
-          tokens,
-          atMs: row.at_ms,
-          cache: pricingCache,
-        });
-        if (priced.status === "priced" || priced.status === "partial") {
-          accumulator.pricedAny = true;
-          accumulator.costUsd += priced.costUsd;
-          if (priced.status === "partial") accumulator.unpricedTokens += priced.unpricedTokens;
-        } else if (priced.status === "unpriced") {
-          accumulator.unpricedTokens += totalTokenBuckets(tokens);
-        } else {
-          accumulator.unknownTokens += totalTokenBuckets(tokens);
-        }
+        // A harness transcript carries its own recorded tokens, never a
+        // recorded cost: no fallback is available here at all.
+        addPricedUsageRow(
+          accumulator,
+          priceUsageRow(
+            { providerID: providerId, modelID: row.model, tokens, atMs: row.at_ms },
+            { cache: pricingCache },
+          ),
+        );
       }
     }
 
@@ -1953,7 +2009,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
             ...(accumulator.effort === undefined ? {} : { effort: accumulator.effort }),
             ...(accumulator.firstAtMs === undefined ? {} : { firstAtMs: accumulator.firstAtMs }),
             ...(accumulator.lastAtMs === undefined ? {} : { lastAtMs: accumulator.lastAtMs }),
-            tokens: finalizeImportedActivity(accumulator),
+            tokens: finalizeUsageCost(accumulator),
             stepCount: accumulator.stepCount,
           }))
           .sort(
@@ -1962,27 +2018,11 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
               left.modelId.localeCompare(right.modelId) ||
               (left.effort ?? "").localeCompare(right.effort ?? ""),
           );
-        let incomplete = false;
-        let unpricedTokens = 0;
-        let unknownTokens = 0;
-        for (const entry of entries) {
-          unpricedTokens += entry.tokens.unpricedTokens;
-          unknownTokens += entry.tokens.unknownTokens;
-          if (
-            entry.tokens.apiEquivalentCostUsd === null ||
-            entry.tokens.unpricedTokens > 0 ||
-            entry.tokens.unknownTokens > 0
-          ) {
-            incomplete = true;
-          }
-        }
         return {
           startMs: interval.startMs,
           endMs: interval.endMs,
           entries,
-          incomplete,
-          unpricedTokens,
-          unknownTokens,
+          ...importedPricingSummary(entries),
         };
       }),
     };
@@ -1993,6 +2033,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
     recordCycle,
     query: reader.query,
     queryLatestEpochs: reader.queryLatestEpochs,
+    historyFacts: reader.historyFacts,
     getImportGeneration: importGeneration,
     recordImportedInvocations,
     recordCodexRateLimitObservations,

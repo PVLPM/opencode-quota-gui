@@ -14,8 +14,11 @@
  * The input activity is the host-side `source.activity(...)` result, aligned
  * 1:1 with the intervals of exactly one quota window.
  */
-import type { CostedTokens } from "../contracts/dashboard.js";
-import { MISTRAL_VIBE_BUDGET_ROW_KEY } from "../contracts/mistral-vibe-quota.js";
+import { addCostedTokens, type CostedTokens, emptyCostedTokens } from "../contracts/dashboard.js";
+import {
+  MISTRAL_VIBE_API_BUDGET_ROW_KEY,
+  MISTRAL_VIBE_BUDGET_ROW_KEY,
+} from "../contracts/mistral-vibe-quota.js";
 import type { UsageBreakdownRow, UsageLink, UsageUnattributedReason } from "../contracts/usage.js";
 import type { UsageActivityInterval } from "../contracts/usage-activity.js";
 import {
@@ -114,11 +117,13 @@ const ATTRIBUTION_RUNTIME_IDS: Readonly<Record<CanonicalQuotaProviderId, readonl
   "kimi-code-plan-global": ["kimi-code-plan-global"],
   "kimi-code-plan-cn": ["kimi-code-plan-cn", "kimi-for-coding", "kimi", "kimi-code"],
   deepseek: ["deepseek"],
-  // A Mistral login's API activity bills the account's pay-as-you-go API budget,
-  // never the Vibe subscription allowance (that row is unattributable below).
-  mistral: ["mistral"],
-  // The Antigravity CLI has no OpenCode runtime id: its windows belong to the
-  // Antigravity harness, so no OpenCode activity is attributed to that card.
+  // Vibe through ACP records its activity under its own OpenCode provider id,
+  // so the Mistral card reads both. Which of the card's two budget rows a step
+  // bills is the time-bounded split in `ATTRIBUTION_ROW_RULES` below.
+  mistral: ["mistral", "vibe-agent"],
+  // The Antigravity CLI has runtime routes (`agy`, `agy-cli`), but its own
+  // `/usage` read names no account and its buckets are the harness's, so no
+  // recorded OpenCode step is proven to bill that card.
   "antigravity-cli": [],
   xai: ["xai"],
   xiaomi: ["xiaomi", "xiaomi-token-plan-cn", "xiaomi-token-plan-ams", "xiaomi-token-plan-sgp"],
@@ -128,9 +133,34 @@ const ATTRIBUTION_RUNTIME_IDS: Readonly<Record<CanonicalQuotaProviderId, readonl
   "quota-providers": [],
 };
 
+/**
+ * Instant the owner's Mistral billing split took effect: `2026-12-01T00:00:00Z`.
+ *
+ * Vibe used through ACP (OpenCode provider `vibe-agent`, any host) always bills
+ * the Vibe subscription allowance. Before this instant OpenCode's `mistral`
+ * API-key activity billed that allowance too; from it on API activity bills the
+ * Studio API budget row only, so a recorded step is never counted on both rows.
+ * The split is a billing rule, not something the records prove: no model id
+ * distinguishes the two (Vibe routes `zai`/`deepseek`/`mistral` models), so only
+ * the runtime provider id and the instant decide.
+ */
+export const MISTRAL_API_BILLING_CUTOFF_MS = Date.parse("2026-12-01T00:00:00.000Z");
+
+/**
+ * Runtime provider ids that bill one row over one validity period: `fromMs`
+ * inclusive, `untilMs` exclusive, an absent bound open-ended.
+ */
+export interface UsageAttributionProviderWindow {
+  providerIds: readonly string[];
+  fromMs?: number;
+  untilMs?: number;
+}
+
 interface AttributionRowRule {
   /** Extra model scope; absent = every model of the eligible providers. */
   modelFragments?: readonly string[];
+  /** This row's provider ids, optionally only over one period. */
+  providerWindows?: readonly UsageAttributionProviderWindow[];
   /** This row's quota is not consumed by the account's model activity. */
   unattributable?: true;
 }
@@ -148,9 +178,19 @@ const ATTRIBUTION_ROW_RULES: Readonly<Record<string, AttributionRowRule>> = {
   "google-agy\u0000named:Gemini Models five_hour": { modelFragments: ["gemini"] },
   "google-agy\u0000named:Claude and GPT models weekly": { modelFragments: ["claude", "gpt"] },
   "google-agy\u0000named:Claude and GPT models five_hour": { modelFragments: ["claude", "gpt"] },
-  // The Vibe allowance is a subscription meter; OpenCode's Mistral API activity
-  // bills the separate pay-as-you-go API budget row instead.
-  [`mistral\u0000${MISTRAL_VIBE_BUDGET_ROW_KEY}`]: { unattributable: true },
+  // Vibe through ACP always bills the Vibe subscription allowance. OpenCode's
+  // `mistral` API activity billed it until the owner's split took effect, and
+  // has billed the Studio API budget row only since then.
+  [`mistral\u0000${MISTRAL_VIBE_BUDGET_ROW_KEY}`]: {
+    providerWindows: [
+      { providerIds: ["vibe-agent"] },
+      { providerIds: ["mistral"], untilMs: MISTRAL_API_BILLING_CUTOFF_MS },
+    ],
+  },
+  // The other half of the same split, so no recorded step bills both rows.
+  [`mistral\u0000${MISTRAL_VIBE_API_BUDGET_ROW_KEY}`]: {
+    providerWindows: [{ providerIds: ["mistral"], fromMs: MISTRAL_API_BILLING_CUTOFF_MS }],
+  },
 };
 
 /** AGY rows are family rows; an unrecognized family has unknown billing scope. */
@@ -159,13 +199,66 @@ const ROW_SCOPED_PROVIDERS: ReadonlySet<CanonicalQuotaProviderId> = new Set(["go
 export interface UsageAttributionScope {
   /** False when the row's billing scope cannot be proven; never attribute then. */
   known: boolean;
-  /** Runtime provider ids whose activity bills this row. */
+  /** Runtime provider ids whose activity bills this row, over the whole span. */
   providerIds: readonly string[];
+  /**
+   * Validity periods of those ids; absent = every id bills the whole span. A
+   * period only narrows a read that is split at its edges, which
+   * `attributionScopeBoundaries` names.
+   */
+  providerWindows?: readonly UsageAttributionProviderWindow[];
   /** Model-family narrowing; absent = every model is eligible. */
   isEligibleModel?: (modelId: string) => boolean;
 }
 
 const UNKNOWN_ATTRIBUTION_SCOPE: UsageAttributionScope = { known: false, providerIds: [] };
+
+/** Union of every window's ids in declaration order, without duplicates. */
+function unionProviderIds(windows: readonly UsageAttributionProviderWindow[]): string[] {
+  const ids: string[] = [];
+  for (const window of windows) {
+    for (const id of window.providerIds) {
+      if (!ids.includes(id)) ids.push(id);
+    }
+  }
+  return ids;
+}
+
+/** `[fromMs, untilMs)`, an absent bound open-ended. */
+function windowCovers(window: UsageAttributionProviderWindow, timeMs: number): boolean {
+  if (window.fromMs !== undefined && timeMs < window.fromMs) return false;
+  if (window.untilMs !== undefined && timeMs >= window.untilMs) return false;
+  return true;
+}
+
+/**
+ * Provider ids that bill one row at one instant. A scope without
+ * `providerWindows` bills the whole span; a window is `[fromMs, untilMs)`, so a
+ * step recorded exactly on the cutoff already bills the later period.
+ */
+export function attributionProviderIdsAt(
+  scope: UsageAttributionScope,
+  timeMs: number,
+): readonly string[] {
+  const windows = scope.providerWindows;
+  if (windows === undefined) return scope.providerIds;
+  return unionProviderIds(windows.filter((window) => windowCovers(window, timeMs)));
+}
+
+/**
+ * Instants where a row's billing provider ids change. A caller that sums
+ * activity per period must treat them as segment edges: a segment straddling
+ * one could only be filtered by one of the two periods.
+ */
+export function attributionScopeBoundaries(scope: UsageAttributionScope): readonly number[] {
+  const boundaries: number[] = [];
+  for (const window of scope.providerWindows ?? []) {
+    for (const edge of [window.fromMs, window.untilMs]) {
+      if (edge !== undefined && !boundaries.includes(edge)) boundaries.push(edge);
+    }
+  }
+  return boundaries;
+}
 
 /** Stored row keys end with `|<resultType>:<kind>`; rules use the base row key. */
 function baseRowKey(rowKey: string): string {
@@ -190,12 +283,17 @@ export function attributionScopeForRow(
   if (rule === undefined && ROW_SCOPED_PROVIDERS.has(providerId)) {
     return UNKNOWN_ATTRIBUTION_SCOPE;
   }
-  const providerIds = ATTRIBUTION_RUNTIME_IDS[providerId];
+  const providerWindows = rule?.providerWindows;
+  const providerIds =
+    providerWindows === undefined
+      ? ATTRIBUTION_RUNTIME_IDS[providerId]
+      : unionProviderIds(providerWindows);
   if (providerIds.length === 0) return UNKNOWN_ATTRIBUTION_SCOPE;
   const fragments = rule?.modelFragments;
   return {
     known: true,
     providerIds,
+    ...(providerWindows !== undefined ? { providerWindows } : {}),
     ...(fragments !== undefined
       ? { isEligibleModel: (modelId: string) => modelIncludesAny(modelId, fragments) }
       : {}),
@@ -338,40 +436,6 @@ interface TokenTotal {
 
 interface ModelTokenTotal extends TokenTotal {
   efforts: Map<string | undefined, TokenTotal>;
-}
-
-function emptyCostedTokens(): CostedTokens {
-  return {
-    input: 0,
-    output: 0,
-    reasoning: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    total: 0,
-    apiEquivalentCostUsd: null,
-    unpricedTokens: 0,
-    unknownTokens: 0,
-  };
-}
-
-function addCostedTokens(target: CostedTokens, source: CostedTokens): void {
-  target.input += source.input;
-  target.output += source.output;
-  target.reasoning += source.reasoning;
-  target.cacheRead += source.cacheRead;
-  target.cacheWrite += source.cacheWrite;
-  target.total += source.total;
-  target.unpricedTokens += source.unpricedTokens;
-  target.unknownTokens += source.unknownTokens;
-  if (source.apiEquivalentCostUsd !== null) {
-    target.apiEquivalentCostUsd = (target.apiEquivalentCostUsd ?? 0) + source.apiEquivalentCostUsd;
-  }
-  if (source.recordedCostUsd !== undefined) {
-    target.recordedCostUsd = (target.recordedCostUsd ?? 0) + source.recordedCostUsd;
-  }
-  if (source.recordedCostTokens !== undefined) {
-    target.recordedCostTokens = (target.recordedCostTokens ?? 0) + source.recordedCostTokens;
-  }
 }
 
 function createTokenTotal(): TokenTotal {

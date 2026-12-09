@@ -97,6 +97,13 @@ describe("getQuotaAutoResumeProviderIds", () => {
     expect(getQuotaAutoResumeProviderIds("anthropic").size).toBe(0);
     expect(getQuotaAutoResumeProviderIds("openrouter").size).toBe(0);
   });
+
+  it("keeps the Antigravity CLI routes out of auto-resume despite the runtime mapping", () => {
+    // The CLI reports buckets for the harness and proves no account continuity,
+    // so a route mapping must not make its card auto-resume evidence.
+    expect(getQuotaAutoResumeProviderIds("agy").size).toBe(0);
+    expect(getQuotaAutoResumeProviderIds("agy-cli").size).toBe(0);
+  });
 });
 
 describe("resolveQuotaEvidenceBinding", () => {

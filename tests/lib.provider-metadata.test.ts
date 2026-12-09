@@ -338,6 +338,7 @@ describe("provider-metadata", () => {
     ]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.deepseek).toEqual(["deepseek"]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.opencode).toEqual(["opencode", "opencode-zen"]);
+    expect(QUOTA_PROVIDER_RUNTIME_IDS.mistral).toEqual(["mistral", "vibe-agent"]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.xai).toEqual(["xai"]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS.xiaomi).toEqual([
       "xiaomi",
@@ -346,6 +347,7 @@ describe("provider-metadata", () => {
       "xiaomi-token-plan-sgp",
     ]);
     expect(QUOTA_PROVIDER_RUNTIME_IDS["quota-providers"]).toEqual([]);
+    expect(QUOTA_PROVIDER_RUNTIME_IDS["antigravity-cli"]).toEqual(["agy", "agy-cli"]);
   });
 
   it("keeps runtime ids distinct from broad normalization aliases", () => {
@@ -374,6 +376,11 @@ describe("provider-metadata", () => {
       "opencode-agy-auth",
       "google-agy-auth",
     ]);
+    // `agy` is the bridge's own provider id as well as this registration's
+    // config alias, and `agy-cli` is the CLI-backed provider's id; `antigravity`
+    // stays a config alias only.
+    expect(getQuotaProviderRuntimeIds("antigravity-cli")).toEqual(["agy", "agy-cli"]);
+    expect(getQuotaProviderIdsForRuntimeId("antigravity")).toEqual([]);
     expect(getQuotaProviderRuntimeIds("zai")).toEqual(["zai", "glm", "zai-coding-plan"]);
     expect(getQuotaProviderRuntimeIds("zhipu-coding-plan")).toEqual([
       "zhipu",

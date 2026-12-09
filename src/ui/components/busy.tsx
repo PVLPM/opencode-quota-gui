@@ -89,3 +89,23 @@ export function BusyOverlay(props: { indicator: BusyIndicator; label: string }):
     </Show>
   );
 }
+
+/**
+ * The small inline spinner a value shows while it is being refreshed.
+ *
+ * It sits beside the number it replaces, so a revalidation never blanks a value
+ * the viewer already read: the last known number stays on screen and this says
+ * it is being updated. The label is the accessible name; a screen reader hears
+ * "Updating recorded tokens" once, and the glyph itself carries no text.
+ */
+export function InlineBusy(props: { label: string; class?: string }): JSX.Element {
+  return (
+    <output
+      class={props.class === undefined ? "qg-inline-busy" : `qg-inline-busy ${props.class}`}
+      aria-label={props.label}
+      title={props.label}
+    >
+      <span class="qg-inline-busy__glyph" aria-hidden="true" />
+    </output>
+  );
+}

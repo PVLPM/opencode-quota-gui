@@ -501,6 +501,53 @@ describe("GUI snapshot service", () => {
     }
   });
 
+  it("serves the persisted enrichment at once and revalidates it in the background", async () => {
+    const pending: (() => void)[] = [];
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) =>
+        new Promise((resolve) => {
+          pending.push(() => resolve(usageActivitySnapshot(range, "recorded")));
+        }),
+    });
+    // The owner's last visit left this range's numbers behind; this host is cold.
+    const retained: UsageActivitySnapshot = {
+      ...usageActivitySnapshot("7d", "unavailable"),
+      stale: true,
+    };
+    const service = createSnapshotService({
+      source,
+      logger: quiet(),
+      retainedActivity: { read: (range) => (range === "7d" ? retained : undefined) },
+    });
+    const events: DashboardEvent[] = [];
+    const unsubscribe = service.subscribe((event) => events.push(event));
+    const release = service.addViewer();
+    try {
+      // The first read answers from the file without waiting for the worker.
+      const first = service.usageActivity({ range: "7d" });
+      expect(pending).toHaveLength(1);
+      await expect(first).resolves.toMatchObject({ stale: true, range: "7d" });
+
+      // The retained payload is last-good, never fresh: the worker's answer
+      // replaces it and the client is told to re-read.
+      pending[0]!();
+      await vi.waitFor(() =>
+        expect(events.map((event) => event.topic)).toEqual(["sessions.changed"]),
+      );
+      const fresh = await service.usageActivity({ range: "7d" });
+      // The worker's own answer replaced it: no longer a revalidating payload.
+      expect(fresh.stale).toBeUndefined();
+      expect(fresh.accounts[0]?.state).toBe("recorded");
+      // Another range has nothing retained, so it waits for its own read.
+      void service.usageActivity({ range: "30d" });
+      expect(pending).toHaveLength(2);
+    } finally {
+      unsubscribe();
+      release();
+      service.close();
+    }
+  });
+
   it("never caches a background derivation that read imported activity before a delete", async () => {
     let generation: (() => void) | undefined;
     let reads = 0;

@@ -15,7 +15,6 @@ import {
   costValueTitle,
   disambiguatedIdentityLabel,
   entityKey,
-  estimateNote,
   exactCostTitle,
   formatCostText,
   identityLabel,
@@ -348,15 +347,16 @@ describe("model analytics presentation", () => {
     ]);
   });
 
-  it("distinguishes a partial estimate from an unpriced total and a valid zero cost", () => {
+  it("prints a mixed total as a lower bound and keeps Unpriced for an unpriced one", () => {
     const partial = costed({ input: 100 }, { apiEquivalentCostUsd: 0.5, unpricedTokens: 25 });
     const zero = costed({ input: 100 }, { apiEquivalentCostUsd: 0 });
     const unpriced = costed({ input: 100 }, { apiEquivalentCostUsd: null, unpricedTokens: 100 });
     const empty = costed({}, { apiEquivalentCostUsd: null });
-    expect(estimateNote(partial)).toBe("Partial estimate");
-    expect(estimateNote(zero)).toBeUndefined();
-    expect(estimateNote(unpriced)).toBe("Unpriced");
-    expect(estimateNote(empty)).toBeUndefined();
+    // Excluded tokens make the value a lower bound; no badge repeats it.
+    expect(formatCostText(partial)).toBe("≥ $0.50");
+    expect(formatCostText(zero)).toBe("Free");
+    expect(formatCostText(unpriced)).toBe("Unpriced");
+    expect(formatCostText(empty)).toBe("—");
     expect(combineEstimates([partial, zero, unpriced])).toEqual({
       total: 300,
       apiEquivalentCostUsd: 0.5,
@@ -401,9 +401,9 @@ describe("model analytics presentation", () => {
     expect(formatCostText(free)).toBe("Free");
     expect(costValueTitle(free)).toContain("Free");
     expect(formatCostText(rounded)).toBe("≈ $0.00");
-    expect(formatCostText(partialZero)).toBe("≈ $0.00");
+    expect(formatCostText(partialZero)).toBe("≥ $0.00");
     expect(costValueTitle(partialZero)).not.toContain("Free");
-    expect(formatCostText(unknownZero)).toBe("≈ $0.00");
+    expect(formatCostText(unknownZero)).toBe("≥ $0.00");
     expect(formatCostText(unpriced)).toBe("Unpriced");
     expect(formatCostText(empty)).toBe("—");
   });

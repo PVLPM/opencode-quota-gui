@@ -576,3 +576,56 @@ describe("createAnalyticsEngine warm presentation zone", () => {
     }
   });
 });
+
+// ---------------------------------------------------------------------------
+// Calendar weeks and months: the steps of a long history plot
+// ---------------------------------------------------------------------------
+
+describe("calendar week and month boundaries", () => {
+  it("opens a week on Monday 00:00 local, Sunday belonging to the week before it", () => {
+    // Wednesday 2 December 2026 opens the week on Monday 30 November.
+    expect(startOfZonedUnit(iso("2026-12-02T12:00:00.000Z"), "week", "UTC")).toBe(
+      iso("2026-11-30T00:00:00.000Z"),
+    );
+    // The Sunday of that week is still the same week.
+    expect(startOfZonedUnit(iso("2026-12-06T23:00:00.000Z"), "week", "UTC")).toBe(
+      iso("2026-11-30T00:00:00.000Z"),
+    );
+    expect(nextZonedUnitStart(iso("2026-11-30T00:00:00.000Z"), "week", "UTC")).toBe(
+      iso("2026-12-07T00:00:00.000Z"),
+    );
+  });
+
+  it("starts a week at the half-hour offset zone's own midnight", () => {
+    expect(startOfZonedUnit(iso("2026-12-02T12:00:00.000Z"), "week", KOLKATA)).toBe(
+      iso("2026-11-29T18:30:00.000Z"),
+    );
+  });
+
+  it("keeps the week that contains a DST change seven local days long", () => {
+    // 2 March 2026 opens the week whose Sunday springs forward.
+    const weekStart = startOfZonedUnit(iso("2026-03-02T12:00:00.000Z"), "week", NEW_YORK);
+    expect(weekStart).toBe(iso("2026-03-02T05:00:00.000Z"));
+    expect(zonedLabel(weekStart, NEW_YORK)).toBe("2026-03-02 00:00");
+    const next = nextZonedUnitStart(weekStart, "week", NEW_YORK);
+    expect(next).toBe(iso("2026-03-09T04:00:00.000Z"));
+    expect(zonedLabel(next, NEW_YORK)).toBe("2026-03-09 00:00");
+    // The local week is 167 hours, so its boundary still opens on Monday midnight.
+    expect(next - weekStart).toBe(167 * HOUR_MS);
+  });
+
+  it("opens a month on its first local day and steps one calendar month", () => {
+    expect(startOfZonedUnit(iso("2026-12-17T12:00:00.000Z"), "month", "UTC")).toBe(
+      iso("2026-12-01T00:00:00.000Z"),
+    );
+    expect(nextZonedUnitStart(iso("2026-12-01T00:00:00.000Z"), "month", "UTC")).toBe(
+      iso("2027-01-01T00:00:00.000Z"),
+    );
+    expect(startOfZonedUnit(iso("2026-12-17T12:00:00.000Z"), "month", NEW_YORK)).toBe(
+      iso("2026-12-01T05:00:00.000Z"),
+    );
+    expect(nextZonedUnitStart(iso("2026-12-01T05:00:00.000Z"), "month", NEW_YORK)).toBe(
+      iso("2027-01-01T05:00:00.000Z"),
+    );
+  });
+});

@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, Show } from "solid-js";
 import type { AnalyticsDimension, AnalyticsGroupSnapshot } from "../../contracts/dashboard";
 import { AnalyticsBreakdown } from "../components/analytics-breakdown";
 import { ChartSummary, type ChartSummaryItem } from "../components/chart-shell";
-import { CostInfo, EstimateNote } from "../components/cost-estimate";
+import { CostInfo } from "../components/cost-estimate";
 import { ModelUsageChart } from "../components/model-usage-chart";
 import { formatExactCount } from "../format";
 import {
@@ -85,7 +85,6 @@ export function ModelsView(props: {
         label: "API-equivalent estimate",
         value: formatCostText(snapshot.totals),
         info: <CostInfo />,
-        note: <EstimateNote totals={snapshot.totals} />,
         title: costValueTitle(snapshot.totals),
       },
     ];

@@ -17,6 +17,7 @@ import {
   sortAgyBucketsByDisplayOrder,
 } from "../lib/antigravity-cli.js";
 import type { QuotaProvider, QuotaProviderResult, QuotaToastEntry } from "../lib/entries.js";
+import { modelProviderMatchesRuntimeId } from "../lib/provider-model-matching.js";
 import {
   attemptedErrorResult,
   attemptedResult,
@@ -100,11 +101,14 @@ export const antigravityCliProvider: QuotaProvider = {
   },
 
   /**
-   * The CLI's windows belong to the Antigravity harness, not to an OpenCode
-   * model, so this source never claims to match the current OpenCode selection.
+   * The routes the registration declares are the routes the installed CLI
+   * serves: `opencode-agy-bridge` registers `agy` and
+   * `opencode-antigravity-cli-provider` registers `agy-cli`, both spawning this
+   * binary. Claiming the route says only which quota source is relevant to it;
+   * it proves no account identity and grants no auto-resume eligibility.
    */
-  matchesCurrentModel(): boolean {
-    return false;
+  matchesCurrentModel(model: string): boolean {
+    return modelProviderMatchesRuntimeId(model, ANTIGRAVITY_CLI_PROVIDER_ID);
   },
 
   async fetch(): Promise<QuotaProviderResult> {

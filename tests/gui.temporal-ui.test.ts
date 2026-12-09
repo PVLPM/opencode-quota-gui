@@ -3,9 +3,9 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "no
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { type Component, createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProviderCard, QuotaSnapshot, SettingsSnapshot } from "../src/contracts/dashboard.js";
 import type {
   TemporalModelInterval,
@@ -15,6 +15,7 @@ import type {
   TemporalWeekday,
   TemporalWeeklySchedule,
 } from "../src/contracts/temporal.js";
+import { TemporalPopoverBody, TemporalStatusStrip } from "../src/ui/components/temporal-status.js";
 import {
   combineTemporalPhases,
   describeTemporalSchedule,
@@ -28,9 +29,9 @@ import {
   temporalEffectVaries,
   temporalModelNextChange,
 } from "../src/ui/temporal-format.js";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
+import { QuotaView } from "../src/ui/views/home.js";
+import { SettingsView } from "../src/ui/views/settings.js";
 import { percentRow, providerCard, settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const styles = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
@@ -54,51 +55,11 @@ const FUTURE_HOLIDAY_START = Date.parse("2026-11-15T16:00:00.000Z");
 const FUTURE_HOLIDAY_END = Date.parse("2026-11-18T16:00:00.000Z");
 const NOW = FUTURE_HOLIDAY_START - DAY;
 
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (path: string) => Promise<Record<string, unknown>>;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-
-const tooltipBoundary = {
-  name: "tooltip-ssr-boundary",
-  enforce: "pre" as const,
-  transform(_code: string, id: string) {
-    if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx")) {
-      return "export function Tooltip(props) { return props.children }";
-    }
-  },
-};
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: path.join(repoRoot, "src/ui"),
-    plugins: [tooltipBoundary, solid({ include: [...SOLID_JSX_SOURCES], ssr: true })],
-    resolve: {
-      dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"],
-    },
-    ssr: { noExternal: ["@opencode/ui"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-}, 60_000);
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// these assertions read the temporal surfaces' own markup underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -109,17 +70,24 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-afterAll(async () => {
-  await server?.close();
-});
+/**
+ * The shipped modules these checks render, keyed by the path the call sites
+ * name, so a check still says which surface it renders.
+ */
+const RENDERED_MODULES: Record<string, Record<string, unknown>> = {
+  "/components/temporal-status.tsx": { TemporalPopoverBody, TemporalStatusStrip },
+  "/views/home.tsx": { QuotaView },
+  "/views/settings.tsx": { SettingsView },
+};
 
 async function renderView(modulePath: string, exportName: string, props: unknown): Promise<string> {
-  const module = await graph.load(modulePath);
-  const component = module[exportName];
+  const component = RENDERED_MODULES[modulePath]?.[exportName];
   if (typeof component !== "function") {
     throw new Error(`${modulePath} does not export ${exportName}`);
   }
-  return graph.renderToString(() => graph.createComponent(component, props));
+  // SAFETY: every caller passes a shipped component and the props it reads; the
+  // helper only needs the markup, so the pair stays component-agnostic here.
+  return renderToString(() => createComponent(component as Component<never>, props as never));
 }
 
 /** Solid SSR inserts hydration comments between adjacent text nodes. */

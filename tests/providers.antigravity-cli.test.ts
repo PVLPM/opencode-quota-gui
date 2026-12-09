@@ -113,6 +113,18 @@ describe("Antigravity CLI availability", () => {
     expect(antigravityCliProvider.matchesCurrentModel?.("google/gemini-3-pro")).toBe(false);
     expect(antigravityCliProvider.matchesCurrentModel?.("anthropic/claude-opus-4-5")).toBe(false);
   });
+
+  it("claims the runtime routes that spawn this binary", () => {
+    // `opencode-agy-bridge` registers `agy` and
+    // `opencode-antigravity-cli-provider` registers `agy-cli`; both spawn `agy`.
+    expect(antigravityCliProvider.matchesCurrentModel?.("agy/antigravity")).toBe(true);
+    expect(antigravityCliProvider.matchesCurrentModel?.("agy-cli/gemini-3.1-pro-high")).toBe(true);
+    // The Google AGY companion is a different quota source and keeps its card.
+    expect(antigravityCliProvider.matchesCurrentModel?.("google-agy/gemini-3-pro")).toBe(false);
+    expect(antigravityCliProvider.matchesCurrentModel?.("opencode-agy-auth/gemini-3-pro")).toBe(
+      false,
+    );
+  });
 });
 
 describe("Antigravity CLI rows", () => {
