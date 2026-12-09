@@ -1,16 +1,23 @@
 import type { ProviderFailureCategory } from "../contracts/provider-failure.js";
 import { createApiKeyRetryGuard, retryAfterDeadline } from "./api-key-retry-after.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
+import type { FixedWindowProjectionEvidence } from "./entries.js";
 import { fetchWithTimeout } from "./http.js";
 import {
   consoleBaseUrl,
   consoleHeaders,
   type OpenCodeConsoleCredential,
 } from "./opencode-console-auth.js";
+import { buildFixedWindowEvidence } from "./quota-exhaustion-projection.js";
 import type { OpenCodeGoResult, OpenCodeGoWindow, OpenCodeGoWindowKey } from "./types.js";
 
 const OPENCODE_GO_USAGE_URL = "https://opencode.ai/zen/go/v1/usage";
 const OPENCODE_GO_WINDOW_ORDER: OpenCodeGoWindowKey[] = ["rolling", "weekly", "monthly"];
+/** Windows that reset on a fixed cycle, so an unstated start is `reset - length`. */
+const OPENCODE_GO_WINDOW_LENGTH_MS: Partial<Record<OpenCodeGoWindowKey, number>> = {
+  rolling: 5 * 60 * 60_000,
+  weekly: 7 * 24 * 60 * 60_000,
+};
 const OFFSET_ISO_TIMESTAMP =
   /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d+)?(?:Z|[+-](\d{2}):(\d{2}))$/;
 
@@ -88,10 +95,40 @@ function isValidOffsetIsoTimestamp(value: string): boolean {
   );
 }
 
+/** Optional provider timestamp; an unusable value is ignored, never repaired. */
+function parseOptionalTimestamp(value: unknown): number | null {
+  const parsed = typeof value === "string" ? Date.parse(value) : Number.NaN;
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+/**
+ * Runway evidence for one Go window. A window whose own start the provider
+ * reports uses that start; otherwise only a window with a fixed length (5h,
+ * 7d) can infer one from its reset. A start that does not straddle the
+ * observation is rejected rather than adjusted. Monthly has no fixed length,
+ * so it stays without evidence until the provider reports a start: no
+ * calendar-month start is assumed.
+ */
+function fixedWindowEvidence(
+  windowKey: OpenCodeGoWindowKey,
+  resetTimeIso: string | undefined,
+  startTimeMs: number | null,
+  observedAtMs: number,
+): FixedWindowProjectionEvidence | undefined {
+  const endsAt = resetTimeIso === undefined ? Number.NaN : Date.parse(resetTimeIso);
+  if (!Number.isFinite(endsAt)) return undefined;
+
+  const durationMs =
+    startTimeMs === null ? OPENCODE_GO_WINDOW_LENGTH_MS[windowKey] : endsAt - startTimeMs;
+  if (durationMs === undefined) return undefined;
+  return buildFixedWindowEvidence({ durationMs, resetTimeIso, observedAtMs });
+}
+
 function normalizeWindow(
   windowKey: OpenCodeGoWindowKey,
   value: unknown,
   accessToken: string,
+  observedAtMs: number,
 ): OpenCodeGoWindow | OpenCodeGoResult {
   const window = asRecord(value);
   if (!window) {
@@ -120,15 +157,23 @@ function normalizeWindow(
   }
 
   const exhausted = window.status === "rate-limited";
+  const resetTimeIso = new Date(resetTime).toISOString();
+  // This API reports no window start, so only a fixed length can prove one.
+  const fixedWindow = fixedWindowEvidence(windowKey, resetTimeIso, null, observedAtMs);
   return {
     status: window.status as "ok" | "rate-limited",
     usagePercent: exhausted ? 100 : percent,
     percentRemaining: exhausted ? 0 : 100 - percent,
-    resetTimeIso: new Date(resetTime).toISOString(),
+    resetTimeIso,
+    ...(fixedWindow ? { fixedWindow } : {}),
   };
 }
 
-function normalizeResponse(payload: unknown, accessToken: string): OpenCodeGoResult {
+function normalizeResponse(
+  payload: unknown,
+  accessToken: string,
+  observedAtMs: number,
+): OpenCodeGoResult {
   const root = asRecord(payload);
   if (!root) return contractError("root must be an object");
 
@@ -137,7 +182,7 @@ function normalizeResponse(payload: unknown, accessToken: string): OpenCodeGoRes
 
   const normalized = {} as Record<OpenCodeGoWindowKey, OpenCodeGoWindow>;
   for (const windowKey of OPENCODE_GO_WINDOW_ORDER) {
-    const window = normalizeWindow(windowKey, usage[windowKey], accessToken);
+    const window = normalizeWindow(windowKey, usage[windowKey], accessToken, observedAtMs);
     if ("success" in window) return window;
     normalized[windowKey] = window;
   }
@@ -234,7 +279,7 @@ async function fetchOpenCodeGoQuota(
         } catch (error) {
           return contractError(`body is not valid JSON: ${errorMessage(error, accessToken)}`);
         }
-        return normalizeResponse(payload, accessToken);
+        return normalizeResponse(payload, accessToken, Date.now());
       },
     });
   } catch (error) {
@@ -256,6 +301,7 @@ function asMicroCents(value: unknown): number | null {
 function normalizeConsoleMeter(
   windowKey: OpenCodeGoWindowKey,
   meter: Record<string, unknown>,
+  observedAtMs: number,
 ): OpenCodeGoWindow | OpenCodeGoResult {
   const limit = asMicroCents(meter.limitMicroCents);
   const used = asMicroCents(meter.usedMicroCents);
@@ -280,12 +326,22 @@ function normalizeConsoleMeter(
     }
     resetTimeIso = new Date(Date.parse(resetsAt)).toISOString();
   }
+  // A meter's own start proves its window; a fixed length covers the rest.
+  // `access.startsAt` is subscription scope, not this window's, so it is never
+  // substituted here.
+  const fixedWindow = fixedWindowEvidence(
+    windowKey,
+    resetTimeIso,
+    parseOptionalTimestamp(meter.startsAt),
+    observedAtMs,
+  );
 
   return {
     status: percent >= 100 ? "rate-limited" : "ok",
     usagePercent: percent,
     percentRemaining: 100 - percent,
     ...(resetTimeIso ? { resetTimeIso } : {}),
+    ...(fixedWindow ? { fixedWindow } : {}),
   };
 }
 
@@ -354,6 +410,7 @@ async function fetchOpenCodeGoConsoleStatus(
         } catch {
           return contractError("console response is not valid JSON");
         }
+        const observedAtMs = Date.now();
         const root = asRecord(payload);
         if (!root) return contractError("console root must be an object");
 
@@ -379,7 +436,7 @@ async function fetchOpenCodeGoConsoleStatus(
           const meter = meters[meterKey];
           const meterRecord = asRecord(meter);
           if (!meterRecord) return contractError(`console ${meterKey} meter is missing`);
-          const window = normalizeConsoleMeter(windowKey, meterRecord);
+          const window = normalizeConsoleMeter(windowKey, meterRecord, observedAtMs);
           if ("success" in window) return window;
           normalized[windowKey] = window;
         }
