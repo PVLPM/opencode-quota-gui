@@ -1,11 +1,12 @@
 /**
  * Stage 6 projection: primary quota-window references for the native
- * `session.header` tokens. The server names existing percent rows and assigns
- * each a stable provider-defined slot; clients never infer rings from labels,
- * array position or ordinal.
+ * `session.header` tokens. The server names existing percent rows and packs
+ * their tracks from the outermost one inward in the effective Quota row order;
+ * clients never infer rings from labels, array position or ordinal.
  */
 import { describe, expect, it } from "vitest";
 import type { PrimaryQuotaWindowRef, ProviderCard } from "../src/contracts/dashboard.js";
+import { PRIMARY_QUOTA_WINDOW_RESULT_TYPES } from "../src/contracts/dashboard.js";
 import { isQuotaSnapshot } from "../src/contracts/dto-guards.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
 import { rowIdForEntry } from "../src/gui/identity.js";
@@ -109,7 +110,7 @@ function expectValidPrimaryReferences(card: ProviderCard): void {
     const row = rows.get(window.rowId);
     expect(row, `${window.rowId} must reference an existing row`).toBeDefined();
     expect(row?.kind).toBe("percent");
-    expect(["quota", "rate_limit"]).toContain(row?.resultType);
+    expect(PRIMARY_QUOTA_WINDOW_RESULT_TYPES as readonly string[]).toContain(row?.resultType);
     expect(Number.isFinite(row?.percentRemaining)).toBe(true);
     expect(window.rowId.startsWith(`${card.cardId}#`)).toBe(true);
   }
@@ -320,6 +321,104 @@ describe("primary quota-window projection", () => {
     expect(cardFor(providerId, [dynamic])).not.toHaveProperty("primaryQuotaWindows");
   });
 
+  it("maps the Mistral Vibe allowance and omits the pay-as-you-go budget", () => {
+    const vibe = percentEntry({ resultType: "budget", named: "Vibe budget", name: "Vibe budget" });
+    const api = percentEntry({
+      resultType: "budget",
+      named: "API budget",
+      prominence: "supplementary",
+      name: "API budget",
+    });
+    const card = cardFor("mistral", [vibe, api]);
+
+    expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, vibe, 0)]);
+    expect(card.primaryQuotaWindows?.map((window) => window.rowId)).not.toContain(
+      expectedWindow(card, api, 0).rowId,
+    );
+    expectValidPrimaryReferences(card);
+  });
+
+  it("keeps the Mistral reference stable for an entry cached before typed semantics", () => {
+    const cachedVibe = percentEntry({
+      resultType: "budget",
+      rowKey: "named:Vibe budget",
+      name: "Vibe budget",
+    });
+    const cachedApi = percentEntry({
+      resultType: "budget",
+      rowKey: "named:API budget",
+      name: "API budget",
+    });
+    const card = cardFor("mistral", [cachedVibe, cachedApi]);
+
+    expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, cachedVibe, 0)]);
+  });
+
+  it("does not promote a provider's budget percentage without a rule that names it", () => {
+    // Zen's monthly budget is a primary-semantic `budget` percentage, but its
+    // rule admits the quota/rate-limit result types only.
+    const zenBudget = percentEntry({
+      resultType: "budget",
+      window: "month",
+      name: "Monthly budget",
+    });
+    expect(cardFor("opencode", [zenBudget])).not.toHaveProperty("primaryQuotaWindows");
+  });
+
+  it("rings the Antigravity windows in the effective row order", () => {
+    const geminiFiveHour = percentEntry({ rowKey: "named:gemini-5h", name: "Gemini 5h" });
+    const geminiWeekly = percentEntry({ rowKey: "named:gemini-weekly", name: "Gemini weekly" });
+    const thirdPartyWeekly = percentEntry({ rowKey: "named:3p-weekly", name: "3P weekly" });
+    const thirdPartyFiveHour = percentEntry({ rowKey: "named:3p-5h", name: "3P 5h" });
+    // Four reported buckets ring exactly two: only the five-hour windows are
+    // members, and their tracks follow the row order this fixture emits, which
+    // deliberately starts with the Claude/GPT 5h bucket. A weekly window never
+    // substitutes for the missing five-hour bucket.
+    const card = cardFor("antigravity-cli", [
+      thirdPartyFiveHour,
+      geminiWeekly,
+      thirdPartyWeekly,
+      geminiFiveHour,
+    ]);
+
+    // The weekly rows stay card rows; at four windows they never ring.
+    expect(card.rows.map((row) => row.rowId)).toContain(rowIdForEntry(card.cardId, geminiWeekly));
+    expect(card.rows.map((row) => row.rowId)).toContain(
+      rowIdForEntry(card.cardId, thirdPartyWeekly),
+    );
+    expect(card.primaryQuotaWindows).toEqual([
+      expectedWindow(card, thirdPartyFiveHour, 0),
+      expectedWindow(card, geminiFiveHour, 1),
+    ]);
+    expectValidPrimaryReferences(card);
+
+    // The account observed so far reports three buckets, so all three ring in
+    // the same row order: Claude/GPT 5h outer, Gemini Weekly middle,
+    // Claude/GPT Weekly inner.
+    const threeWindows = cardFor("antigravity-cli", [
+      thirdPartyFiveHour,
+      geminiWeekly,
+      thirdPartyWeekly,
+    ]);
+    expect(threeWindows.primaryQuotaWindows).toEqual([
+      expectedWindow(threeWindows, thirdPartyFiveHour, 0),
+      expectedWindow(threeWindows, geminiWeekly, 1),
+      expectedWindow(threeWindows, thirdPartyWeekly, 2),
+    ]);
+    expectValidPrimaryReferences(threeWindows);
+
+    // Two windows keep the same rule and pack outward-in, so the row emitted
+    // first is the outer ring.
+    const twoWindows = cardFor("antigravity-cli", [thirdPartyWeekly, geminiWeekly]);
+    expect(twoWindows.primaryQuotaWindows).toEqual([
+      expectedWindow(twoWindows, thirdPartyWeekly, 0),
+      expectedWindow(twoWindows, geminiWeekly, 1),
+    ]);
+
+    const undeclared = percentEntry({ rowKey: "named:gemini-daily", name: "Gemini daily" });
+    expect(cardFor("antigravity-cli", [undeclared])).not.toHaveProperty("primaryQuotaWindows");
+  });
+
   it("omits providers with no finite percentage quota row", () => {
     const balance: QuotaToastEntry = {
       kind: "quantity",
@@ -339,7 +438,7 @@ describe("primary quota-window projection", () => {
     });
     const weekly = percentEntry({ rowKey: "window:week" });
     const card = cardFor("openai", [missingPercent, weekly]);
-    expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, weekly, 1)]);
+    expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, weekly, 0)]);
   });
 
   it("deduplicates row ids first-occurrence and never repeats a primary reference", () => {
@@ -375,32 +474,34 @@ describe("primary quota-window projection", () => {
     expect(card.primaryQuotaWindows).toEqual([expectedWindow(card, fiveHour, 0)]);
   });
 
-  it("holds stable slots when earlier windows disappear", () => {
+  it("packs the rings that remain from the outermost track inward", () => {
     const fiveHour = percentEntry({ rowKey: "window:five_hour" });
     const weekly = percentEntry({ rowKey: "window:week" });
     const monthly = percentEntry({ rowKey: "window:month" });
     const fable = percentEntry({ named: "Fable weekly", name: "Fable weekly" });
 
+    // A missing earlier window never leaves an empty outer track: the windows
+    // the card does have always start at the outermost ring.
     const weeklyOnly = cardFor("openai", [weekly]);
-    expect(weeklyOnly.primaryQuotaWindows).toEqual([expectedWindow(weeklyOnly, weekly, 1)]);
+    expect(weeklyOnly.primaryQuotaWindows).toEqual([expectedWindow(weeklyOnly, weekly, 0)]);
 
     const monthlyOnly = cardFor("openai", [monthly]);
-    expect(monthlyOnly.primaryQuotaWindows).toEqual([expectedWindow(monthlyOnly, monthly, 2)]);
+    expect(monthlyOnly.primaryQuotaWindows).toEqual([expectedWindow(monthlyOnly, monthly, 0)]);
 
     const firstAndLast = cardFor("openai", [fiveHour, monthly]);
     expect(firstAndLast.primaryQuotaWindows).toEqual([
       expectedWindow(firstAndLast, fiveHour, 0),
-      expectedWindow(firstAndLast, monthly, 2),
+      expectedWindow(firstAndLast, monthly, 1),
     ]);
 
     const withoutWeekly = cardFor("anthropic", [fiveHour, fable]);
     expect(withoutWeekly.primaryQuotaWindows).toEqual([
       expectedWindow(withoutWeekly, fiveHour, 0),
-      expectedWindow(withoutWeekly, fable, 2),
+      expectedWindow(withoutWeekly, fable, 1),
     ]);
 
     const fableOnly = cardFor("anthropic", [fable]);
-    expect(fableOnly.primaryQuotaWindows).toEqual([expectedWindow(fableOnly, fable, 2)]);
+    expect(fableOnly.primaryQuotaWindows).toEqual([expectedWindow(fableOnly, fable, 0)]);
 
     const xaiWeek = percentEntry({ rowKey: "window:week" });
     const xaiWeekCard = cardFor("xai", [xaiWeek]);
@@ -413,8 +514,69 @@ describe("primary quota-window projection", () => {
     const nanoMonth = percentEntry({ window: "month" });
     const nanoMonthCard = cardFor("nanogpt", [nanoMonth]);
     expect(nanoMonthCard.primaryQuotaWindows).toEqual([
-      expectedWindow(nanoMonthCard, nanoMonth, 1),
+      expectedWindow(nanoMonthCard, nanoMonth, 0),
     ]);
+  });
+
+  it("orders the packed rings by the effective row order, not by window length", () => {
+    const fiveHour = percentEntry({ rowKey: "window:five_hour", name: "5h" });
+    const weekly = percentEntry({ rowKey: "window:week", name: "Weekly" });
+    const monthly = percentEntry({ rowKey: "window:month", name: "Monthly" });
+
+    // Emission order is deliberately long-window first. With no saved row order
+    // the effective order *is* emission order, so the monthly window takes the
+    // outer ring: the retired rule picked the track by window length instead.
+    const card = cardFor("openai", [monthly, weekly, fiveHour]);
+    expect(card.primaryQuotaWindows).toEqual([
+      expectedWindow(card, monthly, 0),
+      expectedWindow(card, weekly, 1),
+      expectedWindow(card, fiveHour, 2),
+    ]);
+    expectValidPrimaryReferences(card);
+  });
+
+  it("moves the outer ring to whichever row the user put first", () => {
+    const fiveHour = percentEntry({ rowKey: "window:five_hour", name: "5h" });
+    const weekly = percentEntry({ rowKey: "window:week", name: "Weekly" });
+    const monthly = percentEntry({ rowKey: "window:month", name: "Monthly" });
+    const entries = [fiveHour, weekly, monthly];
+
+    const unordered = cardFor("openai", entries);
+    // Nothing saved: the rings follow emission order, so the 5h window is outer.
+    expect(unordered.primaryQuotaWindows).toEqual([
+      expectedWindow(unordered, fiveHour, 0),
+      expectedWindow(unordered, weekly, 1),
+      expectedWindow(unordered, monthly, 2),
+    ]);
+
+    const withSavedOrder = (saved: RowId[]): ProviderCard => {
+      const [card] = buildProviderCards({
+        probes: [probe("openai", result({ entries }))],
+        preferences: {
+          accountingDetail: "summary",
+          rowOrder: { [unordered.cardId]: saved },
+        },
+        nowMs: NOW,
+      });
+      if (!card) throw new Error("expected an openai card");
+      return card;
+    };
+
+    // Saving Monthly first and 5h second makes Monthly the outermost ring and
+    // pushes Weekly — a row the saved order does not list — behind both of them
+    // in its emission position.
+    const reordered = withSavedOrder([
+      rowIdForEntry(unordered.cardId, monthly),
+      rowIdForEntry(unordered.cardId, fiveHour),
+    ]);
+    expect(reordered.primaryQuotaWindows).toEqual([
+      expectedWindow(reordered, monthly, 0),
+      expectedWindow(reordered, fiveHour, 1),
+      expectedWindow(reordered, weekly, 2),
+    ]);
+    // Identity is untouched by the presentation order.
+    expect(reordered.rows.map((row) => row.rowId)).toEqual(unordered.rows.map((row) => row.rowId));
+    expectValidPrimaryReferences(reordered);
   });
 
   it("uses outer slot 0 for each single-window card family", () => {
@@ -510,10 +672,10 @@ function invalidPrimaryRows(): ProviderCard["rows"] {
       value: "text",
     },
     {
-      rowId: "openai:card#budget|budget:percent" as RowId,
-      label: "Budget",
+      rowId: "openai:card#spend|spend:percent" as RowId,
+      label: "Spend",
       kind: "percent",
-      resultType: "budget",
+      resultType: "spend",
       percentRemaining: 50,
       percentUsed: 50,
     },
@@ -615,6 +777,39 @@ describe("primary quota-window DTO validation", () => {
     expect(
       isQuotaSnapshot(snapshotWith(dtoCard({ primaryQuotaWindows: [windowRef(second, 2)] }))),
     ).toBe(true);
+  });
+
+  it("accepts an allowance budget reference and still rejects a spend percentage", () => {
+    const budgetRow: ProviderCard["rows"][number] = {
+      rowId: "openai:card#named:Vibe budget|budget:percent" as RowId,
+      label: "Vibe budget",
+      kind: "percent",
+      resultType: "budget",
+      percentRemaining: 57.5,
+      percentUsed: 42.5,
+    };
+    const allowed = dtoCard({
+      rows: [...dtoCard().rows, budgetRow],
+      primaryQuotaWindows: [windowRef(budgetRow.rowId, 2)],
+    });
+    expect(isQuotaSnapshot(snapshotWith(allowed))).toBe(true);
+    const parsed = parseQuotaSnapshot(snapshotWith(allowed) as never);
+    expect(parsed.providers.cards[0]?.primaryQuotaWindows).toEqual([windowRef(budgetRow.rowId, 2)]);
+
+    const spendRow: ProviderCard["rows"][number] = {
+      rowId: "openai:card#named:Spend|spend:percent" as RowId,
+      label: "Spend",
+      kind: "percent",
+      resultType: "spend",
+      percentRemaining: 40,
+      percentUsed: 60,
+    };
+    const rejected = dtoCard({
+      rows: [...dtoCard().rows, spendRow],
+      primaryQuotaWindows: [windowRef(spendRow.rowId, 2)],
+    });
+    expect(isQuotaSnapshot(snapshotWith(rejected))).toBe(false);
+    expect(() => parseQuotaSnapshot(snapshotWith(rejected) as never)).toThrow(DashboardError);
   });
 
   it("rejects wrong types, duplicate ids/slots, over-limit, unknown and invalid rows", () => {

@@ -242,8 +242,16 @@ export function formatAccountingComponentLabel(component: AccountingComponent): 
 /**
  * Named metrics whose visible label is exact, not "<name> <result type>". Keyed by the semantic
  * metric name, which stays unchanged so codecs and DTO guards keep their keys.
+ *
+ * `Vibe budget` and `API budget` are the Mistral Vibe subscription allowance and the Mistral Studio
+ * pay-as-you-go budget; both read as their own short noun, and the metric names (which are their
+ * row ids) never change to buy a wording change.
  */
-const EXACT_NAMED_METRIC_LABELS: ReadonlyMap<string, string> = new Map([["Fable weekly", "Fable"]]);
+const EXACT_NAMED_METRIC_LABELS: ReadonlyMap<string, string> = new Map([
+  ["Fable weekly", "Fable"],
+  ["Vibe budget", "Vibe"],
+  ["API budget", "Studio"],
+]);
 
 export function formatAccountingSemanticLabel(
   resultType: AccountingResultType,

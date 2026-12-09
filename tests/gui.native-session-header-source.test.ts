@@ -1,8 +1,8 @@
 import { realpathSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import type { ViteDevServer } from "vite";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { createRoot, createSignal } from "solid-js";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
   DashboardEvent,
   DashboardHealth,
@@ -17,12 +17,13 @@ import type {
   DashboardRpcCaller,
   NativeDashboardConnection,
 } from "../src/native/dashboard-client.js";
+import { createNativeDashboardClient } from "../src/native/dashboard-client.js";
 import type {
   SessionHeaderClient,
   SessionHeaderSource,
 } from "../src/native/session-header-source.js";
+import { createSessionHeaderSource } from "../src/native/session-header-source.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Stage 6 Slot data lifecycle.
@@ -34,74 +35,29 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * and a refetch after reconnect or re-entry. No DOM, timer or polling is
  * involved.
  *
- * Solid's Node export is the inert server build, so the controller is loaded
- * through a Vite server aliased to the client runtime; otherwise its effects
- * never run and the assertions would be meaningless.
+ * Solid's Node export is the inert server build, so the controller runs on the
+ * client build in the `gui-client` project; otherwise its effects never run and
+ * the assertions would be meaningless.
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
-type CreateRoot = (callback: (dispose: () => void) => void) => () => void;
-type CreateSignal = <T>(value: T) => [() => T, (next: T) => T];
-
-let server: ViteDevServer | undefined;
-let createRoot: CreateRoot;
-let createSignal: CreateSignal;
-let createNativeDashboardClient: typeof import("../src/native/dashboard-client.js").createNativeDashboardClient;
-let createSessionHeaderSource: (options: {
-  client: SessionHeaderClient;
-  active: () => boolean;
-  hostConnected?: () => boolean;
-  now?: () => number;
-}) => SessionHeaderSource;
-let SdkTransportError: new (
-  reason: "Transport",
-  options?: { cause?: Error; detail?: string | null },
-) => Error & { readonly reason: "Transport" };
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    resolve: {
-      alias: [
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules/solid-js/dist/solid.js"),
-        },
-      ],
-    },
-    ssr: { noExternal: ["solid-js"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createRoot: CreateRoot;
-    createSignal: CreateSignal;
-  };
-  createRoot = core.createRoot;
-  createSignal = core.createSignal;
-  const sourceModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/session-header-source.ts"),
-  )) as { createSessionHeaderSource: typeof createSessionHeaderSource };
-  createSessionHeaderSource = sourceModule.createSessionHeaderSource;
-  const dashboardClientModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/dashboard-client.ts"),
-  )) as { createNativeDashboardClient: typeof createNativeDashboardClient };
-  createNativeDashboardClient = dashboardClientModule.createNativeDashboardClient;
-
+/**
+ * The SDK's transport error, taken from the installed client build so the
+ * controller sees the very class the transport throws.
+ */
+const SdkTransportError = await (async () => {
   const pluginRoot = realpathSync(path.join(repoRoot, "node_modules/@opencode/plugin"));
-  const clientErrorModule = (await import(
+  const module = (await import(
     pathToFileURL(path.resolve(pluginRoot, "../client/dist/promise/generated/client-error.js")).href
-  )) as { ClientError: typeof SdkTransportError };
-  SdkTransportError = clientErrorModule.ClientError;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+  )) as {
+    ClientError: new (
+      reason: "Transport",
+      options?: { cause?: Error; detail?: string | null },
+    ) => Error & { readonly reason: "Transport" };
+  };
+  return module.ClientError;
+})();
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));

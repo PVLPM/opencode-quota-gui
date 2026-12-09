@@ -28,7 +28,14 @@ import type {
 import type { Rpc } from "@opencode/plugin/rpc";
 
 import { BUILD_IDENTITY } from "../contracts/build-identity.js";
-import type { DashboardEvent, DashboardHealth, GuiSettingsStore } from "../contracts/dashboard.js";
+import type {
+  AnalyticsWorkerState,
+  DashboardEvent,
+  DashboardHealth,
+  DashboardServerFacts,
+  GuiSettingsStore,
+  ImportedHistoryDeleter,
+} from "../contracts/dashboard.js";
 import {
   DASHBOARD_HEALTH,
   DashboardRpc,
@@ -49,6 +56,10 @@ import {
 } from "./dashboard-errors.js";
 import { createGuiLogger, type GuiLogger } from "./log.js";
 import type { QuotaNotificationObserver } from "./quota-notification-observer.js";
+import {
+  collectDashboardServerFacts,
+  type ServerDiagnosticsUsageFacts,
+} from "./server-diagnostics.js";
 import type { SnapshotService } from "./snapshot-service.js";
 
 /** The host-owned dependencies every transport attaches to. */
@@ -57,6 +68,15 @@ export interface DashboardRpcRuntime {
   readonly settings: GuiSettingsStore;
   /** Optional host observer; its safe events use their own dashboard channel. */
   readonly quotaNotifications?: Pick<QuotaNotificationObserver, "subscribe">;
+  /**
+   * Optional usage recorder; the only path to the imported-history delete, and
+   * the source of the two passive reads a diagnostics copy needs.
+   */
+  readonly usage?: ImportedHistoryDeleter & Partial<ServerDiagnosticsUsageFacts>;
+  /** OpenCode host version the host resolved at startup; absent when unknown. */
+  readonly hostVersion?: string;
+  /** Closed analytics worker state; reading it never starts the worker. */
+  readonly analyticsState?: () => AnalyticsWorkerState;
 }
 
 /** The complete OpenCode location whose event stream this transport serves. */
@@ -283,7 +303,17 @@ function createHandlers(
       version: BUILD_IDENTITY.version,
       build: BUILD_IDENTITY.build,
     }),
+    // A separate method, not part of `health`: this read touches the usage
+    // store, and liveness must never wait on it.
+    diagnostics: (): Promise<DashboardServerFacts> =>
+      collectDashboardServerFacts({
+        ...(runtime.hostVersion !== undefined ? { hostVersion: runtime.hostVersion } : {}),
+        ...(runtime.usage !== undefined ? { usage: runtime.usage } : {}),
+        ...(runtime.analyticsState !== undefined ? { analyticsState: runtime.analyticsState } : {}),
+      }),
     quota: (input, context) => guard(context, () => runtime.snapshots.quota(input)),
+    usage: (input, context) => guard(context, () => runtime.snapshots.usage(input)),
+    usageActivity: (input, context) => guard(context, () => runtime.snapshots.usageActivity(input)),
     home: (input, context) => guard(context, () => runtime.snapshots.home(input)),
     groups: (input, context) => guard(context, () => runtime.snapshots.groups(input)),
     project: (input, context) => guard(context, () => runtime.snapshots.project(input)),
@@ -319,6 +349,20 @@ function createHandlers(
         }
         await open();
         return { opened: true };
+      }),
+    deleteImportedHistory: (input, context) =>
+      guard(context, async () => {
+        const usage = runtime.usage;
+        if (!usage) {
+          throw new GuiSettingsError(
+            "config-target-error",
+            "Deleting imported history is not available",
+          );
+        }
+        const result = await usage.deleteImportedHistory(input.harness);
+        // The deleted rows feed the Usage read; settings are untouched.
+        runtime.snapshots.notifyUsageChanged();
+        return result;
       }),
     watch,
   } satisfies RpcHandlers<typeof DashboardRpc>;

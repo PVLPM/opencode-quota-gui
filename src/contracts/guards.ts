@@ -54,7 +54,9 @@ export function isCostedTokens(value: unknown): value is CostedTokens {
     isNonNegativeFiniteNumber(value.unpricedTokens) &&
     isNonNegativeFiniteNumber(value.unknownTokens) &&
     (value.recordedCostUsd === undefined || isNonNegativeFiniteNumber(value.recordedCostUsd)) &&
-    (value.recordedCostTokens === undefined || isNonNegativeFiniteNumber(value.recordedCostTokens))
+    (value.recordedCostTokens === undefined ||
+      isNonNegativeFiniteNumber(value.recordedCostTokens)) &&
+    (value.upperBound === undefined || value.upperBound === true)
   );
 }
 
@@ -64,5 +66,7 @@ export function isDashboardEvent(value: unknown): value is DashboardEvent {
   if (typeof value.topic !== "string" || !DASHBOARD_EVENT_TOPIC_NAMES.has(value.topic)) {
     return false;
   }
-  return value.scope === undefined || value.scope === "visibility";
+  return (
+    value.scope === undefined || value.scope === "visibility" || value.scope === "usage-history"
+  );
 }

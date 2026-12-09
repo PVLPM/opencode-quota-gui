@@ -3,6 +3,8 @@ import { open } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseClaudeConfigDirectoryCandidate } from "./anthropic.js";
+import { extractTranscriptUsage, parseTranscriptTail } from "./claude-transcript-usage.js";
+import { asRecord, readAppendedJsonLines } from "./usage-import.js";
 
 /**
  * Observed-retention reader for one Claude Agent invocation. It stats/reads exactly one
@@ -12,13 +14,29 @@ import { parseClaudeConfigDirectoryCandidate } from "./anthropic.js";
 
 export type ClaudeObservedTtlResult = "1h" | "unchanged" | "retry";
 
-/** Numeric counters of one grouped API message; nothing else leaves the parser. */
-export interface TranscriptUsage {
-  input?: number;
-  read?: number;
-  write?: number;
-  oneHour?: number;
-  fiveMinute?: number;
+export { parseTranscriptTail, type TranscriptUsage } from "./claude-transcript-usage.js";
+
+/**
+ * What one native session's transcript has proved about its cache writes so far.
+ * `offset` is the byte just past the last complete record classified, so the session's
+ * later steps extend this evidence instead of rescanning the file from the start.
+ */
+export interface ClaudeSessionEvidence {
+  offset: number;
+  /** Every classified record wrote 1-hour entries only; no 5-minute or unproven split. */
+  oneHourOnly: boolean;
+  /** At least one classified record wrote a 1-hour entry, so a cache read cannot predate it. */
+  sawOneHourWrite: boolean;
+}
+
+export function createClaudeSessionEvidence(): ClaudeSessionEvidence {
+  return { offset: 0, oneHourOnly: true, sawOneHourWrite: false };
+}
+
+/** One read's verdict plus the session evidence to keep for that session's later steps. */
+export interface ClaudeObservedTtlOutcome {
+  result: ClaudeObservedTtlResult;
+  evidence: ClaudeSessionEvidence;
 }
 
 export interface ClaudeTranscriptQuery {
@@ -30,12 +48,14 @@ export interface ClaudeTranscriptQuery {
   nativeMessageId: string;
   /** The step's reported tokens.input / cache.read / cache.write. */
   tokens: { input: number; read: number; write: number };
+  /** Evidence from this native session's earlier steps; omitted on the first observed one. */
+  evidence?: ClaudeSessionEvidence;
   env?: Readonly<Record<string, string | undefined>>;
   home?: string;
 }
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** Only the tail is read; a flushed final record is always near the end. */
+/** The record match only needs the tail; a flushed final record is always near the end. */
 const TAIL_BYTES = 256 * 1024;
 /**
  * shortcut: the SDK's long-path truncation/hash scheme could not be verified from source
@@ -44,6 +64,24 @@ const TAIL_BYTES = 256 * 1024;
  */
 const MAX_ENCODED_DIRECTORY_LENGTH = 200;
 
+/**
+ * The config directory named by `CLAUDE_CONFIG_DIR`, or the default `~/.claude`.
+ * A present-but-invalid override (relative, padded, empty, UNC/network) is unresolved so
+ * callers fail closed instead of reading another directory.
+ */
+export function resolveClaudeConfigDirectory(
+  query: Pick<ClaudeTranscriptQuery, "env" | "home">,
+): string | undefined {
+  const env = query.env ?? process.env;
+  if (env.CLAUDE_CONFIG_DIR !== undefined && /^(?:\\\\|\/\/)/.test(env.CLAUDE_CONFIG_DIR))
+    return undefined;
+  const configured = parseClaudeConfigDirectoryCandidate(env.CLAUDE_CONFIG_DIR);
+  if (configured === null || (configured !== undefined && /^(?:\\\\|\/\/)/.test(configured))) {
+    return undefined;
+  }
+  return configured ?? join(query.home ?? homedir(), ".claude");
+}
+
 /** The single candidate transcript path, or undefined when it cannot be computed safely. */
 export function claudeTranscriptPath(
   query: Pick<ClaudeTranscriptQuery, "directory" | "nativeSessionId" | "env" | "home">,
@@ -51,135 +89,121 @@ export function claudeTranscriptPath(
   if (!UUID_PATTERN.test(query.nativeSessionId) || query.directory.length === 0) return undefined;
   const encoded = query.directory.replace(/[^a-zA-Z0-9]/g, "-");
   if (encoded.length > MAX_ENCODED_DIRECTORY_LENGTH) return undefined;
-  const env = query.env ?? process.env;
-  // Fail closed on a present-but-invalid override (relative, padded, empty) instead of
-  // reading another directory; UNC/network paths are never read either.
-  if (env.CLAUDE_CONFIG_DIR !== undefined && /^(?:\\\\|\/\/)/.test(env.CLAUDE_CONFIG_DIR))
-    return undefined;
-  const configured = parseClaudeConfigDirectoryCandidate(env.CLAUDE_CONFIG_DIR);
-  if (configured === null || (configured !== undefined && /^(?:\\\\|\/\/)/.test(configured))) {
-    return undefined;
-  }
-  const configDir = configured ?? join(query.home ?? homedir(), ".claude");
+  const configDir = resolveClaudeConfigDirectory(query);
+  if (configDir === undefined) return undefined;
   return join(configDir, "projects", encoded, `${query.nativeSessionId}.jsonl`);
 }
 
-const counter = (value: unknown): number | undefined =>
-  typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : undefined;
-
-const maxOf = (a: number | undefined, b: number | undefined): number | undefined =>
-  a === undefined ? b : b === undefined ? a : Math.max(a, b);
-
 /**
- * Groups assistant records by `message.id` (records repeat it per content block; the max of
- * each counter wins) and returns the group of the record whose `uuid` matches. Only text up
- * to the last newline is parsed, so a partially flushed trailing line is ignored.
+ * Applies one transcript record to the session's cache-write evidence. A 5-minute write, or
+ * a write whose 1-hour split does not account for all of it, makes everything the session
+ * reads afterwards unproven: the cache being read may hold that shorter-lived entry.
  */
-export function parseTranscriptTail(text: string, uuid: string): TranscriptUsage | undefined {
-  const complete = text.slice(0, text.lastIndexOf("\n") + 1);
-  const groups = new Map<string, Record<keyof TranscriptUsage, number | undefined>>();
-  let target: string | undefined;
-  for (const line of complete.split("\n")) {
-    if (line.length === 0) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    if (typeof parsed !== "object" || parsed === null) continue;
-    const entry = parsed as { type?: unknown; uuid?: unknown; message?: unknown };
-    if (entry.type !== "assistant" || typeof entry.message !== "object" || entry.message === null) {
-      continue;
-    }
-    const message = entry.message as { id?: unknown; usage?: unknown };
-    if (
-      typeof message.id !== "string" ||
-      typeof message.usage !== "object" ||
-      message.usage === null
-    ) {
-      continue;
-    }
-    if (entry.uuid === uuid) target = message.id;
-    const usage = message.usage as Record<string, unknown>;
-    const split =
-      typeof usage.cache_creation === "object" && usage.cache_creation !== null
-        ? (usage.cache_creation as Record<string, unknown>)
-        : {};
-    const group = groups.get(message.id) ?? {
-      input: undefined,
-      read: undefined,
-      write: undefined,
-      oneHour: undefined,
-      fiveMinute: undefined,
-    };
-    group.input = maxOf(group.input, counter(usage.input_tokens));
-    group.read = maxOf(group.read, counter(usage.cache_read_input_tokens));
-    group.write = maxOf(group.write, counter(usage.cache_creation_input_tokens));
-    group.oneHour = maxOf(group.oneHour, counter(split.ephemeral_1h_input_tokens));
-    group.fiveMinute = maxOf(group.fiveMinute, counter(split.ephemeral_5m_input_tokens));
-    groups.set(message.id, group);
-  }
-  const group = target === undefined ? undefined : groups.get(target);
-  if (group === undefined) return undefined;
-  return {
-    ...(group.input === undefined ? {} : { input: group.input }),
-    ...(group.read === undefined ? {} : { read: group.read }),
-    ...(group.write === undefined ? {} : { write: group.write }),
-    ...(group.oneHour === undefined ? {} : { oneHour: group.oneHour }),
-    ...(group.fiveMinute === undefined ? {} : { fiveMinute: group.fiveMinute }),
-  };
-}
-
-/** Tail text; undefined when unreadable or absent (maybe not flushed yet); null for a non-regular file. */
-async function readTail(path: string, openFile: typeof open): Promise<string | undefined | null> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
+function classifyRecord(evidence: ClaudeSessionEvidence, line: string): void {
+  // Cheap prefilter: a record without a usage object cannot describe a cache write.
+  if (!line.includes('"usage"')) return;
+  let parsed: unknown;
   try {
-    // O_NONBLOCK keeps a FIFO from blocking the open on POSIX; it is undefined on Windows.
-    handle = await openFile(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
-    const stats = await handle.stat();
-    if (!stats.isFile()) return null;
-    const { size } = stats;
-    const start = Math.max(0, size - TAIL_BYTES);
-    const buffer = Buffer.alloc(size - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    const text = buffer.subarray(0, bytesRead).toString("utf8");
-    // A tail starting mid-file begins inside a record; drop that cut line.
-    return start === 0 ? text : text.slice(text.indexOf("\n") + 1);
+    parsed = JSON.parse(line);
   } catch {
-    return undefined;
-  } finally {
-    await handle?.close().catch(() => undefined);
+    return;
   }
+  const entry = asRecord(parsed);
+  if (entry?.type !== "assistant") return;
+  const usage = extractTranscriptUsage(asRecord(entry.message)?.usage);
+  if ((usage.fiveMinute ?? 0) > 0) {
+    evidence.oneHourOnly = false;
+    return;
+  }
+  const writes = usage.write ?? 0;
+  if (writes === 0) return;
+  if (usage.oneHour !== writes || usage.fiveMinute !== 0) {
+    evidence.oneHourOnly = false;
+    return;
+  }
+  evidence.sawOneHourWrite = true;
 }
 
 /**
- * "1h" only when the matched message's cache writes are 1-hour-only and its grouped
- * counters equal the step's reported tokens exactly; "retry" when the file or record is not
- * (yet) there; "unchanged" for everything else.
+ * Classifies the cache writes of every assistant record appended since `previous.offset` and
+ * returns the extended evidence. Only `message.usage` counters are read; no content, path or
+ * id is retained.
+ */
+async function extendSessionEvidence(
+  readLines: typeof readAppendedJsonLines,
+  path: string,
+  size: number,
+  previous: ClaudeSessionEvidence,
+): Promise<ClaudeSessionEvidence> {
+  // A shortened file was rewritten, so its earlier records no longer prove anything.
+  const evidence = previous.offset <= size ? { ...previous } : createClaudeSessionEvidence();
+  if (evidence.offset >= size) return evidence;
+  evidence.offset = await readLines(path, evidence.offset, size, (line) =>
+    classifyRecord(evidence, line),
+  );
+  return evidence;
+}
+
+/** Tail text; a tail starting mid-file begins inside a record, so that cut line is dropped. */
+async function readTailText(
+  handle: Awaited<ReturnType<typeof open>>,
+  size: number,
+): Promise<string> {
+  const start = Math.max(0, size - TAIL_BYTES);
+  const buffer = Buffer.alloc(size - start);
+  const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
+  const text = buffer.subarray(0, bytesRead).toString("utf8");
+  return start === 0 ? text : text.slice(text.indexOf("\n") + 1);
+}
+
+/**
+ * "1h" only when the matched message's counters equal the step's exactly, its own writes are
+ * 1-hour-only (or zero, for a fully cached step), and every cache write the session wrote so
+ * far was 1-hour-only with at least one 1-hour write seen; "retry" when the file or record is
+ * not (yet) there; "unchanged" for everything else.
  */
 export async function readClaudeObservedTtl(
   query: ClaudeTranscriptQuery,
-  deps: { open?: typeof open } = {},
-): Promise<ClaudeObservedTtlResult> {
+  deps: { open?: typeof open; readLines?: typeof readAppendedJsonLines } = {},
+): Promise<ClaudeObservedTtlOutcome> {
+  const prior = query.evidence ?? createClaudeSessionEvidence();
   const path = claudeTranscriptPath(query);
-  if (path === undefined || !UUID_PATTERN.test(query.nativeMessageId)) return "unchanged";
-  const text = await readTail(path, deps.open ?? open);
-  if (text === null) return "unchanged";
-  if (text === undefined) return "retry";
-  const usage = parseTranscriptTail(text, query.nativeMessageId);
-  if (usage === undefined) return "retry";
-  const { input, read, write } = query.tokens;
-  if (usage.input !== input || usage.read !== read || usage.write !== write) return "unchanged";
-  // 1h-only: no 5m writes and the 1h count equals the total writes. Any cache read, or a
-  // missing read counter, means older segments of unknown TTL are in play, so the session
-  // estimate must not be promoted from the new writes' TTL; the SDK's own read field is
-  // required (OpenCode may normalize unavailable reads to 0).
-  return usage.read === 0 &&
-    usage.fiveMinute === 0 &&
-    usage.oneHour !== undefined &&
-    usage.oneHour > 0 &&
-    usage.oneHour === usage.write
-    ? "1h"
-    : "unchanged";
+  if (path === undefined || !UUID_PATTERN.test(query.nativeMessageId)) {
+    return { result: "unchanged", evidence: prior };
+  }
+  let handle: Awaited<ReturnType<typeof open>> | undefined;
+  try {
+    // O_NONBLOCK keeps a FIFO from blocking the open on POSIX; it is undefined on Windows.
+    handle = await (deps.open ?? open)(path, constants.O_RDONLY | (constants.O_NONBLOCK ?? 0));
+    const stats = await handle.stat();
+    if (!stats.isFile()) return { result: "unchanged", evidence: prior };
+    const evidence = await extendSessionEvidence(
+      deps.readLines ?? readAppendedJsonLines,
+      path,
+      stats.size,
+      prior,
+    );
+    const usage = parseTranscriptTail(
+      await readTailText(handle, stats.size),
+      query.nativeMessageId,
+    );
+    if (usage === undefined) return { result: "retry", evidence };
+    const { input, read, write } = query.tokens;
+    if (usage.input !== input || usage.read !== read || usage.write !== write) {
+      return { result: "unchanged", evidence };
+    }
+    // This record's own writes are 1-hour-only: a 1-hour count equal to the total writes,
+    // which may be 0 on a fully cached step. A missing or inconsistent split is no proof.
+    const recordOneHourOnly =
+      usage.fiveMinute === 0 && usage.oneHour !== undefined && usage.oneHour === write;
+    return {
+      result:
+        recordOneHourOnly && evidence.oneHourOnly && evidence.sawOneHourWrite ? "1h" : "unchanged",
+      evidence,
+    };
+  } catch {
+    return { result: "retry", evidence: prior };
+  } finally {
+    await handle?.close().catch(() => undefined);
+  }
 }

@@ -1,4 +1,8 @@
-import type { QuotaSnapshot, SettingsSnapshot } from "../contracts/dashboard.js";
+import type {
+  DashboardServerFacts,
+  QuotaSnapshot,
+  SettingsSnapshot,
+} from "../contracts/dashboard.js";
 import { isProviderFailureCategory } from "../contracts/provider-failure.js";
 import { getQuotaProviderRegistration } from "../lib/provider-metadata.js";
 import {
@@ -12,8 +16,15 @@ import {
 export interface SettingsCopyDiagnosticsOptions {
   readonly appVersion?: NativeSettingsCopyDiagnosticsInput["appVersion"];
   readonly hostVersion?: NativeSettingsCopyDiagnosticsInput["hostVersion"];
+  readonly build?: NativeSettingsCopyDiagnosticsInput["build"];
+  readonly dashboardContractVersion?: NativeSettingsCopyDiagnosticsInput["dashboardContractVersion"];
   readonly quotaUnavailable?: boolean;
   readonly settingsUnavailable?: boolean;
+  /**
+   * Server-side facts from the `diagnostics` RPC. `null` means the read was
+   * attempted and failed: the copy says so and keeps every other line.
+   */
+  readonly serverFacts?: DashboardServerFacts | null;
 }
 
 function statusFromCounts(params: {
@@ -176,6 +187,16 @@ export function settingsDiagnosticsFromSnapshots(
     const diagnostics: NativeSettingsCopyDiagnosticsInput = {
       appVersion: options.appVersion,
       hostVersion: options.hostVersion,
+      build: options.build,
+      dashboardContractVersion: options.dashboardContractVersion,
+      // Same effective-config read the usage recorder uses: absent means the
+      // default, which is off; only an explicit `true` enables a harness.
+      usageImports: settings
+        ? {
+            claudeCode: settings.values?.["usageImport.claudeCode"] === true,
+            codex: settings.values?.["usageImport.codex"] === true,
+          }
+        : undefined,
       quota:
         quotaProjection?.quota ??
         (options.quotaUnavailable ? { status: "unavailable", stale: true } : undefined),
@@ -191,6 +212,7 @@ export function settingsDiagnosticsFromSnapshots(
           ? { status: "unavailable" }
           : undefined,
       temporal: quota?.temporal ? { providers: quota.temporal.providers } : undefined,
+      server: options.serverFacts,
     };
     return formatNativeSettingsCopyDiagnostics(projectNativeSettingsCopyDiagnostics(diagnostics));
   } catch {
@@ -198,6 +220,35 @@ export function settingsDiagnosticsFromSnapshots(
     // or hostile object crosses it, omit everything rather than copy any detail.
     return formatNativeSettingsCopyDiagnostics(projectNativeSettingsCopyDiagnostics({}));
   }
+}
+
+/**
+ * Diagnostics text for the Settings page.
+ *
+ * The server facts are the only asynchronous part, and they are strictly
+ * optional: a rejected or unavailable read becomes the single explicit
+ * `Server facts: unavailable` line while every snapshot-derived line is copied
+ * exactly as before. A caller without a reader prints no server section at all.
+ */
+export async function settingsDiagnosticsWithServerFacts(
+  readServerFacts: (() => Promise<DashboardServerFacts>) | undefined,
+  quota: QuotaSnapshot | undefined,
+  settings: SettingsSnapshot | undefined,
+  stale: boolean,
+  options: SettingsCopyDiagnosticsOptions = {},
+): Promise<string> {
+  let serverFacts: DashboardServerFacts | null | undefined;
+  if (readServerFacts !== undefined) {
+    try {
+      serverFacts = await readServerFacts();
+    } catch {
+      serverFacts = null;
+    }
+  }
+  return settingsDiagnosticsFromSnapshots(quota, settings, stale, {
+    ...options,
+    ...(readServerFacts !== undefined ? { serverFacts: serverFacts ?? null } : {}),
+  });
 }
 
 export async function copySettingsDiagnostics(

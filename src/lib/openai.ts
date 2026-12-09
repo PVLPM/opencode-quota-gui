@@ -79,12 +79,17 @@ type OpenAIWindowKind = "hourly" | "weekly" | "monthly";
 type OpenAIWindowValue = {
   percentRemaining: number;
   resetTimeIso?: string;
+  /** Internal: provider `reset_at` is exact, `reset_after_seconds` is estimated. */
+  resetPrecision?: "exact" | "estimated";
   fixedWindow?: FixedWindowProjectionEvidence;
 };
 
 const WINDOW_KIND_BY_DURATION: Readonly<Record<number, OpenAIWindowKind>> = {
   18000: "hourly",
   604800: "weekly",
+  // Both are 30-day monthly windows: 2592000 s is exactly 30 days and 2628000 s
+  // is the average month; the provider has reported each.
+  2592000: "monthly",
   2628000: "monthly",
 };
 
@@ -117,11 +122,14 @@ function parseWindowValue(window: unknown, observedAtMs: number): OpenAIWindowVa
     return null;
   }
 
+  const exactReset = resetIsoFromResetAt(value.reset_at);
+  const resetTimeIso =
+    exactReset ?? resetIsoFromNowSeconds(value.reset_after_seconds, observedAtMs);
   return {
     percentRemaining: clampPercent(100 - value.used_percent),
-    resetTimeIso:
-      resetIsoFromResetAt(value.reset_at) ??
-      resetIsoFromNowSeconds(value.reset_after_seconds, observedAtMs),
+    ...(resetTimeIso !== undefined
+      ? { resetTimeIso, resetPrecision: exactReset !== undefined ? "exact" : "estimated" }
+      : {}),
   };
 }
 
@@ -136,11 +144,14 @@ function parseRemainingWindowValue(
     return null;
   }
 
+  const exactReset = resetIsoFromResetAt(value.reset_at);
+  const resetTimeIso =
+    exactReset ?? resetIsoFromNowSeconds(value.reset_after_seconds, observedAtMs);
   return {
     percentRemaining: clampPercent(value.remaining_percent),
-    resetTimeIso:
-      resetIsoFromResetAt(value.reset_at) ??
-      resetIsoFromNowSeconds(value.reset_after_seconds, observedAtMs),
+    ...(resetTimeIso !== undefined
+      ? { resetTimeIso, resetPrecision: exactReset !== undefined ? "exact" : "estimated" }
+      : {}),
   };
 }
 
@@ -199,6 +210,8 @@ export type OpenAIResult =
       success: true;
       label: string;
       email?: string;
+      /** Response receipt time of this account's request (provider observation time). */
+      observedAtMs?: number;
       windows: {
         hourly?: OpenAIWindowValue;
         weekly?: OpenAIWindowValue;
@@ -574,6 +587,7 @@ export async function queryOpenAIQuota(
               success: true,
               label: derivePlanLabel(data.plan_type),
               email: resolvedAuth.email,
+              observedAtMs,
               windows,
               credits: mappedCredits,
               ...(availableResetCount !== null

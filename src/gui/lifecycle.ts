@@ -31,10 +31,13 @@
 import { existsSync, readFileSync } from "node:fs";
 
 import type {
+  AnalyticsWorkerState,
   DashboardDataSource,
   GuiSettingsStore,
   QuotaSnapshot,
 } from "../contracts/dashboard.js";
+import type { UsageActivitySnapshot, UsageQuery, UsageSnapshot } from "../contracts/usage.js";
+import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage-activity.js";
 import { createLoadConfigMeta, getGuiConfigPath, loadConfig } from "../lib/config.js";
 import {
   getDashboardEnabledSetting,
@@ -45,7 +48,7 @@ import type { QuotaProviderContext } from "../lib/entries.js";
 import { parseConfigDocument } from "../lib/opencode-config-editor.js";
 import { getOpencodeRuntimeDirs } from "../lib/opencode-runtime-paths.js";
 import { detectOpenCodeVersion } from "../lib/opencode-version.js";
-import type { OpenCodeVersion } from "../lib/opencode-version-core.js";
+import { type OpenCodeVersion, parseOpenCodeVersion } from "../lib/opencode-version-core.js";
 import {
   createGuiSettingsStore,
   type GuiSettingsStoreOptions,
@@ -69,6 +72,9 @@ import {
   type SnapshotServiceOptions,
 } from "./snapshot-service.js";
 import { createDashboardReadSource } from "./sources.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
+import { emptyImportedActivity } from "./usage-import-service.js";
+import { createUsageRecorder, type UsageRecorder } from "./usage-recorder.js";
 
 /**
  * The V1-shaped client the quota read path already receives (plugin `client`):
@@ -82,8 +88,19 @@ export type DashboardReadSource = Pick<
   "home" | "project" | "session" | "groups"
 > & {
   quota?(input?: { refresh?: boolean }): Promise<QuotaSnapshot>;
+  activity(query: UsageActivityQuery): Promise<UsageActivityResult>;
+  usage?(input: UsageQuery): Promise<UsageSnapshot>;
+  /** Analytics-fed recorded activity for Usage; may be slow on a cold worker. */
+  usageActivity?(input: UsageQuery): Promise<UsageActivitySnapshot>;
+  /**
+   * The last known recorded-activity snapshot per range this source produced.
+   * The snapshot service serves it before a cold open's own read can answer.
+   */
+  retainedActivity?: Pick<UsageActivityRetention, "read">;
   /** One shared analytics refresh per transport tick, when the owner loaded analytics. */
   refreshAnalytics?(): Promise<void>;
+  /** Closed analytics worker state for diagnostics; never starts the worker. */
+  analyticsState?(): AnalyticsWorkerState;
   /** Owner dispose / host close: releases lazily created analytics resources. */
   close?(): Promise<void>;
 };
@@ -92,6 +109,11 @@ export interface DashboardSourceOptions {
   client: DashboardClient;
   workspaceRoot: string;
   configDir: string;
+  /** Same plugin-owned usage-history path the host recorder writes. */
+  usageStorePath?: string;
+  /** Recorder import status/activity seams for the Usage snapshot (D2). */
+  usageImportStatus?: UsageRecorder["importStatus"];
+  usageImportedActivity?: UsageRecorder["queryImportedActivity"];
 }
 
 export type DashboardSourceFactory = (
@@ -111,8 +133,14 @@ export type DashboardUnavailableReason =
 export interface DashboardTransportRuntime {
   readonly snapshots: SnapshotService;
   readonly settings: GuiSettingsStore;
+  /** OpenCode host version this host already resolved; absent when unknown. */
+  readonly hostVersion?: string;
+  /** Closed analytics worker state; never starts the worker. */
+  readonly analyticsState?: () => AnalyticsWorkerState;
   /** One host-owned observer; its safe events use the quota notification channel. */
   readonly quotaNotifications?: QuotaNotificationObserver;
+  /** One host-owned usage recorder; also the import exclusion sink. */
+  readonly usage?: UsageRecorder;
 }
 
 /**
@@ -154,6 +182,8 @@ export interface StartDashboardOptions {
   createSnapshots?: (options: SnapshotServiceOptions) => SnapshotService;
   /** Test/embedding seam: private quota notification cooldown state path. */
   quotaNotificationStatePath?: string;
+  /** Test/embedding seam: plugin-owned usage history database path. */
+  usageStorePath?: string;
   /** Test seam: replaces the transport factory. */
   createServer?: (options: DashboardServerOptions) => Promise<DashboardServerHandle>;
   logger?: GuiLogger;
@@ -189,10 +219,13 @@ interface OwnerDelegation {
  */
 interface DashboardRuntime {
   readonly source: DashboardReadSource;
+  /** Host version resolved at startup, or `undefined` when it could not be. */
+  hostVersion: string | undefined;
   snapshots: SnapshotService | undefined;
   /** One host-lifetime quota interest, independent of any transport viewer. */
   quotaMonitor: ReturnType<SnapshotService["addScopedViewer"]> | undefined;
   quotaNotifications: QuotaNotificationObserver | undefined;
+  usage: UsageRecorder | undefined;
   settings: GuiSettingsStore | undefined;
   close(): Promise<void>;
 }
@@ -249,13 +282,28 @@ function hostRegistry(): DashboardHostRegistry {
   return registry;
 }
 
-function createOwner(options: StartDashboardOptions, configDir: string): DashboardOwner {
+function createOwner(
+  options: StartDashboardOptions,
+  configDir: string,
+  usageRuntime?: () => UsageRecorder | undefined,
+): DashboardOwner {
   return {
     factory: options.createSource ?? createProductionSource,
     sourceOptions: {
       client: options.client,
       workspaceRoot: options.workspaceRoot,
       configDir,
+      ...(options.usageStorePath !== undefined ? { usageStorePath: options.usageStorePath } : {}),
+      ...(usageRuntime !== undefined
+        ? {
+            usageImportStatus: () => usageRuntime()?.importStatus() ?? Promise.resolve([]),
+            usageImportedActivity: (query) => {
+              const usage = usageRuntime();
+              if (usage !== undefined) return usage.queryImportedActivity(query);
+              return Promise.resolve(emptyImportedActivity(query));
+            },
+          }
+        : {}),
     },
     disposed: false,
   };
@@ -266,13 +314,19 @@ function createOwner(options: StartDashboardOptions, configDir: string): Dashboa
  * lease disposal; only the first call releases the snapshot service and every
  * owner source still registered at that moment.
  */
-function createRuntime(source: DashboardReadSource, logger: GuiLogger): DashboardRuntime {
+function createRuntime(
+  source: DashboardReadSource,
+  logger: GuiLogger,
+  hostVersion?: string,
+): DashboardRuntime {
   let closing: Promise<void> | undefined;
   const runtime: DashboardRuntime = {
     source,
+    hostVersion,
     snapshots: undefined,
     quotaMonitor: undefined,
     quotaNotifications: undefined,
+    usage: undefined,
     settings: undefined,
     close() {
       if (closing) return closing;
@@ -283,6 +337,12 @@ function createRuntime(source: DashboardReadSource, logger: GuiLogger): Dashboar
           logger.warn("quota notification observer close failed", failureLabel(error));
         }
         runtime.quotaNotifications = undefined;
+        try {
+          await runtime.usage?.close();
+        } catch (error) {
+          logger.warn("usage recorder close failed", failureLabel(error));
+        }
+        runtime.usage = undefined;
         try {
           runtime.quotaMonitor?.release();
         } catch (error) {
@@ -387,9 +447,10 @@ function dropOwner(host: DashboardHost, owner: DashboardOwner): boolean {
   return true;
 }
 
-/** Late-bound pointer to the host observer created after the source. */
+/** Late-bound pointers to the host recorder created after the source. */
 interface QuotaObservationTarget {
   observer?: QuotaNotificationObserver;
+  usage?: UsageRecorder;
 }
 
 /**
@@ -413,6 +474,23 @@ function createDelegatingSource(
     project: async (input) => (await requireSource()).project(input),
     session: async (input) => (await requireSource()).session(input),
     groups: async (query) => (await requireSource()).groups(query),
+    activity: async (query) => (await requireSource()).activity(query),
+    usage: async (input) => {
+      const source = await requireSource();
+      if (!source.usage) throw new Error("Usage source unavailable");
+      return source.usage(input);
+    },
+    usageActivity: async (input) => {
+      const source = await requireSource();
+      if (!source.usageActivity) throw new Error("Usage activity source unavailable");
+      return source.usageActivity(input);
+    },
+    // Host-global and file-backed, so it follows the active owner instead of
+    // being copied: the snapshot service seeds a cold open from whatever the
+    // source serving now last recorded.
+    retainedActivity: {
+      read: (range) => delegation.activeOwner?.source?.retainedActivity?.read(range),
+    },
     quota: async (input) => {
       // Capture the source generation before resolving the owner and before the
       // asynchronous provider read. A handoff during either step changes the
@@ -420,6 +498,8 @@ function createDelegatingSource(
       // classifying it against the replacement source's baseline.
       const observer = observation.observer;
       const epoch = observer?.epoch();
+      const usage = observation.usage;
+      const usageEpoch = usage?.epoch();
       const owner = delegation.activeOwner;
       const source = await requireSource();
       // Mirrors `SnapshotService`: a source without quota answers as unavailable.
@@ -428,12 +508,19 @@ function createDelegatingSource(
       if (observer !== undefined && delegation.activeOwner === owner) {
         observer.observe(snapshot, epoch);
       }
+      if (usage !== undefined && delegation.activeOwner === owner) {
+        usage.observe(snapshot, usageEpoch);
+      }
       return snapshot;
     },
     refreshAnalytics: async () => {
       // Only refresh an already-created active source; never build one here.
       await delegation.activeOwner?.source?.refreshAnalytics?.();
     },
+    analyticsState: () =>
+      // Diagnostics only: an owner that never loaded analytics answers
+      // `disabled` from its own source; an absent one is unknown.
+      delegation.activeOwner?.source?.analyticsState?.() ?? "unknown",
     close: async () => {
       // Final host close lands here: release every source this host created,
       // without ending the leases themselves.
@@ -628,6 +715,30 @@ async function startHost(
     context.logger.warn("quota notifications unavailable", failureLabel(error));
   }
 
+  // Local usage history shares the same completed cycle and epoch discipline.
+  // Construction opens nothing: the SQLite store is created on the first live
+  // observation, so a missing dashboard viewer or a broken state dir never
+  // touches the quota read path.
+  try {
+    const usage = createUsageRecorder({
+      ...(options.usageStorePath !== undefined ? { path: options.usageStorePath } : {}),
+      logger: context.logger,
+      loadImportSettings: async () => {
+        const snapshot = await settings.settings();
+        return {
+          claudeCode: snapshot.values["usageImport.claudeCode"] === true,
+          codex: snapshot.values["usageImport.codex"] === true,
+        };
+      },
+      // Late-bound: the snapshot service is created after the recorder.
+      onActivityImported: () => runtime.snapshots?.notifyUsageChanged(),
+    });
+    runtime.usage = usage;
+    observation.usage = usage;
+  } catch (error) {
+    context.logger.warn("usage history unavailable", failureLabel(error));
+  }
+
   const firstOwner = delegation.activeOwner;
   if (!firstOwner) throw new DashboardLifecycleError("source-unavailable");
   try {
@@ -646,6 +757,9 @@ async function startHost(
     snapshots = createSnapshots({
       source: runtime.source,
       minIntervalMs: minIntervalGetter(context),
+      // A cold open paints the last known recorded activity while the worker
+      // revalidates it, instead of waiting for the enrichment read.
+      retainedActivity: runtime.source.retainedActivity,
       logger: context.logger,
     });
   } catch {
@@ -674,6 +788,7 @@ async function startHost(
       port: context.port,
       snapshots,
       settings,
+      ...(runtime.usage !== undefined ? { usage: runtime.usage } : {}),
       logger: context.logger,
     });
   } catch (error) {
@@ -687,6 +802,17 @@ async function startHost(
 }
 
 /**
+ * The plain `x.y.z` host version this host resolved, whichever shape it arrived
+ * in. Diagnostics print the numeric core only: it is the value the dashboard-web
+ * policy already keys on, and it carries no host-specific suffix.
+ */
+function hostVersionLabel(version: string | OpenCodeVersion | undefined): string | undefined {
+  if (version === undefined) return undefined;
+  const parsed = typeof version === "string" ? parseOpenCodeVersion(version) : version;
+  return parsed === undefined ? undefined : `${parsed.major}.${parsed.minor}.${parsed.patch}`;
+}
+
+/**
  * The transport-neutral host dependencies for a lease. A missing snapshot
  * service or settings store means the shared runtime never completed, so there
  * is nothing safe to attach a second transport to.
@@ -696,8 +822,27 @@ function transportRuntime(runtime: DashboardRuntime): DashboardTransportRuntime 
   return {
     snapshots: runtime.snapshots,
     settings: runtime.settings,
+    ...(runtime.hostVersion !== undefined ? { hostVersion: runtime.hostVersion } : {}),
+    ...(runtime.source.analyticsState !== undefined
+      ? { analyticsState: () => runtime.source.analyticsState?.() ?? "unknown" }
+      : {}),
     ...(runtime.quotaNotifications ? { quotaNotifications: runtime.quotaNotifications } : {}),
+    ...(runtime.usage ? { usage: runtime.usage } : {}),
   };
+}
+
+/**
+ * Owner handoff: cached pages, notification baselines and queued usage captures
+ * all belong to the old source identity and must not cross to the new owner.
+ */
+export function notifyRuntimeSourceChanged(runtime: {
+  snapshots?: { sourceChanged(): void };
+  quotaNotifications?: { sourceChanged(): void };
+  usage?: { sourceChanged(): void };
+}): void {
+  runtime.snapshots?.sourceChanged();
+  runtime.quotaNotifications?.sourceChanged();
+  runtime.usage?.sourceChanged();
 }
 
 function makeDispose(
@@ -716,10 +861,7 @@ function makeDispose(
       // A live lease keeps the socket and the shared runtime. The surviving
       // owner serves the next request, so cached pages from the disposed owner
       // are invalidated before any client can see them as fresh.
-      if (activeChanged) {
-        host.runtime.snapshots?.sourceChanged();
-        host.runtime.quotaNotifications?.sourceChanged();
-      }
+      if (activeChanged) notifyRuntimeSourceChanged(host.runtime);
       await closing;
       return;
     }
@@ -790,27 +932,33 @@ export async function startDashboard(options: StartDashboardOptions): Promise<Da
   const hosts = hostRegistry().hosts;
   const existing = hosts.get(port);
   if (existing) {
-    const owner = createOwner(options, configDir);
+    const owner = createOwner(options, configDir, () => existing.runtime.usage);
     existing.refs += 1;
     existing.delegation.owners.push(owner);
     return attachLease(existing, owner);
   }
 
-  const owner = createOwner(options, configDir);
+  let runtime: DashboardRuntime | undefined;
+  const owner = createOwner(options, configDir, () => runtime?.usage);
   const delegation: OwnerDelegation = { owners: [owner], activeOwner: owner };
   const observation: QuotaObservationTarget = {};
-  const runtime = createRuntime(createDelegatingSource(delegation, logger, observation), logger);
+  runtime = createRuntime(
+    createDelegatingSource(delegation, logger, observation),
+    logger,
+    hostVersionLabel(hostVersion),
+  );
+  const startedRuntime = runtime;
   const host: DashboardHost = {
     port,
     logger,
     delegation,
-    runtime,
+    runtime: startedRuntime,
     refs: 1,
     start: startHost(
       options,
       { configDir, port, webEnabled, hostVersion, minIntervalMs, logger },
       delegation,
-      runtime,
+      startedRuntime,
       observation,
     ),
   };

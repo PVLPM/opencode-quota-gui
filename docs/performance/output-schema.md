@@ -224,14 +224,14 @@ fixed synthetic profile counts, not measurements from any machine.
       "http": {
         "loopback": true,
         "index": {
-          "idle": { "samples": 0, "failures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
-          "active": { "samples": 0, "failures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
-          "delta": { "samples": 0, "failures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null }
+          "idle": { "samples": 0, "failures": 0, "maxConsecutiveFailures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
+          "active": { "samples": 0, "failures": 0, "maxConsecutiveFailures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
+          "delta": { "samples": 0, "failures": 0, "maxConsecutiveFailures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null }
         },
         "health": {
-          "idle": { "samples": 0, "failures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
-          "active": { "samples": 0, "failures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
-          "delta": { "samples": 0, "failures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null }
+          "idle": { "samples": 0, "failures": 0, "maxConsecutiveFailures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
+          "active": { "samples": 0, "failures": 0, "maxConsecutiveFailures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null },
+          "delta": { "samples": 0, "failures": 0, "maxConsecutiveFailures": 0, "p50Ms": null, "p95Ms": null, "maxMs": null }
         }
       },
       "memory": {
@@ -300,7 +300,10 @@ fixed synthetic profile counts, not measurements from any machine.
   reason `real-source-is-never-mutated`; synthetic runs report
   `prior-delta-correctness-failed` instead of running a dependent cold check.
 - `http.index` and `http.health` are separate sample sets. Their percentiles
-  are never combined.
+  are never combined. `failures` counts every failed probe in that bucket, so
+  isolated blips stay visible; `maxConsecutiveFailures` is the longest run of
+  consecutive failures, and `httpIndexNoFailures` / `httpHealthNoFailures` fail
+  on a run of three or more on the same endpoint, not on a total.
 - `phases.intervals` contains phase-timing differences between cumulative
   `stats` marks, including `coldResume` for synthetic runs. Async persistence
   can cross an interval boundary, so these are interval observations, not

@@ -29,6 +29,12 @@ vi.mock("../src/lib/opencode-auth.js", async (importOriginal) => ({
   readCredentialRows: vi.fn().mockResolvedValue([]),
 }));
 
+/** The local HH:MM clock the provider renders for a retry deadline. */
+function localClock(retryAtMs: number): string {
+  const retry = new Date(retryAtMs);
+  return `${String(retry.getHours()).padStart(2, "0")}:${String(retry.getMinutes()).padStart(2, "0")}`;
+}
+
 describe("claude agent provider", () => {
   beforeEach(async () => {
     const {
@@ -74,6 +80,34 @@ describe("claude agent provider", () => {
         credits: [{ expiresAtIso: null }, {}, { expiresAtIso: "2099-01-01T00:00:00.000Z" }],
       },
     });
+  });
+
+  it("records what the optional saved-resets read established on the result", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    const { claudeAgentSavedResetsReadState } = await import("../src/lib/quota-state.js");
+    const base = {
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: true,
+      quotaSource: "claude-credentials-oauth-api",
+      checkedCommands: [],
+      quota: { success: true },
+    };
+    const fetchWith = async (read?: "measured" | "skipped" | "failed") => {
+      vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+        ...base,
+        ...(read === undefined ? {} : { savedResetsRead: read }),
+      } as never);
+      return await claudeAgentProvider.fetch(
+        createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+      );
+    };
+
+    expect(claudeAgentSavedResetsReadState(await fetchWith("measured"))).toBe("measured");
+    expect(claudeAgentSavedResetsReadState(await fetchWith("skipped"))).toBe("skipped");
+    expect(claudeAgentSavedResetsReadState(await fetchWith("failed"))).toBe("failed");
+    // A diagnostics source that claims nothing is not evidence of a skip.
+    expect(claudeAgentSavedResetsReadState(await fetchWith())).toBeUndefined();
   });
 
   it("passes the configured Claude binary path through Anthropic probes", async () => {
@@ -221,6 +255,8 @@ describe("claude agent provider", () => {
       checkedCommands: [],
       message: "Anthropic API returned 429",
       failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      httpStatus: 429,
       retryAtMs: 1_700_000_000_000,
     } as never);
     const result = await claudeAgentProvider.fetch(
@@ -229,8 +265,58 @@ describe("claude agent provider", () => {
     expect(result.errors).toEqual([
       expect.objectContaining({
         label: "Claude Agent",
-        message: "Claude quota request failed.",
+        message: `Claude rate limited the usage request (HTTP 429) · retrying after ${localClock(
+          1_700_000_000_000,
+        )}`,
         failureCategory: "provider_api",
+        attemptOutcome: "transient",
+        httpStatus: 429,
+        retryable: true,
+        retryAtMs: 1_700_000_000_000,
+      }),
+    ]);
+  });
+
+  it("keeps the login's last measurement beside the refusal, never as a fresh one", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: "Anthropic API returned 429",
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      httpStatus: 429,
+      retryAtMs: 1_700_000_000_000,
+      retainedQuota: {
+        measuredAtMs: 1_699_000_000_000,
+        quota: { success: true, five_hour: { percentRemaining: 73 } },
+      },
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.entries).toEqual([
+      expect.objectContaining({
+        name: "Claude Agent 5h",
+        percentRemaining: 73,
+        accounting: expect.objectContaining({
+          acquisitionMethod: "remote_api",
+          observedAtIso: new Date(1_699_000_000_000).toISOString(),
+        }),
+      }),
+    ]);
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        label: "Claude Agent",
+        message: `Claude rate limited the usage request (HTTP 429) · retrying after ${localClock(
+          1_700_000_000_000,
+        )}`,
+        failureCategory: "provider_api",
+        attemptOutcome: "transient",
+        httpStatus: 429,
         retryable: true,
         retryAtMs: 1_700_000_000_000,
       }),
@@ -272,6 +358,198 @@ describe("claude agent provider", () => {
       normalizeQuotaProviderResult({
         ...fetched,
         errors: [{ ...fetched.errors[0], attemptOutcome: "guess" }],
+      }),
+    ).toBeNull();
+  });
+
+  it("names the local retry clock for a rate-limited request", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    const retryAtMs = new Date(2026, 0, 15, 14, 5).getTime();
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      httpStatus: 429,
+      retryAtMs,
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.message).toBe(
+      "Claude rate limited the usage request (HTTP 429) · retrying after 14:05",
+    );
+    expect(result.errors[0]?.httpStatus).toBe(429);
+  });
+
+  it("reports a rate limit without a known retry time", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      httpStatus: 429,
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.message).toBe("Claude rate limited the usage request (HTTP 429)");
+    expect(result.errors[0]?.retryAtMs).toBeUndefined();
+  });
+
+  it("reports a cooldown skip as waiting, not as a failed request", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: "Claude Agent waiting for its next configured usage request.",
+      failureCategory: "provider_api",
+      attemptOutcome: "cooldown",
+      retryAtMs: 1_700_000_000_000,
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        label: "Claude Agent",
+        message: "Waiting for the next allowed Claude usage request",
+        failureCategory: "provider_api",
+        attemptOutcome: "cooldown",
+        retryable: true,
+        retryAtMs: 1_700_000_000_000,
+      }),
+    ]);
+    expect(result.errors[0]?.httpStatus).toBeUndefined();
+  });
+
+  it.each([
+    [503, "Claude usage service error (HTTP 503)"],
+    [400, "Claude usage request failed (HTTP 400)"],
+  ] as const)("names a non-429 HTTP %i refusal without response text", async (httpStatus, message) => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: `Anthropic API error ${httpStatus}: secret-response-body`,
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      httpStatus,
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors).toEqual([
+      expect.objectContaining({
+        label: "Claude Agent",
+        message,
+        failureCategory: "provider_api",
+        attemptOutcome: "transient",
+        httpStatus,
+      }),
+    ]);
+    expect(JSON.stringify(result)).not.toContain("secret-response-body");
+    expect(result.errors[0]?.retryable).toBeUndefined();
+  });
+
+  it("reports a usage request timeout", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: "Request timeout after 30s",
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      failureKind: "timeout",
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.message).toBe("Claude usage request timed out");
+    expect(result.errors[0]?.httpStatus).toBeUndefined();
+  });
+
+  it("reports an unreadable usage response body", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: "Failed to parse Anthropic quota response",
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      failureKind: "response-body",
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.message).toBe("Claude returned an unreadable usage response");
+    expect(result.errors[0]?.httpStatus).toBeUndefined();
+  });
+
+  it("reports a usage request that never got a response as a network failure", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      message: "fetch failed",
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+    } as never);
+    const result = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(result.errors[0]?.message).toBe("Claude usage request failed before a response");
+    expect(result.errors[0]?.httpStatus).toBeUndefined();
+  });
+
+  it("keeps a numeric http status through normalization and rejects out-of-range values", async () => {
+    const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
+    vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
+      installed: true,
+      authStatus: "authenticated",
+      quotaSupported: false,
+      quotaSource: "none",
+      checkedCommands: [],
+      failureCategory: "provider_api",
+      attemptOutcome: "transient",
+      httpStatus: 503,
+    } as never);
+    const fetched = await claudeAgentProvider.fetch(
+      createProviderAvailabilityContext({ providerIds: ["claude-agent"] }),
+    );
+    expect(normalizeQuotaProviderResult(fetched)?.errors[0]?.httpStatus).toBe(503);
+    expect(
+      normalizeQuotaProviderResult({
+        ...fetched,
+        errors: [{ ...fetched.errors[0], httpStatus: 99 }],
+      }),
+    ).toBeNull();
+    expect(
+      normalizeQuotaProviderResult({
+        ...fetched,
+        errors: [{ ...fetched.errors[0], httpStatus: "503" }],
       }),
     ).toBeNull();
   });

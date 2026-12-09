@@ -2,6 +2,7 @@ import type {
   AnalyticsGroupSnapshot,
   CostedTokens,
   DashboardHealth,
+  DashboardServerFacts,
   HomeSnapshot,
   ImportPreview,
   ProjectSnapshot,
@@ -13,6 +14,7 @@ import type {
   Usage,
 } from "../../src/contracts/dashboard.js";
 import type { RangeKey } from "../../src/contracts/ranges.js";
+import type { UsageSnapshot } from "../../src/contracts/usage.js";
 
 export function tokenStack(input = 0): TokenStack {
   return { input, cacheRead: 0, cacheWrite: 0, output: 0, reasoning: 0 };
@@ -30,6 +32,35 @@ export function costedTokens(input = 0): CostedTokens {
 
 export function validHealth(): DashboardHealth {
   return { app: "opencode-quota-gui", contractVersion: 2, version: "1.2.0", build: "abc1234" };
+}
+
+export function validServerFacts(): DashboardServerFacts {
+  return {
+    app: "opencode-quota-gui",
+    contractVersion: 2,
+    version: "1.3.3",
+    build: "abc1234def56",
+    runtime: {
+      platform: "win32",
+      release: "10.0.22631",
+      arch: "x64",
+      node: "v22.11.0",
+      hostVersion: "2.2.1",
+      loadMode: "local",
+    },
+    usageHistory: {
+      engine: "sqlite",
+      schemaVersion: 4,
+      seriesCount: 12,
+      oldestReadingDate: "2026-01-02",
+      newestReadingDate: "2026-03-04",
+    },
+    imports: [
+      { harness: "claude-code", enabled: true, status: "ok" },
+      { harness: "codex", enabled: false, status: "disabled" },
+    ],
+    analyticsWorker: "ready",
+  };
 }
 
 function providers(): QuotaSnapshot["providers"] {
@@ -52,6 +83,22 @@ export function validUsage(range: RangeKey = "7d"): Usage {
 
 export function validQuotaSnapshot(): QuotaSnapshot {
   return { generatedAtMs: 1, stale: false, timeZone: "UTC", providers: providers() };
+}
+
+/** An empty but structurally valid observation-history payload. */
+export function validUsageSnapshot(): UsageSnapshot {
+  return {
+    generatedAtMs: 1,
+    range: "current",
+    timeZone: "UTC",
+    accounts: [],
+    models: [],
+    imports: [],
+    importedActivity: [],
+    // Additive flags: the fixture exercises the optional markers too, so the
+    // RPC output validator cannot silently drop them from the contract.
+    historyUnavailable: true,
+  };
 }
 
 export function validHomeSnapshot(): HomeSnapshot {

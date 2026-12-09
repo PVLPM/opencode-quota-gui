@@ -30,10 +30,26 @@ In OpenCode Desktop 2.2.x, open the plugin's page in OpenCode Settings. Alternat
 | Display | `percentDisplayMode` (remaining or used) and `percentLabelStyle` (full or bare). |
 | Advanced | Provider selection, minimum refresh interval, Claude Agent polling interval, request timeout, and accounting detail. |
 | Temporal pricing | Shows or hides live peak and off-peak status per provider. Presentation only. |
+| Usage history import | `usageImport.claudeCode` and `usageImport.codex`; both off by default. See [Usage history import](#usage-history-import). |
 | Visibility | Shows or hides cards and rows, and reorders cards. Presentation only. |
 | Dashboard | Read-only address, the canonical file path, configuration issues, and build details. |
 
 Saving Settings writes to the canonical file atomically. If the file changed elsewhere, the save returns a conflict and keeps your draft. The Desktop Settings page includes the web dashboard switch; changing it requires an OpenCode restart. You can also use the manual recovery edit under [Web dashboard](#web-dashboard).
+
+### Usage history import
+
+`usageImport.claudeCode` and `usageImport.codex` are both off by default. A switch turned on adds the tokens recorded in that harness's local transcript files on this computer to the [Usage view](../../README.md#usage-view) only; Quota, Analytics, and Models keep reading OpenCode's own records. The importer reads timestamps, models, effort and token counts (Codex also contributes its quota readings); prompts, responses and paths are not stored, and nothing is uploaded.
+
+```jsonc
+{
+  "usageImport": {
+    "claudeCode": true,
+    "codex": false
+  }
+}
+```
+
+OpenCode writes Claude Code transcripts through its Claude Agent integration, so a Claude Code invocation those keys identify is skipped and one turn is counted once. Turning a switch back off keeps what was already imported. Each harness has its own **Delete** action beside its switch: it removes the imported rows and keeps the quota history this plugin observed itself, and a harness left enabled imports again on a later refresh.
 
 ### Auto-resume on quota recovery
 
@@ -52,11 +68,13 @@ Eligibility follows the evidence the failed route can bind, and the route's prov
 - **Account-bound:** Copilot, OpenAI, xAI, OpenCode Go and OpenCode Zen resume only when the failed route's active OpenCode credential row is available. OpenCode Zen also needs its primary monthly budget window and reset; Copilot's managed usage or budget-only rows cannot arm.
 - **Single-source:** Claude Agent's verified Claude CLI login binds through its Claude identity scope (protected `rai1_`, or the in-memory `rai1p_` identity on Windows). Synthetic, Chutes, NanoGPT and Ollama Cloud bind through the same provider cache scope where that stable identity exists. On Windows, a key-only route without a protected key identity is not resumed; Claude Agent still binds through its in-memory identity.
 - **Account or key:** MiniMax Token Plan, MiniMax Token Plan (CN), Z.ai and Zhipu bind to the active OpenCode credential row when one is reported; with no rows they use the single-source cache scope when available.
-- **Never:** Anthropic (per-minute API value rows), OpenRouter (key-limit/budget and spend rows without a primary route window or reset), Kilo Gateway (credit and balance components), Cursor (named API rows), Gemini CLI and Google AGY (bucket rows without primary window semantics), Kimi Code and Kimi Code (CN) (named rows without primary window semantics), DeepSeek (balance components), Xiaomi MiMo (monthly window without a reset), Alibaba Coding Plan and Alibaba Personal Token Plan (no route identity scope), and custom `quotaProviders` (no typed primary route window). These routes are rejected before the live probe, never auto-resume, and an inferred account row cannot make them eligible.
+- **Never:** Anthropic (per-minute API value rows), OpenRouter (key-limit/budget and spend rows without a primary route window or reset), Kilo Gateway (credit and balance components), Cursor (named API rows), Gemini CLI, Google AGY and Antigravity CLI (bucket rows without primary window semantics), Kimi Code and Kimi Code (CN) (named rows without primary window semantics), DeepSeek (balance components), Mistral Vibe (budget rows without a primary route window or reset), Xiaomi MiMo (monthly window without a reset), Alibaba Coding Plan and Alibaba Personal Token Plan (no route identity scope), and custom `quotaProviders` (no typed primary route window). These routes are rejected before the live probe, never auto-resume, and an inferred account row cannot make them eligible.
 
 ### Visibility identifiers
 
 Use **Settings → Visibility** to hide individual cards and rows, and drag a card's or row's grip or press Alt+Up/Down from it to reorder. Each Visibility card represents one Home card, including separate accounts under the same provider. Hiding cards or rows never disables quota polling or deletes data.
+
+A provider that proves two saved credentials bill one account still discovers one card per credential, but only one of them is shown. Mistral bills the organization, so several keys of one organization report one subscription: the card that is not shown is hidden on Quota, in the native panel, in the session header and in the Usage account list while the provider's identity read keeps reporting that organization. It is never merged, relabelled or deleted, its rows and recorded Usage history stay under its own card id, and this list keeps showing it so the account stays reachable. Nothing here changes what is polled.
 
 New card-eye actions store exact opaque card ids in `dashboard.hiddenCards`; row eyes use `dashboard.hiddenRows`. Reordering writes opaque card ids to `dashboard.cardOrder` and opaque row ids per card to `dashboard.rowOrder`. Do not construct these ids from labels or copy them between accounts. A non-empty card order lists preferred cards first; new or unlisted cards append in backend order. A non-empty row order lists preferred rows first; new or unlisted rows append in provider emission order. The legacy `dashboard.providerOrder` still contains provider ids, is preserved unchanged, and applies when card order is absent or empty.
 
@@ -69,6 +87,8 @@ Older `dashboard.hiddenCards` lists had no semantics marker, so a full provider-
 For absolute price rules, status compares each rule with the base rates captured from the same source policy, so an unrelated live or derived API price cannot turn a known schedule into **Unknown**. A route whose schedule cannot be verified stays **Unknown** instead of being guessed. The dated schedule preview projects at most three days ahead; its end is a display horizon, not an expiry or validity window.
 
 ### Web dashboard
+
+**Deprecated.** The browser dashboard is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes v1.4.0 and earlier.
 
 The browser dashboard default follows the OpenCode host version. On supported hosts below 2.2.1, including 2.2.0, it is on by default, including after an upgrade from `1.2.0` or earlier, because the full Native panel requires 2.2.1 or newer. At 2.2.1 and newer it is off by default. A valid explicit `dashboard.enabled: true` or `false` always wins. If the host version is missing or unparseable and the switch is absent, web access fails closed. A malformed canonical file or invalid `dashboard.enabled` also fails closed. When on, it starts the optional HTTP/SSE/static transport; when off, none starts.
 

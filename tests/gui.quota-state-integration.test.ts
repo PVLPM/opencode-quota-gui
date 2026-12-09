@@ -287,3 +287,99 @@ it("keeps partial 429 account rows fresh and bounded across repeated dashboard p
   expect(visibleRows(third, "Workspace B")).toEqual(visibleRows(second, "Workspace B"));
   expect(visibleRows(third, "Workspace C")).toEqual(visibleRows(second, "Workspace C"));
 });
+
+/**
+ * The reported symptom: a Claude Agent card replaced by a provider-level error while a valid
+ * earlier measurement existed. The provider now returns that measurement beside the refusal, so the
+ * whole chain must keep the rows as retained and must never serve them again as a fresh reading.
+ */
+it("keeps a retained Claude Agent measurement and never replays it as a fresh poll", async () => {
+  const start = Date.now();
+  const measuredAtMs = start - 600_000;
+  const measuredAtIso = new Date(measuredAtMs).toISOString();
+  const claudeRow = (percentRemaining: number, observedAtIso?: string): QuotaToastEntry => ({
+    kind: "percent",
+    accounting: {
+      ...accounting,
+      ...(observedAtIso !== undefined ? { observedAtIso } : {}),
+    },
+    semantic: {
+      metric: { kind: "window", window: "five_hour" },
+      prominence: "primary",
+    },
+    name: "Claude Agent 5h",
+    percentRemaining,
+  });
+  const retained: QuotaProviderResult = {
+    attempted: true,
+    entries: [claudeRow(73, measuredAtIso)],
+    errors: [
+      {
+        label: "Claude Agent",
+        message: "Claude quota request failed.",
+        failureCategory: "provider_api",
+        attemptOutcome: "transient",
+        retryable: true,
+        retryAtMs: start + 240_000,
+      },
+    ],
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce({ attempted: true, entries: [claudeRow(73)], errors: [] })
+    .mockResolvedValue(retained);
+  const provider: QuotaProvider = {
+    id: "claude-agent",
+    cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => "claude-login-scope" },
+    isAvailable: async () => true,
+    fetch,
+  };
+  const source = createDashboardReadSource({
+    client: {
+      config: {
+        providers: async () => ({ data: { providers: [] } }),
+        get: async () => ({ data: {} }),
+      },
+    },
+    workspaceRoot: "C:/synthetic-workspace",
+    providers: [provider],
+    loadConfig: async () => ({
+      ...DEFAULT_CONFIG,
+      enabledProviders: [provider.id],
+      minIntervalMs: 60_000,
+    }),
+  });
+
+  const now = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    const first = await source.quota();
+    expect(
+      first.providers.cards
+        .find((card) => card.providerId === "claude-agent")
+        ?.rows.map((row) => row.percentRemaining),
+    ).toEqual([73]);
+
+    now.mockReturnValue(start + 61_000);
+    const second = await source.quota();
+    const retainedCard = second.providers.cards.find((card) => card.providerId === "claude-agent");
+    expect(retainedCard?.rows.map((row) => row.percentRemaining)).toEqual([73]);
+    expect(retainedCard?.stale).toBe(true);
+    expect(retainedCard?.observedAtIso).toBe(measuredAtIso);
+    expect(retainedCard?.errors.map((error) => error.attemptOutcome)).toEqual(["transient"]);
+    expect(retainedCard?.errors[0]?.retryAtMs).toBe(start + 240_000);
+
+    // The retained snapshot is never a cache hit: the next poll asks the provider again and the
+    // card still reports the failure instead of a fresh reading of the old rows.
+    // One second after the retained poll, still inside the 60s cache window: a fresh snapshot would
+    // be served from cache without a fetch, so the extra call proves the retained one is not.
+    now.mockReturnValue(start + 62_000);
+    const third = await source.quota();
+    expect(fetch).toHaveBeenCalledTimes(3);
+    const stillRetained = third.providers.cards.find((card) => card.providerId === "claude-agent");
+    expect(stillRetained?.observedAtIso).toBe(measuredAtIso);
+    expect(stillRetained?.stale).toBe(true);
+    expect(stillRetained?.errors).toHaveLength(1);
+  } finally {
+    now.mockRestore();
+  }
+});

@@ -13,10 +13,12 @@ import type {
   QuotaProviderContext,
   QuotaProviderResult,
   QuotaToastEntry,
+  QuotaToastError,
 } from "../lib/entries.js";
 import { QUOTA_FORCE_REFRESH } from "../lib/entries.js";
 import { isAnyProviderIdAvailable } from "../lib/provider-availability.js";
 import { resolveQuotaProviderSessionModelIdentity } from "../lib/quota-providers.js";
+import { markClaudeAgentSavedResetsRead } from "../lib/quota-state.js";
 import { anthropicQuotaEntries } from "./anthropic.js";
 import {
   attemptedErrorResult,
@@ -68,7 +70,8 @@ function safeDiagnosticMessage(diagnostics: AnthropicDiagnostics): string {
   // A probe that timed out says nothing about the login; keep the token and the card, show the error.
   if (diagnostics.probeFailure === true && diagnostics.quotaSource === "none")
     return "Claude CLI did not respond. Retry.";
-  if (diagnostics.failureCategory === "provider_api") return "Claude quota request failed.";
+  if (diagnostics.failureCategory === "provider_api")
+    return claudeAgentProviderApiMessage(diagnostics);
   if (diagnostics.storedAccessTokenExpired)
     return "Claude's stored access token has expired. Run any `claude` command to refresh it, then Retry.";
   // "credentials" is only assigned after the CLI reported a verified login, so this is the usage
@@ -81,6 +84,74 @@ function safeDiagnosticMessage(diagnostics: AnthropicDiagnostics): string {
   if (diagnostics.authStatus === "unknown")
     return "Claude authentication could not be verified. Retry; if it persists, run `claude auth login`.";
   return "Claude Agent usage is unavailable.";
+}
+
+/** Local clock of a known retry deadline, e.g. `14:05`; null when unknown. */
+function formatRetryClock(retryAtMs: number | undefined): string | null {
+  if (retryAtMs === undefined || !Number.isFinite(retryAtMs)) return null;
+  const retry = new Date(retryAtMs);
+  const hours = String(retry.getHours()).padStart(2, "0");
+  const minutes = String(retry.getMinutes()).padStart(2, "0");
+  return `${hours}:${minutes}`;
+}
+
+/**
+ * Specific wording for a `provider_api` refusal. Each branch is chosen from a
+ * field the request path itself assigned (`attemptOutcome`, `httpStatus`,
+ * `failureKind`, `retryAtMs`), and renders only fixed text, a numeric HTTP
+ * status and a clock time — never a response body or any account detail.
+ */
+function claudeAgentProviderApiMessage(diagnostics: AnthropicDiagnostics): string {
+  // A cooldown, spacing or busy skip sent no request, so nothing failed.
+  if (diagnostics.attemptOutcome === "cooldown") {
+    return "Waiting for the next allowed Claude usage request";
+  }
+  if (diagnostics.httpStatus === 429) {
+    const retryClock = formatRetryClock(diagnostics.retryAtMs);
+    return retryClock === null
+      ? "Claude rate limited the usage request (HTTP 429)"
+      : `Claude rate limited the usage request (HTTP 429) · retrying after ${retryClock}`;
+  }
+  // An error status the service itself returned outranks the timeout or body
+  // failure that followed it: the 5xx/4xx explains the refusal, and the
+  // deadline only says how we stopped waiting. A 2xx keeps the body wording,
+  // because "failed (HTTP 200)" would say nothing.
+  if (diagnostics.httpStatus !== undefined && diagnostics.httpStatus >= 500) {
+    return `Claude usage service error (HTTP ${diagnostics.httpStatus})`;
+  }
+  if (diagnostics.httpStatus !== undefined && diagnostics.httpStatus >= 400) {
+    return `Claude usage request failed (HTTP ${diagnostics.httpStatus})`;
+  }
+  if (diagnostics.failureKind === "timeout") return "Claude usage request timed out";
+  if (diagnostics.failureKind === "response-body") {
+    return "Claude returned an unreadable usage response";
+  }
+  if (diagnostics.httpStatus !== undefined) {
+    return `Claude usage request failed (HTTP ${diagnostics.httpStatus})`;
+  }
+  // No status and no sub-classification: no response arrived at all.
+  return "Claude usage request failed before a response";
+}
+
+/**
+ * The one failure record a refused attempt produces. It is the current outcome whether or not the
+ * login's last measurement can be shown beside it.
+ */
+function claudeAgentFailure(diagnostics: AnthropicDiagnostics): QuotaToastError {
+  return {
+    label: CLAUDE_AGENT_GROUP,
+    message: safeDiagnosticMessage(diagnostics),
+    ...(diagnostics.failureCategory !== undefined
+      ? { failureCategory: diagnostics.failureCategory }
+      : {}),
+    ...(diagnostics.attemptOutcome !== undefined
+      ? { attemptOutcome: diagnostics.attemptOutcome }
+      : {}),
+    ...(diagnostics.retryAtMs !== undefined
+      ? { retryable: true, retryAtMs: diagnostics.retryAtMs }
+      : {}),
+    ...(diagnostics.httpStatus !== undefined ? { httpStatus: diagnostics.httpStatus } : {}),
+  };
 }
 
 /** The Claude Agent route selected by `onlyCurrentModel`, if any. */
@@ -209,6 +280,8 @@ export const claudeAgentProvider: QuotaProvider = {
       quota_source: diagnostics.quotaSource === "none" ? "(none)" : diagnostics.quotaSource,
       oauth_credential_source: diagnostics.oauthCredentialSource ?? "(none)",
       checked_commands: diagnostics.checkedCommands.length ? "(checked)" : "(none)",
+      http_status:
+        diagnostics.httpStatus === undefined ? undefined : String(diagnostics.httpStatus),
       message: diagnostics.message === undefined ? undefined : safeDiagnosticMessage(diagnostics),
       five_hour_remaining: diagnostics.quota?.five_hour
         ? `${diagnostics.quota.five_hour.percentRemaining}% reset_at=${diagnostics.quota.five_hour.resetTimeIso ?? "(none)"}`
@@ -228,6 +301,10 @@ export const claudeAgentProvider: QuotaProvider = {
         (credit) => credit.expiresAtIso == null || Date.parse(credit.expiresAtIso) > Date.now(),
       );
       const savedResets = credits?.length ? { availableCount: credits.length, credits } : undefined;
+      // A skipped read reports the login's earlier measurement, so the row keeps the time it was
+      // observed instead of claiming an observation this cycle did not make.
+      const resetsObservedAtMs =
+        diagnostics.savedResetsMeasuredAtMs ?? diagnostics.quotaMeasuredAtMs;
       const result = attemptedResult([
         ...anthropicQuotaEntries(diagnostics.quota, {
           group: CLAUDE_AGENT_GROUP,
@@ -237,30 +314,40 @@ export const claudeAgentProvider: QuotaProvider = {
             : {}),
         }),
         ...(savedResets && savedResets.availableCount > 0
-          ? [claudeAgentResetsEntry(savedResets, diagnostics.quotaMeasuredAtMs)]
+          ? [claudeAgentResetsEntry(savedResets, resetsObservedAtMs)]
           : []),
       ]);
-      return withStatusDetails(
+      const completed = withStatusDetails(
         diagnostics.planLabel === undefined
           ? result
           : { ...result, planLabel: diagnostics.planLabel },
         statusDetails,
       );
+      // The row's absence only speaks for the account when a request measured it, so the read's
+      // outcome travels with the result: the cache decides whether an earlier row may be carried.
+      return diagnostics.savedResetsRead === undefined
+        ? completed
+        : markClaudeAgentSavedResetsRead(completed, diagnostics.savedResetsRead);
     }
 
-    return withStatusDetails(
-      attemptedErrorResult(CLAUDE_AGENT_GROUP, safeDiagnosticMessage(diagnostics), {
-        ...(diagnostics.failureCategory !== undefined
-          ? { failureCategory: diagnostics.failureCategory }
-          : {}),
-        ...(diagnostics.attemptOutcome !== undefined
-          ? { attemptOutcome: diagnostics.attemptOutcome }
-          : {}),
-        ...(diagnostics.retryAtMs !== undefined
-          ? { retryable: true, retryAtMs: diagnostics.retryAtMs }
-          : {}),
-      }),
-      statusDetails,
-    );
+    // A refused attempt still carries this login's last measurement. It is reported beside the
+    // failure, keeping its own observation time, so the card shows it as retained and stale: the
+    // failure is the current outcome, the rows are an older measurement, never a new one.
+    const retained = diagnostics.retainedQuota;
+    if (retained !== undefined) {
+      return withStatusDetails(
+        attemptedResult(
+          anthropicQuotaEntries(retained.quota, {
+            group: CLAUDE_AGENT_GROUP,
+            acquisitionMethod: "remote_api",
+            observedAtMs: retained.measuredAtMs,
+          }),
+          [claudeAgentFailure(diagnostics)],
+        ),
+        statusDetails,
+      );
+    }
+
+    return withStatusDetails(attemptedResult([], [claudeAgentFailure(diagnostics)]), statusDetails);
   },
 };

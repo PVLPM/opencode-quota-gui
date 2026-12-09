@@ -1,9 +1,8 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createComponent, createSignal } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
 import type { ProjectSnapshot, SessionSnapshot, TokenStack } from "../src/contracts/dashboard";
 import { planRangeBuckets } from "../src/contracts/ranges";
 import {
@@ -12,10 +11,23 @@ import {
   buildUsageGeometry,
 } from "../src/ui/chart-geometry";
 import { chartIndexAt, createChartInspection } from "../src/ui/chart-inspection";
+import * as sessionChartModule from "../src/ui/components/session-chart.js";
+import * as usageChartModule from "../src/ui/components/usage-chart.js";
 import { parseSessionSnapshot } from "../src/ui/dashboard-client";
 import { formatDateOnly, formatDay, formatTimeOnly, formatTokenCount } from "../src/ui/format";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
-import type { TestEvent, TestListener, TestNode } from "./fixtures/gui-test-renderer.js";
+import * as homeViewModule from "../src/ui/views/home.js";
+import * as projectViewModule from "../src/ui/views/project.js";
+import * as sessionViewModule from "../src/ui/views/session.js";
+import {
+  createTestRoot,
+  elementsNamed,
+  listenerOf,
+  mountTestTree,
+  type TestEvent,
+  type TestListener,
+  type TestNode,
+  textOf,
+} from "./fixtures/gui-test-renderer.js";
 import {
   costed,
   DAY_MS,
@@ -25,7 +37,6 @@ import {
   sessionSnapshot,
   usage,
 } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Focused chart/session presentation contract.
@@ -36,114 +47,20 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const rendererPath = fileURLToPath(new URL("./fixtures/gui-test-renderer.ts", import.meta.url));
-const solidWebShimPath = fileURLToPath(new URL("./fixtures/gui-solid-web.ts", import.meta.url));
-
-interface RenderGraph {
-  createComponent: (component: unknown, props: unknown) => unknown;
-  createSignal: <T>(value: T) => [() => T, (next: T | ((previous: T) => T)) => T];
-  mount: (code: () => unknown, root: TestNode) => () => void;
-  createTestRoot: () => TestNode;
-  textOf: (node: TestNode) => string;
-  elementsNamed: (node: TestNode, tag: string) => TestNode[];
-  listenerOf: (node: TestNode, name: string) => TestListener | undefined;
-}
-
-let server: ViteDevServer | undefined;
-let graph: RenderGraph;
-let usageChartModule: Record<string, unknown>;
-let sessionChartModule: Record<string, unknown>;
-let sessionViewModule: Record<string, unknown>;
-let projectViewModule: Record<string, unknown>;
-let homeViewModule: Record<string, unknown>;
-
-beforeAll(async () => {
-  const rendering = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    plugins: [
-      {
-        name: "tooltip-render-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({
-        include: [...SOLID_JSX_SOURCES],
-        solid: { generate: "universal", moduleName: "@gui-test-renderer" },
-      }),
-    ],
-    resolve: {
-      alias: [
-        { find: "@gui-test-renderer", replacement: rendererPath },
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "dist", "solid.js"),
-        },
-        { find: /^solid-js\/web$/, replacement: solidWebShimPath },
-        {
-          find: /^solid-js\/store$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "store", "dist", "store.js"),
-        },
-      ],
-    },
-    ssr: {
-      noExternal: [
-        "solid-js",
-        "solid-js/universal",
-        "@opencode/ui",
-        "@kobalte/core",
-        "@kobalte/utils",
-        "@kitlangton/solid-motion",
-        "@solid-primitives/props",
-        "@solid-primitives/resize-observer",
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = rendering;
-  const renderCore = await rendering.ssrLoadModule("solid-js");
-  const renderer = await rendering.ssrLoadModule(rendererPath);
-  usageChartModule = await rendering.ssrLoadModule(
-    path.join(repoRoot, "src/ui/components/usage-chart.tsx"),
-  );
-  sessionChartModule = await rendering.ssrLoadModule(
-    path.join(repoRoot, "src/ui/components/session-chart.tsx"),
-  );
-  sessionViewModule = await rendering.ssrLoadModule(
-    path.join(repoRoot, "src/ui/views/session.tsx"),
-  );
-  projectViewModule = await rendering.ssrLoadModule(
-    path.join(repoRoot, "src/ui/views/project.tsx"),
-  );
-  homeViewModule = await rendering.ssrLoadModule(path.join(repoRoot, "src/ui/views/home.tsx"));
-  graph = {
-    createComponent: renderCore.createComponent,
-    createSignal: renderCore.createSignal,
-    mount: renderer.mountTestTree,
-    createTestRoot: renderer.createTestRoot,
-    textOf: renderer.textOf,
-    elementsNamed: renderer.elementsNamed,
-    listenerOf: renderer.listenerOf,
-  } satisfies RenderGraph;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// these assertions read the chart's own overlay underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 function mountUsage(
   buckets: ReturnType<typeof usage>["buckets"],
   range: "24h" | "7d" | "30d" | "lifetime" = "7d",
 ): { root: TestNode; dispose: () => void } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
+  const root = createTestRoot();
+  const dispose = mountTestTree(
     () =>
-      graph.createComponent(usageChartModule.UsageChart, {
+      createComponent(usageChartModule.UsageChart, {
         usage: usage(range, buckets),
       }),
     root,
@@ -155,18 +72,18 @@ function mountSession(
   snapshot: SessionSnapshot,
   variant: "main" | "focus" = "main",
 ): { root: TestNode; dispose: () => void } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
-    () => graph.createComponent(sessionChartModule.SessionChart, { snapshot, variant }),
+  const root = createTestRoot();
+  const dispose = mountTestTree(
+    () => createComponent(sessionChartModule.SessionChart, { snapshot, variant }),
     root,
   );
   return { root, dispose };
 }
 
 function mountProject(snapshot: ProjectSnapshot): { root: TestNode; dispose: () => void } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
-    () => graph.createComponent(projectViewModule.ProjectView, { snapshot, range: "7d" }),
+  const root = createTestRoot();
+  const dispose = mountTestTree(
+    () => createComponent(projectViewModule.ProjectView, { snapshot, range: "7d" }),
     root,
   );
   return { root, dispose };
@@ -176,9 +93,9 @@ function mountHome(snapshot: ReturnType<typeof homeSnapshot>): {
   root: TestNode;
   dispose: () => void;
 } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
-    () => graph.createComponent(homeViewModule.HomeView, { snapshot, range: "7d" }),
+  const root = createTestRoot();
+  const dispose = mountTestTree(
+    () => createComponent(homeViewModule.HomeView, { snapshot, range: "7d" }),
     root,
   );
   return { root, dispose };
@@ -196,10 +113,10 @@ function renderSessionView(
   expect(decoded.ownSummary).toEqual(snapshot.ownSummary);
   expect(decoded.treeTotals).toEqual(snapshot.treeTotals);
   expect(decoded.steps).toEqual(snapshot.steps);
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
+  const root = createTestRoot();
+  const dispose = mountTestTree(
     () =>
-      graph.createComponent(sessionViewModule.SessionView, {
+      createComponent(sessionViewModule.SessionView, {
         snapshot: decoded,
         range: "7d",
         individual: options.individual,
@@ -216,13 +133,13 @@ function hasClass(node: TestNode, name: string): boolean {
 }
 
 function byClass(root: TestNode, tag: string, name: string): TestNode[] {
-  return graph.elementsNamed(root, tag).filter((node) => hasClass(node, name));
+  return elementsNamed(root, tag).filter((node) => hasClass(node, name));
 }
 
 /** The visible heading for one Session axis. */
 function sessionAxisTitle(root: TestNode, axis: "context" | "total"): string {
   const node = byClass(root, "text", `qg-chart__axis-title--${axis}`)[0] as TestNode;
-  return graph.textOf(node);
+  return textOf(node);
 }
 
 /** A focused session of `count` ascending steps, for dense-step coverage. */
@@ -242,11 +159,11 @@ function sessionWithSteps(
 
 /** The visible 1-based Session step labels, in render order. */
 function sessionStepLabels(root: TestNode): string[] {
-  return byClass(root, "text", "qg-chart__axis-label--step").map((node) => graph.textOf(node));
+  return byClass(root, "text", "qg-chart__axis-label--step").map((node) => textOf(node));
 }
 
 function listener(node: TestNode, name: string): TestListener | undefined {
-  return graph.listenerOf(node, name);
+  return listenerOf(node, name);
 }
 
 function descendants(node: TestNode): TestNode[] {
@@ -446,7 +363,7 @@ describe("shared stacked usage bars", () => {
         expect(Number(segment.props.ry)).toBeCloseTo(radius, 10);
       }
       const legend = byClass(root, "button", "qg-legend__item");
-      expect(legend.map((item) => graph.textOf(item))).toEqual([
+      expect(legend.map((item) => textOf(item))).toEqual([
         "Cache Read20",
         "Input10",
         "Reasoning50",
@@ -455,7 +372,7 @@ describe("shared stacked usage bars", () => {
       ]);
       // No cumulative boundary/area geometry and no cache-rate legend entry.
       expect(byClass(root, "path", "qg-chart__boundary")).toHaveLength(0);
-      expect(root.children.some((child) => graph.textOf(child).includes("right axis"))).toBe(false);
+      expect(root.children.some((child) => textOf(child).includes("right axis"))).toBe(false);
     } finally {
       dispose();
     }
@@ -463,12 +380,12 @@ describe("shared stacked usage bars", () => {
 
   it("drops and restores a zero series in the same mounted chart, including its active tooltip", async () => {
     const zeroBuckets = [bucketOf(NOW - DAY_MS, { input: 10 })];
-    const [buckets, setBuckets] = graph.createSignal(zeroBuckets);
-    const [range, setRange] = graph.createSignal<"7d" | "30d">("7d");
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const [buckets, setBuckets] = createSignal(zeroBuckets);
+    const [range, setRange] = createSignal<"7d" | "30d">("7d");
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(usageChartModule.UsageChart, {
+        createComponent(usageChartModule.UsageChart, {
           get usage() {
             return usage(range(), buckets());
           },
@@ -481,15 +398,15 @@ describe("shared stacked usage bars", () => {
       const legend = () => byClass(root, "button", "qg-legend__item");
       expect(categories()).toEqual(["input"]);
       expect(legend()).toHaveLength(1);
-      expect(graph.textOf(root)).not.toContain("Cache Write");
+      expect(textOf(root)).not.toContain("Cache Write");
 
       const hit = byClass(root, "button", "qg-chart__hit")[0];
       expect(hit).toBeDefined();
       listener(hit as TestNode, "onFocus")?.({});
       await Promise.resolve();
-      const initialTooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      const initialTooltip = elementsNamed(root, "output")[0] as TestNode;
       expect(initialTooltip).toBeDefined();
-      expect(graph.textOf(initialTooltip)).not.toContain("Cache Write");
+      expect(textOf(initialTooltip)).not.toContain("Cache Write");
 
       // Same mounted instance: range and buckets both change. The bars, legend
       // and already-active tooltip must all restore the series.
@@ -498,11 +415,11 @@ describe("shared stacked usage bars", () => {
       await Promise.resolve();
       expect(categories()).toEqual(["input", "cacheWrite"]);
       expect(legend()).toHaveLength(2);
-      expect(graph.textOf(root)).toContain("Cache Write");
-      const restoredTooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(root)).toContain("Cache Write");
+      const restoredTooltip = elementsNamed(root, "output")[0] as TestNode;
       expect(restoredTooltip).toBeDefined();
-      expect(graph.textOf(restoredTooltip)).toContain("Cache Write");
-      expect(graph.textOf(restoredTooltip)).toContain("30");
+      expect(textOf(restoredTooltip)).toContain("Cache Write");
+      expect(textOf(restoredTooltip)).toContain("30");
 
       // Same instance again: returning to a zero range removes the series and
       // updates the active tooltip, without remounting the chart.
@@ -511,10 +428,10 @@ describe("shared stacked usage bars", () => {
       await Promise.resolve();
       expect(categories()).toEqual(["input"]);
       expect(legend()).toHaveLength(1);
-      expect(graph.textOf(root)).not.toContain("Cache Write");
-      const removedTooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(root)).not.toContain("Cache Write");
+      const removedTooltip = elementsNamed(root, "output")[0] as TestNode;
       expect(removedTooltip).toBeDefined();
-      expect(graph.textOf(removedTooltip)).not.toContain("Cache Write");
+      expect(textOf(removedTooltip)).not.toContain("Cache Write");
     } finally {
       dispose();
     }
@@ -816,12 +733,12 @@ describe("shared stacked usage bars", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       const labels = byClass(root, "text", "qg-chart__axis-label")
         .filter((node) => !hasClass(node, "qg-chart__axis-label--rate"))
-        .map((node) => graph.textOf(node))
+        .map((node) => textOf(node))
         .filter((label) => label.endsWith("Oct"));
       expect(labels).toEqual(["20 Oct", "22 Oct", "24 Oct", "26 Oct"]);
       const caption = byClass(root, "p", "qg-chart__axis-caption")[0];
       expect(caption).toBeDefined();
-      expect(graph.textOf(caption as TestNode)).toBe("Through 27 Oct");
+      expect(textOf(caption as TestNode)).toBe("Through 27 Oct");
     } finally {
       dispose();
       width.restore();
@@ -866,7 +783,7 @@ describe("shared stacked usage bars", () => {
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(sessionAxisTitle(root, "context")).toBe("Context");
       expect(sessionAxisTitle(root, "total")).toBe("Cumulative");
-      const svg = graph.elementsNamed(root, "svg")[0] as TestNode;
+      const svg = elementsNamed(root, "svg")[0] as TestNode;
       expect(svg.props["aria-label"]).toContain("main-session context");
       expect(svg.props["aria-label"]).toContain("cumulative consumption");
     } finally {
@@ -900,9 +817,8 @@ describe("shared stacked usage bars", () => {
     expect(value).toContain("flex: none");
     expect(value).toContain("font-size: 11px");
     expect(value).toContain("white-space: nowrap");
-    const badge = cssRuleBody(narrow, ".qg-model-tooltip__footer .qg-partial");
-    expect(badge).toContain("flex: none");
-    expect(badge).toContain("padding-inline: 4px");
+    // The partial badge is gone: the value itself prints its lower bound, so
+    // the footer holds only the label and the amount at 380px and below.
   });
 
   it("keeps y-axis labels unique for one- to three-token totals", () => {
@@ -951,7 +867,7 @@ describe("shared stacked usage bars", () => {
       try {
         const labels = byClass(home.root, "text", "qg-chart__axis-label")
           .filter((node) => !hasClass(node, "qg-chart__axis-label--rate"))
-          .map((node) => graph.textOf(node));
+          .map((node) => textOf(node));
         expect(labels).toContain("7.0k");
       } finally {
         home.dispose();
@@ -961,7 +877,7 @@ describe("shared stacked usage bars", () => {
       try {
         const labels = byClass(project.root, "text", "qg-chart__axis-label")
           .filter((node) => !hasClass(node, "qg-chart__axis-label--rate"))
-          .map((node) => graph.textOf(node));
+          .map((node) => textOf(node));
         expect(labels).toContain("7.0k");
       } finally {
         project.dispose();
@@ -997,7 +913,7 @@ describe("shared stacked usage bars", () => {
     const sessionRoot = mountSession(highSession);
     try {
       const totalLabels = byClass(sessionRoot.root, "text", "qg-chart__axis-label--total").map(
-        (node) => graph.textOf(node),
+        (node) => textOf(node),
       );
       expect(totalLabels.at(-1)).toBe("8.0k");
     } finally {
@@ -1011,11 +927,10 @@ describe("shared stacked usage bars", () => {
     try {
       const hit = byClass(root, "button", "qg-chart__hit")[0];
       listener(hit as TestNode, "onFocus")?.({});
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      const values = graph
-        .elementsNamed(tooltip, "span")
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
+      const values = elementsNamed(tooltip, "span")
         .filter((node) => node.props.class === "qg-totals__value")
-        .map((node) => graph.textOf(node));
+        .map((node) => textOf(node));
       expect(values).toContain("96.37%");
     } finally {
       dispose();
@@ -1028,11 +943,10 @@ describe("shared stacked usage bars", () => {
     try {
       const hit = byClass(nullChart.root, "button", "qg-chart__hit")[0];
       listener(hit as TestNode, "onFocus")?.({});
-      const tooltip = graph.elementsNamed(nullChart.root, "output")[0] as TestNode;
-      const values = graph
-        .elementsNamed(tooltip, "span")
+      const tooltip = elementsNamed(nullChart.root, "output")[0] as TestNode;
+      const values = elementsNamed(tooltip, "span")
         .filter((node) => node.props.class === "qg-totals__value")
-        .map((node) => graph.textOf(node));
+        .map((node) => textOf(node));
       expect(values).toContain("—");
     } finally {
       nullChart.dispose();
@@ -1050,9 +964,9 @@ describe("shared stacked usage bars", () => {
     try {
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
       listener(hit, "onFocus")?.({});
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(tooltip)).toContain("27 Oct");
-      expect(graph.textOf(tooltip)).not.toContain("27 Oct – 27 Oct");
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(tooltip)).toContain("27 Oct");
+      expect(textOf(tooltip)).not.toContain("27 Oct – 27 Oct");
       expect(hit.props["aria-label"]).toContain("27 Oct");
       // The plan still ends at the clipped window edge, not a fabricated midnight.
       expect(planned.endMs).toBe(nowMs);
@@ -1069,9 +983,9 @@ describe("shared stacked usage bars", () => {
     try {
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
       listener(hit, "onFocus")?.({});
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(tooltip)).toContain("27 Oct");
-      expect(graph.textOf(tooltip)).not.toContain("27 Oct – 27 Oct");
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(tooltip)).toContain("27 Oct");
+      expect(textOf(tooltip)).not.toContain("27 Oct – 27 Oct");
       expect(hit.props["aria-label"]).toContain("27 Oct");
       // The supplied exclusive end is untouched; a next-day boundary still reads as a range.
       expect(endMs).toBe(startMs + DAY_MS - 1);
@@ -1094,15 +1008,15 @@ describe("shared stacked usage bars", () => {
 
     const { root, dispose } = mountUsage(buckets);
     try {
-      expect(graph.textOf(root)).toContain("TOKEN USAGE");
-      expect(graph.textOf(root)).toContain("CACHE HIT RATE");
+      expect(textOf(root)).toContain("TOKEN USAGE");
+      expect(textOf(root)).toContain("CACHE HIT RATE");
       const rateLabels = byClass(root, "text", "qg-chart__axis-label--rate").map((node) =>
-        graph.textOf(node),
+        textOf(node),
       );
       expect(rateLabels).toEqual(["0%", "25%", "50%", "75%", "100%"]);
       // Only input and cache read have activity in this range.
       expect(byClass(root, "button", "qg-legend__item")).toHaveLength(2);
-      expect(graph.textOf(root)).not.toContain("right axis");
+      expect(textOf(root)).not.toContain("right axis");
     } finally {
       dispose();
     }
@@ -1114,7 +1028,7 @@ describe("shared stacked usage bars", () => {
       const hit = byClass(root, "button", "qg-chart__hit")[0];
       listener(hit as TestNode, "onFocus")?.({});
       expect(byClass(root, "line", "qg-chart__cursor")).toHaveLength(0);
-      expect(graph.elementsNamed(root, "title")).toHaveLength(0);
+      expect(elementsNamed(root, "title")).toHaveLength(0);
     } finally {
       dispose();
     }
@@ -1125,7 +1039,7 @@ describe("shared stacked usage bars", () => {
     try {
       const hit = byClass(root, "button", "qg-chart__hit")[0];
       listener(hit as TestNode, "onFocus")?.({});
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
       const swatches = byClass(tooltip, "span", "qg-tooltip__swatch").filter(
         (swatch) => !hasClass(swatch, "qg-tooltip__swatch--line"),
       );
@@ -1162,7 +1076,7 @@ describe("canonical chart shell", () => {
         expect(byClass(shell.shell, "header", "qg-chart-shell__head")).toHaveLength(1);
         expect(byClass(shell.shell, "div", "qg-chart-shell__stat").length).toBeGreaterThan(0);
         expect(byClass(shell.shell, "span", "qg-chart-shell__value").length).toBeGreaterThan(0);
-        expect(graph.textOf(shell.title)).toBe(surface.title);
+        expect(textOf(shell.title)).toBe(surface.title);
         expect(shell.order("qg-chart-shell__head")).toBeLessThan(shell.order("qg-summary"));
         expect(shell.order("qg-summary")).toBeLessThan(shell.order("qg-usage"));
         expect(byClass(shell.shell, "div", "qg-chart-shell__panel")).toHaveLength(1);
@@ -1178,17 +1092,17 @@ describe("canonical chart shell", () => {
       const shell = chartShellOf(root);
       expect(shell).toBeDefined();
       if (!shell) return;
-      expect(graph.textOf(shell.summary)).toContain("Sessions");
-      expect(graph.textOf(shell.summary)).toContain("4");
+      expect(textOf(shell.summary)).toContain("Sessions");
+      expect(textOf(shell.summary)).toContain("4");
       expect(shell.order("qg-summary")).toBeLessThan(shell.order("qg-usage"));
       // Breadcrumbs and worktree stay outside the chart shell.
       expect(byClass(shell.shell, "nav", "qg-breadcrumbs")).toHaveLength(0);
       expect(byClass(root, "nav", "qg-breadcrumbs")).toHaveLength(1);
-      expect(graph.textOf(root)).toContain("alpha-main");
+      expect(textOf(root)).toContain("alpha-main");
       // The chart shell does not take over the Sessions section or its rows.
-      const rootsHeadings = graph
-        .elementsNamed(root, "h2")
-        .filter((node) => node.props.id === "qg-project-roots");
+      const rootsHeadings = elementsNamed(root, "h2").filter(
+        (node) => node.props.id === "qg-project-roots",
+      );
       expect(rootsHeadings).toHaveLength(1);
       expect(byClass(root, "a", "qg-list__row")).toHaveLength(2);
     } finally {
@@ -1202,9 +1116,9 @@ describe("session chart and tree presentation", () => {
     const snapshot = sessionSnapshot();
     const { root, dispose } = mountSession(snapshot);
     try {
-      expect(graph.textOf(root)).toContain("Steps");
+      expect(textOf(root)).toContain("Steps");
       const stepLabels = byClass(root, "text", "qg-chart__axis-label--step").map((node) =>
-        graph.textOf(node),
+        textOf(node),
       );
       expect(stepLabels).toEqual(["1", "2"]);
       expect(stepLabels.every((label) => !label.startsWith("#"))).toBe(true);
@@ -1229,7 +1143,7 @@ describe("session chart and tree presentation", () => {
       ]);
       // Both cumulative lines are dashed; the legend says so too.
       expect(byClass(root, "span", "qg-legend__swatch--dashed")).toHaveLength(2);
-      expect(graph.elementsNamed(root, "title")).toHaveLength(0);
+      expect(elementsNamed(root, "title")).toHaveLength(0);
 
       const styles = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
       expect(styles).toContain("--qg-chart-own: var(--qg-token-reasoning)");
@@ -1270,31 +1184,31 @@ describe("session chart and tree presentation", () => {
       listener(surface, "onPointerMove")?.(pointerEvent(geometry.stepX(0), rect));
       await Promise.resolve();
 
-      let tooltip = graph.elementsNamed(root, "output")[0];
+      let tooltip = elementsNamed(root, "output")[0];
       expect(tooltip).toBeDefined();
-      expect(graph.textOf(tooltip)).toContain("Step 1");
+      expect(textOf(tooltip)).toContain("Step 1");
       // Same-day steps stay time-only; the header itself carries no date.
-      expect(graph.textOf(tooltip)).not.toMatch(/\d{2}\/\d{2}\/\d{4}/);
-      expect(graph.textOf(tooltip)).toContain("Context · Main session");
-      expect(graph.textOf(tooltip)).toContain("500");
-      expect(graph.textOf(tooltip)).toContain("Cumulative · Main session");
-      expect(graph.textOf(tooltip)).toContain("Cumulative · Session tree");
-      expect(graph.textOf(tooltip)).toContain("500");
+      expect(textOf(tooltip)).not.toMatch(/\d{2}\/\d{2}\/\d{4}/);
+      expect(textOf(tooltip)).toContain("Context · Main session");
+      expect(textOf(tooltip)).toContain("500");
+      expect(textOf(tooltip)).toContain("Cumulative · Main session");
+      expect(textOf(tooltip)).toContain("Cumulative · Session tree");
+      expect(textOf(tooltip)).toContain("500");
       let cursor = byClass(root, "line", "qg-chart__cursor")[0];
       expect(cursor?.props.x1).toBeCloseTo(geometry.stepX(0), 10);
 
       listener(surface, "onPointerMove")?.(pointerEvent(geometry.stepX(1), rect));
       await Promise.resolve();
-      tooltip = graph.elementsNamed(root, "output")[0];
-      expect(graph.textOf(tooltip)).toContain("Step 2");
-      expect(graph.textOf(tooltip)).toContain("Context · Main session");
-      expect(graph.textOf(tooltip)).toContain("800");
-      expect(graph.textOf(tooltip)).toContain("Cumulative · Main session");
-      expect(graph.textOf(tooltip)).toContain("1,500");
-      expect(graph.textOf(tooltip)).toContain("Cumulative · Session tree");
-      expect(graph.textOf(tooltip)).toContain("Session tree total");
-      expect(graph.textOf(tooltip)).toContain("2,900");
-      expect(graph.textOf(tooltip)).not.toContain("last known focus");
+      tooltip = elementsNamed(root, "output")[0];
+      expect(textOf(tooltip)).toContain("Step 2");
+      expect(textOf(tooltip)).toContain("Context · Main session");
+      expect(textOf(tooltip)).toContain("800");
+      expect(textOf(tooltip)).toContain("Cumulative · Main session");
+      expect(textOf(tooltip)).toContain("1,500");
+      expect(textOf(tooltip)).toContain("Cumulative · Session tree");
+      expect(textOf(tooltip)).toContain("Session tree total");
+      expect(textOf(tooltip)).toContain("2,900");
+      expect(textOf(tooltip)).not.toContain("last known focus");
       expect(
         byClass(tooltip, "span", "qg-tooltip__swatch").map(
           (swatch) => (swatch.props.style as Record<string, string>)["--qg-swatch"],
@@ -1313,7 +1227,7 @@ describe("session chart and tree presentation", () => {
 
       listener(surface, "onPointerLeave")?.({});
       await Promise.resolve();
-      expect(graph.elementsNamed(root, "output")).toHaveLength(0);
+      expect(elementsNamed(root, "output")).toHaveLength(0);
       expect(byClass(root, "line", "qg-chart__cursor")).toHaveLength(0);
     } finally {
       dispose();
@@ -1342,8 +1256,8 @@ describe("session chart and tree presentation", () => {
     const { root, dispose } = renderSessionView(sessionSnapshot({ nodes }));
     try {
       const names = byClass(root, "span", "qg-node__name");
-      expect(names.map((node) => graph.textOf(node))).toEqual(titles);
-      expect(names.every((node) => node.props.title === graph.textOf(node))).toBe(true);
+      expect(names.map((node) => textOf(node))).toEqual(titles);
+      expect(names.every((node) => node.props.title === textOf(node))).toBe(true);
       expect(
         names.map((node) => (node.props.style as Record<string, string>)["--qg-node-depth"]),
       ).toEqual(["0", "1", "2", "3"]);
@@ -1367,7 +1281,7 @@ describe("session chart and tree presentation", () => {
         snapshot.steps.filter((step) => step.sessionId === snapshot.focusSessionId).length,
       );
       expect(byClass(root, "line", "qg-chart__strip-line")).toHaveLength(0);
-      expect(graph.textOf(root)).toContain("Cache Rate · Main session");
+      expect(textOf(root)).toContain("Cache Rate · Main session");
       expect(
         byClass(root, "path", "qg-chart__rate-line").length +
           byClass(root, "circle", "qg-chart__rate-point").length,
@@ -1385,12 +1299,12 @@ describe("session chart and tree presentation", () => {
         }),
       );
       await Promise.resolve();
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(tooltip)).toContain("Cache read");
-      expect(graph.textOf(tooltip)).toContain("Cache Rate · Main session");
-      expect(graph.textOf(tooltip)).not.toContain("request start");
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(tooltip)).toContain("Cache read");
+      expect(textOf(tooltip)).toContain("Cache Rate · Main session");
+      expect(textOf(tooltip)).not.toContain("request start");
       // There is no TTL claim in the chart or its gap summary.
-      expect(graph.textOf(root)).not.toMatch(/TTL|expiry|retention/i);
+      expect(textOf(root)).not.toMatch(/TTL|expiry|retention/i);
     } finally {
       dispose();
     }
@@ -1428,7 +1342,7 @@ describe("session chart and tree presentation", () => {
     expect(geometry.cache.rates[0]).toBeCloseTo(90);
     const { root, dispose } = mountSession(snapshot);
     try {
-      const text = graph.textOf(root);
+      const text = textOf(root);
       expect(text).toContain("Longest idle gap");
       expect(text).toContain("Longest high-reuse gap");
       expect(text).not.toMatch(/TTL|expiry|retention/i);
@@ -1444,7 +1358,7 @@ describe("session chart and tree presentation", () => {
         pointerEvent(geometry.stepX(2), { left: geometry.plot.left, width: geometry.plot.width }),
       );
       await Promise.resolve();
-      const tooltip = graph.textOf(graph.elementsNamed(root, "output")[0]);
+      const tooltip = textOf(elementsNamed(root, "output")[0]);
       for (const label of [
         "Created",
         "Completed",
@@ -1506,11 +1420,11 @@ describe("session chart and tree presentation", () => {
           }),
         );
         await Promise.resolve();
-        const output = graph.elementsNamed(mounted.root, "output")[0];
+        const output = elementsNamed(mounted.root, "output")[0];
         const header = byClass(output, "div", "qg-tooltip__head")[0];
         return {
-          text: graph.textOf(output),
-          header: graph.textOf(header),
+          text: textOf(output),
+          header: textOf(header),
           label: byClass(header, "span", "qg-model-identity")[0],
           transitions: byClass(header, "span", "qg-tooltip__transition").length,
         };
@@ -1577,7 +1491,7 @@ describe("session chart and tree presentation", () => {
         const surface = byClass(mounted.root, "div", "qg-chart__surface")[0];
         listener(surface, "onFocus")?.({});
         await Promise.resolve();
-        const text = graph.textOf(graph.elementsNamed(mounted.root, "output")[0]);
+        const text = textOf(elementsNamed(mounted.root, "output")[0]);
         return { text, dates: [...text.matchAll(/\d{2}\/\d{2}\/\d{4}/g)] };
       } finally {
         mounted.dispose();
@@ -1626,27 +1540,27 @@ describe("session chart and tree presentation", () => {
       expect(byClass(leaf.root, "circle", "qg-chart__point--own")).toHaveLength(1);
       expect(byClass(leaf.root, "circle", "qg-chart__point--total")).toHaveLength(0);
       expect(byClass(leaf.root, "div", "qg-legend__item")).toHaveLength(3);
-      expect(graph.textOf(leaf.root)).toContain("Context");
-      expect(graph.textOf(leaf.root)).toContain("Cumulative");
-      expect(graph.textOf(leaf.root)).toContain("Cache Rate");
-      expect(graph.textOf(leaf.root)).toContain("Steps");
-      expect(graph.textOf(leaf.root)).toContain("Compactions");
-      expect(graph.textOf(leaf.root)).not.toContain("Focus session");
-      expect(graph.textOf(leaf.root)).not.toContain("Steps (own)");
-      expect(graph.textOf(leaf.root)).not.toContain("Compactions (focus session)");
-      expect(graph.textOf(leaf.root)).toContain("Total tokens · this session");
-      expect(graph.textOf(leaf.root)).not.toContain("Tree total tokens");
-      expect(graph.textOf(leaf.root)).not.toContain("Cumulative · Session tree");
-      expect(graph.textOf(leaf.root)).not.toContain("Cumulative tokens (session tree)");
+      expect(textOf(leaf.root)).toContain("Context");
+      expect(textOf(leaf.root)).toContain("Cumulative");
+      expect(textOf(leaf.root)).toContain("Cache Rate");
+      expect(textOf(leaf.root)).toContain("Steps");
+      expect(textOf(leaf.root)).toContain("Compactions");
+      expect(textOf(leaf.root)).not.toContain("Focus session");
+      expect(textOf(leaf.root)).not.toContain("Steps (own)");
+      expect(textOf(leaf.root)).not.toContain("Compactions (focus session)");
+      expect(textOf(leaf.root)).toContain("Total tokens · this session");
+      expect(textOf(leaf.root)).not.toContain("Tree total tokens");
+      expect(textOf(leaf.root)).not.toContain("Cumulative · Session tree");
+      expect(textOf(leaf.root)).not.toContain("Cumulative tokens (session tree)");
 
       const surface = byClass(leaf.root, "div", "qg-chart__surface")[0];
       listener(surface as TestNode, "onFocus")?.({});
       await Promise.resolve();
-      const tooltip = graph.elementsNamed(leaf.root, "output")[0] as TestNode;
-      expect(graph.textOf(tooltip)).toContain("Context");
-      expect(graph.textOf(tooltip)).toContain("Cumulative");
-      expect(graph.textOf(tooltip)).not.toContain("Focus session");
-      expect(graph.textOf(tooltip)).not.toContain("Cumulative · Session tree");
+      const tooltip = elementsNamed(leaf.root, "output")[0] as TestNode;
+      expect(textOf(tooltip)).toContain("Context");
+      expect(textOf(tooltip)).toContain("Cumulative");
+      expect(textOf(tooltip)).not.toContain("Focus session");
+      expect(textOf(tooltip)).not.toContain("Cumulative · Session tree");
     } finally {
       leaf.dispose();
     }
@@ -1695,15 +1609,15 @@ describe("session chart and tree presentation", () => {
       listener(surface, "onFocus")?.({});
       listener(surface, "onKeyDown")?.({ key: "End", preventDefault: () => {} });
       await Promise.resolve();
-      const tooltip = graph.elementsNamed(subsession.root, "output")[0];
-      expect(graph.textOf(tooltip)).toContain("Step 1");
-      expect(graph.textOf(tooltip)).toContain("Context · Main session");
-      expect(graph.textOf(tooltip)).toContain("1,200");
-      expect(graph.textOf(tooltip)).toContain("Cumulative · Main session");
-      expect(graph.textOf(tooltip)).toContain("1,400");
-      expect(graph.textOf(tooltip)).toContain("Cumulative · Session tree");
-      expect(graph.textOf(tooltip)).toContain("1,500");
-      expect(graph.textOf(tooltip)).not.toContain("last known focus");
+      const tooltip = elementsNamed(subsession.root, "output")[0];
+      expect(textOf(tooltip)).toContain("Step 1");
+      expect(textOf(tooltip)).toContain("Context · Main session");
+      expect(textOf(tooltip)).toContain("1,200");
+      expect(textOf(tooltip)).toContain("Cumulative · Main session");
+      expect(textOf(tooltip)).toContain("1,400");
+      expect(textOf(tooltip)).toContain("Cumulative · Session tree");
+      expect(textOf(tooltip)).toContain("1,500");
+      expect(textOf(tooltip)).not.toContain("last known focus");
       expect(surface?.props["aria-valuetext"]).toContain("Context 1,200");
     } finally {
       subsession.dispose();
@@ -1719,7 +1633,7 @@ describe("session chart and tree presentation", () => {
       expect(surface?.props.tabIndex).toBe(0);
       listener(surface as TestNode, "onFocus")?.({});
       await Promise.resolve();
-      expect(graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode)).toContain("Step 1");
+      expect(textOf(elementsNamed(root, "output")[0] as TestNode)).toContain("Step 1");
       expect(byClass(root, "line", "qg-chart__cursor")).toHaveLength(1);
 
       listener(
@@ -1730,20 +1644,20 @@ describe("session chart and tree presentation", () => {
         preventDefault: () => {},
       });
       await Promise.resolve();
-      expect(graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode)).toContain("Step 2");
+      expect(textOf(elementsNamed(root, "output")[0] as TestNode)).toContain("Step 2");
       expect(surface?.props["aria-valuenow"]).toBe(2);
 
       listener(surface as TestNode, "onKeyDown")?.({ key: "End", preventDefault: () => {} });
       await Promise.resolve();
-      expect(graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode)).toContain("Step 2");
+      expect(textOf(elementsNamed(root, "output")[0] as TestNode)).toContain("Step 2");
 
       listener(surface as TestNode, "onKeyDown")?.({ key: "Home", preventDefault: () => {} });
       await Promise.resolve();
-      expect(graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode)).toContain("Step 1");
+      expect(textOf(elementsNamed(root, "output")[0] as TestNode)).toContain("Step 1");
 
       listener(surface as TestNode, "onBlur")?.({});
       await Promise.resolve();
-      expect(graph.elementsNamed(root, "output")).toHaveLength(0);
+      expect(elementsNamed(root, "output")).toHaveLength(0);
       expect(byClass(root, "line", "qg-chart__cursor")).toHaveLength(0);
     } finally {
       dispose();
@@ -1764,8 +1678,8 @@ describe("session chart and tree presentation", () => {
   it("keeps the project chart and leaves the focused row a plain link with no scope control", () => {
     const { root, dispose } = renderSessionView(sessionSnapshot());
     try {
-      expect(graph.textOf(root)).not.toContain("Session chart scope");
-      expect(graph.textOf(root)).toContain("Context · Main session");
+      expect(textOf(root)).not.toContain("Session chart scope");
+      expect(textOf(root)).toContain("Context · Main session");
       expect(byClass(root, "path", "qg-chart__line--total")).toHaveLength(1);
       const focusLink = byClass(root, "a", "qg-node__link")[0] as TestNode;
       expect(focusLink.props.href).toBe("/session/session-root-1?view=individual");
@@ -1797,11 +1711,11 @@ describe("session chart and tree presentation", () => {
       expect(base.nodes.some((node) => node.sessionId === "session-child-1")).toBe(true);
       expect(byClass(root, "path", "qg-chart__line--total")).toHaveLength(0);
       expect(byClass(root, "path", "qg-chart__line--own")).toHaveLength(1);
-      expect(graph.textOf(root)).toContain("Context");
-      expect(graph.textOf(root)).toContain("Cumulative");
-      expect(graph.textOf(root)).toContain("Cache Rate");
-      expect(graph.textOf(root)).not.toContain("Focus session");
-      expect(graph.textOf(root)).not.toContain("Cumulative · Session tree");
+      expect(textOf(root)).toContain("Context");
+      expect(textOf(root)).toContain("Cumulative");
+      expect(textOf(root)).toContain("Cache Rate");
+      expect(textOf(root)).not.toContain("Focus session");
+      expect(textOf(root)).not.toContain("Cumulative · Session tree");
       expect(byClass(root, "div", "qg-node")).toHaveLength(2);
     } finally {
       dispose();
@@ -1815,16 +1729,16 @@ describe("session chart and tree presentation", () => {
       // Same individual rendering path as a subagent, with no descendants.
       expect(byClass(individual.root, "path", "qg-chart__line--total")).toHaveLength(0);
       expect(byClass(individual.root, "path", "qg-chart__line--own")).toHaveLength(1);
-      expect(graph.textOf(individual.root)).toContain("Context");
-      expect(graph.textOf(individual.root)).toContain("Cumulative");
-      expect(graph.textOf(individual.root)).toContain("Cache Rate");
-      expect(graph.textOf(individual.root)).not.toContain("Focus session");
-      expect(graph.textOf(individual.root)).toContain("Total tokens · this session");
-      expect(graph.textOf(individual.root)).toContain("1,500");
-      expect(graph.textOf(individual.root)).not.toContain("2,900");
-      expect(graph.textOf(individual.root)).not.toContain("Tree total tokens");
-      expect(graph.textOf(individual.root)).not.toContain("Cumulative · Session tree");
-      expect(graph.textOf(individual.root)).not.toContain("Steps (tree)");
+      expect(textOf(individual.root)).toContain("Context");
+      expect(textOf(individual.root)).toContain("Cumulative");
+      expect(textOf(individual.root)).toContain("Cache Rate");
+      expect(textOf(individual.root)).not.toContain("Focus session");
+      expect(textOf(individual.root)).toContain("Total tokens · this session");
+      expect(textOf(individual.root)).toContain("1,500");
+      expect(textOf(individual.root)).not.toContain("2,900");
+      expect(textOf(individual.root)).not.toContain("Tree total tokens");
+      expect(textOf(individual.root)).not.toContain("Cumulative · Session tree");
+      expect(textOf(individual.root)).not.toContain("Steps (tree)");
       expect(sessionStepLabels(individual.root)).toEqual(["1", "2"]);
 
       // Its own row stays on this individual view; the tree table stays visible.
@@ -1835,12 +1749,12 @@ describe("session chart and tree presentation", () => {
 
       // The breadcrumb marks the view and links back to the main tree chart.
       const crumbs = byClass(individual.root, "nav", "qg-breadcrumbs")[0] as TestNode;
-      expect(graph.textOf(crumbs)).toContain("Individual view");
-      expect(graph.elementsNamed(crumbs, "a").map((link) => link.props.href)).toContain(
+      expect(textOf(crumbs)).toContain("Individual view");
+      expect(elementsNamed(crumbs, "a").map((link) => link.props.href)).toContain(
         "/session/session-root-1",
       );
       expect(
-        graph.elementsNamed(crumbs, "span").filter((node) => node.props["aria-current"] === "page"),
+        elementsNamed(crumbs, "span").filter((node) => node.props["aria-current"] === "page"),
       ).toHaveLength(1);
     } finally {
       individual.dispose();
@@ -1850,9 +1764,9 @@ describe("session chart and tree presentation", () => {
     const main = renderSessionView(snapshot);
     try {
       expect(byClass(main.root, "path", "qg-chart__line--total")).toHaveLength(1);
-      expect(graph.textOf(main.root)).toContain("Tree total tokens");
-      expect(graph.textOf(main.root)).toContain("2,900");
-      expect(graph.textOf(main.root)).not.toContain("Individual view");
+      expect(textOf(main.root)).toContain("Tree total tokens");
+      expect(textOf(main.root)).toContain("2,900");
+      expect(textOf(main.root)).not.toContain("Individual view");
     } finally {
       main.dispose();
     }
@@ -1868,12 +1782,12 @@ describe("session chart and tree presentation", () => {
     const main = renderSessionView(withRootMarker);
     try {
       expect(byClass(main.root, "path", "qg-chart__transition--input")).toHaveLength(1);
-      expect(graph.textOf(main.root)).toContain("User prompt");
-      expect(graph.textOf(main.root)).not.toContain("Orchestrator message");
+      expect(textOf(main.root)).toContain("User prompt");
+      expect(textOf(main.root)).not.toContain("Orchestrator message");
       const surface = byClass(main.root, "div", "qg-chart__surface")[0];
       listener(surface as TestNode, "onFocus")?.({});
       await Promise.resolve();
-      const tooltip = graph.textOf(graph.elementsNamed(main.root, "output")[0] as TestNode);
+      const tooltip = textOf(elementsNamed(main.root, "output")[0] as TestNode);
       expect(tooltip).toContain("Input");
       expect(tooltip).toContain("User prompt");
     } finally {
@@ -1893,8 +1807,8 @@ describe("session chart and tree presentation", () => {
     const individual = renderSessionView(childSnapshot);
     try {
       expect(byClass(individual.root, "path", "qg-chart__transition--input")).toHaveLength(1);
-      expect(graph.textOf(individual.root)).toContain("Orchestrator message");
-      expect(graph.textOf(individual.root)).not.toContain("User prompt");
+      expect(textOf(individual.root)).toContain("Orchestrator message");
+      expect(textOf(individual.root)).not.toContain("User prompt");
     } finally {
       individual.dispose();
     }
@@ -1902,8 +1816,8 @@ describe("session chart and tree presentation", () => {
     // The root's individual view names the owner, exactly like the main chart.
     const rootIndividual = renderSessionView(withRootMarker, { individual: true });
     try {
-      expect(graph.textOf(rootIndividual.root)).toContain("User prompt");
-      expect(graph.textOf(rootIndividual.root)).not.toContain("Orchestrator message");
+      expect(textOf(rootIndividual.root)).toContain("User prompt");
+      expect(textOf(rootIndividual.root)).not.toContain("Orchestrator message");
     } finally {
       rootIndividual.dispose();
     }
@@ -1917,18 +1831,18 @@ describe("session chart and tree presentation", () => {
       expect(geometry.stepCount).toBe(2);
       expect(sessionStepLabels(root)).toEqual(["1", "2"]);
       // The summary owns the true final total; the plotted tree value stops earlier.
-      expect(graph.textOf(root)).toContain("Tree total tokens");
-      expect(graph.textOf(root)).toContain("2,900");
-      expect(graph.textOf(root)).toContain("Descendants added 1,400 tokens");
+      expect(textOf(root)).toContain("Tree total tokens");
+      expect(textOf(root)).toContain("2,900");
+      expect(textOf(root)).toContain("Descendants added 1,400 tokens");
       expect(byClass(root, "p", "qg-chart__note")).toHaveLength(1);
-      const svg = graph.elementsNamed(root, "svg")[0] as TestNode;
+      const svg = elementsNamed(root, "svg")[0] as TestNode;
       expect(svg.props["aria-label"]).toContain("ends at the last step shown");
 
       const surface = byClass(root, "div", "qg-chart__surface")[0];
       listener(surface, "onFocus")?.({});
       listener(surface, "onKeyDown")?.({ key: "End", preventDefault: () => {} });
       await Promise.resolve();
-      const tooltip = graph.textOf(graph.elementsNamed(root, "output")[0]);
+      const tooltip = textOf(elementsNamed(root, "output")[0]);
       expect(tooltip).toContain("Cumulative · Session tree");
       expect(tooltip).toContain("Session tree total");
       expect(tooltip).toContain("Descendants ran later");
@@ -2038,7 +1952,7 @@ describe("session chart and tree presentation", () => {
     });
     const { root, dispose } = renderSessionView(snapshot);
     try {
-      const html = graph.textOf(root);
+      const html = textOf(root);
       expect(html).toContain("Name");
       expect(html).toContain("Agent");
       expect(html).toContain("Model");
@@ -2046,7 +1960,7 @@ describe("session chart and tree presentation", () => {
       expect(html).toContain("Tokens");
       expect(html).not.toContain("Worktree");
       expect(byClass(root, "span", "qg-node__agent")).toHaveLength(2);
-      expect(byClass(root, "span", "qg-node__agent").map((node) => graph.textOf(node))).toEqual([
+      expect(byClass(root, "span", "qg-node__agent").map((node) => textOf(node))).toEqual([
         "build",
         "—",
       ]);
@@ -2087,7 +2001,7 @@ describe("session chart and tree presentation", () => {
     );
     try {
       expect(byClass(childOnly.root, "div", "qg-nodes")).toHaveLength(0);
-      expect(graph.textOf(childOnly.root)).not.toContain("Session tree");
+      expect(textOf(childOnly.root)).not.toContain("Session tree");
     } finally {
       childOnly.dispose();
     }
@@ -2133,10 +2047,10 @@ describe("session chart and tree presentation", () => {
 
   it("keeps the Project one-root list visible", () => {
     const project = projectSnapshot();
-    const root = graph.createTestRoot();
-    const dispose = graph.mount(
+    const root = createTestRoot();
+    const dispose = mountTestTree(
       () =>
-        graph.createComponent(projectViewModule.ProjectView, {
+        createComponent(projectViewModule.ProjectView, {
           snapshot: projectSnapshot({
             roots: [project.roots[0] as (typeof project.roots)[number]],
           }),
@@ -2147,7 +2061,7 @@ describe("session chart and tree presentation", () => {
     try {
       expect(byClass(root, "div", "qg-list--roots")).toHaveLength(1);
       expect(byClass(root, "a", "qg-list__row")).toHaveLength(1);
-      expect(byClass(root, "div", "qg-list__head").map((node) => graph.textOf(node))).toEqual([
+      expect(byClass(root, "div", "qg-list__head").map((node) => textOf(node))).toEqual([
         "NameWorktreeTokens",
       ]);
     } finally {

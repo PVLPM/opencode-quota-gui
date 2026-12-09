@@ -16,7 +16,11 @@ import {
 import {
   assertSanitized,
   BenchError,
+  HTTP_OUTAGE_CONSECUTIVE_FAILURES,
+  httpLivenessHeld,
+  longestFailureStreak,
   safeErrorCode,
+  summarizeProbes,
 } from "../scripts/analytics-benchmark-harness.mjs";
 import {
   openRealSourceReadOnly,
@@ -174,6 +178,46 @@ describe("analytics benchmark privacy and error boundaries", () => {
     } catch (error) {
       expect(safeErrorCode(error)).toBe("real-source-missing");
     }
+  });
+});
+
+describe("analytics benchmark HTTP liveness streaks", () => {
+  /** A probe that got a 200 and recorded its latency. */
+  const live = (latencyMs: number) => latencyMs;
+  /** A probe that recorded a transport error or a non-200 response. */
+  const missed = Number.NaN;
+
+  it("passes an isolated failed probe among live samples", () => {
+    const summary = summarizeProbes([live(1.2), live(0.8), missed, live(3.4), live(2.1)]);
+    expect(summary.failures).toBe(1);
+    expect(summary.maxConsecutiveFailures).toBe(1);
+    expect(httpLivenessHeld([summary])).toBe(true);
+  });
+
+  it("fails three consecutive failed probes on one endpoint", () => {
+    const summary = summarizeProbes([live(1.2), missed, missed, missed, live(2.1)]);
+    expect(summary.failures).toBe(3);
+    expect(summary.maxConsecutiveFailures).toBe(HTTP_OUTAGE_CONSECUTIVE_FAILURES);
+    expect(httpLivenessHeld([summary])).toBe(false);
+  });
+
+  it("resets the streak on a live probe, so split failures pass", () => {
+    const summary = summarizeProbes([missed, missed, live(1.1), missed, missed, live(0.9), missed]);
+    expect(summary.failures).toBe(5);
+    expect(summary.maxConsecutiveFailures).toBe(2);
+    expect(httpLivenessHeld([summary, summarizeProbes([missed, missed])])).toBe(true);
+  });
+
+  it("fails the endpoint when only one measured phase had an outage run", () => {
+    const steady = summarizeProbes([live(1), live(1)]);
+    const outage = summarizeProbes([missed, missed, missed]);
+    expect(httpLivenessHeld([steady, outage])).toBe(false);
+    expect(httpLivenessHeld([outage, steady])).toBe(false);
+  });
+
+  it("treats an empty probe series as no failure run", () => {
+    expect(longestFailureStreak([])).toBe(0);
+    expect(httpLivenessHeld([summarizeProbes([])])).toBe(true);
   });
 });
 

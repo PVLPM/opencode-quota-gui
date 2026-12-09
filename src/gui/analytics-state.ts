@@ -1,17 +1,18 @@
 /**
- * Compact, versioned analytics snapshot persistence (schema v3).
+ * Compact, versioned analytics snapshot persistence (schema v5).
  *
  * The worker owns the large in-memory analytics index. Persistence keeps one
  * compact fingerprint contribution dictionary (referenced by numeric index),
- * occurrence membership (message/session identity + revision watermark), the
- * stable source identity, the coverage extent/frontier, the trusted source
- * cursor and rare-repair wall time. The compact index excludes raw message
- * JSON, assistant agent strings, compaction markers, and duplicate raw rows. A separate
- * local presentation sidecar may carry bounded Home/Project/Session DTO detail
- * (including the DTO's agent fields and compaction markers).
+ * occurrence membership (message/session identity, revision watermark, recorded
+ * reasoning effort), the stable source identity, the coverage extent/frontier,
+ * the trusted source cursor and rare-repair wall time. The compact index
+ * excludes raw message JSON, assistant agent strings, compaction markers, and
+ * duplicate raw rows. A separate local presentation sidecar may carry bounded
+ * Home/Project/Session DTO detail (including the DTO's agent fields and
+ * compaction markers).
  */
 import { existsSync } from "node:fs";
-import { mkdir, open, readFile, rename, stat, unlink } from "node:fs/promises";
+import { lstat, readdir, readFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 import type { HomeSnapshot, ProjectSnapshot, SessionSnapshot } from "../contracts/dashboard.js";
@@ -25,9 +26,11 @@ import {
   rawAssistantRowFingerprint,
 } from "../lib/opencode-storage.js";
 import { getAnalyticsPricingFingerprint } from "./analytics-pricing-revision.js";
+import { createGuiLogger, type GuiLogger } from "./log.js";
 
 /** 4: compact fingerprints carry unknown-vs-zero cache telemetry (v3 files rebuild). */
-export const ANALYTICS_SNAPSHOT_VERSION = 4;
+/** 5: compact occurrences persist recorded reasoning effort (v4 files rebuild). */
+export const ANALYTICS_SNAPSHOT_VERSION = 5;
 export const ANALYTICS_SNAPSHOT_SCHEMA = "ocq-analytics-state";
 /**
  * Warm DTO aggregation semantics. This is separate from the compact candidate
@@ -39,9 +42,11 @@ export const ANALYTICS_SNAPSHOT_SCHEMA = "ocq-analytics-state";
  * would render without them. 7 places markers by assistant creation time or
  * explicit parent linkage, so 6 payloads can mark a step that was already
  * running when the input arrived. 8 adds project composition buckets and
- * Claude Agent alias pricing provenance; 7 payloads carry neither field.
+ * Claude Agent alias pricing provenance; 7 payloads carry neither field. 9 adds
+ * the upper-bound price flag to cost totals; 8 payloads would print a figure
+ * whose cache hits were charged at the input price as if it were exact.
  */
-export const ANALYTICS_PRESENTATION_VERSION = 8;
+export const ANALYTICS_PRESENTATION_VERSION = 9;
 
 export interface AnalyticsCoverage {
   /** Inclusive start; absent means the lifetime read reached the beginning. */
@@ -174,6 +179,28 @@ export function fingerprintOf(row: OpenCodeRawAssistantRow): string {
     : `${rawAssistantRowFingerprint(row)}|${bits}`;
 }
 
+/**
+ * `fingerprintOf(rowFromFingerprint(fingerprint, …))` without building the row:
+ * the same JSON array `rawAssistantRowFingerprint` serializes (absent provider,
+ * model and cost are `null` in both) plus the same cache-missing suffix.
+ */
+export function compactFingerprintKey(fingerprint: CompactFingerprint): string {
+  const base = JSON.stringify([
+    fingerprint[0],
+    fingerprint[1],
+    fingerprint[2],
+    fingerprint[3],
+    fingerprint[4],
+    fingerprint[5],
+    fingerprint[6],
+    fingerprint[7],
+    fingerprint[8],
+    fingerprint[9],
+  ]);
+  const bits = fingerprint[10] & 3;
+  return bits === 0 ? base : `${base}|${bits}`;
+}
+
 export function compactFingerprintOf(row: OpenCodeRawAssistantRow): CompactFingerprint {
   return [
     row.createdAtMs,
@@ -234,7 +261,14 @@ interface PersistedAnalyticsStateV3 {
   extent: { sinceMs: number | null; untilMs: number } | null;
   fingerprints: CompactFingerprint[];
   occurrences: Array<
-    [fingerprintIndex: number, sessionID: string, messageID: string, updatedAtMs: number | null]
+    [
+      fingerprintIndex: number,
+      sessionID: string,
+      messageID: string,
+      updatedAtMs: number | null,
+      /** Additive v5 field: recorded `model.variant`; absent = unknown. */
+      variant?: string | null,
+    ]
   >;
   sessions: Array<
     [
@@ -255,8 +289,24 @@ interface PersistedAnalyticsStateV3 {
   } | null;
 }
 
+/** One session's persisted columns, in the legacy JSON and the SQLite layout. */
+export function sessionColumns(
+  session: OpenCodeSessionInfo,
+): PersistedAnalyticsStateV3["sessions"][number] {
+  return [
+    session.id,
+    session.title ?? null,
+    session.parentID ?? null,
+    session.projectID ?? null,
+    session.directory ?? null,
+    session.time?.created ?? null,
+    session.time?.updated ?? null,
+    session.agent ?? null,
+  ];
+}
+
 /** Stable fields only; size/mtime are informational and never persisted. */
-type SourceIdentityTuple = [
+export type SourceIdentityTuple = [
   dbPath: string,
   exists: boolean,
   status: "ok" | "missing" | "unreadable",
@@ -269,67 +319,7 @@ type SourceIdentityTuple = [
 
 export type PersistedAnalyticsState = PersistedAnalyticsStateV3;
 
-export function encodeAnalyticsState(
-  state: AnalyticsState,
-  savedAtMs: number,
-): PersistedAnalyticsStateV3 {
-  const occurrences: PersistedAnalyticsStateV3["occurrences"] = [];
-  for (const occurrence of state.occurrences.values()) {
-    occurrences.push([
-      occurrence.fingerprintIndex,
-      occurrence.sessionID,
-      occurrence.messageID,
-      occurrence.updatedAtMs,
-    ]);
-  }
-
-  const sessions: PersistedAnalyticsStateV3["sessions"] = Object.values(state.sessions)
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((session) => [
-      session.id,
-      session.title ?? null,
-      session.parentID ?? null,
-      session.projectID ?? null,
-      session.directory ?? null,
-      session.time?.created ?? null,
-      session.time?.updated ?? null,
-      session.agent ?? null,
-    ]);
-
-  const projects: PersistedAnalyticsStateV3["projects"] = Object.values(state.projects)
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .map((project) => [
-      project.id,
-      project.name ?? null,
-      [...project.directories],
-      [...project.worktrees],
-    ]);
-
-  return {
-    version: ANALYTICS_SNAPSHOT_VERSION,
-    schema: ANALYTICS_SNAPSHOT_SCHEMA,
-    savedAtMs,
-    frontierAtMs: state.frontierAtMs,
-    sourceCursorAtMs: state.sourceCursorAtMs ?? null,
-    lastFullRepairAtMs: state.lastFullRepairAtMs ?? null,
-    sourceSignature: state.sourceSignature ?? null,
-    futureCompletionAtMs: state.futureCompletionAtMs ?? null,
-    sourceIdentity: state.sourceIdentity ? identityToTuple(state.sourceIdentity) : null,
-    extent:
-      state.extent === undefined
-        ? null
-        : { sinceMs: state.extent.sinceMs ?? null, untilMs: state.extent.untilMs },
-    fingerprints: state.fingerprints,
-    occurrences,
-    sessions,
-    projects,
-    // The warm presentation cache lives in its own small sidecar so the big
-    // index can load lazily after the first useful view.
-    presentation: null,
-  };
-}
-
-function identityToTuple(identity: OpenCodeSourceIdentity): SourceIdentityTuple {
+export function identityToTuple(identity: OpenCodeSourceIdentity): SourceIdentityTuple {
   return [
     identity.dbPath,
     identity.exists,
@@ -342,7 +332,7 @@ function identityToTuple(identity: OpenCodeSourceIdentity): SourceIdentityTuple 
   ];
 }
 
-function identityFromTuple(tuple: SourceIdentityTuple): OpenCodeSourceIdentity {
+export function identityFromTuple(tuple: SourceIdentityTuple): OpenCodeSourceIdentity {
   const identity: OpenCodeSourceIdentity = {
     dbPath: tuple[0],
     exists: tuple[1],
@@ -380,8 +370,9 @@ function isCompactFingerprint(value: unknown): value is CompactFingerprint {
 }
 
 function isOccurrenceTuple(value: unknown, fingerprintCount: number): boolean {
-  if (!Array.isArray(value) || value.length !== 4) return false;
+  if (!Array.isArray(value) || (value.length !== 4 && value.length !== 5)) return false;
   if (!Number.isInteger(value[0]) || value[0] < 0 || value[0] >= fingerprintCount) return false;
+  if (value.length === 5 && !isStringOrNull(value[4])) return false;
   return (
     typeof value[1] === "string" &&
     value[1].length > 0 &&
@@ -414,7 +405,7 @@ function isCompactProject(value: unknown): boolean {
   );
 }
 
-function isSourceIdentityTuple(value: unknown): value is SourceIdentityTuple {
+export function isSourceIdentityTuple(value: unknown): value is SourceIdentityTuple {
   if (!Array.isArray(value) || value.length !== 8) return false;
   if (typeof value[0] !== "string" || typeof value[1] !== "boolean") return false;
   if (value[2] !== "ok" && value[2] !== "missing" && value[2] !== "unreadable") return false;
@@ -557,10 +548,9 @@ export function decodeAnalyticsState(value: unknown): AnalyticsState | undefined
   for (let index = 0; index < fingerprints.length; index += 1) {
     const fingerprint = fingerprints[index];
     if (!fingerprint) return undefined;
-    const key = rawAssistantRowFingerprint(
-      rowFromFingerprint(fingerprint, { sessionID: "decoded", messageID: "decoded" }),
-    );
-    fingerprintIndex.set(key, index);
+    // Keyed exactly like the engine's runtime `internFingerprint`, so a
+    // cache-missing tuple is found again after a restart.
+    fingerprintIndex.set(compactFingerprintKey(fingerprint), index);
   }
 
   const occurrences = new Map<string, Occurrence>();
@@ -572,6 +562,7 @@ export function decodeAnalyticsState(value: unknown): AnalyticsState | undefined
       sessionID: tuple[1],
       messageID: tuple[2],
       updatedAtMs: tuple[3],
+      ...(tuple[4] === undefined || tuple[4] === null ? {} : { variant: tuple[4] }),
     });
   }
 
@@ -622,7 +613,7 @@ export function defaultAnalyticsPresentationPath(snapshotPath: string): string {
   return `${snapshotPath}.presentation.json`;
 }
 
-interface PersistedPresentationFile {
+export interface PersistedPresentationFile {
   version: typeof ANALYTICS_SNAPSHOT_VERSION;
   presentationVersion: typeof ANALYTICS_PRESENTATION_VERSION;
   savedAtMs: number;
@@ -777,167 +768,94 @@ export function decodeAnalyticsPresentation(value: unknown): WarmAnalyticsPresen
   };
 }
 
-const PRESENTATION_SIDECAR_SUFFIX = ".presentation.json";
-const PRESENTATION_MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
-
-function compactSnapshotPathForPresentationPath(path: string): string | undefined {
-  if (!path.endsWith(PRESENTATION_SIDECAR_SUFFIX)) return undefined;
-  const snapshotPath = path.slice(0, -PRESENTATION_SIDECAR_SUFFIX.length);
-  return snapshotPath.length > 0 ? snapshotPath : undefined;
-}
-
-function byteLength(value: string): number {
-  return Buffer.byteLength(value, "utf8");
-}
-
-function withoutPresentationSessions(payload: string): string {
-  const candidate = JSON.parse(payload) as PersistedPresentationFile;
-  if (candidate.presentation) delete candidate.presentation.session;
-  return JSON.stringify(candidate);
-}
-
-/**
- * Evict LRU-oldest session DTOs until the sidecar fits the compact snapshot
- * budget. Home/project are never dropped: if they alone exceed the budget the
- * fitted payload is still written, but sessions cannot add growth.
- */
-function fitPresentationSessions(payload: string, budget: number): string {
-  if (byteLength(payload) <= budget) return payload;
-  const candidate = JSON.parse(payload) as PersistedPresentationFile;
-  const session = candidate.presentation?.session;
-  if (!session || session.length === 0) return payload;
-
-  let fitted = payload;
-  while (session.length > 0 && byteLength(fitted) > budget) {
-    session.shift();
-    fitted = JSON.stringify(candidate);
-  }
-  return fitted;
-}
-
-/** Atomically replace the small warm presentation sidecar. */
-export async function saveAnalyticsPresentation(
-  path: string,
-  state: AnalyticsState,
-  savedAtMs: number,
-  hooks: AtomicSaveHooks = {},
-): Promise<boolean> {
-  let payload: string;
-  try {
-    // Capture the generation before the first await so queued writes cannot
-    // encode a newer state under an older generation's completion.
-    payload = JSON.stringify(encodeAnalyticsPresentation(state, savedAtMs));
-  } catch {
-    return false;
-  }
-
-  try {
-    const compactSnapshotPath = compactSnapshotPathForPresentationPath(path);
-    if (compactSnapshotPath === undefined) {
-      payload = withoutPresentationSessions(payload);
-    } else {
-      let budget: number | undefined;
-      try {
-        const compact = await stat(compactSnapshotPath);
-        if (compact.isFile()) {
-          budget = Math.min(PRESENTATION_MAX_SIDECAR_BYTES, compact.size);
-        }
-      } catch {
-        // No known compact snapshot: keep home/project, omit sessions rather
-        // than serializing the compact state into this sidecar.
-      }
-      payload =
-        budget === undefined
-          ? withoutPresentationSessions(payload)
-          : fitPresentationSessions(payload, budget);
-    }
-  } catch {
-    return false;
-  }
-
-  const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    const handle = await open(temporary, "w");
-    try {
-      await handle.writeFile(payload, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    if (hooks.beforeRename) await hooks.beforeRename();
-    await rename(temporary, path);
-    return true;
-  } catch {
-    try {
-      if (existsSync(temporary)) await unlink(temporary);
-    } catch {
-      // Best effort: a stale temp file never becomes the live sidecar.
-    }
-    return false;
-  }
-}
-
-export async function loadAnalyticsPresentation(
-  path: string,
-): Promise<WarmAnalyticsPresentation | undefined> {
-  try {
-    if (!existsSync(path)) return undefined;
-    const text = await readFile(path, "utf8");
-    return decodeAnalyticsPresentation(JSON.parse(text) as unknown);
-  } catch {
-    return undefined;
-  }
-}
-
-export interface AtomicSaveHooks {
-  /** Test seam: runs after the temp file is durable and before the rename. */
-  beforeRename?: () => void | Promise<void>;
-}
-
-/** Atomically replace the snapshot; a crash leaves the previous file intact. */
-export async function saveAnalyticsSnapshot(
-  path: string,
-  state: AnalyticsState,
-  savedAtMs: number,
-  hooks: AtomicSaveHooks = {},
-): Promise<boolean> {
-  let payload: string;
-  try {
-    payload = JSON.stringify(encodeAnalyticsState(state, savedAtMs));
-  } catch {
-    return false;
-  }
-  const temporary = `${path}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`;
-  try {
-    await mkdir(dirname(path), { recursive: true });
-    const handle = await open(temporary, "w");
-    try {
-      await handle.writeFile(payload, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-    if (hooks.beforeRename) await hooks.beforeRename();
-    await rename(temporary, path);
-    return true;
-  } catch {
-    try {
-      if (existsSync(temporary)) await unlink(temporary);
-    } catch {
-      // Best effort: a stale temp file never becomes the live snapshot.
-    }
-    return false;
-  }
-}
+/** Disk budget of the warm presentation, carried over from the legacy sidecar. */
+export const PRESENTATION_MAX_SIDECAR_BYTES = 4 * 1024 * 1024;
 
 /** Load a snapshot; missing, corrupt, or unsupported files are ignored. */
 export async function loadAnalyticsSnapshot(path: string): Promise<AnalyticsState | undefined> {
+  await removeOrphanedAnalyticsTemps(path);
   try {
     if (!existsSync(path)) return undefined;
     const text = await readFile(path, "utf8");
     return decodeAnalyticsState(JSON.parse(text) as unknown);
   } catch {
     return undefined;
+  }
+}
+
+const analyticsLogger: GuiLogger = createGuiLogger();
+
+/**
+ * Exactly this module's writer temp naming for the compact snapshot and its
+ * presentation sidecar: `<base>.<pid>.<base36>.tmp`. The shared atomic helpers
+ * in `src/lib/atomic-json.ts` use `.tmp-<pid>-<ts>-<hex>` and must never match.
+ */
+const ANALYTICS_TEMP_PATTERN = /^analytics-v3\.json(?:\.presentation\.json)?\.\d+\.[a-z0-9]+\.tmp$/;
+
+/** A concurrent writer mid-save is never touched; only abandoned temps are. */
+const ANALYTICS_TEMP_ORPHAN_MAX_AGE_MS = 3_600_000;
+
+function errorCodeOf(error: unknown): string {
+  if (error !== null && typeof error === "object" && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && code.length > 0) return code;
+  }
+  return "unknown";
+}
+
+/**
+ * Removes the legacy JSON index, its presentation sidecar and their abandoned
+ * temps once the SQLite store holds a validated replacement. A temp younger
+ * than the orphan age may belong to a still-running older writer and is kept.
+ * Never throws and never touches any other file.
+ */
+export async function removeLegacyAnalyticsFiles(snapshotPath: string): Promise<number> {
+  let removed = 0;
+  for (const path of [snapshotPath, defaultAnalyticsPresentationPath(snapshotPath)]) {
+    try {
+      const stats = await lstat(path);
+      if (!stats.isFile()) continue;
+      await unlink(path);
+      removed += 1;
+    } catch {
+      // Absent or busy: nothing to reclaim now.
+    }
+  }
+  await removeOrphanedAnalyticsTemps(snapshotPath);
+  return removed;
+}
+
+/**
+ * Best-effort removal of this writer's orphaned temp files next to the compact
+ * snapshot. A crash between temp write and rename leaves them behind forever;
+ * load/startup is the one place they can be reclaimed. Never throws, never
+ * logs paths, and never touches any other file.
+ */
+async function removeOrphanedAnalyticsTemps(snapshotPath: string): Promise<void> {
+  try {
+    const directory = dirname(snapshotPath);
+    const entries = await readdir(directory, { withFileTypes: true });
+    const cutoffMs = Date.now() - ANALYTICS_TEMP_ORPHAN_MAX_AGE_MS;
+    let removed = 0;
+    for (const entry of entries) {
+      if (!ANALYTICS_TEMP_PATTERN.test(entry.name)) continue;
+      const candidate = join(directory, entry.name);
+      try {
+        const stats = await lstat(candidate);
+        if (!stats.isFile() || stats.mtimeMs > cutoffMs) continue;
+        await unlink(candidate);
+        removed += 1;
+      } catch {
+        // Best effort: the temp file survives until the next load.
+      }
+    }
+    if (removed > 0) {
+      analyticsLogger.info("analytics orphaned snapshot temps removed", String(removed));
+    }
+  } catch (error) {
+    const code = errorCodeOf(error);
+    // No state directory yet (first run): nothing to reclaim, nothing to report.
+    if (code === "ENOENT") return;
+    analyticsLogger.warn("analytics orphaned snapshot temp cleanup failed", code);
   }
 }

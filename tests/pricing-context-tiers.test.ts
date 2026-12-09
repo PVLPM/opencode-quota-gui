@@ -814,12 +814,14 @@ describe("partially known token rates", () => {
       ["output-only", { output: 1_000_000 }, 4],
       ["cache-only", { cache_read: 1_000_000 }, 1],
       ["reasoning-only", { reasoning: 1_000_000 }, 6],
-      ["input-only", { cache_read: 1_000_000 }, 2],
+      // `input-only` has no cache-read rate of its own, so these hits are
+      // charged at the input rate and the resulting cost is an upper bound.
+      ["input-only", { cache_read: 1_000_000 }, 2, true],
       ["output-only", { reasoning: 1_000_000 }, 4],
       ["complete", { input: 1_000_000, output: 1_000_000 }, 6],
     ] as const;
 
-    for (const [modelID, overrides, costUsd] of cases) {
+    for (const [modelID, overrides, costUsd, cacheReadAtInputRate] of cases) {
       expect(
         priceTokenBuckets({ providerID: "partial-labs", modelID, tokens: tokens(overrides) }),
         `${modelID} ${JSON.stringify(overrides)}`,
@@ -827,6 +829,7 @@ describe("partially known token rates", () => {
         status: "priced",
         key: { provider: "partial-labs", model: modelID },
         costUsd,
+        ...(cacheReadAtInputRate === true ? { cacheReadAtInputRate: true as const } : {}),
       });
     }
   });

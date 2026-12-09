@@ -17,6 +17,8 @@ import {
 import {
   isAnalyticsGroupSnapshot,
   isDashboardHealth,
+  isDashboardServerFacts,
+  isDeleteImportedHistoryResult,
   isHomeSnapshot,
   isImportPreview,
   isJsonValue,
@@ -25,8 +27,16 @@ import {
   isSessionSnapshot,
   isSettingsSnapshot,
   isSettingsWriteResult,
+  isUsageActivitySnapshot,
+  isUsageSnapshot,
 } from "./contracts/dto-guards.js";
 import { isRangeKey, type RangeKey } from "./contracts/ranges.js";
+import {
+  isUsageImportHarness,
+  isUsageRangeKey,
+  type UsageImportHarness,
+  type UsageQuery,
+} from "./contracts/usage.js";
 import {
   isQuotaDialogCommand,
   type QuotaDialogCommandId,
@@ -199,6 +209,7 @@ export type DashboardRpcSaveVisibilityInput = {
   expectedRevision: string;
 };
 export type DashboardRpcImportApplyInput = { expectedRevision: string };
+export type DashboardRpcDeleteImportedHistoryInput = { harness: UsageImportHarness };
 export type DashboardRpcWatchInput = {
   scope: DashboardRpcViewScope;
   /** Optional for older callers; Native uses it to correlate the source cutover snapshot. */
@@ -234,7 +245,8 @@ export type DashboardRpcCacheObserverEvent =
     }
   | {
       /**
-       * One completed Claude Agent invocation whose cache writes were observed as 1-hour-only.
+       * One completed Claude Agent invocation in a session whose cache writes were all observed
+       * as 1-hour-only.
        * Carries no transcript content, path or native id.
        */
       type: "session.cache.ttl";
@@ -304,7 +316,7 @@ export type DashboardRpcCacheObserverEvent =
 export type DashboardRpcEventData = {
   topic: DashboardEventTopic | "cache.observer";
   at: number;
-  scope?: "visibility";
+  scope?: "visibility" | "usage-history";
   cacheObserverEvent?: DashboardRpcCacheObserverEvent;
 };
 export type DashboardRpcQuotaNotificationKind = "low" | "exhausted" | "reset" | "provider-error";
@@ -406,6 +418,18 @@ function checkRange(value: Record<string, unknown>): string | null {
   return isRangeKey(value.range) ? null : "range must be one of 24h, 7d, 30d, lifetime";
 }
 
+/** Both Usage reads take exactly one range and nothing else. */
+function usageQuerySchema(): QuotaRpcSchema<UsageQuery> {
+  return schema<UsageQuery>((value) => {
+    if (!isObject(value) || !hasExactKeys(value, ["range"])) {
+      return "input must contain only range";
+    }
+    return isUsageRangeKey(value.range)
+      ? null
+      : "range must be one of current, 24h, 7d, 30d, lifetime";
+  });
+}
+
 /**
  * The explicit typed dashboard RPC. Methods map to a dashboard data-source or
  * user settings-store operation (plus `watch`); there is no generic dispatch.
@@ -433,8 +457,12 @@ export const DashboardRpc = {
         ) {
           return "topic must be a dashboard event topic";
         }
-        if (value.scope !== undefined && value.scope !== "visibility") {
-          return "scope must be visibility";
+        if (
+          value.scope !== undefined &&
+          value.scope !== "visibility" &&
+          value.scope !== "usage-history"
+        ) {
+          return "scope must be visibility or usage-history";
         }
         if (value.cacheObserverEvent !== undefined) {
           return "cache observer payload requires the cache.observer topic";
@@ -473,6 +501,11 @@ export const DashboardRpc = {
       output: output(isDashboardHealth),
       errors: DASHBOARD_RPC_ERRORS,
     },
+    diagnostics: {
+      input: NO_INPUT,
+      output: output(isDashboardServerFacts),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
     quota: {
       input: schema<{ refresh?: boolean }>(
         (value) => {
@@ -486,6 +519,16 @@ export const DashboardRpc = {
         (value) => (value === undefined ? {} : (value as { refresh?: boolean })),
       ),
       output: output(isQuotaSnapshot),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    usage: {
+      input: usageQuerySchema(),
+      output: output(isUsageSnapshot),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    usageActivity: {
+      input: usageQuerySchema(),
+      output: output(isUsageActivitySnapshot),
       errors: DASHBOARD_RPC_ERRORS,
     },
     home: {
@@ -603,6 +646,16 @@ export const DashboardRpc = {
       output: schema<DashboardRpcOpenSettingsOutput>((value) =>
         isObject(value) && value.opened === true ? null : "output must report opened",
       ),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    deleteImportedHistory: {
+      input: schema<DashboardRpcDeleteImportedHistoryInput>((value) => {
+        if (!isObject(value) || !hasExactKeys(value, ["harness"])) {
+          return "input must contain only harness";
+        }
+        return isUsageImportHarness(value.harness) ? null : "harness must be claude-code or codex";
+      }),
+      output: output(isDeleteImportedHistoryResult),
       errors: DASHBOARD_RPC_ERRORS,
     },
     watch: {

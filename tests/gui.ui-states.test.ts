@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import type { ViteDevServer } from "vite";
 import solid from "vite-plugin-solid";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
 import { orderCardsByPreference } from "../src/contracts/card-order";
 import type {
   HomeSnapshot,
@@ -849,8 +850,12 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Usage request paused after a rate limit");
     expect(html).toContain("Updated 4m ago");
-    expect(html).toContain("retrying in 2m");
+    expect(html).toContain("Next attempt in 2m");
+    expect(html).toContain('class="qg-card__rows"');
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -876,6 +881,10 @@ describe("home view composition", () => {
     });
     expect(html).toContain("Claude sign-in could not be used.");
     expect(html).toContain('data-error="true"');
+    // A rejected credential may belong to a different account now, so the
+    // retained rows are never shown behind it.
+    expect(html).not.toContain('class="qg-card__rows"');
+    expect(html).not.toContain('class="qg-card__status"');
   });
 
   it("treats an unknown failure category as red until the source classifies it", async () => {
@@ -930,8 +939,11 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Usage request paused after a rate limit");
     expect(html).toContain("Updated 4m ago");
-    expect(html).toContain("retrying in 2m");
+    expect(html).toContain("Next attempt in 2m");
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -956,7 +968,10 @@ describe("home view composition", () => {
       timeZone: "UTC",
       nowMs: NOW,
     });
+    expect(html).toContain('class="qg-card__status"');
+    expect(html).toContain("Provider unavailable");
     expect(html).toContain("Updated 4m ago");
+    expect(html).not.toContain('class="qg-stale"');
     expect(html).not.toContain("Claude quota request failed.");
     expect(html).not.toContain('data-error="true"');
   });
@@ -1014,13 +1029,14 @@ describe("home view composition", () => {
         root,
       );
       const textNow = () => renderGraph.textOf(root);
+      expect(textNow()).toContain("Usage request paused after a rate limit");
       expect(textNow()).toContain("Updated 4m ago");
-      expect(textNow()).toContain("retrying in 4m");
+      expect(textNow()).toContain("Next attempt in 4m");
 
       // One minute passes without a poll: the mounted card still advances.
       await vi.advanceTimersByTimeAsync(60_000);
       expect(textNow()).toContain("Updated 5m ago");
-      expect(textNow()).toContain("retrying in 3m");
+      expect(textNow()).toContain("Next attempt in 3m");
 
       // A poll replaces the snapshot clock; the local minute offset rebases so
       // the age is not double-counted.
@@ -1032,6 +1048,56 @@ describe("home view composition", () => {
       dispose();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it("removes the retention marker once a fresh measurement recovers the card", async () => {
+    const retained = providerCard({
+      stale: true,
+      observedAtIso: new Date(NOW - 4 * 60_000).toISOString(),
+      rows: [percentRow({ resetAtIso: new Date(NOW + 60 * 60_000).toISOString() })],
+      errors: [
+        {
+          label: "Claude Agent",
+          message: "Anthropic OAuth usage probe paused after HTTP 429; retry in 120s.",
+          failureCategory: "provider_api",
+          attemptOutcome: "cooldown",
+          retryAtMs: NOW + 2 * 60_000,
+        },
+      ],
+    });
+    const recovered = providerCard({
+      observedAtIso: new Date(NOW).toISOString(),
+      rows: [percentRow({ resetAtIso: new Date(NOW + 60 * 60_000).toISOString() })],
+      errors: [],
+    });
+    const [cardSignal, setCard] = renderGraph.createSignal(retained);
+    const root = renderGraph.createTestRoot();
+    const dispose = renderGraph.mount(
+      () =>
+        renderGraph.card({
+          get card() {
+            return cardSignal();
+          },
+          preferences,
+          hiddenRows: [],
+          get stale() {
+            return cardSignal().stale === true;
+          },
+          timeZone: "UTC",
+          nowMs: NOW,
+        }),
+      root,
+    );
+    try {
+      expect(renderGraph.textOf(root)).toContain("Usage request paused after a rate limit");
+      setCard(recovered);
+      expect(renderGraph.textOf(root)).not.toContain("Usage request paused after a rate limit");
+      expect(renderGraph.textOf(root)).not.toContain("Updated");
+      // The measurement itself survives the recovery; only the marker goes.
+      expect(renderGraph.textOf(root)).toContain("62%");
+    } finally {
+      dispose();
     }
   });
 
@@ -1110,6 +1176,40 @@ describe("home view composition", () => {
     });
     expect(text(html)).toContain(accountLabel);
   });
+  /**
+   * One stored login is named after its provider by default, so an account label
+   * that only restates the provider name adds nothing to the header. A label
+   * that differs in any way still renders, and identity is untouched.
+   */
+  it("does not repeat an account label that only restates the provider", async () => {
+    const html = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+      card: providerCard({ accountLabel: "Synthetic Provider", planLabel: "Pro" }),
+      preferences,
+      hiddenRows: [],
+      stale: false,
+      timeZone: "UTC",
+    });
+    const identity = text(html).slice(
+      html.indexOf('class="qg-card__identity"'),
+      html.indexOf("</header>"),
+    );
+    expect(identity).toContain('class="qg-card__provider">Synthetic Provider</span>');
+    expect(identity).toContain('class="qg-card__account"');
+    expect(identity.match(/class="qg-card__account"/g)).toHaveLength(1);
+    expect(identity).toContain("Pro");
+    // The copy label and the accessible name carry the same suppressed tail.
+    expect(html).toContain('aria-label="Copy quota summary for Synthetic Provider"');
+
+    const distinct = await renderView("/components/quota-card.tsx", "QuotaCardView", {
+      card: providerCard({ accountLabel: "Synthetic Provider 2" }),
+      preferences,
+      hiddenRows: [],
+      stale: false,
+      timeZone: "UTC",
+    });
+    expect(text(distinct)).toContain("Synthetic Provider 2");
+  });
+
   it.each([0, 0.1, 25.125, 100])("renders an honest used-mode bar at %s percent", async (used) => {
     const html = await renderView("/components/quota-card.tsx", "QuotaBar", {
       label: "Synthetic window",
@@ -1553,6 +1653,81 @@ describe("home view composition", () => {
     expect(summary).toContain("Plan");
   });
 
+  /**
+   * A row whose provider opted its amounts into the badge tooltip renders no
+   * detail table on the card face; the rows that did not opt in keep theirs.
+   * The tooltip body itself is a plain component, so it renders here directly
+   * (the tooltip host is stubbed out of the SSR graph).
+   */
+  it("renders badge detail lines in the value tooltip, not under the row", async () => {
+    const snapshot = homeSnapshot({
+      providers: {
+        cards: [
+          providerCard({
+            rows: [
+              percentRow({
+                label: "Vibe",
+                resultType: "budget",
+                rowId: composeRowId(
+                  "provider-1#cardhash" as never,
+                  "named:Vibe budget|budget:percent" as never,
+                ),
+                metric: { kind: "named", name: "Vibe budget" },
+                badgeDetails: [
+                  { label: "Used", value: "EUR 45.54" },
+                  { label: "Limit", value: "EUR 255.00" },
+                  { label: "Remaining", value: "EUR 209.46" },
+                ],
+              }),
+              percentRow({
+                rowId: composeRowId("provider-1#cardhash" as never, "window:weekly" as never),
+                label: "Weekly quota",
+                detailRows: [{ label: "Requests", value: "12" }],
+              }),
+            ],
+          }),
+        ],
+        enabledProviders: "auto",
+        polledAtMs: NOW,
+      },
+    });
+    const html = await renderView(
+      "/views/home.tsx",
+      "QuotaView",
+      homeProps({ snapshot, preferences: { ...preferences, detailed: true } }),
+    );
+    // One card, one detail table: only the row that kept standalone details.
+    expect(html.match(/class="qg-detail-rows"/g)).toHaveLength(1);
+    expect(text(html)).toContain("Requests");
+    // The amounts are never printed on the card face.
+    expect(text(html)).not.toContain("EUR 45.54");
+    expect(text(html)).not.toContain("EUR 255.00");
+    expect(html).toContain('class="qg-row__label">Vibe</span>');
+    // The reset and the percentage stay on the row itself.
+    expect(html).toContain("62% remaining");
+
+    const tooltipBody = await renderView("/components/quota-card.tsx", "QuotaBadgeDetails", {
+      details: [
+        { label: "Used", value: "EUR 45.54" },
+        { label: "Limit", value: "EUR 255.00" },
+        { label: "Remaining", value: "EUR 209.46" },
+      ],
+    });
+    expect(tooltipBody.match(/class="qg-badge-detail"/g)).toHaveLength(3);
+    expect(text(tooltipBody)).toContain("Used");
+    expect(text(tooltipBody)).toContain("EUR 45.54");
+    expect(text(tooltipBody)).toContain("Limit");
+    expect(text(tooltipBody)).toContain("EUR 255.00");
+    expect(text(tooltipBody)).toContain("Remaining");
+    expect(text(tooltipBody)).toContain("EUR 209.46");
+
+    const oneLine = await renderView("/components/quota-card.tsx", "QuotaBadgeDetails", {
+      details: [{ label: "Limit", value: "EUR 255.00" }],
+    });
+    expect(oneLine.match(/class="qg-badge-detail"/g)).toHaveLength(1);
+    expect(text(oneLine)).not.toContain("Used");
+  });
+
   it("keeps stale card numbers without duplicating chrome status", async () => {
     const html = await renderView("/views/home.tsx", "QuotaView", homeProps({ stale: true }));
     expect(html).not.toContain('data-stale="true"');
@@ -1979,7 +2154,8 @@ describe("usage chart", () => {
       ]),
     });
     expect(text(partial)).not.toContain("Free");
-    expect(text(partial)).toContain("Partial estimate");
+    expect(text(partial)).toContain("≥ $0.00");
+    expect(text(partial)).not.toContain("Partial estimate");
   });
 
   it("keeps bar stacks externally separated and preserves a tiny category truthfully", () => {
@@ -2039,7 +2215,9 @@ describe("usage chart", () => {
     expect(formatPercentExact(96.37)).toBe("96.37%");
     expect(formatPercentExact(null)).toBe("—");
     expect(formatRunway(undefined, NOW)).toBeUndefined();
-    expect(formatRunway({ kind: "lasts_past_reset" }, NOW)).toBe("Projected to last until reset");
+    expect(formatRunway({ kind: "lasts_past_reset", projectedRemainingPercent: 30 }, NOW)).toBe(
+      "Projected to last until reset (~30% left)",
+    );
     expect(
       formatRunway(
         { kind: "before_reset", projectedAtIso: new Date(NOW + 204 * 60_000).toISOString() },
@@ -2139,7 +2317,8 @@ describe("project view composition", () => {
       html.indexOf('class="qg-usage"'),
     );
     expect(text(summary)).toContain("API-equivalent estimate");
-    expect(text(summary)).toContain("Partial estimate");
+    expect(text(summary)).toContain("≥ $0.60");
+    expect(text(summary)).not.toContain("Partial estimate");
     expect(text(summary)).not.toContain("Free");
   });
 
@@ -2718,6 +2897,8 @@ describe("settings page", () => {
         "lowQuotaThresholdRemainingPercent",
         "minIntervalMs",
         "nativeQuotaNotifications",
+        "usageImport.claudeCode",
+        "usageImport.codex",
         "opencodeGoWindows",
         "opencodeMonthlyLimit",
         "percentDisplayMode",
@@ -2825,6 +3006,7 @@ describe("settings page", () => {
       "display",
       "temporal",
       "advanced",
+      "usage-import",
       "visibility",
       "dashboard",
     ]);
@@ -4316,7 +4498,10 @@ describe("range transitions name the range still on screen", () => {
 
   interface AppHarness {
     root: TestNode;
+    /** The page's location, so a reload can re-mount against the same URL. */
+    browser: ReturnType<typeof historyBrowser>;
     navigate: (path: string) => Promise<void>;
+    path: () => string;
     text: () => string;
     notice: () => TestNode | undefined;
     mainLink: (href: string) => TestNode | undefined;
@@ -4330,15 +4515,18 @@ describe("range transitions name the range still on screen", () => {
    */
   function mountApp(options: {
     path: string;
+    /** Reused across a simulated reload: the page keeps its URL and storage. */
+    browser?: ReturnType<typeof historyBrowser>;
     home?: DashboardClient["home"];
     groups?: DashboardClient["groups"];
     project?: DashboardClient["project"];
     health?: DashboardClient["health"];
     quota?: DashboardClient["quota"];
     settings?: DashboardClient["settings"];
+    usage?: DashboardClient["usage"];
     subscribe?: DashboardClient["subscribe"];
   }): AppHarness {
-    const browser = historyBrowser(options.path);
+    const browser = options.browser ?? historyBrowser(options.path);
     vi.stubGlobal("window", browser);
 
     const client: DashboardClient = {
@@ -4364,6 +4552,8 @@ describe("range transitions name the range still on screen", () => {
           stale: false,
         })),
       quota: options.quota ?? (async () => homeSnapshot()),
+      usage:
+        options.usage ?? (async ({ range }) => buildSyntheticUsageSnapshot({ range, nowMs: NOW })),
       project: options.project ?? (async () => projectSnapshot()),
       session: async () => sessionSnapshot(),
       settings: options.settings ?? (async () => settingsSnapshot()),
@@ -4382,10 +4572,12 @@ describe("range transitions name the range still on screen", () => {
     const stop = renderGraph.mount(() => renderGraph.app({ client }), root);
     return {
       root,
+      browser,
       navigate: async (path) => {
         browser.follow(path);
         await settle();
       },
+      path: () => browser.location.pathname + browser.location.search,
       text: () => renderGraph.textOf(root),
       notice: () =>
         [
@@ -4403,6 +4595,95 @@ describe("range transitions name the range still on screen", () => {
       },
     };
   }
+
+  it("keeps the Usage tab and route when a quota observation update arrives", async () => {
+    let onEvent: Parameters<DashboardClient["subscribe"]>[0] | undefined;
+    let usageReads = 0;
+    const app = mountApp({
+      path: "/usage?range=7d",
+      subscribe: (callback) => {
+        onEvent = callback;
+        return () => {
+          onEvent = undefined;
+        };
+      },
+      usage: async ({ range }) => {
+        usageReads += 1;
+        return buildSyntheticUsageSnapshot({ range, nowMs: NOW });
+      },
+      quota: async () => homeSnapshot(),
+    });
+    const activeUsage = () =>
+      renderGraph
+        .elementsNamed(app.root, "a")
+        .find(
+          (node) =>
+            node.props["aria-current"] === "page" &&
+            String(node.props.href ?? "").startsWith("/usage"),
+        );
+
+    try {
+      await settle();
+      expect(app.path()).toBe("/usage?range=7d");
+      expect(app.text()).toContain("5h limit");
+      expect(activeUsage()).toBeDefined();
+      const readsBefore = usageReads;
+
+      onEvent?.({ topic: "quota.changed", at: NOW });
+      await settle();
+
+      // The update re-reads Usage history but must not reset the route, the
+      // tab, or the selected Usage range.
+      expect(app.path()).toBe("/usage?range=7d");
+      expect(app.text()).toContain("5h limit");
+      expect(activeUsage()).toBeDefined();
+      expect(usageReads).toBeGreaterThan(readsBefore);
+    } finally {
+      app.dispose();
+    }
+  });
+
+  it("reopens the Usage tab after a reload instead of falling back to Quota", async () => {
+    const activeTab = (root: TestNode): string | undefined => {
+      const nav = renderGraph
+        .elementsNamed(root, "nav")
+        .find((node) => String(node.props.class ?? "").includes("qg-analytics-tabs"));
+      if (nav === undefined) return undefined;
+      const link = renderGraph
+        .elementsNamed(nav, "a")
+        .find((node) => node.props["aria-current"] === "page");
+      return link === undefined ? undefined : String(link.props.href);
+    };
+
+    const before = mountApp({ path: "/quota" });
+    let page: ReturnType<typeof historyBrowser>;
+    try {
+      await settle();
+      expect(activeTab(before.root)).toBe("/quota");
+      await before.navigate("/usage?range=lifetime");
+      expect(before.path()).toBe("/usage?range=lifetime");
+      expect(activeTab(before.root)).toBe("/usage?range=lifetime");
+      page = before.browser;
+    } finally {
+      before.dispose();
+    }
+
+    // A reload keeps the page's URL and mounts a brand-new shell against it.
+    const reloaded = mountApp({
+      path: page.location.pathname + page.location.search,
+      browser: page,
+    });
+    try {
+      await settle();
+
+      // The selected tab is derived from the location, never reset to Quota.
+      expect(reloaded.path()).toBe("/usage?range=lifetime");
+      expect(activeTab(reloaded.root)).toBe("/usage?range=lifetime");
+      expect(reloaded.text()).toContain("5h limit");
+    } finally {
+      reloaded.dispose();
+    }
+  });
 
   it("blocks an older server contract before treating its payload as ready", async () => {
     const app = mountApp({
@@ -4605,6 +4886,35 @@ describe("range transitions name the range still on screen", () => {
         resolve(active);
         await settle();
         expect(pendingLabels()).not.toContain("24h");
+      } finally {
+        app.dispose();
+      }
+    });
+    it("keeps one reserved ring slot per range button in every loading state", async () => {
+      const { app, reads, resolve } = prefetchApp("/analytics?range=24h");
+      try {
+        await settle();
+        const spans = () => renderGraph.elementsNamed(app.root, "span");
+        const labels = () => spans().filter((node) => node.props.class === "qg-range__label");
+        const rings = () => spans().filter((node) => node.props.class === "qg-range__spinner");
+        const leading = () => spans().filter((node) => node.props.class === "qg-range__slot");
+        // The ring always occupies its slot, so a read starting or finishing
+        // never resizes the toggle or moves the controls beside it.
+        expect(rings()).toHaveLength(labels().length);
+        // The same slot is reserved on the leading side, which is what puts the
+        // label on its segment's centre: the sheet pays for it out of the
+        // segment's padding, so the twin is empty and never carries state.
+        expect(leading()).toHaveLength(labels().length);
+        expect(leading().every((node) => node.props["data-pending"] === undefined)).toBe(true);
+        expect(rings().some((node) => node.props["data-pending"] === "true")).toBe(true);
+        expect(rings().some((node) => node.props["data-pending"] !== "true")).toBe(true);
+
+        const active = reads.find((read) => read.range === "24h");
+        if (!active) throw new Error("24h read did not start");
+        resolve(active);
+        await settle();
+        expect(rings()).toHaveLength(labels().length);
+        expect(leading()).toHaveLength(labels().length);
       } finally {
         app.dispose();
       }
@@ -5674,6 +5984,47 @@ describe("the settings editor keeps its draft across refetches", () => {
       enabled: false,
       modelChangeToastEnabled: false,
     });
+    mounted.dispose();
+  });
+
+  it("renders usage history import off by default and saves the toggled patch", async () => {
+    const base = settingsSnapshot();
+    const mounted = mountSettings({
+      initial: settingsSnapshot({
+        values: {
+          ...base.values,
+          "usageImport.claudeCode": false,
+          "usageImport.codex": false,
+        },
+        writable: [...base.writable, "usageImport.claudeCode", "usageImport.codex"],
+      }),
+    });
+    const usageSwitch = (label: string): TestNode => {
+      const control = findNode(
+        renderGraph.elementsNamed(mounted.root, "div"),
+        (node) =>
+          node.props["data-component"] === "switch" && renderGraph.textOf(node).includes(label),
+        `switch ${label}`,
+      );
+      return findNode(
+        renderGraph.elementsNamed(control, "input"),
+        () => true,
+        `switch input ${label}`,
+      );
+    };
+
+    expect(usageSwitch("Claude Code").props.checked).toBe(false);
+    expect(usageSwitch("Codex").props.checked).toBe(false);
+
+    fire(usageSwitch("Claude Code"), "onChange", {
+      target: { checked: true },
+      stopPropagation: () => {},
+    });
+    await settle();
+    click(buttonByText(mounted.root, "Save"));
+    await until(() => mounted.saves.length === 1, "the usage import save");
+    expect(mounted.saves[0]?.patch).toEqual({ "usageImport.claudeCode": true });
+    expect(mounted.saves[0]?.expectedRevision).toBe("revision-1");
     mounted.dispose();
   });
 

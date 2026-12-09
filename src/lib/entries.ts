@@ -5,6 +5,7 @@ import type {
   ProviderFailureCategory,
   QuotaAttemptOutcome,
 } from "../contracts/provider-failure.js";
+import type { UsageResetPrecision } from "../contracts/usage.js";
 import type { QuotaProviderDefinition } from "./quota-providers.js";
 import type { QuotaTelemetryToken } from "./quota-telemetry.js";
 import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
@@ -140,7 +141,14 @@ export interface FixedWindowProjectionEvidence {
 
 export type QuotaRunwayProjection =
   | { kind: "before_reset"; projectedAtIso: string }
-  | { kind: "lasts_past_reset" };
+  | {
+      kind: "lasts_past_reset";
+      /**
+       * Projected remaining percent at the reset, 0..100: the same average burn
+       * that would have exhausted the window, carried to the end of it.
+       */
+      projectedRemainingPercent: number;
+    };
 
 export interface GroupedQuotaEntryMeta {
   /** Required provider-neutral accounting semantics for this row. */
@@ -178,7 +186,20 @@ export type QuotaPercentEntry = GroupedQuotaEntryMeta & {
   percentRemaining: number;
   /** Optional typed operands. Renderers never derive a percentage from these facts. */
   basis?: AccountingPercentageBasis;
+  /**
+   * Presentation opt-in: the row's `basis` renders as detail lines inside the
+   * row's value-badge tooltip instead of standalone rows under it, so a budget
+   * card keeps its used/limit/remaining amounts one hover away without growing.
+   * Providers that omit it keep the standalone detail-row rendering.
+   */
+  basisInBadge?: true;
   resetTimeIso?: string;
+  /**
+   * Internal provider evidence, never rendered: whether `resetTimeIso` is a
+   * provider timestamp (`exact`) or a local now+offset derivation (`estimated`).
+   * Absent means unknown and is treated as exact for backward compatibility.
+   */
+  resetPrecision?: UsageResetPrecision;
   /** Internal provider evidence for fixed-window exhaustion projection. */
   fixedWindow?: FixedWindowProjectionEvidence;
   /** Presentation-only projection. Provider caches must never persist this field. */
@@ -300,6 +321,12 @@ export interface QuotaToastError {
   /** Deadline observed in an upstream Retry-After response. */
   retryAtMs?: number;
   /**
+   * HTTP status of the failed provider response, as a bare number, when a
+   * response was received. Absent when none did (timeout, network error,
+   * cooldown skip). Never carries response text.
+   */
+  httpStatus?: number;
+  /**
    * Outcome of the attempt that produced this error. A `cooldown` skip made no
    * request, so it is not a failure observation. Absence means unknown.
    */
@@ -413,8 +440,23 @@ export interface QuotaProviderAccount {
   label?: string;
   /** Optional display-only plan; kept separate from the account label and identity. */
   planLabel?: string;
+  /**
+   * Display-only origin of the credential (the saved connection's own alias,
+   * else its source name). Settings uses it to tell two of the user's own
+   * connections apart; it is never a card title and never an identity.
+   */
+  sourceLabel?: string;
   /** Whether OpenCode marks this login as the active one. */
   active?: boolean;
+  /**
+   * Additive presentation hint: the `sourceId` of the account whose card
+   * represents this one on every list, when the provider proves both credentials
+   * bill one account (Mistral: one organization, one set of budgets). The card,
+   * its rows, its id and its history stay this account's own; only display
+   * surfaces hide it while the hint stands, and a later cycle that reports a
+   * different identity drops it.
+   */
+  duplicateOfSourceId?: string;
 }
 
 export interface QuotaProviderResult {

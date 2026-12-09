@@ -37,6 +37,7 @@ const approvedPublicDocs = new Set([
   "docs/performance/README.md",
   "docs/performance/output-schema.md",
   "docs/performance/synchronization.md",
+  "docs/performance/storage.md",
 ]);
 
 const publicImageFiles = new Set([
@@ -49,6 +50,7 @@ const publicImageFiles = new Set([
   "images/opencode-quota-gui_session.png",
   "images/opencode-quota-gui_session-1.1.0.png",
   "images/opencode-quota-gui_slot.png",
+  "images/opencode-quota-gui_usage.png",
   "images/opencode-quota-gui_composer_pill.png",
   "images/opencode-quota-gui-logo.webp",
   "images/opencode-quota-logo-dark.svg",

@@ -509,15 +509,28 @@ button.qg-cache-indicator {
   display: none;
 }
 
+/* The panel's range control is sized by its labels. A fixed 256px was narrower
+   than the four Analytics labels plus their pending-ring slots, and the x
+   scroller it fell back to clipped "Lifetime" and drew a scrollbar. */
 .qg-panel-root .qg-range[data-slot="segmented-control-v2"] {
-  width: 256px;
+  width: auto;
   max-width: 100%;
-  overflow-x: auto;
+  overflow: visible;
 }
 
 .qg-panel-root .qg-range [data-slot="segmented-control-v2-item"] {
-  min-width: max-content;
+  flex: 0 0 auto;
   white-space: nowrap;
+}
+
+/* Usage adds a fifth, longer label; same rule, never clipped or scrolled. The
+   segments keep their content width, so the control is never compressed below
+   them: the graded scale in the product sheet is what makes that sum fit. */
+.qg-panel-root .qg-range.qg-usage-range[data-slot="segmented-control-v2"] {
+  width: auto;
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: visible;
 }
 
 /* An x-scroller clips both axes. Keep the selected and focus rings inside it. */

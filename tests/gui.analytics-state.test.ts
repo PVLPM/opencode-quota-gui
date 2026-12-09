@@ -1,4 +1,5 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import { mkdir, mkdtemp, readdir, readFile, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -10,24 +11,26 @@ import {
   ANALYTICS_SNAPSHOT_SCHEMA,
   ANALYTICS_SNAPSHOT_VERSION,
   type AnalyticsState,
+  type CompactFingerprint,
+  compactFingerprintKey,
   compactFingerprintOf,
   decodeAnalyticsPresentation,
   decodeAnalyticsState,
-  defaultAnalyticsPresentationPath,
   encodeAnalyticsPresentation,
-  encodeAnalyticsState,
   fingerprintOf,
-  loadAnalyticsPresentation,
   loadAnalyticsSnapshot,
   rowFromFingerprint,
   rowKey,
-  saveAnalyticsPresentation,
-  saveAnalyticsSnapshot,
 } from "../src/gui/analytics-state.js";
 import type {
   OpenCodeRawAssistantRow,
   OpenCodeSourceIdentity,
 } from "../src/lib/opencode-storage.js";
+import {
+  encodeAnalyticsState,
+  writeLegacyAnalyticsSnapshot,
+} from "./helpers/legacy-analytics-files.js";
+import { symlinkOrSkip } from "./helpers/symlink-capability.js";
 
 const NOW = Date.parse("2026-10-19T12:00:00.000Z");
 
@@ -193,6 +196,7 @@ function withRows(): AnalyticsState {
       messageID: entry.messageID,
       updatedAtMs: 1_700_000_000_000,
       ...(entry.agent === undefined ? {} : { agent: entry.agent }),
+      ...(entry.variant === undefined ? {} : { variant: entry.variant }),
     });
   }
   return state;
@@ -238,6 +242,64 @@ describe("analytics snapshot codec v3", () => {
     expect(decoded?.sourceSignature).toBe("v1|sig-1");
     expect(decoded?.futureCompletionAtMs).toBe(NOW + 3_600_000);
     expect(decoded?.fingerprintIndex.size).toBe(1);
+  });
+
+  it("round-trips recorded effort and keeps unknown distinct from explicit default", () => {
+    const state = withRows();
+    state.occurrences.get(rowKey("ses_parent", "msg_a"))!.variant = "default";
+    state.occurrences.get(rowKey("ses_fork", "msg_a_copy"))!.variant = "high";
+    const persisted = encodeAnalyticsState(state, NOW);
+    const decoded = decodeAnalyticsState(JSON.parse(JSON.stringify(persisted)) as unknown);
+    expect(decoded?.occurrences.get("msg_a")?.variant).toBe("default");
+    expect(decoded?.occurrences.get("msg_a_copy")?.variant).toBe("high");
+
+    const plain = decodeAnalyticsState(
+      JSON.parse(JSON.stringify(encodeAnalyticsState(withRows(), NOW))) as unknown,
+    );
+    expect(plain?.occurrences.get("msg_a")).not.toHaveProperty("variant");
+  });
+
+  it("keys a compact fingerprint exactly like the runtime fingerprint of its row", () => {
+    const tuples: CompactFingerprint[] = [
+      [1, 2, "openai", "gpt-5", 10, 20, 3, 4, 5, 0.125, 0],
+      [1, 2, null, null, 0, 0, 0, 0, 0, null, 0],
+      [1, 2, "anthropic", null, 1, 0, 0, 0, 0, 0, 1],
+      [1, 2, null, "m", 1, 0, 0, 0, 0, 1e-9, 2],
+      [-0, 0, "p", "m", 1, 2, 3, 4, 5, 100, 3],
+    ];
+    for (const tuple of tuples) {
+      expect(compactFingerprintKey(tuple)).toBe(
+        fingerprintOf(rowFromFingerprint(tuple, { sessionID: "s", messageID: "m" })),
+      );
+    }
+  });
+
+  it("finds a cache-missing fingerprint again after a legacy decode", () => {
+    const state = baseState();
+    const known = row("ses_parent", "msg_known");
+    const missing: OpenCodeRawAssistantRow = {
+      ...row("ses_parent", "msg_missing"),
+      cacheReadMissing: true,
+      cacheWriteMissing: true,
+    };
+    for (const entry of [known, missing]) {
+      const index = state.fingerprints.length;
+      state.fingerprints.push(compactFingerprintOf(entry));
+      state.fingerprintIndex.set(fingerprintOf(entry), index);
+      state.occurrences.set(entry.messageID, {
+        fingerprintIndex: index,
+        sessionID: entry.sessionID,
+        messageID: entry.messageID,
+        updatedAtMs: null,
+      });
+    }
+    const decoded = decodeAnalyticsState(
+      JSON.parse(JSON.stringify(encodeAnalyticsState(state, NOW))) as unknown,
+    );
+    // The runtime looks contributions up by `fingerprintOf`; the two tuples
+    // differ only in their cache-missing bits and keep separate keys.
+    expect(decoded?.fingerprintIndex.get(fingerprintOf(known))).toBe(0);
+    expect(decoded?.fingerprintIndex.get(fingerprintOf(missing))).toBe(1);
   });
 
   it("never infers a source cursor from wall freshness or cached occurrence times", () => {
@@ -517,6 +579,12 @@ describe("analytics snapshot codec v3", () => {
     expect(
       decodeAnalyticsState({
         ...persisted,
+        occurrences: [[0, "ses", "msg", null, 7]],
+      }),
+    ).toBeUndefined();
+    expect(
+      decodeAnalyticsState({
+        ...persisted,
         presentation: { home: { "24h": { projects: [] } }, project: [] },
       }),
     ).toBeUndefined();
@@ -549,7 +617,7 @@ describe("analytics snapshot codec v3", () => {
     // Same tokens, different telemetry completeness: distinct contributions.
     expect(state.fingerprints).toHaveLength(2);
     const persisted = encodeAnalyticsState(state, NOW);
-    expect(persisted.version).toBe(4);
+    expect(persisted.version).toBe(5);
     const decoded = decodeAnalyticsState(JSON.parse(JSON.stringify(persisted)));
     const rebuilt = [...(decoded?.occurrences.values() ?? [])].map((occurrence) =>
       rowFromFingerprint(decoded!.fingerprints[occurrence.fingerprintIndex]!, occurrence),
@@ -559,7 +627,10 @@ describe("analytics snapshot codec v3", () => {
       cacheReadMissing: true,
       cacheWriteMissing: true,
     });
-    // Old (v3) compact files and 10-field tuples are discarded, so they rebuild.
+    // Old (v3/v4) compact files and 10-field tuples are discarded, so they rebuild.
+    expect(
+      decodeAnalyticsState({ ...JSON.parse(JSON.stringify(persisted)), version: 4 }),
+    ).toBeUndefined();
     expect(
       decodeAnalyticsState({ ...JSON.parse(JSON.stringify(persisted)), version: 3 }),
     ).toBeUndefined();
@@ -584,168 +655,96 @@ describe("analytics snapshot store", () => {
     const path = join(root, "snapshot.json");
     expect(await loadAnalyticsSnapshot(path)).toBeUndefined();
 
-    await saveAnalyticsSnapshot(path, withRows(), NOW);
+    await writeLegacyAnalyticsSnapshot(path, withRows(), NOW);
     const loaded = await loadAnalyticsSnapshot(path);
     expect(loaded?.occurrences.size).toBe(2);
   });
-
-  it("captures the payload before async IO starts", async () => {
-    const root = await tempRoot();
-    const path = join(root, "snapshot.json");
-    const state = withRows();
-    const writing = saveAnalyticsSnapshot(path, state, NOW);
-    state.frontierAtMs = NOW + 99_000;
-    expect(await writing).toBe(true);
-    const loaded = await loadAnalyticsSnapshot(path);
-    expect(loaded?.frontierAtMs).toBe(NOW);
-  });
-
-  it("atomically replaces the snapshot and cleans temp files on failure", async () => {
-    const root = await tempRoot();
-    const path = join(root, "snapshot.json");
-    expect(await saveAnalyticsSnapshot(path, withRows(), NOW)).toBe(true);
-    const firstText = await readFile(path, "utf8");
-
-    const second = withRows();
-    second.frontierAtMs = NOW + 5_000;
-    const failed = await saveAnalyticsSnapshot(path, second, NOW + 5_000, {
-      beforeRename: () => {
-        throw new Error("simulated crash before rename");
-      },
-    });
-    expect(failed).toBe(false);
-    expect(await readFile(path, "utf8")).toBe(firstText);
-    expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-
-    expect(await saveAnalyticsSnapshot(path, second, NOW + 5_000)).toBe(true);
-    const reloaded = await loadAnalyticsSnapshot(path);
-    expect(reloaded?.frontierAtMs).toBe(NOW + 5_000);
-  });
 });
 
-describe("analytics presentation store", () => {
-  it("atomically replaces the sidecar and cleans temp files on failure", async () => {
+describe("analytics snapshot orphan temp cleanup", () => {
+  /** Well past the one-hour concurrent-writer guard. */
+  const OLD_AGE_MS = 2 * 3_600_000;
+
+  async function writeTempFile(root: string, name: string, ageMs: number): Promise<void> {
+    const path = join(root, name);
+    await writeFile(path, "orphan");
+    const stamp = new Date(Date.now() - ageMs);
+    await utimes(path, stamp, stamp);
+  }
+
+  it("removes old writer temps at load and keeps fresh ones", async () => {
     const root = await tempRoot();
-    const compactPath = join(root, "analytics-v3.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    await writeFile(compactPath, "x".repeat(100_000));
-    const first = withRows();
-    first.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(2),
-    };
-    expect(await saveAnalyticsPresentation(sidecarPath, first, NOW)).toBe(true);
-    const firstText = await readFile(sidecarPath, "utf8");
-
-    const second = withRows();
-    second.presentation = {
-      home: { "7d": homeSnapshot("7d") },
-      project: [],
-      session: sessionEntries(2),
-    };
-    const failed = await saveAnalyticsPresentation(sidecarPath, second, NOW + 1_000, {
-      beforeRename: () => {
-        throw new Error("simulated crash before rename");
-      },
-    });
-    expect(failed).toBe(false);
-    expect(await readFile(sidecarPath, "utf8")).toBe(firstText);
-    expect((await readdir(root)).filter((name) => name.endsWith(".tmp"))).toEqual([]);
-  });
-
-  it("captures the presentation generation before async IO starts", async () => {
-    const root = await tempRoot();
-    const compactPath = join(root, "analytics-v3.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    await writeFile(compactPath, "x".repeat(100_000));
-    const state = withRows();
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(1),
-    };
-
-    const writing = saveAnalyticsPresentation(sidecarPath, state, NOW);
-    state.presentation = {
-      home: { "7d": homeSnapshot("7d") },
-      project: [],
-      session: sessionEntries(2),
-    };
-    expect(await writing).toBe(true);
-    const loaded = await loadAnalyticsPresentation(sidecarPath);
-    expect(Object.keys(loaded?.home ?? {})).toEqual(["24h"]);
-    expect(loaded?.home["24h"]?.range).toBe("24h");
-    expect(loaded?.session?.map(([sessionId]) => sessionId)).toEqual(["ses_0"]);
-  });
-
-  it("evicts LRU-oldest session DTOs to fit the compact snapshot budget", async () => {
-    const root = await tempRoot();
-    const compactPath = join(root, "analytics-v3.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    const state = withRows();
-    const ordered = sessionEntries(8);
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: ordered,
-    };
-    const fullPayload = JSON.stringify(encodeAnalyticsPresentation(state, NOW));
-    const budget = Buffer.byteLength(fullPayload, "utf8") - 1;
-    await writeFile(compactPath, "x".repeat(budget));
-
-    expect(await saveAnalyticsPresentation(sidecarPath, state, NOW)).toBe(true);
-    const text = await readFile(sidecarPath, "utf8");
-    expect(Buffer.byteLength(text, "utf8")).toBeLessThanOrEqual(budget);
-
-    const loaded = await loadAnalyticsPresentation(sidecarPath);
-    expect(loaded?.home["24h"]?.range).toBe("24h");
-    expect(loaded?.sourceIdentity).toEqual(identity());
-    const kept = loaded?.session ?? [];
-    expect(kept.length).toBeGreaterThan(0);
-    expect(kept.length).toBeLessThan(ordered.length);
-    expect(kept.map(([sessionId]) => sessionId)).toEqual(
-      ordered.slice(ordered.length - kept.length).map(([sessionId]) => sessionId),
+    const snapshotPath = join(root, "analytics-v3.json");
+    await writeTempFile(root, "analytics-v3.json.12648.r875jq3j49b.tmp", OLD_AGE_MS);
+    await writeTempFile(
+      root,
+      "analytics-v3.json.presentation.json.58080.j7w7uocmmd.tmp",
+      OLD_AGE_MS,
     );
+    await writeTempFile(root, "analytics-v3.json.58080.j7w7uocmmd.tmp", 0);
+
+    // Cleanup runs even when the snapshot itself is absent.
+    expect(await loadAnalyticsSnapshot(snapshotPath)).toBeUndefined();
+    expect(await readdir(root)).toEqual(["analytics-v3.json.58080.j7w7uocmmd.tmp"]);
   });
 
-  it("preserves home/project while omitting sessions when base DTOs exceed the budget", async () => {
+  it("keeps every non-matching name, including other writers' temps and directories", async () => {
     const root = await tempRoot();
-    const compactPath = join(root, "tiny.json");
-    const sidecarPath = defaultAnalyticsPresentationPath(compactPath);
-    await writeFile(compactPath, "x");
-    const state = withRows();
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(8),
-    };
+    const snapshotPath = join(root, "analytics-v3.json");
+    const keptNames = [
+      "analytics-v3.json",
+      "analytics-v3.json.tmp",
+      "analytics-v3.json.abc.123.tmp",
+      "analytics-v3.json.12648.R875JQ3J.tmp",
+      "analytics-v3.json.tmp-12648-1700000000000-abcd",
+      "analytics-v3.json.12648.r875jq3j49b.tmp.extra",
+      "other.tmp",
+      "usage-history.sqlite",
+      "usage-history.sqlite-wal",
+    ];
+    for (const name of keptNames) await writeFile(join(root, name), "keep");
+    const dirName = "analytics-v3.json.9999.dir0.tmp";
+    await mkdir(join(root, dirName));
+    await writeFile(join(root, dirName, "inner.txt"), "keep");
 
-    expect(await saveAnalyticsPresentation(sidecarPath, state, NOW)).toBe(true);
-    const loaded = await loadAnalyticsPresentation(sidecarPath);
-    expect(loaded?.home["24h"]?.range).toBe("24h");
-    expect(loaded?.session).toEqual([]);
+    await loadAnalyticsSnapshot(snapshotPath);
+
+    expect((await readdir(root)).sort()).toEqual([...keptNames, dirName].sort());
+    expect(await readFile(join(root, dirName, "inner.txt"), "utf8")).toBe("keep");
   });
 
-  it("omits sessions when the compact snapshot is absent or the sidecar path is nonstandard", async () => {
+  it("does not follow a symlink that matches the temp pattern", async (context) => {
     const root = await tempRoot();
-    const state = withRows();
-    state.presentation = {
-      home: { "24h": homeSnapshot("24h") },
-      project: [],
-      session: sessionEntries(3),
-    };
+    const snapshotPath = join(root, "analytics-v3.json");
+    const target = join(root, "precious.txt");
+    await writeFile(target, "keep");
+    const old = new Date(Date.now() - OLD_AGE_MS);
+    await utimes(target, old, old);
+    const linkPath = join(root, "analytics-v3.json.12648.r875jq3j49b.tmp");
+    if (!symlinkOrSkip(context, target, linkPath, "file")) return;
 
-    const absentPath = join(root, "missing.presentation.json");
-    expect(await saveAnalyticsPresentation(absentPath, state, NOW)).toBe(true);
-    const absent = await loadAnalyticsPresentation(absentPath);
-    expect(absent?.home["24h"]?.range).toBe("24h");
-    expect(absent?.session).toEqual([]);
+    await loadAnalyticsSnapshot(snapshotPath);
 
-    const nonstandardPath = join(root, "sidecar.json");
-    expect(await saveAnalyticsPresentation(nonstandardPath, state, NOW)).toBe(true);
-    const nonstandard = await loadAnalyticsPresentation(nonstandardPath);
-    expect(nonstandard?.home["24h"]?.range).toBe("24h");
-    expect(nonstandard?.session).toEqual([]);
+    expect(existsSync(linkPath)).toBe(true);
+    expect(await readFile(linkPath, "utf8")).toBe("keep");
+  });
+
+  it("cleans up without disturbing a valid snapshot", async () => {
+    const root = await tempRoot();
+    const snapshotPath = join(root, "analytics-v3.json");
+    await writeLegacyAnalyticsSnapshot(snapshotPath, withRows(), NOW);
+    await writeTempFile(root, "analytics-v3.json.12648.r875jq3j49b.tmp", OLD_AGE_MS);
+
+    const loaded = await loadAnalyticsSnapshot(snapshotPath);
+    expect(loaded?.occurrences.size).toBe(2);
+    expect(await readdir(root)).toEqual(["analytics-v3.json"]);
+  });
+
+  it("never fails the load when cleanup cannot run", async () => {
+    const root = await tempRoot();
+    await writeFile(join(root, "blocked"), "not a directory");
+    const snapshotPath = join(root, "blocked", "analytics-v3.json");
+
+    await expect(loadAnalyticsSnapshot(snapshotPath)).resolves.toBeUndefined();
   });
 });

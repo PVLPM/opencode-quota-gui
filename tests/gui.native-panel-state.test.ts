@@ -1,7 +1,5 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { createRoot, createSignal } from "solid-js";
+import { afterEach, describe, expect, it } from "vitest";
 import type {
   DashboardEvent,
   DashboardHealth,
@@ -10,8 +8,8 @@ import type {
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import type { NativeDashboardConnection } from "../src/native/dashboard-client.js";
 import type { DashboardPanelClient, DashboardPanelState } from "../src/native/panel-state.js";
+import { createDashboardPanelState } from "../src/native/panel-state.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Native dashboard panel lifecycle (Stage 5).
@@ -23,62 +21,9 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * no timers and no polling.
  *
  * Solid's Node export is the inert server build, so the controller and the
- * signals around it are loaded through a Vite server aliased to the client
- * runtime; otherwise no effect would ever run and the assertions would be
- * meaningless.
+ * signals around it run on the client build in the `gui-client` project;
+ * otherwise no effect would ever run and the assertions would be meaningless.
  */
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-type CreateRoot = (callback: (dispose: () => void) => void) => () => void;
-type CreateSignal = <T>(value: T) => [() => T, (next: T) => T];
-
-let server: ViteDevServer | undefined;
-let createRoot: CreateRoot;
-let createSignal: CreateSignal;
-let createDashboardPanelState: (options: {
-  client: DashboardPanelClient;
-  visible: () => boolean;
-  hostConnected?: () => boolean;
-}) => DashboardPanelState;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    resolve: {
-      alias: [
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules/solid-js/dist/solid.js"),
-        },
-      ],
-    },
-    ssr: { noExternal: ["solid-js"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  // SAFETY: the Vite alias above resolves `solid-js` to the client build, whose
-  // `CreateRoot` and `CreateSignal` shapes are the ones this file declares.
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createRoot: CreateRoot;
-    createSignal: CreateSignal;
-  };
-  createRoot = core.createRoot;
-  createSignal = core.createSignal;
-  // SAFETY: this is the module the assertions below drive; a missing export
-  // makes the cast undefined and every test fail immediately.
-  const stateModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/panel-state.ts"),
-  )) as { createDashboardPanelState: typeof createDashboardPanelState };
-  createDashboardPanelState = stateModule.createDashboardPanelState;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
 
 function flush(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -230,6 +175,7 @@ describe("native dashboard panel state", () => {
     expect(fake.counts.health).toBe(0);
     expect(state.reloadToken()).toBe(0);
     expect(state.quotaReloadToken()).toBe(0);
+    expect(state.usageReloadToken()).toBe(0);
   });
 
   it("subscribes and loads settings and diagnostics when the tab becomes visible", async () => {
@@ -278,16 +224,38 @@ describe("native dashboard panel state", () => {
     expect(fake.counts.settings).toBe(2);
     expect(state.reloadToken()).toBe(0);
     expect(state.quotaReloadToken()).toBe(0);
+    // Import opt-in/opt-out changes what Usage serves.
+    expect(state.usageReloadToken()).toBe(1);
 
     fake.emit({ topic: "quota.changed", at: 2 });
     await flush();
     expect(state.quotaReloadToken()).toBe(1);
+    expect(state.usageReloadToken()).toBe(2);
     expect(state.reloadToken()).toBe(0);
 
     fake.emit({ topic: "sessions.changed", at: 3 });
     await flush();
     expect(state.reloadToken()).toBe(1);
     expect(state.quotaReloadToken()).toBe(1);
+    expect(state.usageReloadToken()).toBe(2);
+  });
+
+  it("bumps the usage-history token only for a local history invalidation", async () => {
+    const fake = recordingClient();
+    const [visible] = createSignal(true);
+    const state = await mountPanel({ client: fake.client, visible });
+
+    // A provider poll fills history; it may not have removed anything.
+    fake.emit({ topic: "quota.changed", at: 1 });
+    await flush();
+    expect(state.usageReloadToken()).toBe(1);
+    expect(state.usageHistoryToken()).toBe(0);
+
+    // The imported-history delete can have removed rows the panel still shows.
+    fake.emit({ topic: "quota.changed", at: 2, scope: "usage-history" });
+    await flush();
+    expect(state.usageHistoryToken()).toBe(1);
+    expect(state.usageReloadToken()).toBe(2);
   });
 
   it("refreshes settings and advances the reconnect epoch on transport recovery", async () => {

@@ -1,3 +1,6 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import type {
   AnalyticsGroupQuery,
@@ -20,11 +23,16 @@ import {
   decodeAnalyticsPresentation,
   decodeAnalyticsState,
   encodeAnalyticsPresentation,
-  encodeAnalyticsState,
+  loadAnalyticsSnapshot,
   type PersistedAnalyticsState,
   rowKey,
   type WarmAnalyticsPresentation,
 } from "../src/gui/analytics-state.js";
+import {
+  type AnalyticsPersistDelta,
+  type AnalyticsStore,
+  createAnalyticsStore,
+} from "../src/gui/analytics-store.js";
 import { resolveHostTimeZone } from "../src/gui/time-zone.js";
 import {
   __resetTemporalSnapshotForTests,
@@ -41,6 +49,12 @@ import type {
   OpenCodeStorageSnapshot,
   OpenCodeStorageSnapshotResult,
 } from "../src/lib/opencode-storage.js";
+import {
+  encodeAnalyticsState,
+  readLegacyAnalyticsPresentation,
+  writeLegacyAnalyticsPresentation,
+  writeLegacyAnalyticsSnapshot,
+} from "./helpers/legacy-analytics-files.js";
 
 const capturedDatasets = vi.hoisted((): UsageAnalyticsDataset[] => []);
 
@@ -751,6 +765,93 @@ describe("analytics engine: rollup views and coverage", () => {
     const reads = calls.filter((call) => call.method === "loadCompletedRows");
     expect(reads).toHaveLength(1);
     expect(reads[0]?.params).not.toHaveProperty("sinceMs");
+  });
+
+  /**
+   * The measured P0: opening a project re-read every message payload of that
+   * project (124 s on a real 7.6 GB source, 141 s after a restart) before it
+   * returned its first frame, even though the loaded index already held those
+   * rows. A scoped refresh may still run - it certifies the window - but it runs
+   * behind a stale answer instead of in front of it.
+   */
+  it("answers a project from the loaded index without reading its payloads", async () => {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("7d");
+    await first.engine.project("p1", "7d");
+    await flushAsync();
+    const saved = first.savedStates[first.savedStates.length - 1];
+    if (!saved) throw new Error("expected a persisted index");
+    const persisted = cloneState(saved);
+    await first.engine.close();
+
+    const calls: ReaderCall[] = [];
+    const second = harness(db, {
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => cloneState(persisted),
+    });
+    calls.length = 0;
+    const project = await second.engine.project("p1", "7d");
+    // Nothing was read before the answer went out...
+    expect(calls.filter((call) => call.method === "loadCompletedRows")).toHaveLength(0);
+    // Derived, not certified: the answer says so instead of claiming freshness.
+    expect(project.stale).toBe(true);
+    expect(project.usage.stale).toBe(true);
+    expect(project.totals.input).toBeGreaterThan(0);
+    // ...and the certification read still happens, behind that answer.
+    await flushAsync();
+    expect(calls.filter((call) => call.method === "loadCompletedRows").length).toBeGreaterThan(0);
+    await second.engine.close();
+  });
+
+  /**
+   * The reopen half of the P0: a sidecar saved after the index cannot certify
+   * coverage, so the project read used to run in front of the first frame even
+   * though the loaded extent already covered the requested window.
+   */
+  it("answers a project from a covering index when the sidecar is newer", async () => {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    const saved = first.savedStates[first.savedStates.length - 1];
+    if (!saved) throw new Error("expected a persisted index");
+    const presentation = first.savedPresentations[first.savedPresentations.length - 1];
+    if (!presentation) throw new Error("expected a persisted presentation");
+    const persisted = cloneState(saved);
+    await first.engine.close();
+    const newerSidecar: WarmAnalyticsPresentation = {
+      ...structuredClone(presentation),
+      sourceIdentity: db.identity,
+      savedAtMs: NOW + 60_000,
+    };
+
+    const calls: ReaderCall[] = [];
+    const second = harness(db, {
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => cloneState(persisted),
+      loadPresentation: async () => structuredClone(newerSidecar),
+    });
+    calls.length = 0;
+    // The shape under test: an index that already covers the window, and a
+    // sidecar saved after it, so nothing certifies coverage yet.
+    expect(persisted.extent).toEqual({ sinceMs: NOW - 24 * HOUR, untilMs: NOW });
+    expect(persisted.frontierAtMs).toBe(NOW);
+    const project = await second.engine.project("p1", "24h");
+    expect(calls.filter((call) => call.method === "loadCompletedRows")).toHaveLength(0);
+    expect(project.stale).toBe(true);
+    expect(project.totals.input).toBe(300);
+    // The scoped read that certifies this window still runs, behind that frame.
+    await flushAsync();
+    expect(
+      calls.some(
+        (call) =>
+          call.method === "loadCompletedRows" &&
+          Array.isArray(call.params?.sessionIDs) &&
+          (call.params.sessionIDs as string[]).includes("ses_root"),
+      ),
+    ).toBe(true);
+    await second.engine.close();
   });
 
   it("matches createUsageAnalytics exactly on a mixed dataset", async () => {
@@ -1659,10 +1760,18 @@ describe("analytics engine: scope reads", () => {
     });
 
     const after = await engine.project("p1", "7d");
-    // The unseen second external copy must be discovered even though one
-    // same-fingerprint external occurrence was already indexed.
-    expect(after.totals.input).toBe(200);
+    // The restarted index only knows the external copies it has already seen, so
+    // the first frame is that stale aggregate - served stale, never certified.
+    expect(after.stale).toBe(true);
+    expect(after.usage.stale).toBe(true);
+    expect(after.totals.input).toBe(300);
     await flushAsync();
+    // The scoped read behind that frame must still discover the unseen second
+    // external copy even though one same-fingerprint external occurrence was
+    // already indexed, and the next read is the exact certified total.
+    const certified = await engine.project("p1", "7d");
+    expect(certified.stale).toBe(false);
+    expect(certified.totals.input).toBe(200);
     const latest = savedStates[savedStates.length - 1];
     expect(latest?.occurrences.get("msg!2")?.updatedAtMs).toBe(NOW - HOUR);
     await engine.close();
@@ -2625,7 +2734,7 @@ describe("analytics engine: warm presentation and scheduler behavior", () => {
     await engine.close();
   });
 
-  it("refreshes the session DTO when only the recorded reasoning effort changes", async () => {
+  it("persists a changed recorded reasoning effort and refreshes the session DTO", async () => {
     const db = baseDb();
     const { engine, savedStates, setNow } = harness(db);
     await engine.session("ses_root");
@@ -2648,7 +2757,9 @@ describe("analytics engine: warm presentation and scheduler behavior", () => {
 
       const session = await engine.session("ses_root");
       expect(session.steps.find((step) => step.messageId === "msg_b")?.model?.effort).toBe(variant);
-      expect(savedStates.length).toBe(compactWrites);
+      // Effort is part of the compact occurrence now, so a change is persisted.
+      expect(savedStates.length).toBe(compactWrites + index + 1);
+      expect(savedStates.at(-1)?.occurrences.get("msg_b")?.variant).toBe(variant);
     }
     await engine.close();
   });
@@ -2736,7 +2847,15 @@ describe("analytics engine: warm presentation and scheduler behavior", () => {
     expect(warmHome.usage.totals.input).toBe(711);
     secondNow = NOW + 2 * HOUR;
     await second.refresh();
-    await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0));
+    // Wait for the sidecar write the advanced-clock refresh produced, not for
+    // "a write": every commit that still holds a useful presentation queues one,
+    // and a queued payload is read when the drain reaches it, so a write that
+    // carries an older save stamp can be drained before the invalidation and is
+    // not the sidecar a restart reads back. Only the write stamped with the
+    // advanced clock observed the expiry, so bind the assertion to that one.
+    await vi.waitFor(() => {
+      expect(writes[writes.length - 1]?.savedAtMs).toBe(NOW + 2 * HOUR);
+    });
     const invalidated = writes[writes.length - 1];
     expect(invalidated?.home["24h"]).toBeUndefined();
 
@@ -4673,5 +4792,677 @@ describe("analytics engine: scoped provider/model lifetime", () => {
     await flushAsync();
     expect(calls.slice(baseline).filter((call) => call.method === "withSnapshot")).toHaveLength(1);
     await engine.close();
+  });
+});
+
+describe("analytics engine: interval activity", () => {
+  it("keeps recorded effort across a warm restart without a source read", async () => {
+    const db = baseDb();
+    db.rows.push(
+      row(
+        "ses_root",
+        "msg_effort_default",
+        NOW - HOUR + 1_000,
+        { input: 500 },
+        {
+          variant: "default",
+        },
+      ),
+      row("ses_root", "msg_effort_high", NOW - HOUR + 2_000, { input: 600 }, { variant: "high" }),
+      row("ses_root", "msg_effort_empty", NOW - HOUR + 3_000, { input: 700 }, { variant: "" }),
+      row("ses_root", "msg_effort_none", NOW - HOUR + 4_000, { input: 800 }),
+    );
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    await first.engine.close();
+    const persisted = first.savedStates.at(-1);
+    if (!persisted) throw new Error("expected a persisted state");
+    expect(persisted.occurrences.get("msg_effort_default")?.variant).toBe("default");
+    expect(persisted.occurrences.get("msg_effort_high")?.variant).toBe("high");
+
+    const calls: ReaderCall[] = [];
+    const second = harness(db, {
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => structuredClone(persisted),
+    });
+    const result = await second.engine.activity({
+      intervals: [{ startMs: NOW - 2 * HOUR, endMs: NOW }],
+      providerIds: ["openai"],
+    });
+
+    // A warm activity read hydrates the persisted model only.
+    expect(calls).toHaveLength(0);
+    const entries = result.intervals[0]?.entries ?? [];
+    expect(entries.map((entry) => entry.effort)).toEqual(["default", "high", undefined]);
+    expect(
+      entries.find((entry) => entry.effort === "default")?.tokens.input,
+    ).toBeGreaterThanOrEqual(500);
+    expect(entries.find((entry) => entry.effort === "high")?.tokens.input).toBeGreaterThanOrEqual(
+      600,
+    );
+    expect(entries.some((entry) => entry.effort === "")).toBe(false);
+    await second.engine.close();
+  });
+
+  it("reports incomplete activity coverage when the index starts after the interval", async () => {
+    const db = baseDb();
+    const { engine } = harness(db);
+    // The 24h refresh indexes only the last day, so a two-day-old interval was
+    // never read: an empty result there is not evidence of no activity.
+    await engine.home("24h");
+    await flushAsync();
+
+    const result = await engine.activity({
+      intervals: [{ startMs: NOW - 2 * DAY, endMs: NOW - 2 * DAY + HOUR }],
+      providerIds: ["openai"],
+    });
+
+    expect(result.coverage?.complete).toBe(false);
+    await engine.close();
+  });
+
+  it("reports incomplete activity coverage when the index ends before the interval", async () => {
+    const db = baseDb();
+    const { engine, setNow } = harness(db);
+    await engine.home("24h");
+    await flushAsync();
+    // Two hours later the newest interval reaches past the last indexed sync.
+    setNow(NOW + 2 * HOUR);
+
+    const result = await engine.activity({
+      intervals: [{ startMs: NOW + HOUR, endMs: NOW + HOUR + HOUR / 2 }],
+      providerIds: ["openai"],
+    });
+
+    expect(result.coverage).toMatchObject({ complete: false, stale: true });
+    await engine.close();
+  });
+
+  it("certifies activity coverage for an interval inside the indexed extent", async () => {
+    const db = baseDb();
+    const { engine } = harness(db);
+    await engine.home("24h");
+    await flushAsync();
+
+    const result = await engine.activity({
+      intervals: [{ startMs: NOW - 2 * HOUR, endMs: NOW - HOUR }],
+      providerIds: ["openai"],
+    });
+
+    expect(result.coverage).toEqual({ complete: true, stale: false });
+    expect(result.intervals[0]?.entries.length).toBeGreaterThan(0);
+    await engine.close();
+  });
+
+  /**
+   * A worker restarted well inside the refresh interval (no refresh is due by
+   * time) whose presentation was saved after its last index checkpoint, as a
+   * close does.
+   */
+  async function restartedAfterClose() {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    await first.engine.close();
+    const persisted = first.savedStates.at(-1);
+    const presentation = first.savedPresentations.at(-1);
+    if (!persisted || !presentation) throw new Error("expected persisted state");
+    const warm: WarmAnalyticsPresentation = {
+      ...structuredClone(presentation),
+      sourceIdentity: db.identity,
+      savedAtMs: (persisted.savedAtMs ?? NOW) + 60_000,
+    };
+    const second = harness(db, {
+      now: NOW + 2 * 60_000,
+      loadSnapshot: async () => cloneState(persisted),
+      loadPresentation: async () => structuredClone(warm),
+    });
+    const query = {
+      intervals: [{ startMs: NOW - 2 * HOUR, endMs: NOW - HOUR }],
+      providerIds: ["openai"],
+    };
+    return { db, second, query };
+  }
+
+  it("refreshes at once when a restart finds the presentation newer than the index", async () => {
+    const { second, query } = await restartedAfterClose();
+    expect((await second.engine.activity(query)).coverage).toEqual({
+      complete: false,
+      stale: false,
+    });
+    await vi.waitFor(async () =>
+      expect((await second.engine.activity(query)).coverage).toEqual({
+        complete: true,
+        stale: false,
+      }),
+    );
+    await second.engine.close();
+  });
+
+  it("retries a failed restart refresh only when the interval is due", async () => {
+    const { db, second, query } = await restartedAfterClose();
+    const snapshotReads = () =>
+      second.calls.filter((call) => call.method === "withSnapshot").length;
+    db.status = "unreadable";
+    // The first read starts the restart refresh at once; it fails.
+    await second.engine.activity(query);
+    await vi.waitFor(() => expect(snapshotReads()).toBe(1));
+    await flushAsync();
+    // Further reads inside the interval neither force nor queue another read.
+    for (let index = 0; index < 5; index += 1) {
+      expect((await second.engine.activity(query)).coverage?.complete).toBe(false);
+    }
+    await flushAsync();
+    expect(snapshotReads()).toBe(1);
+    // Once the interval is due and the source is back, coverage recovers.
+    db.status = "ok";
+    second.setNow(NOW + 2 * 60_000 + INTERVAL);
+    await vi.waitFor(async () =>
+      expect((await second.engine.activity(query)).coverage?.complete).toBe(true),
+    );
+    await second.engine.close();
+  });
+
+  it("notifies the host when a refresh only advances the activity coverage", async () => {
+    const db = baseDb();
+    const { engine, setNow, generations } = harness(db);
+    const query = {
+      intervals: [{ startMs: NOW + HOUR, endMs: NOW + HOUR + HOUR / 2 }],
+      providerIds: ["openai"],
+    };
+    await engine.home("24h");
+    await flushAsync();
+    // The first read is answered from an index that ends before the interval,
+    // so its attribution cannot be certified.
+    setNow(NOW + 2 * HOUR);
+    expect((await engine.activity(query)).coverage).toMatchObject({ complete: false });
+    const before = generations.length;
+
+    // The scheduled refresh advances only the extent: no indexed row changes,
+    // yet coverage becomes certified, so the host must be told to re-derive.
+    await vi.waitFor(() => expect(generations.length).toBeGreaterThan(before));
+    expect((await engine.activity(query)).coverage).toEqual({ complete: true, stale: false });
+    await engine.close();
+  });
+});
+
+describe("analytics engine: activity without full model hydration", () => {
+  function without<K extends keyof OpenCodeRawAssistantRow>(
+    value: OpenCodeRawAssistantRow,
+    key: K,
+  ): OpenCodeRawAssistantRow {
+    const copy = { ...value };
+    delete copy[key];
+    return copy;
+  }
+
+  function activityDb(): FakeDb {
+    const db = baseDb();
+    const extra = [
+      // One fork group whose copies record different efforts: the owner
+      // selection, not the first copy, decides the reported effort.
+      row("ses_root", "msg_effort_fork", NOW - 3 * HOUR, { input: 30 }, { variant: "high" }),
+      row("ses_other", "msg_effort_copy", NOW - 3 * HOUR, { input: 30 }, { variant: "low" }),
+      without(row("ses_root", "msg_unidentified", NOW - 4 * HOUR, { input: 40 }), "modelID"),
+      without(row("ses_root", "msg_unmatched", NOW - 4 * HOUR, { input: 50 }), "providerID"),
+      without(
+        row("ses_other", "msg_unpriced", NOW - 5 * HOUR, { input: 60 }, { modelID: "no-model" }),
+        "cost",
+      ),
+      row("ses_other", "msg_zero", NOW - 2 * HOUR, { input: 0, output: 0 }),
+      row("ses_other", "msg_month", NOW - 20 * DAY, { input: 70 }),
+      row(
+        "ses_other",
+        "msg_year",
+        NOW - 200 * DAY,
+        { input: 80 },
+        { providerID: "anthropic", modelID: "claude-sonnet-4-5" },
+      ),
+    ];
+    for (const entry of extra) {
+      db.rows.push(entry);
+      db.updatedAt.set(rowKey(entry.sessionID, entry.messageID), entry.completedAtMs);
+    }
+    return db;
+  }
+
+  // The first interval ends exactly at the fork group's completion, the second
+  // starts there: the group belongs to the first interval only.
+  const recent = {
+    intervals: [
+      { startMs: NOW - 6 * HOUR, endMs: NOW - 3 * HOUR },
+      { startMs: NOW - 3 * HOUR, endMs: NOW },
+    ],
+    providerIds: ["openai", "anthropic"],
+  };
+  const older = {
+    intervals: [
+      { startMs: NOW - 300 * DAY, endMs: NOW - 10 * DAY },
+      { startMs: NOW - 6 * HOUR, endMs: NOW },
+    ],
+    providerIds: ["openai", "anthropic"],
+  };
+
+  async function persistedIndex(db: FakeDb): Promise<AnalyticsState> {
+    const first = harness(db);
+    await first.engine.home("lifetime");
+    await flushAsync();
+    await first.engine.close();
+    const saved = first.savedStates.at(-1);
+    if (!saved) throw new Error("expected a persisted index");
+    return cloneState(saved);
+  }
+
+  /** Activity from an engine whose full model is hydrated before the read. */
+  async function hydratedActivity(
+    db: FakeDb,
+    persisted: AnalyticsState,
+    query: typeof recent,
+    now = NOW,
+  ) {
+    const reference = harness(db, { now, loadSnapshot: async () => cloneState(persisted) });
+    await reference.engine.home("lifetime");
+    const result = await reference.engine.activity(query);
+    expect((await reference.engine.stats()).phases?.modelUpdate?.count).toBeGreaterThan(0);
+    await reference.engine.close();
+    return result;
+  }
+
+  function phaseCount(stats: { phases?: Record<string, { count: number }> }, label: string) {
+    return stats.phases?.[label]?.count ?? 0;
+  }
+
+  it("answers activity reads exactly without hydrating the full model", async () => {
+    const db = activityDb();
+    const persisted = await persistedIndex(db);
+    const { engine } = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+
+    const first = await engine.activity(recent);
+    // An older start extends the activity model instead of rebuilding it.
+    const second = await engine.activity(older);
+    const again = await engine.activity(recent);
+    const stats = await engine.stats();
+    expect(phaseCount(stats, "modelUpdate")).toBe(0);
+    expect(phaseCount(stats, "activityModelUpdate")).toBe(2);
+
+    expect(first).toEqual(await hydratedActivity(db, persisted, recent));
+    expect(second).toEqual(await hydratedActivity(db, persisted, older));
+    expect(again).toEqual(first);
+
+    const [before, after] = first.intervals;
+    // The fork group is owned once, with the owner's recorded effort.
+    expect(before?.entries.filter((entry) => entry.modelId === "gpt-5")).toHaveLength(1);
+    expect(before?.entries.find((entry) => entry.modelId === "gpt-5")?.stepCount).toBe(1);
+    expect(before?.unidentifiedSteps).toBe(1);
+    expect(before?.unmatchedSteps).toBe(1);
+    expect(before?.incomplete).toBe(true);
+    expect(after?.entries.map((entry) => entry.stepCount)).toEqual([3]);
+    expect(second.intervals[0]?.entries.map((entry) => entry.modelId)).toEqual([
+      "claude-sonnet-4-5",
+      "gpt-5",
+    ]);
+    expect(first.coverage).toEqual({ complete: true, stale: false });
+    await engine.close();
+  });
+
+  it("keeps the activity model exact across incremental refreshes", async () => {
+    const db = activityDb();
+    const persisted = await persistedIndex(db);
+    const scoped = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    await scoped.engine.activity(recent);
+
+    // New activity, an in-place revision, a removal, a changed effort and a
+    // step whose revised completion moves it before the activity model's bound.
+    const added = row("ses_root", "msg_new", NOW + 5 * 60_000, { input: 11 });
+    db.rows.push(added);
+    db.updatedAt.set(rowKey(added.sessionID, added.messageID), NOW + 5 * 60_000);
+    const update = (messageId: string, change: Partial<OpenCodeRawAssistantRow>, at: number) => {
+      const index = db.rows.findIndex((entry) => entry.messageID === messageId);
+      const current = db.rows[index];
+      if (!current) throw new Error(`expected ${messageId}`);
+      db.rows[index] = { ...current, ...change };
+      db.updatedAt.set(rowKey(current.sessionID, messageId), at);
+    };
+    update(
+      "msg_b",
+      { tokens: { input: 200, output: 77, reasoning: 0, cacheRead: 0, cacheWrite: 0 } },
+      NOW + 6 * 60_000,
+    );
+    update("msg_effort_fork", { variant: "medium" }, NOW + 7 * 60_000);
+    update("msg_effort_copy", { variant: "medium" }, NOW + 7 * 60_000);
+    update(
+      "msg_unpriced",
+      { createdAtMs: NOW - 9 * HOUR, completedAtMs: NOW - 9 * HOUR },
+      NOW + 8 * 60_000,
+    );
+    db.rows = db.rows.filter((entry) => entry.messageID !== "msg_o");
+    const later = NOW + INTERVAL + 10 * 60_000;
+    scoped.setNow(later);
+    const shifted = {
+      ...recent,
+      intervals: [
+        { startMs: NOW - 6 * HOUR, endMs: NOW - 3 * HOUR },
+        { startMs: NOW - 3 * HOUR, endMs: later },
+      ],
+    };
+    // A stale read schedules the bounded background refresh on its own.
+    const generations = scoped.generations.length;
+    expect((await scoped.engine.activity(shifted)).coverage?.stale).toBe(true);
+    await vi.waitFor(() => expect(scoped.generations.length).toBeGreaterThan(generations));
+    await flushAsync();
+
+    const result = await scoped.engine.activity(shifted);
+    expect(result.coverage).toEqual({ complete: true, stale: false });
+    const stats = await scoped.engine.stats();
+    expect(phaseCount(stats, "modelUpdate")).toBe(0);
+    const saved = scoped.savedStates.at(-1);
+    if (!saved) throw new Error("expected a persisted index");
+    expect(result).toEqual(await hydratedActivity(db, cloneState(saved), shifted, later));
+    expect(result.intervals[0]?.entries.find((entry) => entry.modelId === "gpt-5")?.effort).toBe(
+      "medium",
+    );
+    expect(result.intervals[0]?.unpricedTokens).toBe(0);
+    await scoped.engine.close();
+  });
+
+  it("sums an hour in index order when a read widens inside that hour", async () => {
+    const db = baseDb();
+    const hour = Math.floor((NOW - 3 * HOUR) / HOUR) * HOUR;
+    // Recorded costs whose float sum depends on the addition order.
+    const costs = [0.2, 0.3, 0.1];
+    costs.forEach((cost, index) => {
+      const entry = row(
+        "ses_other",
+        `msg_float_${index}`,
+        hour + (index + 1) * 10 * 60_000,
+        { input: 5 },
+        { modelID: "no-model", cost },
+      );
+      db.rows.push(entry);
+      db.updatedAt.set(rowKey(entry.sessionID, entry.messageID), entry.completedAtMs);
+    });
+    const persisted = await persistedIndex(db);
+    const { engine } = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    const query = (startMs: number) => ({
+      intervals: [{ startMs, endMs: hour + HOUR }],
+      providerIds: ["openai"],
+    });
+    // The first read starts after the first two steps; the second covers all.
+    await engine.activity(query(hour + 25 * 60_000));
+    const widened = await engine.activity(query(hour));
+    expect(phaseCount(await engine.stats(), "modelUpdate")).toBe(0);
+    expect(widened).toEqual(await hydratedActivity(db, persisted, query(hour)));
+    await engine.close();
+  });
+
+  it("uses the full model once it is hydrated", async () => {
+    const db = activityDb();
+    const persisted = await persistedIndex(db);
+    const { engine } = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    const scoped = await engine.activity(recent);
+    await engine.home("lifetime");
+    const builds = phaseCount(await engine.stats(), "activityModelUpdate");
+
+    expect(await engine.activity(older)).toEqual(await hydratedActivity(db, persisted, older));
+    expect(await engine.activity(recent)).toEqual(scoped);
+    expect(phaseCount(await engine.stats(), "activityModelUpdate")).toBe(builds);
+    await engine.close();
+  });
+});
+
+describe("SQLite analytics store parity with the JSON baseline", () => {
+  type Mode = "json" | "sqlite";
+
+  function parityDb(): FakeDb {
+    const db = baseDb();
+    const extra = [
+      row("ses_root", "msg_effort", NOW - 3 * HOUR, { input: 30 }, { variant: "high" }),
+      row(
+        "ses_child",
+        "msg_missing_cache",
+        NOW - 5 * HOUR,
+        { input: 7, output: 3 },
+        { cacheReadMissing: true, cacheWriteMissing: true, cost: undefined },
+      ),
+      row("ses_other", "msg_zero", NOW - 4 * HOUR, { input: 0, output: 0 }),
+      row("ses_other", "msg_month", NOW - 20 * DAY, { input: 50 }, { modelID: "gpt-5-mini" }),
+      row("ses_other", "msg_year", NOW - 200 * DAY, { input: 60 }, { providerID: "anthropic" }),
+    ];
+    for (const entry of extra) {
+      db.rows.push(entry);
+      db.updatedAt.set(rowKey(entry.sessionID, entry.messageID), entry.completedAtMs);
+    }
+    return db;
+  }
+
+  // A no-change global refresh deliberately does not checkpoint the compact
+  // index; whether a still-pending earlier write happens to capture its newer
+  // frontier depends only on write latency. Both backends therefore let queued
+  // writes finish before the next step, so the comparison never depends on how
+  // slow the JSON file write is.
+  const inFlight = new Set<Promise<boolean>>();
+  function trackWrite(write: Promise<boolean>): Promise<boolean> {
+    inFlight.add(write);
+    void write.finally(() => inFlight.delete(write));
+    return write;
+  }
+  async function settle(): Promise<void> {
+    do {
+      await Promise.allSettled([...inFlight]);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    } while (inFlight.size > 0);
+  }
+  /** Stores this describe created for the SQLite mode; closed with their engine. */
+  const openStores: AnalyticsStore[] = [];
+  /**
+   * Close one engine and let every write it queued land before anything reads
+   * the persisted files again. `close()` bounds its drain at two seconds, so on
+   * a loaded machine the final sidecar/index writes could still be in flight
+   * here — and a restart that read the files then saw an epoch one clock step
+   * older, which is the off-by-a-minute window the full run once reported.
+   */
+  async function closeEngine(engine: ReturnType<typeof createAnalyticsEngine>): Promise<void> {
+    await engine.close();
+    await settle();
+    for (const store of openStores.splice(0)) store.close();
+  }
+
+  function engineFor(
+    mode: Mode,
+    db: FakeDb,
+    root: string,
+    clock: { value: number },
+    calls: ReaderCall[] = [],
+    indexOnly = false,
+  ) {
+    const persistence: {
+      loadSnapshot?: (path: string) => Promise<AnalyticsState | undefined>;
+      saveSnapshot?: (path: string, state: AnalyticsState, savedAtMs: number) => Promise<boolean>;
+      loadPresentation?: (path: string) => Promise<WarmAnalyticsPresentation | undefined>;
+      savePresentation?: (
+        path: string,
+        state: AnalyticsState,
+        savedAtMs: number,
+      ) => Promise<boolean>;
+      store?: AnalyticsStore;
+    } =
+      mode === "json"
+        ? {
+            loadSnapshot: loadAnalyticsSnapshot,
+            saveSnapshot: (path: string, state: AnalyticsState, savedAtMs: number) =>
+              trackWrite(writeLegacyAnalyticsSnapshot(path, state, savedAtMs)),
+            loadPresentation: readLegacyAnalyticsPresentation,
+            savePresentation: (path: string, state: AnalyticsState, savedAtMs: number) =>
+              trackWrite(writeLegacyAnalyticsPresentation(path, state, savedAtMs)),
+          }
+        : {};
+    if (mode !== "json") {
+      // The store's own writes must join the tracked set too: a restart below
+      // may only read the database once every queued write has landed, in
+      // either backend. `close()` bounds its own drain, so under a loaded
+      // machine the last writes can still be in flight when it returns.
+      const store = createAnalyticsStore({ snapshotPath: join(root, "analytics-v3.json") });
+      openStores.push(store);
+      persistence.store = {
+        ...store,
+        saveSnapshot: (state: AnalyticsState, savedAtMs: number, delta?: AnalyticsPersistDelta) =>
+          trackWrite(store.saveSnapshot(state, savedAtMs, delta)),
+        savePresentation: (state: AnalyticsState, savedAtMs: number) =>
+          trackWrite(store.savePresentation(state, savedAtMs)),
+      };
+    }
+    return createAnalyticsEngine({
+      // Index-only restarts see an unreadable source, so every DTO, including
+      // detail-only metadata such as reasoning effort, comes from the persisted
+      // occurrences rather than a corrective source read.
+      reader: createFakeReader(indexOnly ? { ...db, status: "unreadable" } : db, calls),
+      now: () => clock.value,
+      refreshIntervalMs: INTERVAL,
+      snapshotPath: join(root, "analytics-v3.json"),
+      ...persistence,
+      // Index-only restarts rebuild every DTO from the persisted occurrences.
+      ...(indexOnly
+        ? { loadPresentation: async () => undefined, savePresentation: async () => true }
+        : {}),
+    });
+  }
+
+  async function views(engine: ReturnType<typeof createAnalyticsEngine>) {
+    const homes = [];
+    for (const range of ["24h", "7d", "30d", "lifetime"] as const) {
+      homes.push(await engine.home(range));
+    }
+    const projects = [];
+    for (const projectId of ["p1", "p2"]) {
+      for (const range of ["7d", "lifetime"] as const) {
+        projects.push(await engine.project(projectId, range));
+      }
+    }
+    const sessions = [];
+    for (const sessionId of ["ses_root", "ses_child", "ses_other"]) {
+      sessions.push(await engine.session(sessionId));
+    }
+    const groups = [];
+    for (const dimension of ["model", "provider"] as const) {
+      groups.push(await engine.groups({ range: "lifetime", dimension }));
+    }
+    const activity = await engine.activity({
+      intervals: [
+        { startMs: NOW - 6 * HOUR, endMs: NOW },
+        { startMs: NOW - 30 * DAY, endMs: NOW - 10 * DAY },
+      ],
+      providerIds: ["openai", "anthropic"],
+    });
+    return { homes, projects, sessions, groups, activity };
+  }
+
+  /** One shared history: revisions, removals, fork copies, a source replacement. */
+  async function scenario(mode: Mode, root: string) {
+    const db = parityDb();
+    const clock = { value: NOW };
+    const observed: unknown[] = [];
+
+    const first = engineFor(mode, db, root, clock);
+    await views(first);
+    await settle();
+    // New activity, an in-place revision, a removal and a changed effort.
+    const added = row("ses_root", "msg_new", NOW + 5 * 60_000, { input: 11 });
+    db.rows.push(added);
+    db.updatedAt.set(rowKey(added.sessionID, added.messageID), NOW + 5 * 60_000);
+    const revisedIndex = db.rows.findIndex((entry) => entry.messageID === "msg_b");
+    const revised = db.rows[revisedIndex];
+    if (!revised) throw new Error("expected msg_b");
+    db.rows[revisedIndex] = { ...revised, tokens: { ...revised.tokens, output: 77 } };
+    db.updatedAt.set(rowKey("ses_root", "msg_b"), NOW + 6 * 60_000);
+    db.rows = db.rows.filter((entry) => entry.messageID !== "msg_o");
+    const effortIndex = db.rows.findIndex((entry) => entry.messageID === "msg_effort");
+    const effort = db.rows[effortIndex];
+    if (!effort) throw new Error("expected msg_effort");
+    db.rows[effortIndex] = { ...effort, variant: "low" };
+    db.updatedAt.set(rowKey("ses_root", "msg_effort"), NOW + 7 * 60_000);
+    clock.value = NOW + INTERVAL + 10 * 60_000;
+    await first.refresh();
+    observed.push(await views(first));
+    await closeEngine(first);
+
+    // Restart on the persisted index.
+    clock.value += 60_000;
+    const second = engineFor(mode, db, root, clock);
+    observed.push(await views(second));
+    await settle();
+    await second.refresh();
+    observed.push(await views(second));
+    await closeEngine(second);
+    const indexOnly = engineFor(mode, db, root, clock, [], true);
+    observed.push(await views(indexOnly));
+    await closeEngine(indexOnly);
+
+    // Source database replacement: a different file with different history.
+    db.identity = identity({ inode: "999" });
+    db.rows = db.rows.filter((entry) => entry.sessionID !== "ses_other");
+    clock.value += INTERVAL + 60_000;
+    const third = engineFor(mode, db, root, clock);
+    await third.refresh();
+    observed.push(await views(third));
+    await closeEngine(third);
+    clock.value += 60_000;
+    const fourth = engineFor(mode, db, root, clock);
+    observed.push(await views(fourth));
+    await closeEngine(fourth);
+    const fifth = engineFor(mode, db, root, clock, [], true);
+    observed.push(await views(fifth));
+    await closeEngine(fifth);
+    return observed;
+  }
+
+  it("serves identical Home, Project, Session, group and activity results across restarts", async () => {
+    const jsonRoot = mkdtempSync(join(tmpdir(), "ocq-parity-json-"));
+    const sqliteRoot = mkdtempSync(join(tmpdir(), "ocq-parity-sqlite-"));
+    try {
+      const json = await scenario("json", jsonRoot);
+      const sqlite = await scenario("sqlite", sqliteRoot);
+      expect(sqlite).toEqual(json);
+      expect(existsSync(join(sqliteRoot, "analytics.sqlite"))).toBe(true);
+      expect(existsSync(join(sqliteRoot, "analytics-v3.json"))).toBe(false);
+      expect(existsSync(join(jsonRoot, "analytics.sqlite"))).toBe(false);
+    } finally {
+      rmSync(jsonRoot, { recursive: true, force: true });
+      rmSync(sqliteRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("restarts from a migrated JSON index with identical results and no full source projection", async () => {
+    const legacyRoot = mkdtempSync(join(tmpdir(), "ocq-parity-migrate-"));
+    const referenceRoot = mkdtempSync(join(tmpdir(), "ocq-parity-reference-"));
+    try {
+      const prime = async (root: string) => {
+        const clock = { value: NOW };
+        const engine = engineFor("json", parityDb(), root, clock);
+        await views(engine);
+        await closeEngine(engine);
+      };
+      await prime(legacyRoot);
+      await prime(referenceRoot);
+      expect(existsSync(join(legacyRoot, "analytics-v3.json"))).toBe(true);
+
+      const calls: ReaderCall[] = [];
+      const migrated = engineFor("sqlite", parityDb(), legacyRoot, { value: NOW + 60_000 }, calls);
+      const after = await views(migrated);
+      await closeEngine(migrated);
+      const reference = engineFor("json", parityDb(), referenceRoot, { value: NOW + 60_000 });
+      const expected = await views(reference);
+      await closeEngine(reference);
+
+      expect(after).toEqual(expected);
+      expect(fullReads(calls)).toEqual([]);
+      expect(existsSync(join(legacyRoot, "analytics-v3.json"))).toBe(false);
+      expect(existsSync(join(legacyRoot, "analytics-v3.json.presentation.json"))).toBe(false);
+      expect(existsSync(join(legacyRoot, "analytics.sqlite"))).toBe(true);
+    } finally {
+      rmSync(legacyRoot, { recursive: true, force: true });
+      rmSync(referenceRoot, { recursive: true, force: true });
+    }
   });
 });

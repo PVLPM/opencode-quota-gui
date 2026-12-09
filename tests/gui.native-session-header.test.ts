@@ -1,9 +1,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { type Component, createComponent } from "solid-js";
+import { renderToString } from "solid-js/web";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { orderCardsByPreference } from "../src/contracts/card-order.js";
 import type {
   PrimaryQuotaWindowRef,
@@ -19,6 +19,7 @@ import type {
   TemporalStatusSnapshot,
 } from "../src/contracts/temporal.js";
 import { revealDashboardPanel } from "../src/native/panel-open.js";
+import * as sessionHeader from "../src/native/session-header.js";
 import {
   buildSessionHeaderView,
   fitHeaderTokens,
@@ -35,7 +36,6 @@ import {
 } from "../src/native/session-header-preview.js";
 import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
 import { visibleCards } from "../src/ui/view-model.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Stage 6 `session.header` Slot.
@@ -58,65 +58,36 @@ const preferences: DisplayPreferences = {
   detailed: false,
 };
 
-interface SsrGraph {
-  renderToString: (fn: () => unknown) => string;
-  createComponent: (component: unknown, props: unknown) => unknown;
-  load: (modulePath: string) => Promise<Record<string, unknown>>;
-}
-
-let server: ViteDevServer | undefined;
-let graph: SsrGraph;
-let stripModule: Record<string, unknown>;
-let previewModule: Record<string, unknown>;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    plugins: [solid({ include: [/src\/native\//, /src\/ui\//], ssr: true })],
-    resolve: {
-      dedupe: ["solid-js", "solid-js/web", "solid-js/store"],
-      alias: [
-        {
-          find: /^\.\.?\/opencode-ui$/,
-          replacement: path.join(repoRoot, "src/native/ui.tsx"),
-        },
-        {
-          find: /^\.\/provider-logo$/,
-          replacement: path.join(repoRoot, "src/native/provider-logo.tsx"),
-        },
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const web = (await created.ssrLoadModule("solid-js/web")) as {
-    renderToString: SsrGraph["renderToString"];
-  };
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createComponent: SsrGraph["createComponent"];
-  };
-  graph = {
-    renderToString: web.renderToString,
-    createComponent: core.createComponent,
-    load: (modulePath) => created.ssrLoadModule(modulePath) as Promise<Record<string, unknown>>,
-  };
-  stripModule = await graph.load(path.join(repoRoot, "src/native/session-header.tsx"));
-  previewModule = stripModule;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// The Desktop bundle fills the product's one replaceability seam with the
+// native primitives: `src/ui/opencode-ui.ts` becomes `src/native/ui.tsx`, and
+// the web provider mark (a served SVG path) becomes the inlined native one.
+vi.mock("../src/ui/opencode-ui.js", async () => await import("../src/native/ui.js"));
+vi.mock(
+  "../src/ui/components/provider-logo.js",
+  async () => await import("../src/native/provider-logo.js"),
+);
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
 function render(component: unknown, props: unknown): string {
-  return graph.renderToString(() => graph.createComponent(component, props));
+  // SAFETY: every caller passes a shipped component and the props it reads; the
+  // helper only needs the markup, so the pair stays component-agnostic here.
+  return renderToString(() => createComponent(component as Component<never>, props as never));
+}
+
+/**
+ * One exact selector's declaration block, whitespace collapsed, so a wrapped
+ * declaration is still read as one claim: the formatter decides where a line
+ * breaks, not what the sheet says. Comments are dropped first: prose may name an
+ * element the sheet must not style.
+ */
+function ruleBody(css: string, selector: string): string {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const rules = css.replaceAll(/\/\*[\s\S]*?\*\//gu, "");
+  const body = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`, "u").exec(rules)?.[1] ?? "";
+  return body.replace(/\s+/gu, " ").trim();
 }
 
 /* ---------------------------------------------------------------- fixtures */
@@ -287,9 +258,12 @@ describe("session.header rings", () => {
     expect(panel.map((item) => item.cardId)).toEqual(["d", "a", "b", "c", "error"]);
     const header = viewFor(panelCards, { hiddenCards: ["hidden"], hiddenRows: [a.rowId], prefs });
     expect(header.cards.map((item) => item.cardId)).toEqual(["d", "a"]);
+    // Visibility applies before packing: the track of a hidden ring is not
+    // reserved, so a card whose outer ring is hidden (A) and a card that only
+    // reports an inner window (D) both start at the outermost track.
     expect(header.cards.map((item) => item.rings.map((ring) => [ring.rowId, ring.slot]))).toEqual([
-      [[d.rowId, 2]],
-      [[aWeekly.rowId, 1]],
+      [[d.rowId, 0]],
+      [[aWeekly.rowId, 0]],
     ]);
   });
   it("shows fresh account rings while omitting retained account rings", () => {
@@ -400,7 +374,7 @@ describe("session.header rings", () => {
     expect(view.cards[0]?.previewRows.map((preview) => preview.label)).toEqual(["5h", "Monthly"]);
   });
 
-  it("keeps the weekly ring on slot 1 when 5h is hidden and when it returns", () => {
+  it("packs the weekly ring onto the outer track while 5h is hidden", () => {
     const five = row("card-stable", "five", { label: "5h" });
     const weekly = row("card-stable", "weekly", { label: "Weekly" });
     const cardValue = card({
@@ -415,14 +389,18 @@ describe("session.header rings", () => {
       ["5h", 0],
       ["Weekly", 1],
     ]);
-    expect(ringsFor([five.rowId])).toEqual([["Weekly", 1]]);
+    // Contract: a hidden row holds no track, so the surviving ring is packed
+    // outward instead of leaving the outer track empty.
+    expect(ringsFor([five.rowId])).toEqual([["Weekly", 0]]);
+    // The row order, not the hidden state, decided which ring is outermost, so
+    // showing 5h again restores the original pair unchanged.
     expect(ringsFor()).toEqual([
       ["5h", 0],
       ["Weekly", 1],
     ]);
   });
 
-  it("leaves a missing middle slot empty without compacting the inner ring", () => {
+  it("packs a lone inner ring onto the outer track instead of leaving a gap", () => {
     const five = row("card-gap", "five", { label: "5h" });
     const monthly = row("card-gap", "monthly", { label: "Monthly" });
     const cardValue = card({
@@ -430,9 +408,11 @@ describe("session.header rings", () => {
       rows: [five, monthly],
       windows: [windowRef(five, 0), windowRef(monthly, 2)],
     });
+    // Contract: the server-ordered references are packed outermost inward over
+    // the rows that survive visibility, so track 1 is never skipped.
     expect(viewFor([cardValue]).cards[0]?.rings.map((ring) => [ring.label, ring.slot])).toEqual([
       ["5h", 0],
-      ["Monthly", 2],
+      ["Monthly", 1],
     ]);
   });
 
@@ -452,20 +432,24 @@ describe("session.header rings", () => {
 
   it("ignores malformed references and repeated references", () => {
     const quota = row("card-malformed", "quota", { label: "Quota" });
-    const budget = row("card-malformed", "budget", {
-      label: "Budget",
-      resultType: "budget",
+    // A spend percentage is never an allowance row, so a reference to it stays
+    // malformed even though an allowance `budget` percentage may be referenced.
+    const spend = row("card-malformed", "spend", {
+      label: "Spend",
+      resultType: "spend",
       percentUsed: 60,
       percentRemaining: 40,
     });
     const cardValue = card({
       cardId: "card-malformed",
-      rows: [quota, budget],
-      windows: [windowRef(budget, 0), windowRef(quota, 1), windowRef(quota, 2)],
+      rows: [quota, spend],
+      windows: [windowRef(spend, 0), windowRef(quota, 1), windowRef(quota, 2)],
     });
     const view = viewFor([cardValue]);
     expect(view.cards[0]?.rings.map((ring) => ring.label)).toEqual(["Quota"]);
-    expect(view.cards[0]?.rings.map((ring) => ring.slot)).toEqual([1]);
+    // The malformed spend reference and the repeated Quota rowId are dropped, so
+    // the one surviving ring is packed onto the outer track.
+    expect(view.cards[0]?.rings.map((ring) => ring.slot)).toEqual([0]);
   });
 
   it("ignores an out-of-range slot instead of guessing one", () => {
@@ -491,6 +475,25 @@ describe("session.header rings", () => {
     expect(view.cards[0]?.rings).toEqual([]);
     expect(view.cards[0]?.previewRows.map((entry) => entry.label)).toEqual(["Quota"]);
     expect(view.cards[0]?.ariaLabel).toContain("Quota details in preview");
+  });
+
+  it("names a card once in its aria label when the account label is the provider name", () => {
+    const vibe = row("card-same-label", "vibe", { label: "Vibe", resultType: "budget" });
+    const cardValue = card({
+      cardId: "card-same-label",
+      providerId: "mistral",
+      providerLabel: "Mistral Vibe",
+      accountLabel: "Mistral Vibe",
+      planLabel: "Pro",
+      rows: [vibe],
+    });
+
+    // A card is labelled with its provider name, so the account label repeats
+    // nothing a screen reader needs to hear twice. The visible header already
+    // hides it (`accountLabelDisambiguates`).
+    const { ariaLabel } = viewFor([cardValue]).cards[0] ?? { ariaLabel: "" };
+    expect(ariaLabel).toContain("Mistral Vibe, Pro.");
+    expect(ariaLabel).not.toContain("Mistral Vibe, Pro, Mistral Vibe");
   });
 
   it("counts a zero-ring token in the header budget and +N", () => {
@@ -983,7 +986,7 @@ describe("session.header rendered tokens", () => {
     const view = viewFor([cardValue], {
       temporal: temporal([temporalProvider("synthetic", [model({ state: "peak" })])]),
     });
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 1,
       hiddenCount: 0,
@@ -1029,7 +1032,7 @@ describe("session.header rendered tokens", () => {
       }),
     );
     const view = viewFor(cards);
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 2,
       hiddenCount: 3,
@@ -1051,7 +1054,7 @@ describe("session.header rendered tokens", () => {
   });
 
   it("hides an empty strip while keeping its measurement anchor mounted", () => {
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: [],
       visibleCount: 0,
       hiddenCount: 0,
@@ -1071,7 +1074,7 @@ describe("session.header rendered tokens", () => {
     expect(html).not.toContain("qg-slot-token");
   });
 
-  it("keeps the weekly ring in its middle slot when 5h is absent", () => {
+  it("packs the weekly ring onto the outer track when 5h is absent", () => {
     const five = row("card-id", "five", { label: "5h" });
     const weekly = row("card-id", "weekly", { label: "Weekly" });
     const fullCard = card({
@@ -1085,7 +1088,7 @@ describe("session.header rendered tokens", () => {
       windows: [windowRef(weekly, 1)],
     });
     const renderStrip = (cardValue: ProviderCard): string =>
-      render(stripModule.SessionHeaderStrip, {
+      render(sessionHeader.SessionHeaderStrip, {
         cards: viewFor([cardValue]).cards,
         visibleCount: 1,
         hiddenCount: 0,
@@ -1102,15 +1105,16 @@ describe("session.header rendered tokens", () => {
 
     const full = renderStrip(fullCard);
     const compact = renderStrip(compactCard);
-    // The weekly window keeps both its identity and its middle slot: the empty
-    // outer slot is not filled by compacting the remaining ring outward.
+    // The weekly window keeps its identity and takes the outer track when it is
+    // the only ring: visibility applies before packing, so the inner track never
+    // renders on its own outside a gap.
     expect(full).toContain('data-row-id="card-id#weekly"');
     expect(full).toContain('data-ring-slot="1"');
     expect(full).toContain('r="9.5"');
     expect(compact).toContain('data-row-id="card-id#weekly"');
-    expect(compact).toContain('data-ring-slot="1"');
-    expect(compact).toContain('r="9.5"');
-    expect(compact).not.toContain('data-ring-slot="0"');
+    expect(compact).toContain('data-ring-slot="0"');
+    expect(compact).toContain('r="12"');
+    expect(compact).not.toContain('data-ring-slot="1"');
     expect(compact).not.toContain('data-row-id="card-id#five"');
   });
 
@@ -1123,7 +1127,7 @@ describe("session.header rendered tokens", () => {
       rows: [percent],
     });
     const view = viewFor([cardValue]);
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 1,
       hiddenCount: 0,
@@ -1160,7 +1164,7 @@ describe("session.header rendered tokens", () => {
       ],
     });
     const view = viewFor([cardValue]);
-    const html = render(stripModule.SessionHeaderStrip, {
+    const html = render(sessionHeader.SessionHeaderStrip, {
       cards: view.cards,
       visibleCount: 1,
       hiddenCount: 0,
@@ -1212,7 +1216,7 @@ describe("session.header combined preview", () => {
         ]),
       ]),
     });
-    const html = render(previewModule.SessionHeaderPreviewBody, {
+    const html = render(sessionHeader.SessionHeaderPreviewBody, {
       cards: view.cards,
       preferences,
       nowMs: NOW,
@@ -1242,6 +1246,45 @@ describe("session.header combined preview", () => {
     expect(html).not.toContain("4 rings");
   });
 
+  it("does not repeat an account label that only restates the provider in the preview", () => {
+    const fiveHour = row("card-dup", "five", { label: "5h", resultType: "rate_limit" });
+    const withDuplicate = card({
+      cardId: "card-dup",
+      providerId: "synthetic-provider",
+      providerLabel: "Synthetic Provider",
+      accountLabel: "Synthetic Provider",
+      planLabel: "Plus",
+      rows: [fiveHour],
+      windows: [windowRef(fiveHour, 0)],
+    });
+    const withDistinct = card({
+      cardId: "card-dup-2",
+      providerId: "synthetic-provider",
+      providerLabel: "Synthetic Provider",
+      accountLabel: "Work",
+      rows: [fiveHour],
+      windows: [windowRef(fiveHour, 0)],
+    });
+    const previewHtml = (cards: (typeof withDuplicate)[]) => {
+      const view = viewFor(cards, { nowMs: NOW });
+      return render(sessionHeader.SessionHeaderPreviewBody, {
+        cards: view.cards,
+        preferences,
+        nowMs: view.nowMs,
+        id: "preview-dup",
+      });
+    };
+
+    const duplicate = previewHtml([withDuplicate]);
+    expect(duplicate.match(/class="qg-slot-preview__meta"/g)).toHaveLength(1);
+    expect(duplicate).toContain("Plus");
+    expect(duplicate).not.toContain("Synthetic Provider</span></span>");
+
+    const distinct = previewHtml([withDistinct]);
+    expect(distinct.match(/class="qg-slot-preview__meta"/g)).toHaveLength(1);
+    expect(distinct).toContain("Work");
+  });
+
   it("advances the preview Peak countdown with the latest view time", () => {
     const fiveHour = row("card-peak", "five", { label: "5h", resultType: "rate_limit" });
     const cardValue = card({
@@ -1262,7 +1305,7 @@ describe("session.header combined preview", () => {
       nowMs: NOW + 10 * 60_000,
     });
     const renderAt = (view: ReturnType<typeof viewFor>) =>
-      render(previewModule.SessionHeaderPreviewBody, {
+      render(sessionHeader.SessionHeaderPreviewBody, {
         cards: view.cards,
         preferences,
         nowMs: view.nowMs,
@@ -1340,6 +1383,49 @@ describe("Native Slot wiring", () => {
     expect(headerCss).toContain('[data-ring-count="0"]');
     expect(stripSource).toContain("data-ring-count={card.rings.length}");
     expect(stripSource).toContain("props.card.rings.length > 0");
+  });
+
+  it("orders the rings directly before the host's context indicator on the slot row", () => {
+    // The Slot API's only ordering field; see the `Slot` registry's `order`. The
+    // host sorts every contribution ascending and renders them in one row, and
+    // its own context indicator is a contribution too: the builtin `context`
+    // plugin registers it at order 10, above the live meter plugin's 4. Our value
+    // has to land between those two and stay below the indicator's.
+    const declared = /const SESSION_HEADER_SLOT_ORDER = (\d+);/u.exec(guiSource)?.[1];
+    expect(declared).toBeDefined();
+    expect(Number(declared)).toBeGreaterThan(4);
+    expect(Number(declared)).toBeLessThan(10);
+    expect(guiSource).toContain("order: SESSION_HEADER_SLOT_ORDER");
+
+    // Nothing in the sheet places the strip: the host's action row is
+    // content-sized, so an auto margin there would take no space and only look
+    // like the anchor it is not. The order above is the whole placement.
+    const strip = ruleBody(headerCss, ".qg-slot-strip");
+    expect(strip).not.toContain("margin-inline");
+    expect(strip).toContain("flex: none");
+    expect(stripSource).not.toContain("margin-inline-start");
+    expect(stripSource).not.toContain("marginInlineStart");
+  });
+
+  it("styles no host element and no other plugin's item", () => {
+    // The sheet reaches the document through the `Style` registry, so a selector
+    // for anything but our own classes would restyle the app. The host's header
+    // classes and any structural selector would be exactly that.
+    const rules = headerCss.replaceAll(/\/\*[\s\S]*?\*\//gu, "");
+    expect(rules).not.toMatch(/\.session-header-/u);
+    expect(rules).not.toContain(":has(");
+    expect(rules).not.toContain("[class*=");
+  });
+
+  it("reserves each ring token's box so a new percentage cannot resize the strip", () => {
+    const token = ruleBody(headerCss, ".qg-slot-token");
+    expect(token).toContain("width: 28px");
+    expect(token).toContain("flex: none");
+    // The rings paint inside the fixed token box, so the stroke they carry is
+    // the only thing a percentage update changes.
+    expect(ruleBody(headerCss, ".qg-slot-token__rings")).toContain("position: absolute");
+    expect(ruleBody(headerCss, ".qg-slot-token__svg")).toContain("width: 28px");
+    expect(ruleBody(headerCss, ".qg-slot-overflow")).toContain("flex: none");
   });
 
   it("uses the Desktop data-URL provider mark in the token and preview", () => {

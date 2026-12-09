@@ -1,74 +1,20 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createRoot, createSignal } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
 
+import { createCacheComposerPill } from "../src/native/cache-composer-pill.js";
 import type { DashboardRpcCaller } from "../src/native/dashboard-client.js";
 import { initialNativeLocation } from "../src/native/navigation.js";
 import type { NativeDashboardRuntime } from "../src/native/runtime.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
+import { createNativeDashboardRuntime, panelScope } from "../src/native/runtime.js";
 
 /**
  * Window-lived Native dashboard runtime.
  *
  * Solid's Node export is the inert server build, so the runtime and the signals
- * around it are loaded through a Vite server aliased to the client runtime;
- * otherwise no effect would run. These tests drive the transport against a fake
- * RPC caller: no DOM, no timers and no polling.
+ * around it run on the client build in the `gui-client` project; otherwise no
+ * effect would run. These tests drive the transport against a fake RPC caller:
+ * no DOM, no timers and no polling.
  */
-
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-
-type CreateRoot = (callback: (dispose: () => void) => void) => () => void;
-type CreateSignal = <T>(value: T) => [() => T, (next: T) => T];
-
-let server: ViteDevServer | undefined;
-let createRoot: CreateRoot;
-let createSignal: CreateSignal;
-let createNativeDashboardRuntime: typeof import("../src/native/runtime.js").createNativeDashboardRuntime;
-let createCacheComposerPill: typeof import("../src/native/cache-composer-pill.js").createCacheComposerPill;
-let panelScope: typeof import("../src/native/runtime.js").panelScope;
-
-beforeAll(async () => {
-  const created = await createIsolatedViteServer({
-    configFile: false,
-    plugins: [solid({ ssr: true })],
-    root: repoRoot,
-    resolve: {
-      alias: [
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules/solid-js/dist/solid.js"),
-        },
-      ],
-    },
-    ssr: { noExternal: ["solid-js"] },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = created;
-  const core = (await created.ssrLoadModule("solid-js")) as {
-    createRoot: CreateRoot;
-    createSignal: CreateSignal;
-  };
-  createRoot = core.createRoot;
-  createSignal = core.createSignal;
-  const runtimeModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/runtime.ts"),
-  )) as typeof import("../src/native/runtime.js");
-  createNativeDashboardRuntime = runtimeModule.createNativeDashboardRuntime;
-  panelScope = runtimeModule.panelScope;
-  const cachePillModule = (await created.ssrLoadModule(
-    path.join(repoRoot, "src/native/cache-composer-pill.tsx"),
-  )) as typeof import("../src/native/cache-composer-pill.js");
-  createCacheComposerPill = cachePillModule.createCacheComposerPill;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
 
 type EventItem = { kind: "event"; value: { data: unknown } } | { kind: "error"; error: unknown };
 

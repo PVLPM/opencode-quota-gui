@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { sanitizeQuotaProviderResult } from "../src/lib/display-sanitize.js";
+import { redactAbsolutePaths, sanitizeQuotaProviderResult } from "../src/lib/display-sanitize.js";
 import type { QuotaProviderResult } from "../src/lib/entries.js";
 import { accountingContractResult } from "./fixtures/accounting-contract.js";
 
@@ -124,5 +124,23 @@ describe("sanitizeQuotaProviderResult", () => {
     expect(sanitized.presentation).not.toBe(input.presentation);
     expect(sanitized.statusDetails).not.toBe(input.statusDetails);
     expect(sanitized.rawDetails).not.toBe(input.rawDetails);
+  });
+});
+
+describe("redactAbsolutePaths", () => {
+  it("rewrites absolute paths and keeps URLs and relative words", () => {
+    expect(redactAbsolutePaths(String.raw`open C:\Users\alice\auth.json failed`)).toBe(
+      "open [path] failed",
+    );
+    expect(redactAbsolutePaths(String.raw`read \\host\share\auth.json failed`)).toBe(
+      "read [path] failed",
+    );
+    expect(redactAbsolutePaths("open /home/alice/.local/auth.json failed")).toBe(
+      "open [path] failed",
+    );
+    expect(redactAbsolutePaths("GET https://api.example.com/v1/whoami failed")).toBe(
+      "GET https://api.example.com/v1/whoami failed",
+    );
+    expect(redactAbsolutePaths("and/or 2/3 of it")).toBe("and/or 2/3 of it");
   });
 });

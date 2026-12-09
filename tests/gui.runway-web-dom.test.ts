@@ -46,8 +46,12 @@ it("marks only retained account values stale and excludes their runway and copy 
   const cards = target.querySelectorAll("article");
   expect(cards).toHaveLength(2);
   expect(cards[0]?.textContent).not.toContain("Data may be stale");
+  // A fresh card carries no retention marker at all.
+  expect(cards[0]?.querySelector(".qg-card__status")).toBeNull();
   expect(cards[0]?.querySelector(".qg-row__value-tip")).not.toBeNull();
-  expect(cards[1]?.textContent).toContain("Data may be stale");
+  // An error with no category fails closed: the message stands alone, because
+  // nothing proves the rows behind it may be kept.
+  expect(cards[1]?.querySelector(".qg-card__status")).toBeNull();
   expect(cards[1]?.textContent).toContain("offline");
   expect(cards[1]?.textContent).toContain("50%");
   expect(cards[1]?.querySelector(".qg-row__value-tip")).toBeNull();
@@ -141,7 +145,7 @@ it("shows lasts-past-reset in the real tooltip on value and bar and closes on bl
   const card = providerCard({
     rows: [
       percentRow({
-        runway: { kind: "lasts_past_reset" },
+        runway: { kind: "lasts_past_reset", projectedRemainingPercent: 30 },
         resetAtIso: new Date(NOW + 86_400_000).toISOString(),
       }),
     ],
@@ -166,7 +170,7 @@ it("shows lasts-past-reset in the real tooltip on value and bar and closes on bl
     expect(id).toBeTruthy();
     const tooltip = document.getElementById(id!);
     expect(tooltip?.getAttribute("role")).toBe("tooltip");
-    expect(tooltip?.textContent).toBe("Projected to last until reset");
+    expect(tooltip?.textContent).toBe("Projected to last until reset (~30% left)");
     trigger.blur();
     await Promise.resolve();
     expect(trigger.getAttribute("aria-describedby")).toBeNull();

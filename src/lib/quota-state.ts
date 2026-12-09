@@ -54,6 +54,32 @@ export function withoutClaudeAgentSavedResets(
 }
 
 /**
+ * What a provider's optional Claude Agent saved-resets read established for one result. It is kept
+ * off the DTO on purpose: it describes this attempt, never the inventory, so it must not be cached,
+ * persisted or exported. Only `skipped` lets an earlier row survive, because only a cycle that made
+ * no request can neither prove nor disprove it.
+ */
+export type ClaudeAgentSavedResetsRead = "measured" | "skipped" | "failed";
+
+const claudeAgentSavedResetsReadByResult = new WeakMap<object, ClaudeAgentSavedResetsRead>();
+
+/** Records what a provider's optional saved-resets read established for this result. */
+export function markClaudeAgentSavedResetsRead<T extends QuotaProviderResult>(
+  result: T,
+  read: ClaudeAgentSavedResetsRead,
+): T {
+  claudeAgentSavedResetsReadByResult.set(result, read);
+  return result;
+}
+
+/** The read outcome a provider recorded for this result, absent when it made no claim. */
+export function claudeAgentSavedResetsReadState(
+  result: QuotaProviderResult,
+): ClaudeAgentSavedResetsRead | undefined {
+  return claudeAgentSavedResetsReadByResult.get(result);
+}
+
+/**
  * Cached reads must not show a saved reset past its expiry. Unknown (absent) and explicit-null
  * expiries are kept; once no reset remains the row is dropped.
  */
@@ -82,9 +108,58 @@ function withoutExpiredClaudeResets(result: QuotaProviderResult): QuotaProviderR
   return { ...result, entries };
 }
 
+/**
+ * Carries a previously measured saved-resets row onto a fresh, error-less result whose cycle made
+ * no request for it. A skip says nothing about the account's inventory, so the row - and only the
+ * row, keeping its measured expiry - travels; the measurement itself stays this cycle's. A row
+ * whose credits have all expired is dropped.
+ *
+ * The carry needs positive evidence of that skip. A result that measured no saved reset and one
+ * that never asked are the same shape otherwise, and resurrecting the row a fresh measurement just
+ * disproved would keep a dead inventory visible until every credit expired.
+ */
+function withCarriedClaudeResets(
+  snapshot: QuotaProviderResult,
+  previous: QuotaProviderResult | undefined,
+  read: ClaudeAgentSavedResetsRead | undefined,
+): QuotaProviderResult {
+  if (read !== "skipped") return snapshot;
+  if (snapshot.entries.some(isClaudeResetsEntry)) return snapshot;
+  const measured = previous?.entries.filter(isClaudeResetsEntry) ?? [];
+  if (measured.length === 0) return snapshot;
+  const carried = withoutExpiredClaudeResets({ ...snapshot, entries: measured }).entries;
+  if (carried.length === 0) return snapshot;
+  return { ...snapshot, entries: [...snapshot.entries, ...carried] };
+}
+
 const inMemoryCache = new Map<string, PersistedQuotaProviderCacheEntry & { stale?: boolean }>();
 const inFlightByKey = new Map<string, Promise<QuotaProviderResult>>();
 const refreshByKey = new Map<string, Promise<QuotaProviderResult>>();
+
+/**
+ * Genuine measurement time of one returned provider result, kept off the DTO.
+ * A fresh fetch records its completion/cache-entry timestamp; a memory or disk
+ * replay records the cache entry's original timestamp, so the same measurement
+ * read twice maps to the same usage sample. Clones must be re-marked.
+ */
+const measuredAtByResult = new WeakMap<object, number>();
+
+export function quotaResultMeasuredAtMs(result: QuotaProviderResult): number | undefined {
+  return measuredAtByResult.get(result);
+}
+
+export function markQuotaResultMeasuredAt<T extends QuotaProviderResult>(
+  result: T,
+  measuredAtMs: number,
+): T {
+  measuredAtByResult.set(result, measuredAtMs);
+  return result;
+}
+
+function measuredClone(result: QuotaProviderResult, measuredAtMs: number): QuotaProviderResult {
+  return markQuotaResultMeasuredAt(cloneQuotaProviderResult(result), measuredAtMs);
+}
+
 type ProcessLocalLatestEntry = { result: QuotaProviderResult; timestamp: number };
 let processLocalLatestByRuntime = new WeakMap<
   object,
@@ -260,7 +335,13 @@ async function fetchValidatedProviderResult(
 ): Promise<QuotaProviderResult> {
   const fetched = await provider.fetch(ctx, cacheContext);
   const normalized = normalizeQuotaProviderResult(fetched);
-  if (normalized) return normalized;
+  if (normalized) {
+    // Normalization rebuilds the result and the read outcome is deliberately not a DTO field, so
+    // the provider's claim is copied forward instead of dying with the object identity.
+    const read = claudeAgentSavedResetsReadState(fetched);
+    if (read !== undefined) markClaudeAgentSavedResetsRead(normalized, read);
+    return normalized;
+  }
 
   return {
     attempted: true,
@@ -463,6 +544,7 @@ export async function fetchQuotaProviderResult(params: {
     cacheContext: QuotaProviderCacheContext = {},
   ): Promise<QuotaProviderResult> => {
     const snapshot = await fetchValidatedProviderResult(provider, ctx, cacheContext);
+    const measuredAtMs = Date.now();
     rememberProcessLocalLatest({
       provider,
       ctx,
@@ -475,7 +557,7 @@ export async function fetchQuotaProviderResult(params: {
       snapshotId: `uncached:${provider.id}`,
       result: snapshot,
     });
-    return snapshot;
+    return markQuotaResultMeasuredAt(snapshot, measuredAtMs);
   };
 
   if (bypassCache && !isLiveLocalUsageProviderId(provider.id)) return fetchUncached();
@@ -494,6 +576,16 @@ export async function fetchQuotaProviderResult(params: {
     runtimeEligibleQuotaProviders,
     resolvedAuthIdentity: scope.resolvedAuthIdentity,
   });
+  // A clone of an already-measured result keeps that measurement's time; the
+  // cache entry is the fallback when the result came from another writer. A
+  // result with no evidence stays unmarked so the usage recorder rejects it
+  // instead of inventing a `Date.now()` observation.
+  const measuredReplay = (result: QuotaProviderResult): QuotaProviderResult => {
+    const measuredAt = quotaResultMeasuredAtMs(result) ?? inMemoryCache.get(key)?.timestamp;
+    return measuredAt === undefined
+      ? cloneQuotaProviderResult(result)
+      : measuredClone(result, measuredAt);
+  };
   // A process-local identity (Windows) may key only the in-memory tier: the value is not stable
   // across restarts, so it must never name a persisted file.
   const memoryOnly = scope.memoryOnly === true;
@@ -503,7 +595,9 @@ export async function fetchQuotaProviderResult(params: {
 
   if (params.forceRefresh && !isLiveLocalUsageProviderId(provider.id)) {
     const existing = refreshByKey.get(key);
-    if (existing) return cloneQuotaProviderResult(await existing);
+    if (existing) {
+      return measuredReplay(await existing);
+    }
     const refresh = (async () => {
       // An earlier ordinary request is not a refresh; wait for it to settle
       // before retrying so its result cannot overwrite the newer measurement.
@@ -512,7 +606,7 @@ export async function fetchQuotaProviderResult(params: {
     })();
     refreshByKey.set(key, refresh);
     try {
-      return cloneQuotaProviderResult(await refresh);
+      return measuredReplay(await refresh);
     } finally {
       if (refreshByKey.get(key) === refresh) refreshByKey.delete(key);
     }
@@ -521,7 +615,7 @@ export async function fetchQuotaProviderResult(params: {
   if (isLiveLocalUsageProviderId(provider.id)) {
     const snapshot = await fetchValidatedProviderResult(provider, ctx, cacheContext);
     if (!(await isProviderCacheScopeCurrent(provider, ctx, scope))) {
-      return snapshot;
+      return markQuotaResultMeasuredAt(snapshot, Date.now());
     }
     const entry = encodePersistedQuotaProviderCacheEntry({
       packageVersion: await getQuotaProviderCachePackageVersion(),
@@ -541,7 +635,7 @@ export async function fetchQuotaProviderResult(params: {
       result: snapshot,
       cacheTimestamp: entry.timestamp,
     });
-    return snapshot;
+    return markQuotaResultMeasuredAt(snapshot, entry.timestamp);
   }
 
   const forceAggregateRefresh =
@@ -567,7 +661,10 @@ export async function fetchQuotaProviderResult(params: {
       result: inMemory.result,
       cacheTimestamp: inMemory.timestamp,
     });
-    return withoutExpiredClaudeResets(cloneQuotaProviderResult(inMemory.result));
+    return markQuotaResultMeasuredAt(
+      withoutExpiredClaudeResets(cloneQuotaProviderResult(inMemory.result)),
+      inMemory.timestamp,
+    );
   }
 
   const inFlight = inFlightByKey.get(key);
@@ -584,7 +681,7 @@ export async function fetchQuotaProviderResult(params: {
       result: snapshot,
       cacheTimestamp: inMemoryCache.get(key)?.timestamp,
     });
-    return cloneQuotaProviderResult(snapshot);
+    return measuredReplay(snapshot);
   }
 
   const persisted =
@@ -609,7 +706,10 @@ export async function fetchQuotaProviderResult(params: {
       result: persisted.result,
       cacheTimestamp: persisted.timestamp,
     });
-    return withoutExpiredClaudeResets(cloneQuotaProviderResult(persisted.result));
+    return markQuotaResultMeasuredAt(
+      withoutExpiredClaudeResets(cloneQuotaProviderResult(persisted.result)),
+      persisted.timestamp,
+    );
   }
 
   const inFlightAfterDiskRead = inFlightByKey.get(key);
@@ -626,7 +726,7 @@ export async function fetchQuotaProviderResult(params: {
       result: snapshot,
       cacheTimestamp: inMemoryCache.get(key)?.timestamp,
     });
-    return cloneQuotaProviderResult(snapshot);
+    return measuredReplay(snapshot);
   }
 
   const fetchPromise = (async () => {
@@ -656,14 +756,18 @@ export async function fetchQuotaProviderResult(params: {
               entries: previous.result.entries.filter((entry) => !isClaudeResetsEntry(entry)),
             },
           });
+          // The persisted measurement is kept for the same reason as in the retention
+          // branch below: another restart during this failure still has it. It stays
+          // expired for ordinary reads, and a rejected scope still removes it.
         } else {
           inMemoryCache.delete(key);
+          await removePersistedCacheFile();
         }
-        await removePersistedCacheFile();
       }
       throw error;
     }
 
+    const completedAtMs = Date.now();
     const failures = snapshot.errors.filter((error) => error.kind !== "intentional-filter");
     const allFailuresTransient =
       failures.length > 0 &&
@@ -674,10 +778,27 @@ export async function fetchQuotaProviderResult(params: {
     const retentionFailures = allFailuresTransient
       ? failures
       : snapshot.errors.filter((error) => error.retryAtMs !== undefined);
-    const previous = inMemoryCache.get(key);
+    const previousInMemory = inMemoryCache.get(key);
+    // A cooldown or an outage outlives the process that measured the account, and the
+    // cooldown itself is cross-process. The persisted cache holds that measurement, so it
+    // is read here past its TTL: otherwise a still-running cooldown starts this process with
+    // no last-good rows and the card has nothing to keep. The scope check below still
+    // refuses another login's rows, and a credentials rejection never reaches here.
+    const previous =
+      previousInMemory ??
+      (retentionFailures.length === 0 || memoryOnly
+        ? undefined
+        : ((await readPersistedQuotaProviderCacheEntry({
+            key,
+            providerId: provider.id,
+            packageVersion,
+            ttlMs,
+            now,
+            ignoreExpiry: true,
+          })) ?? undefined));
     if (
       retentionFailures.length > 0 &&
-      previous &&
+      previous !== undefined &&
       (await isProviderCacheScopeCurrent(provider, ctx, scope))
     ) {
       const failedAccounts = new Set(
@@ -710,8 +831,12 @@ export async function fetchQuotaProviderResult(params: {
           stale: true,
           result: cloneQuotaProviderResult(stale),
         });
-        await removePersistedCacheFile();
-        return stale;
+        // The persisted entry is the only copy that outlives this process, and the
+        // failure that made it the answer is cross-process. Keeping it - rather than
+        // deleting it after restoring it into memory - is what lets a second restart
+        // during the same cooldown still show the last measurement. It stays expired
+        // for every ordinary read; only this retention branch reads it past its TTL.
+        return markQuotaResultMeasuredAt(stale, previous.timestamp);
       }
     }
 
@@ -722,7 +847,39 @@ export async function fetchQuotaProviderResult(params: {
     ) {
       inMemoryCache.delete(key);
       await removePersistedCacheFile();
-      return snapshot;
+      return markQuotaResultMeasuredAt(snapshot, completedAtMs);
+    }
+
+    const snapshotFailed = snapshot.errors.some((error) => error.kind !== "intentional-filter");
+    // The optional saved-resets read can skip its request, and a fresh error-less result that
+    // skipped it says nothing about this account's inventory. The row measured earlier under
+    // this same key stays true while its credits are unexpired, so it is carried into the write
+    // below instead of being dropped - otherwise the first cycle after a restart replaces the
+    // last copy that had it. The provider's own read outcome is what distinguishes that skip from a
+    // measurement that found nothing: a row is only ever carried for a cycle that made no request,
+    // and an expired-inventory row is dropped by the carry itself. The key carries the resolved auth
+    // identity, so another login's row is never reachable, and a credentials rejection deleted both
+    // copies already. Memory is asked first: a retained failure copy is this process's newest
+    // knowledge and never holds a resets row.
+    let storedResult = snapshot;
+    if (!snapshotFailed && !snapshot.entries.some(isClaudeResetsEntry)) {
+      const carrySource =
+        previousInMemory ??
+        (memoryOnly
+          ? undefined
+          : ((await readPersistedQuotaProviderCacheEntry({
+              key,
+              providerId: provider.id,
+              packageVersion,
+              ttlMs,
+              now,
+              ignoreExpiry: true,
+            })) ?? undefined));
+      storedResult = withCarriedClaudeResets(
+        snapshot,
+        carrySource?.result,
+        claudeAgentSavedResetsReadState(snapshot),
+      );
     }
 
     const entry = encodePersistedQuotaProviderCacheEntry({
@@ -730,13 +887,13 @@ export async function fetchQuotaProviderResult(params: {
       key: getQuotaProviderStateCacheLocator(key),
       providerId: provider.id,
       timestamp: Date.now(),
-      result: snapshot,
+      result: storedResult,
     });
 
-    if (snapshot.errors.some((error) => error.kind !== "intentional-filter")) {
+    if (snapshotFailed) {
       inMemoryCache.set(key, { ...entry, stale: true, result: cloneQuotaProviderResult(snapshot) });
       await removePersistedCacheFile();
-      return snapshot;
+      return markQuotaResultMeasuredAt(snapshot, entry.timestamp);
     }
 
     inMemoryCache.set(key, {
@@ -744,7 +901,7 @@ export async function fetchQuotaProviderResult(params: {
       result: cloneQuotaProviderResult(entry.result),
     });
     if (!memoryOnly) await writePersistedQuotaProviderCacheEntry(entry, key);
-    return snapshot;
+    return markQuotaResultMeasuredAt(storedResult, entry.timestamp);
   })().finally(() => {
     inFlightByKey.delete(key);
   });
@@ -758,7 +915,7 @@ export async function fetchQuotaProviderResult(params: {
     result: snapshot,
     cacheTimestamp: inMemoryCache.get(key)?.timestamp,
   });
-  return cloneQuotaProviderResult(snapshot);
+  return measuredReplay(snapshot);
 }
 
 export type CachedProviderRead =

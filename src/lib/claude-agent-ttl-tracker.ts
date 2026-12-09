@@ -1,6 +1,8 @@
 import type { DashboardRpcCacheObserverEvent } from "../rpc.js";
 import type {
+  ClaudeObservedTtlOutcome,
   ClaudeObservedTtlResult,
+  ClaudeSessionEvidence,
   ClaudeTranscriptQuery,
 } from "./claude-agent-transcript-ttl.js";
 
@@ -25,6 +27,8 @@ interface PendingRetry {
 }
 
 const MAX_TRACKED_STEPS = 256;
+/** Same bound for the per-session evidence: two flags and one byte offset per session. */
+const MAX_TRACKED_SESSIONS = MAX_TRACKED_STEPS;
 
 const text = (value: unknown): string | undefined =>
   typeof value === "string" && value.length > 0 ? value : undefined;
@@ -36,30 +40,60 @@ const record = (value: unknown): Record<string, unknown> | undefined =>
  * Plugin-side correlation of one completed Claude Agent step with its session transcript.
  * It remembers native ids per assistant message, does one bounded read after a successful
  * step.ended, at most one retry on the session's next event, and emits only the minimal
- * session.cache.ttl DTO for the newest invocation. No polling, watching or logging.
+ * session.cache.ttl DTO for the newest invocation. Per native session it also keeps the
+ * evidence the reader extended (two cache-write flags and a byte offset, never transcript
+ * bytes). No polling, watching or logging.
  */
 export function createClaudeAgentTtlTracker(options: {
   directory: string;
-  read: (query: ClaudeTranscriptQuery) => Promise<ClaudeObservedTtlResult>;
+  read: (query: ClaudeTranscriptQuery) => Promise<ClaudeObservedTtlOutcome>;
   emit: (event: TtlEvent, at: number) => void;
+  /** Raw host-native ids; callers hash them before persisting anything. */
+  onNativeIds?: (sessionId: string, messageId: string) => void;
 }) {
   const steps = new Map<string, Step>();
   const newest = new Map<string, string>();
   const retries = new Map<string, PendingRetry>();
+  const sessions = new Map<string, ClaudeSessionEvidence>();
 
   const keyOf = (sessionId: string, stepId: string) => JSON.stringify([sessionId, stepId]);
 
+  /**
+   * Keeps the furthest evidence seen for a native session. A read that a newer step
+   * superseded can only lag behind, so it never replaces a later offset; the cap evicts the
+   * least recently used session, whose next step then rescans its transcript from the start.
+   */
+  function rememberEvidence(nativeSessionId: string, evidence: ClaudeSessionEvidence): void {
+    const stored = sessions.get(nativeSessionId);
+    if (stored !== undefined && stored.offset > evidence.offset) return;
+    sessions.delete(nativeSessionId);
+    sessions.set(nativeSessionId, evidence);
+    while (sessions.size > MAX_TRACKED_SESSIONS) {
+      const oldest = sessions.keys().next().value;
+      if (oldest === undefined) break;
+      sessions.delete(oldest);
+    }
+  }
+
   /** One read for the slot's step; undefined when it failed, the slot was dropped, or a newer step exists. */
   async function readOnce(slot: PendingRetry): Promise<ClaudeObservedTtlResult | undefined> {
-    let result: ClaudeObservedTtlResult;
+    const { nativeSessionId } = slot.query;
+    const evidence = sessions.get(nativeSessionId);
+    let outcome: ClaudeObservedTtlOutcome;
     try {
-      result = await options.read(slot.query);
+      outcome = await options.read(
+        evidence === undefined ? slot.query : { ...slot.query, evidence },
+      );
     } catch {
       return undefined;
     }
+    // The evidence describes the transcript itself, so it is worth keeping even when this
+    // read no longer belongs to the newest step.
+    rememberEvidence(nativeSessionId, outcome.evidence);
     if (retries.get(slot.sessionId) !== slot || newest.get(slot.sessionId) !== slot.stepId) {
       return undefined;
     }
+    const result = outcome.result;
     if (result === "1h") {
       try {
         options.emit(
@@ -128,6 +162,11 @@ export function createClaudeAgentTtlTracker(options: {
       const nativeMessage = text(nativeIds?.messageID);
       if (step?.claude && nativeSession !== undefined && nativeMessage !== undefined) {
         step.native = { sessionId: nativeSession, messageId: nativeMessage };
+        try {
+          options.onNativeIds?.(nativeSession, nativeMessage);
+        } catch {
+          // Ownership observation must never break event handling.
+        }
       }
       return;
     }
@@ -187,6 +226,7 @@ export function createClaudeAgentTtlTracker(options: {
       steps.clear();
       newest.clear();
       retries.clear();
+      sessions.clear();
     },
   };
 }

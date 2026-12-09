@@ -161,10 +161,32 @@ export interface AnthropicDiagnostics {
    * returned. A reused measurement keeps its original time.
    */
   quotaMeasuredAtMs?: number;
+  /**
+   * What this cycle's separate optional saved-resets read established. Only `measured` is evidence
+   * about the inventory: `skipped` made no request and `failed` proved nothing, so neither may
+   * stand in for an account that reported no saved reset. Absent when no separate read ran.
+   */
+  savedResetsRead?: SavedResetsReadState;
+  /**
+   * When the returned saved-reset inventory was measured, which is not always this cycle: a
+   * skipped read reports the earlier measurement it carries. Absent when no inventory is returned.
+   */
+  savedResetsMeasuredAtMs?: number;
   /** True when the CLI probe itself did not complete (timeout or unusable output). */
   probeFailure?: true;
   /** Epoch ms when a rate-limited usage request may be retried; absent otherwise. */
   retryAtMs?: number;
+  /**
+   * HTTP status of a failed usage request that received a response, as a bare
+   * number. Absent when no response arrived. Never carries response text.
+   */
+  httpStatus?: number;
+  /**
+   * Safe sub-classification of a `provider_api` refusal, assigned only where
+   * the request path itself observed the evidence: `timeout` for a request
+   * timeout, `response-body` for an unreadable or unexpected usage body.
+   */
+  failureKind?: "timeout" | "response-body";
   /** True when the usage request returned 401 and the stored token's own expiry is in the past. */
   storedAccessTokenExpired?: true;
   quota?: AnthropicQuotaResult;
@@ -172,6 +194,12 @@ export interface AnthropicDiagnostics {
   credentialFingerprint?: string;
   /** Display-only plan (e.g. `Claude (Max)`) of the verified Claude CLI login that answered the quota probe. */
   planLabel?: string;
+  /**
+   * The credential's last valid measurement, present only when this attempt was refused. It keeps
+   * its own time and is never a fresh observation: a consumer may display it as retained, never
+   * record it as a new sample.
+   */
+  retainedQuota?: AnthropicOAuthRecentQuota;
 }
 
 export interface AnthropicProbeOptions {
@@ -181,6 +209,13 @@ export interface AnthropicProbeOptions {
   requestTimeoutMs?: number;
   /** Minimum spacing between Anthropic usage requests for Claude Agent. */
   pollIntervalMs?: number;
+  /**
+   * Budget for one `claude` CLI invocation (`--version`, `auth status`). The
+   * default is the product's probe budget; callers that spawn a CLI on a
+   * machine they know is loaded — the Windows-spawn tests do — may widen it so
+   * the probe classifies the CLI's answer, not the scheduler's.
+   */
+  commandTimeoutMs?: number;
 }
 
 type ClaudeCommandResult = {
@@ -250,6 +285,12 @@ type AnthropicOAuthRecentQuota = {
   measuredAtMs: number;
 };
 
+/** A saved-reset inventory and the time the request that reported it was measured. */
+type DatedSavedResets = {
+  savedResets: BankedResetAvailability;
+  measuredAtMs: number;
+};
+
 /** Which credential store provided the OAuth access token used for the usage probe. */
 export type AnthropicCredentialSource = "claude-credentials";
 
@@ -296,7 +337,7 @@ type AnthropicFallbackQuota =
   | {
       state: "unavailable";
       detail?: string;
-      failureKind?: "authentication";
+      failureKind?: "authentication" | "timeout" | "response-body";
       /** HTTP status of a rejected usage request. */
       httpStatus?: number;
       failureCategory?: ProviderFailureCategory;
@@ -307,6 +348,11 @@ type AnthropicFallbackQuota =
       retryAfterMs?: number;
       /** `cooldown` made no request; the rest are real attempt outcomes. */
       attempt: "cooldown" | "transient" | "credentials";
+      /**
+       * The credential's last valid measurement, kept only so a refused attempt can still show the
+       * quota this account already reported. A credential rejection never carries it.
+       */
+      retained?: AnthropicOAuthRecentQuota;
     };
 
 type ParsedAuthProbe = {
@@ -323,6 +369,20 @@ type AnthropicOAuthSharedState = {
   inFlight: Map<string, Promise<AnthropicFallbackQuota>>;
   forcedInFlight?: Map<string, Promise<AnthropicFallbackQuota>>;
   recent: Map<string, AnthropicOAuthRecentQuota>;
+  /**
+   * Each credential's last valid measurement. Unlike `recent`, which bounds a no-request reuse
+   * window, this survives a refusal: an account that reported a quota keeps that measurement
+   * displayable (with its own time) while a later attempt is rate limited, unavailable or waiting
+   * on a shared cooldown. It is replaced only by the next measurement for the same credential.
+   */
+  lastGood?: Map<string, AnthropicOAuthRecentQuota>;
+  /**
+   * Each credential's last measured saved-reset inventory, dated by the measurement that produced
+   * it. Unlike `lastGood` it does not survive a read that could disprove it: a measured "none", a
+   * failed request and a rejected credential all clear it, so only a cycle that made no request at
+   * all still shows it, keeping the time it was actually observed.
+   */
+  savedResets?: Map<string, DatedSavedResets>;
   /**
    * Credentials whose enhanced usage form was rejected. The plain form is used
    * on the next eligible claim, never as a second request inside the same claim.
@@ -352,8 +412,12 @@ if (anthropicOAuthSharedState === undefined) {
 const anthropicOAuthInFlight = anthropicOAuthSharedState.inFlight;
 anthropicOAuthSharedState.forcedInFlight ??= new Map();
 anthropicOAuthSharedState.plainForm ??= new Set();
+anthropicOAuthSharedState.lastGood ??= new Map();
+anthropicOAuthSharedState.savedResets ??= new Map();
 const anthropicOAuthForcedInFlight = anthropicOAuthSharedState.forcedInFlight;
 const anthropicOAuthRecent = anthropicOAuthSharedState.recent;
+const anthropicOAuthLastGood = anthropicOAuthSharedState.lastGood;
+const anthropicOAuthSavedResetsLastGood = anthropicOAuthSharedState.savedResets;
 const anthropicOAuthPlainForm = anthropicOAuthSharedState.plainForm;
 const anthropicForcedResultsKey = Symbol("anthropic forced results");
 /**
@@ -1287,6 +1351,42 @@ function rememberAnthropicOAuthQuota(
     }
   }
   anthropicOAuthRecent.set(tokenFingerprint, { quota, measuredAtMs });
+  // The reuse window above expires; this measurement does not. It is the account's last report and
+  // stays available so a later refusal can still show it, marked with when it was measured.
+  anthropicOAuthLastGood.set(tokenFingerprint, { quota, measuredAtMs });
+}
+
+/**
+ * The last valid measurement for a credential, or undefined when this login never reported one.
+ * Saved resets are dropped: a refused attempt proves neither their eligibility nor their expiry.
+ */
+function retainedAnthropicOAuthQuota(
+  tokenFingerprint: string,
+): AnthropicOAuthRecentQuota | undefined {
+  const lastGood = anthropicOAuthLastGood.get(tokenFingerprint);
+  if (!lastGood) return undefined;
+  const { saved_resets: _savedResets, ...quota } = lastGood.quota;
+  return { quota, measuredAtMs: lastGood.measuredAtMs };
+}
+
+/** Forgets a credential's saved-reset inventory: a read has disproved it. */
+function forgetAnthropicOAuthSavedResets(tokenFingerprint: string): void {
+  anthropicOAuthSavedResetsLastGood.delete(tokenFingerprint);
+}
+
+/**
+ * The inventory a cycle that made no request may still show: its credits minus the ones whose
+ * expiry has passed. Unknown and explicit-null expiries are kept, and the inventory disappears
+ * once no credit remains, so a carried row can never outlive its own evidence.
+ */
+function liveSavedResets(
+  savedResets: BankedResetAvailability | undefined,
+  nowMs: number,
+): BankedResetAvailability | undefined {
+  const credits = savedResets?.credits.filter(
+    (credit) => credit.expiresAtIso == null || Date.parse(credit.expiresAtIso) > nowMs,
+  );
+  return credits?.length ? { availableCount: credits.length, credits } : undefined;
 }
 
 function redactAccessTokenFromSanitizedDetail(detail: string, accessToken: string): string {
@@ -1352,6 +1452,9 @@ async function requestAnthropicOAuthUsage(
   enhanced: boolean,
   publishRateLimit?: AnthropicRateLimitPublisher,
 ): Promise<AnthropicFallbackQuota> {
+  // Captured from the response headers, before any body read: a body that then
+  // stalls past the deadline must not lose the status the service answered with.
+  let observedStatus: number | undefined;
   try {
     return await fetchWithTimeout(enhanced ? ANTHROPIC_USAGE_ENHANCED_URL : ANTHROPIC_USAGE_URL, {
       request: {
@@ -1363,6 +1466,7 @@ async function requestAnthropicOAuthUsage(
       },
       timeoutMs: requestTimeoutMs,
       consume: async (response, timeoutSignal): Promise<AnthropicFallbackQuota> => {
+        observedStatus = response.status;
         if (response.status === 429) {
           anthropicOAuthRecent.delete(tokenFingerprint);
           const nowMs = Date.now();
@@ -1398,6 +1502,9 @@ async function requestAnthropicOAuthUsage(
             detail: errorDetail,
             failureCategory: "provider_api",
             rateLimited: true,
+            // The status line is the proof of the rate limit; keep the number
+            // for diagnostics even when the body read failed.
+            httpStatus: response.status,
             ...(retryAfterMs !== undefined ? { retryAfterMs } : {}),
             attempt: "transient",
           };
@@ -1441,6 +1548,9 @@ async function requestAnthropicOAuthUsage(
             state: "unavailable",
             detail: "Failed to parse Anthropic quota response",
             failureCategory: "provider_api",
+            failureKind: "response-body",
+            // The status arrived before the body did; keep it beside the kind.
+            httpStatus: response.status,
             attempt: "transient",
           };
         }
@@ -1451,6 +1561,8 @@ async function requestAnthropicOAuthUsage(
             state: "unavailable",
             detail: "Unexpected Anthropic quota response shape",
             failureCategory: "provider_api",
+            failureKind: "response-body",
+            httpStatus: response.status,
             attempt: "transient",
           };
         }
@@ -1464,6 +1576,10 @@ async function requestAnthropicOAuthUsage(
       },
     });
   } catch (error) {
+    // The timeout is identified by the stable error name `fetchWithTimeout`
+    // assigns, not by the message text, so classification never depends on
+    // display text.
+    const timedOut = error instanceof Error && error.name === "RequestTimeoutError";
     return {
       state: "unavailable",
       detail: sanitizeAnthropicRequestError(
@@ -1471,6 +1587,9 @@ async function requestAnthropicOAuthUsage(
         accessToken,
       ),
       failureCategory: "provider_api",
+      ...(timedOut ? { failureKind: "timeout" as const } : {}),
+      // A response arrived before this failure: its status still describes it.
+      ...(observedStatus !== undefined ? { httpStatus: observedStatus } : {}),
       attempt: "transient",
     };
   }
@@ -1514,6 +1633,10 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
   const inFlight = (async (): Promise<AnthropicFallbackQuota> => {
     if (prior) await prior;
 
+    // Captured before the attempt: a refusal below must still be able to show what this account
+    // already reported, and the refusal itself discards the reuse window.
+    const retained = retainedAnthropicOAuthQuota(tokenFingerprint);
+
     // The claim is cross-process: a busy lock, an active cooldown or a request
     // still inside the configured spacing window all skip without fetching.
     const claim = await claimAnthropicOAuthUsageRequest({
@@ -1538,6 +1661,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
           detail: "Claude Agent waiting for its next configured usage request.",
           failureCategory: "provider_api",
           ...(claim.retryAtMs !== undefined ? { retryAtMs: claim.retryAtMs } : {}),
+          ...(retained !== undefined ? { retained } : {}),
           attempt: "cooldown",
         };
       }
@@ -1551,6 +1675,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
             : "Claude Agent usage request is already being coordinated.",
         failureCategory: "provider_api",
         ...(retryAtMs !== undefined ? { retryAtMs } : {}),
+        ...(retained !== undefined ? { retained } : {}),
         attempt: "cooldown",
       };
     }
@@ -1586,6 +1711,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
         detail: "Anthropic API returned 429",
         failureCategory: "provider_api",
         rateLimited: true,
+        httpStatus: 429,
         ...(publishedRetryAfterMs !== undefined ? { retryAfterMs: publishedRetryAfterMs } : {}),
         attempt: "transient",
       };
@@ -1603,6 +1729,7 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
         detail: "Anthropic API returned 429",
         failureCategory: "provider_api",
         rateLimited: true,
+        httpStatus: 429,
         ...(publishedRetryAfterMs !== undefined ? { retryAfterMs: publishedRetryAfterMs } : {}),
         attempt: "transient",
       };
@@ -1632,18 +1759,43 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
         )}`.trim(),
         retryAtMs: nextAttemptAtMs,
       };
-    } else if (result.httpStatus !== undefined) {
+    } else if (
+      result.httpStatus !== undefined &&
+      // A status now also rides along with a body that never parsed or timed
+      // out. Those attempts were network errors before, so they keep that
+      // classification and the 429 streak cannot change because of this field.
+      result.failureKind !== "timeout" &&
+      result.failureKind !== "response-body"
+    ) {
       // Any response other than 429 ends the previous 429 streak.
       await claim.complete({ kind: "response" });
     } else {
       await claim.complete({ kind: "network-error" });
     }
 
-    if (result.state !== "success") {
+    if (result.state !== "success" && result.failureCategory === "credentials") {
+      // A rejected credential ends this login's measurements for good: neither the spacing-window
+      // reuse nor a later refusal may bring the old rows back, and a skipped cycle must not revive
+      // the saved-reset inventory either.
+      anthropicOAuthRecent.delete(tokenFingerprint);
+      anthropicOAuthLastGood.delete(tokenFingerprint);
+      forgetAnthropicOAuthSavedResets(tokenFingerprint);
+    } else if (result.state !== "success") {
       const cached = anthropicOAuthRecent.get(tokenFingerprint);
       if (cached?.quota.saved_resets) {
         const { saved_resets: _savedResets, ...quota } = cached.quota;
         anthropicOAuthRecent.set(tokenFingerprint, { ...cached, quota });
+      }
+      // A rate limit, a server error, a timeout or a bad response leaves the account unchanged:
+      // this login's earlier measurement stays displayable (with its own time) instead of the card
+      // degrading to a bare provider error. A rejected credential is not carried: the account may
+      // have changed, so its old rows must go.
+      if (
+        retained !== undefined &&
+        result.retained === undefined &&
+        result.failureCategory !== "credentials"
+      ) {
+        result = { ...result, retained };
       }
     }
     return result;
@@ -1872,7 +2024,10 @@ function isTimedOutError(error: Error & { code?: number | string; killed?: boole
   );
 }
 
-async function runClaudeCommand(invocation: ClaudeCommandInvocation): Promise<ClaudeCommandResult> {
+async function runClaudeCommand(
+  invocation: ClaudeCommandInvocation,
+  timeoutMs: number = CLAUDE_COMMAND_TIMEOUT_MS,
+): Promise<ClaudeCommandResult> {
   return await new Promise<ClaudeCommandResult>((resolve, reject) => {
     try {
       execFile(
@@ -1880,7 +2035,7 @@ async function runClaudeCommand(invocation: ClaudeCommandInvocation): Promise<Cl
         invocation.args,
         {
           encoding: "utf8",
-          timeout: CLAUDE_COMMAND_TIMEOUT_MS,
+          timeout: timeoutMs,
           maxBuffer: 1024 * 1024,
           windowsHide: true,
           ...(invocation.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
@@ -2050,10 +2205,11 @@ function mapLocalDiagnosticsToAnthropicDiagnostics(
 async function runClaudeVersionCommand(
   binaryPath: string,
   checkedCommands: string[],
+  timeoutMs: number = CLAUDE_COMMAND_TIMEOUT_MS,
 ): Promise<ClaudeCommandResult> {
   const versionCommand = buildClaudeCommandInvocation(binaryPath, ["--version"]);
   checkedCommands.push(versionCommand.display);
-  return await runClaudeCommand(versionCommand);
+  return await runClaudeCommand(versionCommand, timeoutMs);
 }
 
 async function probeAnthropicLocalDiagnostics(
@@ -2061,9 +2217,10 @@ async function probeAnthropicLocalDiagnostics(
 ): Promise<AnthropicLocalDiagnostics> {
   const configuredBinaryPath = resolveAnthropicBinaryPath(options.binaryPath);
   const checkedCommands: string[] = [];
+  const commandTimeoutMs = options.commandTimeoutMs ?? CLAUDE_COMMAND_TIMEOUT_MS;
 
   let binaryPath = configuredBinaryPath;
-  let versionResult = await runClaudeVersionCommand(binaryPath, checkedCommands);
+  let versionResult = await runClaudeVersionCommand(binaryPath, checkedCommands, commandTimeoutMs);
   // No configured path and no `claude` on PATH: the first install folder whose CLI runs wins.
   const installFolderCandidates =
     configuredBinaryPath === DEFAULT_CLAUDE_BINARY ? claudeInstallFolderCandidates() : [];
@@ -2071,7 +2228,7 @@ async function probeAnthropicLocalDiagnostics(
     for (const candidate of installFolderCandidates) {
       if (!existsSync(candidate)) continue;
       binaryPath = candidate;
-      versionResult = await runClaudeVersionCommand(candidate, checkedCommands);
+      versionResult = await runClaudeVersionCommand(candidate, checkedCommands, commandTimeoutMs);
       if (!isCommandMissing(versionResult)) break;
     }
   }
@@ -2100,13 +2257,15 @@ async function probeAnthropicLocalDiagnostics(
     "--json",
   ]);
   checkedCommands.push(authStatusJsonCommand.display);
-  const authJsonResult = await runClaudeCommand(authStatusJsonCommand);
+  const authJsonResult = await runClaudeCommand(authStatusJsonCommand, commandTimeoutMs);
   let parsedAuth = parseClaudeAuthStatusResult(authJsonResult);
 
   if (parsedAuth.unsupportedCommand) {
     const authStatusCommand = buildClaudeCommandInvocation(binaryPath, ["auth", "status"]);
     checkedCommands.push(authStatusCommand.display);
-    parsedAuth = parseClaudeAuthStatusResult(await runClaudeCommand(authStatusCommand));
+    parsedAuth = parseClaudeAuthStatusResult(
+      await runClaudeCommand(authStatusCommand, commandTimeoutMs),
+    );
   }
 
   if (parsedAuth.authStatus !== "authenticated") {
@@ -2164,6 +2323,8 @@ export function clearAnthropicDiagnosticsCacheForTests(): void {
   anthropicOAuthInFlight.clear();
   anthropicOAuthForcedInFlight.clear();
   anthropicOAuthRecent.clear();
+  anthropicOAuthLastGood.clear();
+  anthropicOAuthSavedResetsLastGood.clear();
   anthropicOAuthPlainForm.clear();
   clearAnthropicOAuthThrottleStateForTests();
   claudeCredentialsLastGoodReads.clear();
@@ -2195,13 +2356,29 @@ async function getAnthropicLocalDiagnostics(
   return await probe;
 }
 
+/** What one optional saved-resets read established, as it travels to the provider's caller. */
+export type SavedResetsReadState = "measured" | "skipped" | "failed";
+
+/**
+ * What one cycle's optional saved-resets read established, with the inventory it may report. Only
+ * `measured` is evidence about the inventory; `skipped` made no request at all (shared spacing or a
+ * published cooldown answered instead), so it can neither prove nor disprove the row the login
+ * already reported.
+ */
+type SavedResetsRead =
+  | { state: "measured" | "skipped"; inventory?: DatedSavedResets }
+  | { state: "failed" };
+
 async function readSavedResetsForLocalQuota(
   localDiagnostics: AnthropicLocalDiagnostics,
   options: AnthropicProbeOptions,
-): Promise<BankedResetAvailability | undefined> {
+): Promise<SavedResetsRead> {
+  let tokenFingerprint: string | undefined;
   try {
     const credentials = await readClaudeCliSubscriptionToken(localDiagnostics);
-    if (credentials.state !== "configured") return undefined;
+    // An unproven login cannot name the account, so nothing is carried to whoever is signed in.
+    if (credentials.state !== "configured") return { state: "failed" };
+    tokenFingerprint = fingerprintAccessToken(credentials.accessToken);
     const result = await queryAnthropicQuotaFromOAuthAccessToken(
       credentials.accessToken,
       options.requestTimeoutMs,
@@ -2209,9 +2386,37 @@ async function readSavedResetsForLocalQuota(
       localDiagnostics.version,
       options.pollIntervalMs,
     );
-    return result.state === "success" ? result.quota.saved_resets : undefined;
+    if (result.state === "success") {
+      const savedResets = result.quota.saved_resets;
+      // A measured result owns the inventory, "none" included: an account that reported no saved
+      // reset must lose the row instead of inheriting the previous measurement.
+      if (savedResets) {
+        const inventory = { savedResets, measuredAtMs: result.measuredAtMs };
+        anthropicOAuthSavedResetsLastGood.set(tokenFingerprint, inventory);
+        return { state: "measured", inventory };
+      }
+      forgetAnthropicOAuthSavedResets(tokenFingerprint);
+      return { state: "measured" };
+    }
+    if (result.attempt === "cooldown") {
+      // No request was made, so the login's last measured inventory is still the best evidence -
+      // and it stays dated by the request that reported it, not by this cycle.
+      const remembered = anthropicOAuthSavedResetsLastGood.get(tokenFingerprint);
+      const live = remembered ? liveSavedResets(remembered.savedResets, Date.now()) : undefined;
+      return remembered && live
+        ? {
+            state: "skipped",
+            inventory: { savedResets: live, measuredAtMs: remembered.measuredAtMs },
+          }
+        : { state: "skipped" };
+    }
+    // A real attempt failed (429, 5xx, timeout or a rejected login): it proves neither eligibility
+    // nor expiry, so the inventory goes with it.
+    forgetAnthropicOAuthSavedResets(tokenFingerprint);
+    return { state: "failed" };
   } catch {
-    return undefined;
+    if (tokenFingerprint !== undefined) forgetAnthropicOAuthSavedResets(tokenFingerprint);
+    return { state: "failed" };
   }
 }
 
@@ -2224,15 +2429,25 @@ export async function getAnthropicDiagnostics(
     // with the same verified-login token gate; the cache identity is derived separately from the
     // CLI login's own token or account evidence.
     const mapped = mapLocalDiagnosticsToAnthropicDiagnostics(localDiagnostics);
-    const savedResets = await readSavedResetsForLocalQuota(localDiagnostics, options);
+    const savedResetsRead = await readSavedResetsForLocalQuota(localDiagnostics, options);
     const measured = {
       ...mapped,
       attemptOutcome: "fresh" as const,
       quotaMeasuredAtMs: Date.now(),
+      // The read's outcome crosses the provider boundary with the result: without it, an account
+      // that measured no saved reset is indistinguishable from a cycle that asked nothing.
+      savedResetsRead: savedResetsRead.state,
     };
-    return savedResets && measured.quota
-      ? { ...measured, quota: { ...measured.quota, saved_resets: savedResets } }
-      : measured;
+    // A skipped read made no request, so the inventory it returns is this login's last measurement:
+    // the row survives the shared spacing window instead of reporting an absence nobody measured.
+    const inventory = savedResetsRead.state === "failed" ? undefined : savedResetsRead.inventory;
+    const dated =
+      inventory === undefined
+        ? measured
+        : { ...measured, savedResetsMeasuredAtMs: inventory.measuredAtMs };
+    return inventory && dated.quota
+      ? { ...dated, quota: { ...dated.quota, saved_resets: inventory.savedResets } }
+      : dated;
   }
 
   if (localDiagnostics.authStatus !== "authenticated") {
@@ -2277,7 +2492,14 @@ export async function getAnthropicDiagnostics(
       ...(fallbackQuota.failureCategory !== undefined
         ? { failureCategory: fallbackQuota.failureCategory }
         : {}),
+      ...(fallbackQuota.httpStatus !== undefined ? { httpStatus: fallbackQuota.httpStatus } : {}),
+      ...(fallbackQuota.failureKind === "timeout" || fallbackQuota.failureKind === "response-body"
+        ? { failureKind: fallbackQuota.failureKind }
+        : {}),
       ...(fallbackQuota.retryAtMs !== undefined ? { retryAtMs: fallbackQuota.retryAtMs } : {}),
+      // A refused attempt keeps what this login already reported, so the card can retain it as
+      // stale instead of losing every row.
+      ...(fallbackQuota.retained !== undefined ? { retainedQuota: fallbackQuota.retained } : {}),
       // Evidence only: the CLI's own expiry says the token is stale; the request is still made.
       ...(fallbackQuota.httpStatus === 401 &&
       credentials.expiresAtMs !== undefined &&
@@ -2300,6 +2522,9 @@ export async function getAnthropicDiagnostics(
     credentialFingerprint,
     attemptOutcome: fallbackQuota.attempt,
     quotaMeasuredAtMs: fallbackQuota.measuredAtMs,
+    // The quota and its saved resets came out of the same successful request, so this request's
+    // silence about resets is a measurement of the account, never a skip.
+    savedResetsRead: "measured" as const,
     // The plan belongs to the CLI login only when this quota came from that login's own token.
     ...(credentials.source === "claude-credentials" && localDiagnostics.planLabel !== undefined
       ? { planLabel: localDiagnostics.planLabel }
@@ -2338,12 +2563,17 @@ export async function resolveClaudeAgentAccountIdentity(params: {
   operationCache?: Map<symbol, unknown>;
   onlyCurrentModel: boolean;
   runtimeDetected: boolean;
+  /** Widens the CLI probe budget for callers on a known-loaded machine (tests). */
+  commandTimeoutMs?: number;
 }): Promise<ResolvedAuthIdentity | null> {
   let localDiagnostics: AnthropicLocalDiagnostics;
   try {
     localDiagnostics = await getAnthropicLocalDiagnostics({
       binaryPath: params.binaryPath,
       operationCache: params.operationCache,
+      ...(params.commandTimeoutMs === undefined
+        ? {}
+        : { commandTimeoutMs: params.commandTimeoutMs }),
     });
   } catch {
     return null;

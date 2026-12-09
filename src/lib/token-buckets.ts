@@ -4,6 +4,13 @@ export type TokenBuckets = {
   reasoning: number;
   cache_read: number;
   cache_write: number;
+  /**
+   * Anthropic cache writes that keep the one-hour TTL. Kept apart from
+   * `cache_write`, which holds the five-minute writes: both are prompt tokens,
+   * but only this bucket prices at 2× base input. Present only where a
+   * transcript records the TTL split; OpenCode's own rows never carry one.
+   */
+  cache_write_1h?: number;
 };
 
 type TokenCarrier = {
@@ -23,18 +30,26 @@ export function emptyTokenBuckets(): TokenBuckets {
 }
 
 export function addTokenBuckets(a: TokenBuckets, b: TokenBuckets): TokenBuckets {
+  const oneHour = (a.cache_write_1h ?? 0) + (b.cache_write_1h ?? 0);
   return {
     input: a.input + b.input,
     output: a.output + b.output,
     reasoning: a.reasoning + b.reasoning,
     cache_read: a.cache_read + b.cache_read,
     cache_write: a.cache_write + b.cache_write,
+    // A total that never saw a TTL split keeps the five-bucket shape.
+    ...(oneHour > 0 ? { cache_write_1h: oneHour } : {}),
   };
 }
 
 export function totalTokenBuckets(buckets: TokenBuckets): number {
   return (
-    buckets.input + buckets.output + buckets.reasoning + buckets.cache_read + buckets.cache_write
+    buckets.input +
+    buckets.output +
+    buckets.reasoning +
+    buckets.cache_read +
+    buckets.cache_write +
+    (buckets.cache_write_1h ?? 0)
   );
 }
 

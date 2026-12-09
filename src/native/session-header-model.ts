@@ -5,6 +5,7 @@ import type {
   QuotaCardRow,
   QuotaSnapshot,
 } from "../contracts/dashboard.js";
+import { isPrimaryQuotaWindowResultType } from "../contracts/dashboard.js";
 import { orderRowsByPreference } from "../contracts/row-order.js";
 import type {
   TemporalModelPhase,
@@ -13,6 +14,7 @@ import type {
 } from "../contracts/temporal.js";
 import { formatPercent } from "../ui/format.js";
 import {
+  accountLabelDisambiguates,
   type DisplayPreferences,
   quotaSeverity,
   quotaUsedPercent,
@@ -36,16 +38,16 @@ import { visibleCards, visibleRows } from "../ui/view-model.js";
  * here.
  *
  * Ring membership comes only from the server's additive
- * `ProviderCard.primaryQuotaWindows`: unique references to existing percent
- * rows, already capped at three and already stripped of budget/spend/auxiliary
- * percentages. Each reference carries the provider-defined stable `slot`
- * (0 outer, 1 middle, 2 inner), so a missing earlier window leaves later rings
- * on their original track. The Slot resolves the reference by `rowId` and never
- * infers a ring (or a slot) from a label, an ordinal, a result type or current
- * utilization. An absent field means the provider/card has no defensible
- * primary mapping; it is not an empty quota and produces no rings. The card is
- * still eligible: it keeps a zero-ring (logo-only) token and all of its
- * meaningful percent rows stay in the combined preview.
+ * `ProviderCard.primaryQuotaWindows`: unique references to existing allowance
+ * percent rows, already capped at three and already stripped of
+ * spend/balance/auxiliary percentages. Each reference carries its packed
+ * `slot` (0 outer, 1 middle, 2 inner), so a card with one or two ring windows
+ * always paints them on the outer tracks. The Slot resolves the reference by
+ * `rowId` and never infers a ring (or a track) from a label, an ordinal, a
+ * result type or current utilization. An absent field means the provider/card
+ * has no defensible primary mapping; it is not an empty quota and produces no
+ * rings. The card is still eligible: it keeps a zero-ring (logo-only) token and
+ * all of its meaningful percent rows stay in the combined preview.
  */
 
 /** Height/width of one ring token; mirrored by `session-header.css`. */
@@ -68,7 +70,7 @@ export type HeaderPeak = "now" | "soon";
 
 export interface HeaderRing {
   rowId: string;
-  /** Stable provider-defined ring position: 0 outer, 1 middle, 2 inner. */
+  /** Packed ring track: 0 outer, 1 middle, 2 inner. */
   slot: PrimaryQuotaWindowSlot;
   label: string;
   /** Clamped displayed percentage, following the used/remaining preference. */
@@ -96,11 +98,12 @@ export interface HeaderCard {
   planLabel?: string;
   accountLabel?: string;
   /**
-   * Zero to three concentric primary usage windows, sorted by their stable
+   * Zero to three concentric primary usage windows, sorted by their packed
    * slot. Empty means no classified primary window, never an empty or zero
    * quota; the card still has a token and its rows remain in the combined
-   * preview. A hidden or missing window leaves its slot empty instead of
-   * compacting later rings into an earlier track.
+   * preview. The server resolves the ring order from the effective Quota row
+   * order, and visibility applies before packing, so the rings a card shows
+   * always start at the outermost track with none empty between them.
    */
   rings: HeaderRing[];
   /** Every meaningful visible percentage row, including auxiliary metrics. */
@@ -148,11 +151,17 @@ export function clampPercent(value: number): number {
 }
 
 /**
- * Result types a primary reference may legitimately point at. The DTO guard
- * enforces this too; the pure model repeats it so a malformed reference can
- * never turn a budget or auxiliary percentage into a ring.
+ * A ring needs an allowance percentage: the same result-type set the DTO guard
+ * enforces, repeated here so a malformed reference can never turn a spend,
+ * balance or auxiliary percentage into a ring.
  */
-const RING_RESULT_TYPES: ReadonlySet<QuotaCardRow["resultType"]> = new Set(["quota", "rate_limit"]);
+function isRingPercentRow(row: QuotaCardRow, preferences: DisplayPreferences): boolean {
+  return (
+    row.kind === "percent" &&
+    isPrimaryQuotaWindowResultType(row.resultType) &&
+    isPercentValue(rowPercent(row, preferences))
+  );
+}
 
 function isPrimaryQuotaWindowSlot(value: number): value is PrimaryQuotaWindowSlot {
   return value === 0 || value === 1 || value === 2;
@@ -163,18 +172,26 @@ export interface PrimaryRingRow {
   slot: PrimaryQuotaWindowSlot;
 }
 
+/** Tracks in paint order, so a packed position is never a cast. */
+const SLOT_BY_POSITION = [0, 1, 2] as const satisfies readonly PrimaryQuotaWindowSlot[];
+
 /**
  * Resolves the server's primary references against this card's visible rows.
- * The reference's `slot` is authoritative: a referenced row the user hid, or
- * one missing from the payload, contributes no ring and leaves that track
- * empty. Later windows never compact into an earlier slot, so the weekly ring
- * stays in the middle whether the 5h window is present, hidden or absent.
+ * The reference's `slot` is the server's ring order, and the server already
+ * resolved it from the effective Quota row order; the client never decides
+ * which window is outermost.
+ *
+ * Visibility applies before packing: a reference the user hid, or one missing
+ * from the payload, holds no track, so the rings that remain are packed from the
+ * outermost track inward with none empty between them. Hiding the outer ring
+ * therefore moves the rest outward instead of leaving a hole; the surviving
+ * order is still the server's.
  *
  * Defensive checks repeat the DTO guard's rules: a reference pointing at a
  * non-percent row, an out-of-range slot, a repeated rowId or a repeated slot is
- * ignored, and the result is capped at three. Rings are returned in slot order
- * so the renderer can paint outside-in without trusting the payload's array
- * order.
+ * ignored, and the result is capped at three. References are read in slot order
+ * and returned in their packed track order, so the renderer can paint
+ * outside-in without trusting the payload's array order.
  */
 export function primaryRingRows(
   card: ProviderCard,
@@ -185,20 +202,15 @@ export function primaryRingRows(
   if (references === undefined || references.length === 0) return [];
   const rowsById = new Map(
     visibleRows(card.rows, [...hiddenRows], card.visibilityRows ?? [])
-      .filter(
-        (row) =>
-          row.kind === "percent" &&
-          RING_RESULT_TYPES.has(row.resultType) &&
-          isPercentValue(rowPercent(row, preferences)),
-      )
+      .filter((row) => isRingPercentRow(row, preferences))
       .map((row) => [row.rowId, row] as const),
   );
   const rings: PrimaryRingRow[] = [];
   const seenRows = new Set<string>();
   const seenSlots = new Set<PrimaryQuotaWindowSlot>();
-  for (const reference of references) {
-    // Claim both identities before resolution: a hidden or missing row keeps
-    // its slot reserved, and a malformed duplicate cannot steal another track.
+  for (const reference of [...references].sort((left, right) => left.slot - right.slot)) {
+    // Claim both identities before resolution: a malformed duplicate cannot
+    // steal another reference's place in the server's ring order.
     if (
       !isPrimaryQuotaWindowSlot(reference.slot) ||
       seenRows.has(reference.rowId) ||
@@ -210,10 +222,11 @@ export function primaryRingRows(
     seenSlots.add(reference.slot);
     const row = rowsById.get(reference.rowId);
     if (row === undefined) continue;
-    rings.push({ row, slot: reference.slot });
-    if (rings.length === 3) break;
+    const slot = SLOT_BY_POSITION[rings.length];
+    if (slot === undefined) break;
+    rings.push({ row, slot });
   }
-  return rings.sort((left, right) => left.slot - right.slot);
+  return rings;
 }
 
 /** Every meaningful percent row, in full-card order; auxiliary rows have no ring but stay in preview. */
@@ -447,7 +460,15 @@ function cardAriaLabel(
   preferences: DisplayPreferences,
   peak: HeaderPeak | undefined,
 ): string {
-  const identity = [card.providerLabel, card.planLabel, card.accountLabel]
+  const identity = [
+    card.providerLabel,
+    card.planLabel,
+    // A card labelled with its own provider name says nothing extra here, and
+    // the visible header already hides it (`accountLabelDisambiguates`).
+    accountLabelDisambiguates(card.providerLabel, card.accountLabel)
+      ? card.accountLabel
+      : undefined,
+  ]
     .filter((value): value is string => value !== undefined && value.trim().length > 0)
     .join(", ");
   const ringText =

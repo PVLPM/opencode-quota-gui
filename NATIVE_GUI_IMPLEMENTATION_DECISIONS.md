@@ -4,7 +4,159 @@ This log records material implementation decisions against the owner-approved
 `docs/research/native-gui-migration-architecture.md` baseline. The research
 report is intentionally ignored and remains unchanged.
 
+## D17 — Drop the Web surface in v1.5.0
+
+Stage: 1.5.0 release
+Status: accepted, not implemented; v1.4.0 ships the surface unchanged
+Problem: The browser dashboard is carried alongside the Native panel. What does
+that second surface cost to hold at the same standard as the first?
+Evidence: The UI is not duplicated. `src/native` imports `src/ui` 41 times,
+including `productCss from "../ui/styles.css?inline"`, so one component or
+stylesheet change serves both surfaces. The cost is everything around it: a
+second transport (`src/gui/server.ts`, `src/gui/dashboard-errors.ts`, SSE
+routes); a second build target (`vite.ui.config.mjs` beside
+`vite.native.config.mjs`); a versioned two-surface contract
+(`DASHBOARD_CONTRACT_VERSION` in `src/contracts/dashboard.ts`) plus the
+stale-page warning in `src/ui/components/build-info.tsx`, a class of bug the
+Native surface cannot have because a browser bundle can outlive the server that
+served it; a configuration policy of its own (`dashboard.enabled` with D14's
+host-version default, the fixed `dashboard.port`, loopback only) covered by
+`tests/lib.dashboard-web-policy.test.ts`; dedicated suites
+(`gui.server.privacy`, `gui.server.routes`, `gui.server.security`, `gui.sse`);
+a divergent CSP, where `font-src 'self'` blocks the KaTeX inline font and
+produces a console error in the browser only; and doubled geometry probing,
+because the Chromium probes run `variants = ["native", "browser"]` - the range
+control alone renders 2 variants x 2 kinds x 23 widths = 92 panels per run.
+Options considered: Keep both surfaces (status quo); keep the surface but stop
+asserting the browser variant (cheaper, but then nothing holds it to the
+contract); drop the surface in v1.5.0 (chosen).
+Decision: v1.5.0 removes the browser dashboard. Until then v1.4.0 ships it
+unchanged: D04's opt-in transport and D14's version-gated default stay in force
+for 1.4.0, and nothing in 1.4.0 changes because of this entry.
+Why: The surface is cheap to code and expensive to hold to the same standard.
+Most of the v1.4.0 gate failures were layout assertions that had to hold on a
+host font we cannot measure, and every one of them was asserted twice.
+Trade-offs: The browser dashboard is the only UI on hosts that cannot open the
+Native panel - precisely the range D14's default exists to serve - so dropping
+it raises the minimum host to the Desktop version that ships the Native panel.
+D14 states 2.2.0 and the README states 2.2.1; that inconsistency must be settled
+before a release note names a floor. It also removes the only way to look at the
+product in an ordinary browser.
+Product impact: After v1.5.0 there is no browser surface. The README fallback
+section, the web-dashboard configuration chapter, the installer and Settings
+copy for `dashboard.enabled`, and the browser troubleshooting paths retire with
+it.
+Compatibility impact: Supersedes D04 and D14 from v1.5.0.
+Test evidence: Not implemented yet. The 1.4.0 surface stays as shipped and its
+existing suites continue to cover it.
+Reversible: No at the release boundary - a host that loses its only UI cannot
+recover by configuration. Reintroducing a browser surface in a later release
+remains possible.
+Owner review: approved by owner, 2026-12-01
+
+## D16 — Ring order follows the effective Quota row order
+
+Stage: 6
+Status: accepted
+Problem: Ring order came from a fixed provider preference. Each rule ranked its
+identities from the outermost ring inward, shortest window first, with the
+provider's model-group order breaking ties, so a user who saved a different
+Quota row order reordered the card's rows and not the session-header rings, and
+a header could disagree with the card it summarizes.
+Evidence: `src/gui/primary-quota-windows.ts` held that rank per identity and
+sorted the surviving candidates by it, while the order a card displays is
+resolved independently by `orderRowsByPreference` in `src/contracts/row-order.ts`
+from the saved `dashboard.rowOrder` plus the remaining emission order. Two
+answers to one question, and the header read the one the user cannot set.
+Options considered: Keep the fixed rank and document it; add a separate
+ring-order setting; take the order from the effective Quota row order.
+Decision: Use the effective Quota row order as the source of ring ordering for
+all providers, and keep ring membership and ring ordering separate: a rule still
+declares which reported rows may ring, and its existing provider-specific
+membership rule is preserved. For Antigravity that keeps all eligible windows
+ringing while the card reports three or fewer and only the five-hour windows
+once it reports four or more. Visibility is applied and the rings that remain
+pack from outermost inward without empty tracks. The order is the user's
+existing Quota row order, so row order takes precedence over the previous
+independent shortest-window-outermost rule, and no separate ring-order setting
+is introduced. Existing row identities and saved ordering preferences are
+preserved. The approved default Antigravity row order remains Gemini 5h, Gemini
+Weekly, Claude/GPT 5h, Claude/GPT Weekly, so a card that reports three windows
+rings Gemini Weekly on the outer track, Claude/GPT 5h in the middle and
+Claude/GPT Weekly inside, while a card that reports all four rings only Gemini 5h
+outside and Claude/GPT 5h inside.
+Why: One order answers both questions. The header then restates the card the
+user arranged instead of a second order they can neither see nor set.
+Trade-offs: Ring order now depends on user configuration: reordering a card's
+rows repaints its header rings, and the same provider can present different ring
+orders on two histories. A rule's declared rank no longer decides the ring
+order, so it cannot override the order the card presents.
+Product impact: The rings agree with the card's row order, and there is no new
+setting to keep in sync.
+Compatibility impact: None — row ids, saved `dashboard.rowOrder` preferences and
+the `primaryQuotaWindows` references are unchanged, so an existing saved order
+keeps applying.
+Test evidence: This entry records the decision, not a verification run; the
+coverage belongs to the ring projection's own suites
+(`tests/gui.primary-quota-windows.test.ts`,
+`tests/gui.native-session-header.test.ts`).
+Reversible: Yes.
+Owner review: owner-resolved
+
+## D15 — Keep a measured card through transient failures
+
+Stage: 1
+Status: accepted
+Problem: A cooldown, a 429, a timeout or another transient failure replaced an
+available last-known quota with an error-only card, and the owner read that as
+losing the measurement rather than as one failed poll. The retention that
+existed could not cover the reported state: the cooldown claim is
+cross-process, while the two stores holding the measurement it must not replace
+were process-local (`anthropicOAuthLastGood` for the Claude Agent route and the
+`inMemoryCache` entry read by the retention branch in `quota-state`). A restart,
+or simply the expiry of the persisted provider cache, left a still-running
+cooldown with nothing to fall back to.
+Evidence: `fetchQuotaProviderResult` consults the persisted cache only while it
+is inside the provider TTL, and its retention branch read `inMemoryCache` alone;
+`claimAnthropicOAuthUsageRequest` is backed by the state file, so its cooldown
+outlives the process that measured the account. Both behaviours were reproduced
+with the persisted cache present and the memory cache reset.
+Options considered: Show the error card and accept the gap; add a second
+retention store; let the existing retention branch read the last measurement the
+persisted cache already holds.
+Decision: Keep the existing infrastructure and widen its source. A transient or
+rate-limited failure that produced no fresh rows now falls back to the persisted
+measurement (`ignoreExpiry`), guarded by the same `isProviderCacheScopeCurrent`
+check that already fenced it, and a credentials rejection still purges instead
+of reattaching. Presentation is one red info marker in the card header whose
+tooltip and accessible text carry the concise reason, the measurement time and
+the next attempt; the rows stay, no inline sentence and no stale badge appear,
+the marker disappears when a fresh measurement lands, and the full error block
+is rendered only when nothing is left to show. A rejected credential also
+suppresses retained rows at the card, so an earlier account's quota is never
+displayed again.
+Why: It reuses the retention, scope check, error categories and stale flag that
+already existed, adds no polling or retry change, and turns a lost measurement
+into one failed attempt the user can see and reason about.
+Trade-offs: A persisted measurement is read once past its TTL after a restart,
+then removed as before, so a second restart during the same cooldown has nothing
+to fall back to until the next successful read. The displayed rows are older than
+the card's attempt time, which is why the marker names the measurement age.
+Product impact: Transient failures keep the card usable; genuine credential
+rejections and account switches look exactly as before.
+Compatibility impact: None: no DTO field, storage format or provider contract
+changed; the persisted provider cache keeps its existing file and validator.
+Test evidence: Focused regressions cover a cooldown surviving a restart, a
+credentials rejection never reattaching, another login's measurement never being
+reattached, the marker's wording, the marker disappearing on recovery, retained
+rows suppressed behind a rejection, and the existing retained-as-interruption
+Usage evidence.
+Reversible: Yes.
+Owner review: accepted for manual UI acceptance
+
 ## D14 — Version-gated Web dashboard default
+
+Superseded from v1.5.0 — see D17.
 
 Stage: 1.3.0 release
 Status: implemented
@@ -231,10 +383,14 @@ fixtures. Do not alter the user's protocol association or create isolation
 infrastructure; record real Desktop geometry and interaction as unverified.
 Why: The owner clarified that missing live geometry is not a blocker and that
 the product design must not change because of this limitation.
-Mapping: The shared card DTO carries optional existing row IDs with explicit,
-provider-local outer/middle/inner slots. Missing or hidden windows do not shift
-other rings. Unclassified visible percentage cards retain a logo-only token
-and combined-preview details; the client does not infer primary windows.
+Mapping: The shared card DTO carries optional existing row IDs with packed
+outer/middle/inner tracks. A provider rule declares only which reported rows may
+ring, and D16 takes the order from the card's effective Quota row order:
+visibility is applied, the rings that survive start at the outermost track with
+none empty between them, so a card with one or two shown ring windows uses the
+outer tracks and a hidden ring no longer leaves an empty one. Unclassified
+visible percentage cards retain a logo-only token and combined-preview details;
+the client does not infer primary windows.
 Dynamic Kimi, Gemini and AGY rows, custom providers, and aggregate rows with
 unstable window identity are not assigned primary slots without reliable
 identities. Budget and auxiliary rows are not promoted to primary rings.
@@ -248,7 +404,41 @@ Correction: Peak status is refreshed by a local one-shot timer at relevant
 temporal boundaries, without backend polling. Header fit uses measured host
 title and action geometry and measured overflow-chip widths. A host too narrow
 for even one chip can still clip the fallback; real Desktop behavior remains an
-unverified integration check.
+unverified integration check. Mistral Vibe and Antigravity CLI joined the ring
+projection once their row identities were established (typed `Vibe budget`
+named metric, declared CLI bucket ids). Antigravity's ring membership is
+conditional on what the account reports, because the CLI prints only the buckets
+that account has: with three of its four declared ring candidates reported every
+one of them rings (under D16's row order the account observed so far rings Gemini
+Weekly outside, Claude/GPT 5h in the middle and Claude/GPT Weekly inside), and
+with all four of them reported only the two five-hour windows ring — the Gemini
+five-hour window on the outer track and the Claude/GPT five-hour window on the
+inner one — so a weekly window never substitutes for a missing five-hour bucket.
+The cutoff counts the declared ring candidates (`named:gemini-5h`,
+`named:gemini-weekly`, `named:3p-5h`, `named:3p-weekly`) the card actually
+carries, not every window the CLI prints: a bucket id outside those declarations
+neither rings nor pushes the card over the cutoff. The Gemini five-hour bucket id
+`gemini-5h` is inferred from the documented `<model-group>-<window>` pattern; no
+`/usage` read on any account has ever reported that bucket and no public CLI
+documentation names the bucket ids, so that track stays empty on this account.
+Ring packing applies to every provider with a known window length, and since D16
+each provider orders the rings it keeps by its own effective row order rather
+than by a shared window-length rule. A plan allowance that the provider reports
+as spend against a budget is promoted only by that provider's own primary-window
+rule, never by result type alone.
+Placement correction: the rings sit directly left of the header's context
+indicator, and the Slot's `order` alone puts them there. Desktop 2.4.4 renders
+every `session.header` contribution as a direct child of the header's action row,
+sorted ascending by `order ?? 0`, and the context indicator is the builtin
+`context` plugin's own contribution at `order: 10`; ours therefore sits between
+the plugins that belong on its left (default 0, the live meter at 4) and that
+indicator. The host publishes no anchor or priority field, so another
+contribution that picks an order inside that band can still render between the
+two. The action row is content-sized — its only flexible content is the title
+beside it — so an auto margin takes no space in it: an earlier attempt that
+raised our order above the indicator and added `margin-inline-start: auto` put
+the rings past the indicator, and the margin measured zero. The rendered fixture
+now builds the row from the host's sort and the action row's real sizing.
 Reversible: Yes.
 Owner review: owner-directed clarification
 
@@ -356,6 +546,8 @@ Reversible: Yes.
 Owner review: review recommended
 
 ## D04 — Canonical opt-in Web transport
+
+Superseded from v1.5.0 — see D17.
 
 Stage: 2
 Status: accepted

@@ -13,6 +13,11 @@ import type {
 import type { CardId, RowId } from "../src/contracts/identity.js";
 import type { RangeKey } from "../src/contracts/ranges.js";
 import { planRangeBuckets, rangeBucketUnit, rangeWindow } from "../src/contracts/ranges.js";
+import type {
+  UsageActivitySnapshot,
+  UsageRangeKey,
+  UsageSnapshot,
+} from "../src/contracts/usage.js";
 import { createGuiLogger } from "../src/gui/log.js";
 import {
   createSnapshotService,
@@ -248,6 +253,454 @@ function countedProjectSource(): { calls: Map<string, number>; source: SnapshotS
 }
 
 describe("GUI snapshot service", () => {
+  function usageSnapshot(range: UsageRangeKey): UsageSnapshot {
+    return {
+      generatedAtMs: NOW,
+      range,
+      timeZone: "UTC",
+      accounts: [],
+      models: [],
+      imports: [],
+    };
+  }
+
+  function usageActivitySnapshot(
+    range: UsageRangeKey,
+    state: "unavailable" | "recorded" = "unavailable",
+  ): UsageActivitySnapshot {
+    return {
+      generatedAtMs: NOW,
+      range,
+      timeZone: "UTC",
+      accounts: [
+        state === "recorded"
+          ? {
+              accountKey: "anthropic:aaaaaa" as CardId,
+              providerId: "anthropic",
+              state: "recorded",
+              scope: "provider",
+              tokens: costed(10),
+              stepCount: 1,
+              incomplete: false,
+              windows: [],
+            }
+          : {
+              accountKey: "anthropic:aaaaaa" as CardId,
+              providerId: "anthropic",
+              state: "unavailable",
+            },
+      ],
+      imports: [],
+      importedActivity: [],
+    };
+  }
+
+  it("delegates usage, caches per range and marks it stale after a quota poll", async () => {
+    vi.useFakeTimers();
+    try {
+      const ranges: UsageRangeKey[] = [];
+      let quotaPolls = 0;
+      const { source } = fakeSource({
+        usage: async ({ range }) => {
+          ranges.push(range);
+          return usageSnapshot(range);
+        },
+        quota: async () => {
+          quotaPolls += 1;
+          const snapshot = quota();
+          snapshot.providers.polledAtMs = NOW + quotaPolls;
+          return snapshot;
+        },
+      });
+      const service = createSnapshotService({
+        source,
+        logger: quiet(),
+        quotaIntervalMs: 10,
+      });
+      const events: DashboardEvent[] = [];
+      const unsubscribe = service.subscribe((event) => events.push(event));
+      const release = service.addViewer();
+
+      await expect(service.usage({ range: "7d" })).resolves.toEqual(usageSnapshot("7d"));
+      await expect(service.usage({ range: "7d" })).resolves.toEqual(usageSnapshot("7d"));
+      expect(ranges).toEqual(["7d"]);
+      expect(events).toEqual([]);
+
+      // A quota reader registers the provider poll; the next tick observes the
+      // changed snapshot and broadcasts the history refresh topic.
+      await service.quota();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(events.map((event) => event.topic)).toEqual(["quota.changed"]);
+
+      // The provider poll fills history; its quota.changed tick makes the next
+      // Usage read recompute locally instead of serving the old cached page.
+      await expect(service.usage({ range: "7d" })).resolves.toEqual(usageSnapshot("7d"));
+      expect(ranges).toEqual(["7d", "7d"]);
+
+      await expect(service.usage({ range: "24h" })).resolves.toEqual(usageSnapshot("24h"));
+      expect(ranges).toEqual(["7d", "7d", "24h"]);
+      release();
+      unsubscribe();
+      service.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stales cached usage on manual refresh, settings and import completion", async () => {
+    let usageReads = 0;
+    const { source } = fakeSource({
+      usage: async ({ range }) => {
+        usageReads += 1;
+        return usageSnapshot(range);
+      },
+    });
+    const service = makeService(source);
+
+    await service.usage({ range: "7d" });
+    await service.usage({ range: "7d" });
+    expect(usageReads).toBe(1);
+
+    await service.quota({ refresh: true });
+    await service.usage({ range: "7d" });
+    expect(usageReads).toBe(2);
+
+    service.notifySettingsChanged();
+    await service.usage({ range: "7d" });
+    expect(usageReads).toBe(3);
+
+    service.notifyUsageChanged();
+    await service.usage({ range: "7d" });
+    expect(usageReads).toBe(4);
+    service.close();
+  });
+
+  it("does not join or cache usage work invalidated while in flight", async () => {
+    const pending: (() => void)[] = [];
+    let reads = 0;
+    const { source } = fakeSource({
+      usage: async ({ range }) => {
+        reads += 1;
+        const generatedAtMs = NOW + reads;
+        return new Promise((resolve) => {
+          pending.push(() => resolve({ ...usageSnapshot(range), generatedAtMs }));
+        });
+      },
+    });
+    const service = makeService(source);
+
+    const first = service.usage({ range: "7d" });
+    expect(reads).toBe(1);
+
+    // Local history changed while the first read was still computing.
+    service.notifyUsageChanged();
+    const second = service.usage({ range: "7d" });
+    // The new read must not join work that predates the invalidation.
+    expect(reads).toBe(2);
+
+    // The pre-invalidation result must neither paint nor cache: it retries by
+    // joining the newer read instead of issuing a third compute.
+    pending[0]!();
+    await Promise.resolve();
+    expect(reads).toBe(2);
+
+    pending[1]!();
+    await expect(first).resolves.toMatchObject({ generatedAtMs: NOW + 2 });
+    await expect(second).resolves.toMatchObject({ generatedAtMs: NOW + 2 });
+
+    // Only the post-invalidation result is cached.
+    await expect(service.usage({ range: "7d" })).resolves.toMatchObject({
+      generatedAtMs: NOW + 2,
+    });
+    expect(reads).toBe(2);
+    service.close();
+  });
+
+  it("does not join or cache usageActivity work invalidated while in flight", async () => {
+    const pending: (() => void)[] = [];
+    let reads = 0;
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) => {
+        reads += 1;
+        const state = reads === 1 ? "unavailable" : "recorded";
+        return new Promise((resolve) => {
+          pending.push(() => resolve(usageActivitySnapshot(range, state)));
+        });
+      },
+    });
+    const service = makeService(source);
+
+    const first = service.usageActivity({ range: "7d" });
+    expect(reads).toBe(1);
+
+    // Imported history was deleted while the first enrichment was still reading.
+    service.notifyUsageChanged();
+    const second = service.usageActivity({ range: "7d" });
+    // The new read must not join work that predates the invalidation.
+    expect(reads).toBe(2);
+
+    pending[0]!();
+    await Promise.resolve();
+    // The pre-invalidation enrichment is neither painted nor cached: it retries
+    // by joining the newer read instead of issuing a third compute.
+    expect(reads).toBe(2);
+
+    pending[1]!();
+    const expected = { accounts: [expect.objectContaining({ state: "recorded" })] };
+    await expect(first).resolves.toMatchObject(expected);
+    await expect(second).resolves.toMatchObject(expected);
+    // Only the post-invalidation result is cached.
+    await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject(expected);
+    expect(reads).toBe(2);
+    service.close();
+  });
+
+  it("re-derives cached usageActivity on a generation notification while on quota", async () => {
+    let generation: (() => void) | undefined;
+    let reads = 0;
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) => {
+        reads += 1;
+        // The worker caught up with its index: the same read now certifies.
+        return usageActivitySnapshot(range, reads === 1 ? "unavailable" : "recorded");
+      },
+      subscribeAnalytics: (listener) => {
+        generation = listener;
+        return () => {
+          generation = undefined;
+        };
+      },
+    });
+    const service = makeService(source);
+    const events: DashboardEvent[] = [];
+    const unsubscribe = service.subscribe((event) => events.push(event));
+    const release = service.addViewer();
+    try {
+      // Usage runs with the quota view scope, so no analytics refresh runs.
+      service.setViewScope("quota");
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "unavailable" })],
+      });
+      expect(reads).toBe(1);
+      expect(events).toEqual([]);
+
+      generation?.();
+      // The cached enrichment is re-derived even while no viewer wants analytics.
+      await vi.waitFor(() => expect(reads).toBe(2));
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "recorded" })],
+      });
+      // ... and the client is told so it can re-run its own enrichment read.
+      await vi.waitFor(() =>
+        expect(events.map((event) => event.topic)).toEqual(["sessions.changed"]),
+      );
+    } finally {
+      unsubscribe();
+      release();
+      service.close();
+    }
+  });
+
+  it("serves the persisted enrichment at once and revalidates it in the background", async () => {
+    const pending: (() => void)[] = [];
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) =>
+        new Promise((resolve) => {
+          pending.push(() => resolve(usageActivitySnapshot(range, "recorded")));
+        }),
+    });
+    // The owner's last visit left this range's numbers behind; this host is cold.
+    const retained: UsageActivitySnapshot = {
+      ...usageActivitySnapshot("7d", "unavailable"),
+      stale: true,
+    };
+    const service = createSnapshotService({
+      source,
+      logger: quiet(),
+      retainedActivity: { read: (range) => (range === "7d" ? retained : undefined) },
+    });
+    const events: DashboardEvent[] = [];
+    const unsubscribe = service.subscribe((event) => events.push(event));
+    const release = service.addViewer();
+    try {
+      // The first read answers from the file without waiting for the worker.
+      const first = service.usageActivity({ range: "7d" });
+      expect(pending).toHaveLength(1);
+      await expect(first).resolves.toMatchObject({ stale: true, range: "7d" });
+
+      // The retained payload is last-good, never fresh: the worker's answer
+      // replaces it and the client is told to re-read.
+      pending[0]!();
+      await vi.waitFor(() =>
+        expect(events.map((event) => event.topic)).toEqual(["sessions.changed"]),
+      );
+      const fresh = await service.usageActivity({ range: "7d" });
+      // The worker's own answer replaced it: no longer a revalidating payload.
+      expect(fresh.stale).toBeUndefined();
+      expect(fresh.accounts[0]?.state).toBe("recorded");
+      // Another range has nothing retained, so it waits for its own read.
+      void service.usageActivity({ range: "30d" });
+      expect(pending).toHaveLength(2);
+    } finally {
+      unsubscribe();
+      release();
+      service.close();
+    }
+  });
+
+  it("never caches a background derivation that read imported activity before a delete", async () => {
+    let generation: (() => void) | undefined;
+    let reads = 0;
+    const pending: (() => void)[] = [];
+    const { source } = fakeSource({
+      usageActivity: async ({ range }) => {
+        reads += 1;
+        if (reads === 1) return usageActivitySnapshot(range, "unavailable");
+        if (reads === 2) {
+          // The generation derivation read the imported rows the delete removes
+          // and only settles afterwards.
+          return await new Promise((resolve) => {
+            pending.push(() => resolve(usageActivitySnapshot(range, "recorded")));
+          });
+        }
+        return usageActivitySnapshot(range, "unavailable");
+      },
+      subscribeAnalytics: (listener) => {
+        generation = listener;
+        return () => {
+          generation = undefined;
+        };
+      },
+    });
+    const service = makeService(source);
+    const release = service.addViewer();
+    try {
+      service.setViewScope("analytics");
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "unavailable" })],
+      });
+      generation?.();
+      await vi.waitFor(() => expect(reads).toBe(2));
+
+      // Imported history is deleted while the derivation is still reading.
+      service.notifyUsageChanged();
+      pending[0]!();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      // The pre-deletion result is neither cached nor published as fresh: the
+      // next read recomputes instead of serving the deleted rows.
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "unavailable" })],
+      });
+      expect(reads).toBe(3);
+    } finally {
+      release();
+      service.close();
+    }
+  });
+
+  it("never serves a usage payload cached before the last history invalidation as fallback", async () => {
+    let fail = false;
+    let reads = 0;
+    const pending: (() => void)[] = [];
+    const { source } = fakeSource({
+      usage: async ({ range }) => {
+        reads += 1;
+        if (!fail) return usageSnapshot(range);
+        return await new Promise((_resolve, reject) => {
+          pending.push(() => reject(new Error("history read failed")));
+        });
+      },
+    });
+    const service = makeService(source);
+    await service.usage({ range: "7d" });
+    expect(reads).toBe(1);
+
+    // Imported history is deleted, then the replacement read fails.
+    service.notifyUsageChanged();
+    fail = true;
+    const second = service.usage({ range: "7d" });
+    service.notifyUsageChanged();
+    pending[0]!();
+
+    // A payload stored before the delete is older than the current history
+    // version, so the failure surfaces instead of painting deleted data.
+    await expect(second).rejects.toThrow("history read failed");
+    service.close();
+  });
+
+  it("keeps the pending derivation scope when a generation notification outlives a busy tick", async () => {
+    vi.useFakeTimers();
+    let generation: (() => void) | undefined;
+    let activityReads = 0;
+    let homeReads = 0;
+    const pendingHome: (() => void)[] = [];
+    const { source } = fakeSource({
+      home: async ({ range }) => {
+        homeReads += 1;
+        if (homeReads === 1) return home(range);
+        return await new Promise((resolve) => {
+          pendingHome.push(() => resolve(home(range)));
+        });
+      },
+      usageActivity: async ({ range }) => {
+        activityReads += 1;
+        return usageActivitySnapshot(range, activityReads === 1 ? "unavailable" : "recorded");
+      },
+      subscribeAnalytics: (listener) => {
+        generation = listener;
+        return () => {
+          generation = undefined;
+        };
+      },
+    });
+    const service = makeService(source, { analyticsIntervalMs: 1_000 });
+    const release = service.addViewer();
+    const settle = async (): Promise<void> => {
+      for (let hop = 0; hop < 20; hop += 1) await Promise.resolve();
+    };
+    try {
+      service.setViewScope("analytics");
+      await service.home({ range: "7d" });
+
+      // The periodic analytics tick blocks on its home read.
+      await vi.advanceTimersByTimeAsync(1_000);
+      await settle();
+      expect(pendingHome).toHaveLength(1);
+
+      // The Usage enrichment loads while that tick is still busy, and every
+      // remaining viewer moves to Quota.
+      await service.usageActivity({ range: "7d" });
+      expect(activityReads).toBe(1);
+      service.setViewScope("quota");
+      generation?.();
+      await settle();
+
+      pendingHome[0]!();
+      await settle();
+
+      // The notification's derivation scope survives the retry, so the
+      // enrichment is re-derived even though no viewer wants analytics.
+      expect(activityReads).toBe(2);
+      await expect(service.usageActivity({ range: "7d" })).resolves.toMatchObject({
+        accounts: [expect.objectContaining({ state: "recorded" })],
+      });
+      // The post-retry read is served from the cache that derivation refreshed.
+      expect(activityReads).toBe(2);
+    } finally {
+      release();
+      service.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("answers a controlled unavailable error when the source has no usage read", async () => {
+    const { source } = fakeSource();
+    const service = makeService(source);
+    await expect(service.usage({ range: "7d" })).rejects.toThrow("Usage source unavailable");
+    service.close();
+  });
+
   it("retries a recoverable quota poll once before the normal cadence", async () => {
     vi.useFakeTimers();
     let calls = 0;
@@ -294,6 +747,18 @@ describe("GUI snapshot service", () => {
         label: "Claude Agent",
         message: "Claude quota request failed.",
         failureCategory: "provider_api" as const,
+        retryable: true,
+        retryAtMs: NOW + 500_000,
+      },
+    },
+    {
+      // The retained shape: the rows stay while the deadline withholds any earlier request.
+      name: "retained Claude Agent 429 backoff",
+      error: {
+        label: "Claude Agent",
+        message: "Claude quota request failed.",
+        failureCategory: "provider_api" as const,
+        attemptOutcome: "transient" as const,
         retryable: true,
         retryAtMs: NOW + 500_000,
       },

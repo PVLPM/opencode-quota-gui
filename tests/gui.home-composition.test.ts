@@ -1,8 +1,5 @@
-import path from "node:path";
-import { fileURLToPath } from "node:url";
-import type { ViteDevServer } from "vite";
-import solid from "vite-plugin-solid";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { createComponent } from "solid-js";
+import { describe, expect, it, vi } from "vitest";
 import type {
   CostedTokens,
   HomeSnapshot,
@@ -10,14 +7,21 @@ import type {
   Usage,
 } from "../src/contracts/dashboard";
 import { buildUsageGeometry, DEFAULT_USAGE_SIZE } from "../src/ui/chart-geometry";
+import * as usageChartModule from "../src/ui/components/usage-chart.js";
 import {
   createProjectChartComposition,
   type ProjectChartComposition,
 } from "../src/ui/project-composition";
-import { SOLID_JSX_SOURCES } from "../vite.ui.config.mjs";
-import type { TestListener, TestNode } from "./fixtures/gui-test-renderer.js";
+import * as homeViewModule from "../src/ui/views/home.js";
+import {
+  createTestRoot,
+  elementsNamed,
+  listenerOf,
+  mountTestTree,
+  type TestNode,
+  textOf,
+} from "./fixtures/gui-test-renderer.js";
 import { costed, DAY_MS, homeSnapshot, NOW, usage } from "./fixtures/gui-ui-fixtures.js";
-import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
 
 /**
  * Home project composition: the selected project's share inside the shared
@@ -25,92 +29,11 @@ import { createIsolatedViteServer } from "./helpers/vite-test-harness.js";
  * tooltip. The chart's totals, scale and stack geometry never move.
  */
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const rendererPath = fileURLToPath(new URL("./fixtures/gui-test-renderer.ts", import.meta.url));
-const solidWebShimPath = fileURLToPath(new URL("./fixtures/gui-solid-web.ts", import.meta.url));
-
-interface RenderGraph {
-  createComponent: (component: unknown, props: unknown) => unknown;
-  mount: (code: () => unknown, root: TestNode) => () => void;
-  createTestRoot: () => TestNode;
-  textOf: (node: TestNode) => string;
-  elementsNamed: (node: TestNode, tag: string) => TestNode[];
-  listenerOf: (node: TestNode, name: string) => TestListener | undefined;
-}
-
-let server: ViteDevServer | undefined;
-let graph: RenderGraph;
-let usageChartModule: Record<string, unknown>;
-let homeViewModule: Record<string, unknown>;
-
-beforeAll(async () => {
-  const rendering = await createIsolatedViteServer({
-    configFile: false,
-    root: repoRoot,
-    plugins: [
-      {
-        name: "tooltip-render-boundary",
-        enforce: "pre",
-        transform(_code, id) {
-          if (id.replaceAll("\\", "/").endsWith("/overlays/tooltip/tooltip.tsx"))
-            return "export function Tooltip(props) { return props.children }";
-        },
-      },
-      solid({
-        include: [...SOLID_JSX_SOURCES],
-        solid: { generate: "universal", moduleName: "@gui-test-renderer" },
-      }),
-    ],
-    resolve: {
-      alias: [
-        { find: "@gui-test-renderer", replacement: rendererPath },
-        {
-          find: /^solid-js$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "dist", "solid.js"),
-        },
-        { find: /^solid-js\/web$/, replacement: solidWebShimPath },
-        {
-          find: /^solid-js\/store$/,
-          replacement: path.join(repoRoot, "node_modules", "solid-js", "store", "dist", "store.js"),
-        },
-      ],
-    },
-    ssr: {
-      noExternal: [
-        "solid-js",
-        "solid-js/universal",
-        "@opencode/ui",
-        "@kobalte/core",
-        "@kobalte/utils",
-        "@kitlangton/solid-motion",
-        "@solid-primitives/props",
-        "@solid-primitives/resize-observer",
-      ],
-    },
-    logLevel: "silent",
-    server: { middlewareMode: true },
-    appType: "custom",
-  });
-  server = rendering;
-  const renderCore = await rendering.ssrLoadModule("solid-js");
-  const renderer = await rendering.ssrLoadModule(rendererPath);
-  usageChartModule = await rendering.ssrLoadModule(
-    path.join(repoRoot, "src/ui/components/usage-chart.tsx"),
-  );
-  homeViewModule = await rendering.ssrLoadModule(path.join(repoRoot, "src/ui/views/home.tsx"));
-  graph = {
-    createComponent: renderCore.createComponent,
-    mount: renderer.mountTestTree,
-    createTestRoot: renderer.createTestRoot,
-    textOf: renderer.textOf,
-    elementsNamed: renderer.elementsNamed,
-    listenerOf: renderer.listenerOf,
-  } satisfies RenderGraph;
-}, 60_000);
-
-afterAll(async () => {
-  await server?.close();
-});
+// The public tooltip imports Kobalte's client-only portal at module load, and
+// these assertions read the chart's own overlay underneath it.
+vi.mock("@opencode/ui/tooltip", () => ({
+  Tooltip: (props: { readonly children?: unknown }) => props.children,
+}));
 
 function homeUsage(): Usage {
   return usage("7d", [
@@ -171,9 +94,9 @@ function compositionFor(chart: Usage, project: ProjectActivityRow): ProjectChart
 }
 
 function mountHome(snapshot: HomeSnapshot): { root: TestNode; dispose: () => void } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
-    () => graph.createComponent(homeViewModule.HomeView, { snapshot, range: "7d" }),
+  const root = createTestRoot();
+  const dispose = mountTestTree(
+    () => createComponent(homeViewModule.HomeView, { snapshot, range: "7d" }),
     root,
   );
   return { root, dispose };
@@ -183,9 +106,9 @@ function mountUsage(
   chart: Usage,
   composition?: ProjectChartComposition,
 ): { root: TestNode; dispose: () => void } {
-  const root = graph.createTestRoot();
-  const dispose = graph.mount(
-    () => graph.createComponent(usageChartModule.UsageChart, { usage: chart, composition }),
+  const root = createTestRoot();
+  const dispose = mountTestTree(
+    () => createComponent(usageChartModule.UsageChart, { usage: chart, composition }),
     root,
   );
   return { root, dispose };
@@ -198,13 +121,11 @@ function hasClass(node: TestNode, name: string): boolean {
 }
 
 function byClass(root: TestNode, tag: string, name: string): TestNode[] {
-  return graph.elementsNamed(root, tag).filter((node) => hasClass(node, name));
+  return elementsNamed(root, tag).filter((node) => hasClass(node, name));
 }
 
 function rowFor(root: TestNode, name: string): TestNode {
-  const row = byClass(root, "a", "qg-list__row").find((node) =>
-    graph.textOf(node).startsWith(name),
-  );
+  const row = byClass(root, "a", "qg-list__row").find((node) => textOf(node).startsWith(name));
   if (row === undefined) throw new Error(`missing project row ${name}`);
   return row;
 }
@@ -248,16 +169,50 @@ describe("home project composition", () => {
         ),
       ).toBe(true);
 
+      // The composition slot is reserved even while idle, so highlighting a
+      // row never changes the panel height and never shifts the rows below it.
       const summary = summaryOf(root);
-      expect(byClass(summary, "div", "qg-chart-shell__stat")).toHaveLength(2);
-      expect(graph.textOf(summary)).toContain("Total tokens");
-      expect(graph.textOf(summary)).toContain("250");
-      expect(graph.textOf(summary)).not.toContain("alpha");
+      const cells = byClass(summary, "div", "qg-chart-shell__stat");
+      expect(cells).toHaveLength(3);
+      const reserved = cells.filter((cell) => cell.props["data-reserve"] === "true");
+      expect(reserved).toHaveLength(1);
+      expect(reserved[0]?.props["aria-hidden"]).toBe("true");
+      expect(textOf(summary)).toContain("Total tokens");
+      expect(textOf(summary)).toContain("250");
+      expect(textOf(summary)).not.toContain("alpha");
 
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
       expect(String(hit.props["aria-label"])).not.toContain("alpha");
-      const table = graph.elementsNamed(root, "table")[0] as TestNode;
-      expect(graph.textOf(table)).not.toContain("alpha tokens");
+      const table = elementsNamed(root, "table")[0] as TestNode;
+      expect(textOf(table)).not.toContain("alpha tokens");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps the summary's shape and note line while a project is highlighted", () => {
+    const { root, dispose } = mountHome(homeWithComposition());
+    try {
+      const cells = () => byClass(summaryOf(root), "div", "qg-chart-shell__stat");
+      const notes = () => byClass(summaryOf(root), "span", "qg-chart-shell__note");
+      const idleCells = cells().length;
+      const idleNotes = notes().length;
+      expect(idleCells).toBe(3);
+      // Every cell locks a note line, so the note strip is present while idle.
+      expect(idleNotes).toBe(3);
+      expect(textOf(summaryOf(root))).not.toContain("alpha");
+
+      const alpha = rowFor(root, "alpha");
+      listenerOf(alpha, "onPointerEnter")?.({});
+      // The highlight fills the reserved slot instead of adding a cell or a
+      // line, so nothing laid out below the chart moves under the pointer.
+      expect(cells()).toHaveLength(idleCells);
+      expect(notes()).toHaveLength(idleNotes);
+      expect(textOf(summaryOf(root))).toContain("alpha");
+
+      listenerOf(alpha, "onPointerLeave")?.({});
+      expect(cells()).toHaveLength(idleCells);
+      expect(notes()).toHaveLength(idleNotes);
     } finally {
       dispose();
     }
@@ -270,7 +225,7 @@ describe("home project composition", () => {
     try {
       const before = baseGeometry(root);
       const alpha = rowFor(root, "alpha");
-      graph.listenerOf(alpha, "onPointerEnter")?.({});
+      listenerOf(alpha, "onPointerEnter")?.({});
 
       expect(alpha.props["data-highlighted"]).toBe("true");
       expect(rowFor(root, "beta").props["data-dimmed"]).toBe("true");
@@ -292,7 +247,7 @@ describe("home project composition", () => {
       expect(overlay.props.height).toBeCloseTo(input.height * 0.4, 6);
       expect(Number(overlay.props.y)).toBeCloseTo(input.y + input.height * 0.6, 6);
 
-      const summary = graph.textOf(summaryOf(root));
+      const summary = textOf(summaryOf(root));
       expect(summary).toContain("alpha");
       expect(summary).toContain("115 tokens · 46.00%");
       expect(summary).toContain("≈ $0.18");
@@ -310,7 +265,7 @@ describe("home project composition", () => {
     try {
       const alpha = rowFor(root, "alpha");
       const chartHits = byClass(root, "div", "qg-chart__hits")[0] as TestNode;
-      graph.listenerOf(alpha, "onFocus")?.({});
+      listenerOf(alpha, "onFocus")?.({});
       expect(overlayRects(root)).toHaveLength(4);
       expect(alpha.props["data-highlighted"]).toBe("true");
 
@@ -325,14 +280,14 @@ describe("home project composition", () => {
       }
 
       // A handoff into the chart keeps the selection for the chart's handlers.
-      graph.listenerOf(alpha, "onBlur")?.({ relatedTarget: chartHits });
+      listenerOf(alpha, "onBlur")?.({ relatedTarget: chartHits });
       const wrapper = byClass(root, "div", "qg-home-composition")[0] as TestNode;
-      graph.listenerOf(wrapper, "onFocusOut")?.({ relatedTarget: chartHits });
+      listenerOf(wrapper, "onFocusOut")?.({ relatedTarget: chartHits });
       expect(alpha.props["data-highlighted"]).toBeUndefined();
       expect(overlayRects(root)).toHaveLength(4);
 
       // Leaving to an unrelated control must drop the preview.
-      graph.listenerOf(wrapper, "onFocusOut")?.({});
+      listenerOf(wrapper, "onFocusOut")?.({});
       expect(overlayRects(root)).toHaveLength(0);
       expect(baseRects(root).every((rect) => rect.props["data-composition"] === undefined)).toBe(
         true,
@@ -347,19 +302,19 @@ describe("home project composition", () => {
     try {
       const alpha = rowFor(root, "alpha");
       const heading = byClass(root, "h2", "qg-section__title")[0] as TestNode;
-      graph.listenerOf(alpha, "onPointerEnter")?.({});
+      listenerOf(alpha, "onPointerEnter")?.({});
       expect(overlayRects(root)).toHaveLength(4);
 
-      graph.listenerOf(alpha, "onPointerLeave")?.({ relatedTarget: heading });
+      listenerOf(alpha, "onPointerLeave")?.({ relatedTarget: heading });
       expect(overlayRects(root)).toHaveLength(0);
       expect(alpha.props["data-highlighted"]).toBeUndefined();
 
       // Moving into another project row keeps a handoff, then its own enter wins.
-      graph.listenerOf(alpha, "onPointerEnter")?.({});
+      listenerOf(alpha, "onPointerEnter")?.({});
       const beta = rowFor(root, "beta");
-      graph.listenerOf(alpha, "onPointerLeave")?.({ relatedTarget: beta });
+      listenerOf(alpha, "onPointerLeave")?.({ relatedTarget: beta });
       expect(overlayRects(root)).toHaveLength(4);
-      graph.listenerOf(beta, "onPointerEnter")?.({});
+      listenerOf(beta, "onPointerEnter")?.({});
       expect(beta.props["data-highlighted"]).toBe("true");
     } finally {
       dispose();
@@ -380,13 +335,13 @@ describe("home project composition", () => {
       expect(alpha.props["data-composition-target"]).toBe("row");
       expect(beta.props["data-composition-target"]).toBeUndefined();
 
-      graph.listenerOf(alpha, "onPointerEnter")?.({});
+      listenerOf(alpha, "onPointerEnter")?.({});
       expect(overlayRects(root)).toHaveLength(4);
-      graph.listenerOf(alpha, "onPointerLeave")?.({ relatedTarget: beta });
+      listenerOf(alpha, "onPointerLeave")?.({ relatedTarget: beta });
       expect(overlayRects(root)).toHaveLength(0);
 
-      graph.listenerOf(beta, "onPointerEnter")?.({});
-      graph.listenerOf(beta, "onFocus")?.({});
+      listenerOf(beta, "onPointerEnter")?.({});
+      listenerOf(beta, "onFocus")?.({});
       expect(overlayRects(root)).toHaveLength(0);
       expect(beta.props["data-highlighted"]).toBeUndefined();
     } finally {
@@ -398,27 +353,27 @@ describe("home project composition", () => {
     const { root, dispose } = mountHome(homeWithComposition());
     try {
       const alpha = rowFor(root, "alpha");
-      graph.listenerOf(alpha, "onFocus")?.({});
+      listenerOf(alpha, "onFocus")?.({});
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
-      graph.listenerOf(alpha, "onBlur")?.({ relatedTarget: hit });
+      listenerOf(alpha, "onBlur")?.({ relatedTarget: hit });
       expect(alpha.props["data-highlighted"]).toBeUndefined();
       expect(overlayRects(root)).toHaveLength(4);
 
-      graph.listenerOf(hit, "onPointerEnter")?.({});
+      listenerOf(hit, "onPointerEnter")?.({});
       expect(alpha.props["data-highlighted"]).toBe("true");
       expect(rowFor(root, "beta").props["data-dimmed"]).toBe("true");
       expect(overlayRects(root)).toHaveLength(4);
 
       const wrapper = byClass(root, "div", "qg-home-composition")[0] as TestNode;
-      graph.listenerOf(wrapper, "onPointerLeave")?.({});
+      listenerOf(wrapper, "onPointerLeave")?.({});
       expect(overlayRects(root)).toHaveLength(0);
 
-      graph.listenerOf(alpha, "onFocus")?.({});
-      graph.listenerOf(alpha, "onBlur")?.({ relatedTarget: hit });
-      graph.listenerOf(hit, "onFocus")?.({});
+      listenerOf(alpha, "onFocus")?.({});
+      listenerOf(alpha, "onBlur")?.({ relatedTarget: hit });
+      listenerOf(hit, "onFocus")?.({});
       expect(alpha.props["data-highlighted"]).toBe("true");
-      graph.listenerOf(hit, "onBlur")?.({});
-      graph.listenerOf(wrapper, "onFocusOut")?.({});
+      listenerOf(hit, "onBlur")?.({});
+      listenerOf(wrapper, "onFocusOut")?.({});
       expect(overlayRects(root)).toHaveLength(0);
     } finally {
       dispose();
@@ -434,15 +389,15 @@ describe("home project composition", () => {
       expect(hit.props["aria-label"]).toContain("alpha 65 tokens");
       expect(hit.props["aria-label"]).toContain("API-equivalent ≈ $0.13");
 
-      graph.listenerOf(hit, "onFocus")?.({});
-      const tooltip = graph.elementsNamed(root, "output")[0] as TestNode;
-      expect(graph.textOf(tooltip)).toContain("alpha");
-      expect(graph.textOf(tooltip)).toContain("65 · ≈ $0.13");
+      listenerOf(hit, "onFocus")?.({});
+      const tooltip = elementsNamed(root, "output")[0] as TestNode;
+      expect(textOf(tooltip)).toContain("alpha");
+      expect(textOf(tooltip)).toContain("65 · ≈ $0.13");
 
-      const table = graph.elementsNamed(root, "table")[0] as TestNode;
-      expect(graph.textOf(table)).toContain("alpha tokens");
-      expect(graph.textOf(table)).toContain("65");
-      expect(graph.textOf(table)).toContain("150");
+      const table = elementsNamed(root, "table")[0] as TestNode;
+      expect(textOf(table)).toContain("alpha tokens");
+      expect(textOf(table)).toContain("65");
+      expect(textOf(table)).toContain("150");
     } finally {
       dispose();
     }
@@ -462,15 +417,18 @@ describe("home project composition", () => {
     });
     const { root, dispose } = mountUsage(chart, compositionFor(chart, partial));
     try {
-      const summary = graph.textOf(summaryOf(root));
-      expect(summary).toContain("Partial estimate");
+      // A mixed total prints its lower bound; no badge repeats the caveat.
+      const summary = textOf(summaryOf(root));
+      expect(summary).toContain("≥ $0.18");
       expect(summary).toContain("115 tokens · 46.00%");
+      expect(summary).not.toContain("Partial estimate");
       expect(summary).not.toContain("of estimate");
 
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
-      graph.listenerOf(hit, "onFocus")?.({});
-      const tooltip = graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode);
-      expect(tooltip).toContain("Partial estimate");
+      listenerOf(hit, "onFocus")?.({});
+      const tooltip = textOf(elementsNamed(root, "output")[0] as TestNode);
+      expect(tooltip).toContain("65 · ≥ $0.13");
+      expect(tooltip).not.toContain("Partial estimate");
     } finally {
       dispose();
     }
@@ -484,13 +442,13 @@ describe("home project composition", () => {
     });
     const { root, dispose } = mountUsage(chart, compositionFor(chart, unpriced));
     try {
-      const summary = graph.textOf(summaryOf(root));
+      const summary = textOf(summaryOf(root));
       expect(summary).toContain("Unpriced");
       expect(summary).not.toContain("of estimate");
 
       const hit = byClass(root, "button", "qg-chart__hit")[0] as TestNode;
-      graph.listenerOf(hit, "onFocus")?.({});
-      const tooltip = graph.textOf(graph.elementsNamed(root, "output")[0] as TestNode);
+      listenerOf(hit, "onFocus")?.({});
+      const tooltip = textOf(elementsNamed(root, "output")[0] as TestNode);
       expect(tooltip).toContain("Unpriced");
     } finally {
       dispose();
@@ -515,10 +473,12 @@ describe("home project composition", () => {
     ]);
     const { root, dispose } = mountUsage(chart, compositionFor(chart, alphaProject()));
     try {
-      const summary = graph.textOf(summaryOf(root));
-      expect(summary).toContain("115 tokens · 46.00%");
-      expect(summary).toContain("Cost share unavailable: estimate incomplete.");
+      // An incomplete denominator prints no share and no sentence about it.
+      const summary = textOf(summaryOf(root));
+      expect(summary).toContain("115 tokens");
       expect(summary).not.toContain("of estimate");
+      expect(summary).not.toContain("Cost share");
+      expect(summary).not.toContain("Partial estimate");
     } finally {
       dispose();
     }
@@ -546,7 +506,7 @@ describe("home project composition", () => {
     });
     const { root, dispose } = mountUsage(chart, compositionFor(chart, free));
     try {
-      const summary = graph.textOf(summaryOf(root));
+      const summary = textOf(summaryOf(root));
       expect(summary).toContain("Free");
       expect(summary).not.toContain("Cost share unavailable");
       expect(summary).not.toContain("estimate incomplete");
@@ -560,13 +520,13 @@ describe("home project composition", () => {
     try {
       const alpha = rowFor(root, "alpha");
       expect(alpha.props["data-composition-target"]).toBeUndefined();
-      graph.listenerOf(alpha, "onPointerEnter")?.({});
-      graph.listenerOf(alpha, "onFocus")?.({});
+      listenerOf(alpha, "onPointerEnter")?.({});
+      listenerOf(alpha, "onFocus")?.({});
       expect(overlayRects(root)).toHaveLength(0);
       expect(alpha.props["data-highlighted"]).toBeUndefined();
       expect(rowFor(root, "beta").props["data-dimmed"]).toBeUndefined();
-      expect(byClass(summaryOf(root), "div", "qg-chart-shell__stat")).toHaveLength(2);
-      expect(graph.textOf(summaryOf(root))).not.toContain("alpha");
+      expect(byClass(summaryOf(root), "div", "qg-chart-shell__stat")).toHaveLength(3);
+      expect(textOf(summaryOf(root))).not.toContain("alpha");
     } finally {
       dispose();
     }

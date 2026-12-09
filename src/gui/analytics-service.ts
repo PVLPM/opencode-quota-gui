@@ -11,11 +11,17 @@ import { isAnalyticsGroupQuery } from "../contracts/analytics-entity.js";
 import type {
   AnalyticsGroupQuery,
   AnalyticsGroupSnapshot,
+  AnalyticsWorkerState,
   HomeSnapshot,
   ProjectSnapshot,
   SessionSnapshot,
 } from "../contracts/dashboard.js";
 import { isRangeKey, type RangeKey } from "../contracts/ranges.js";
+import {
+  isUsageActivityQuery,
+  type UsageActivityQuery,
+  type UsageActivityResult,
+} from "../contracts/usage-activity.js";
 import type { PricingSnapshotConfig } from "../lib/types.js";
 import { createAnalyticsBridge } from "./analytics-bridge.js";
 import {
@@ -32,8 +38,15 @@ export interface AnalyticsReadService {
   session(input: { sessionId: string }): Promise<SessionSnapshot>;
   /** One range-certified grouped model/provider read. */
   groups(query: AnalyticsGroupQuery): Promise<AnalyticsGroupSnapshot>;
+  /** Internal usage-activity read for the host-built Usage view. */
+  activity(query: UsageActivityQuery): Promise<UsageActivityResult>;
   /** Coalesced forced refresh (optional in the spec; always present here). */
   refresh(): Promise<void>;
+  /**
+   * Closed worker state for a diagnostics copy. A pure read: it never creates
+   * the transport, starts the worker or waits for an init in flight.
+   */
+  state(): AnalyticsWorkerState;
   /** Worker-side memory sample (benchmark/diagnostics; optional transport seam). */
   stats?(): Promise<AnalyticsWorkerMemoryStats>;
   /** Best-effort worker GC (benchmark/diagnostics; optional transport seam). */
@@ -230,9 +243,22 @@ export function createAnalyticsReadService(
       return (await ensureTransport()).groups(query);
     },
 
+    async activity(query) {
+      if (!isUsageActivityQuery(query)) throw badRequest();
+      return (await ensureTransport()).activity(query);
+    },
+
     async refresh() {
       if (closed) throw new AnalyticsReadError("closed");
       await (await ensureTransport()).refresh();
+    },
+
+    state() {
+      if (permanentlyUnavailable) return "failed";
+      if (closed) return "disabled";
+      if (initialized) return "ready";
+      // Failures that have not exhausted the retry budget are still failures.
+      return failures > 0 ? "failed" : "disabled";
     },
 
     async stats() {

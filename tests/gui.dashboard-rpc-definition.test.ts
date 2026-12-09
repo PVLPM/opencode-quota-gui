@@ -9,10 +9,12 @@ import {
   validImportPreview,
   validProjectSnapshot,
   validQuotaSnapshot,
+  validServerFacts,
   validSessionSnapshot,
   validSettingsSnapshot,
   validSettingsWriteResult,
   validUsage,
+  validUsageSnapshot,
 } from "./helpers/dashboard-dto-fixtures.js";
 
 type ValidateResult = { value?: unknown; issues?: ReadonlyArray<{ message: string }> };
@@ -75,7 +77,10 @@ describe("dashboard RPC definition", () => {
     expect(DashboardRpc.id).toBe(DASHBOARD_RPC_ID);
     expect(Object.keys(methods)).toEqual([
       "health",
+      "diagnostics",
       "quota",
+      "usage",
+      "usageActivity",
       "home",
       "groups",
       "project",
@@ -86,6 +91,7 @@ describe("dashboard RPC definition", () => {
       "importPreview",
       "importApply",
       "openSettingsFile",
+      "deleteImportedHistory",
       "watch",
     ]);
     expect(Object.keys(DashboardRpc.events)).toEqual(["invalidated", "quotaNotification"]);
@@ -108,6 +114,7 @@ describe("dashboard RPC definition", () => {
   it("validates empty inputs", async () => {
     for (const method of [
       "health",
+      "diagnostics",
       "quota",
       "settings",
       "importPreview",
@@ -132,6 +139,23 @@ describe("dashboard RPC definition", () => {
       { refresh: true, extra: true },
       "input must be an empty object",
     );
+  });
+
+  it("accepts only a UsageRangeKey for the usage read", async () => {
+    for (const range of ["current", "24h", "7d", "30d", "lifetime"] as const) {
+      await expectAccepted(methods.usage.input, { range });
+    }
+    await expectRejected(
+      methods.usage.input,
+      { range: "90d" },
+      "range must be one of current, 24h, 7d, 30d, lifetime",
+    );
+    await expectRejected(
+      methods.usage.input,
+      { range: "7d", extra: true },
+      "input must contain only range",
+    );
+    await expectRejected(methods.usage.input, {}, "input must contain only range");
   });
 
   it("validates home, project and session resource inputs", async () => {
@@ -280,6 +304,26 @@ describe("dashboard RPC definition", () => {
       { expectedRevision: "r", extra: true },
       "input must contain only expectedRevision",
     );
+
+    // Deletion names exactly one known harness: no path, id or free-form field
+    // can reach the private store through this input.
+    await expectAccepted(methods.deleteImportedHistory.input, { harness: "claude-code" });
+    await expectAccepted(methods.deleteImportedHistory.input, { harness: "codex" });
+    await expectRejected(
+      methods.deleteImportedHistory.input,
+      { harness: "openai" },
+      "harness must be claude-code or codex",
+    );
+    await expectRejected(
+      methods.deleteImportedHistory.input,
+      { harness: "codex", rowId: "codex-import:acct-a#window:week" },
+      "input must contain only harness",
+    );
+    await expectRejected(
+      methods.deleteImportedHistory.input,
+      {},
+      "input must contain only harness",
+    );
   });
 
   it("validates the held viewer scope", async () => {
@@ -305,6 +349,8 @@ describe("dashboard RPC definition", () => {
     const schema = DashboardRpc.events.invalidated.schema;
     await expectAccepted(schema, { topic: "quota.changed", at: 1 });
     await expectAccepted(schema, { topic: "settings.changed", at: 2, scope: "visibility" });
+    // A local history change (an imported-history delete) is not a settings write.
+    await expectAccepted(schema, { topic: "quota.changed", at: 3, scope: "usage-history" });
     await expectRejected(schema, null, "event must be an object");
     await expectRejected(schema, { topic: "nope", at: 1 }, "topic must be a dashboard event topic");
     await expectRejected(
@@ -315,7 +361,7 @@ describe("dashboard RPC definition", () => {
     await expectRejected(
       schema,
       { topic: "quota.changed", at: 1, scope: "all" },
-      "scope must be visibility",
+      "scope must be visibility or usage-history",
     );
     await expectRejected(
       schema,
@@ -444,7 +490,9 @@ describe("dashboard RPC definition", () => {
   it("validates each output DTO rather than any object", async () => {
     const cases = [
       ["health", validHealth()],
+      ["diagnostics", validServerFacts()],
       ["quota", validQuotaSnapshot()],
+      ["usage", validUsageSnapshot()],
       ["home", validHomeSnapshot()],
       ["groups", validGroupSnapshot()],
       ["project", validProjectSnapshot()],
@@ -474,6 +522,26 @@ describe("dashboard RPC definition", () => {
       methods.openSettingsFile.output,
       { opened: false },
       "output must report opened",
+    );
+
+    // Counts only: a result that tries to describe rows is not this contract.
+    await expectAccepted(methods.deleteImportedHistory.output, {
+      invocations: 3,
+      rateLimitSeries: 1,
+    });
+    await expectAccepted(methods.deleteImportedHistory.output, {
+      invocations: 0,
+      rateLimitSeries: 0,
+    });
+    await expectRejected(
+      methods.deleteImportedHistory.output,
+      { invocations: 3, rateLimitSeries: 1, deletedIds: ["x"] },
+      "output does not match the dashboard contract",
+    );
+    await expectRejected(
+      methods.deleteImportedHistory.output,
+      { invocations: -1, rateLimitSeries: 0 },
+      "output does not match the dashboard contract",
     );
   });
 
@@ -513,6 +581,40 @@ describe("dashboard RPC definition", () => {
       },
       "output does not match the dashboard contract",
     );
+  });
+
+  it("accepts only closed, bounded server facts and rejects anything free-form", async () => {
+    const output = methods.diagnostics.output;
+    await expectAccepted(output, validServerFacts());
+
+    // Minimal payload: every additive field may be absent on an older server.
+    await expectAccepted(output, { app: "opencode-quota-gui", contractVersion: 2 });
+    // Additive top-level fields stay legal on the transport; the copy formatter
+    // rebuilds every field it prints, so an unknown one never reaches the text.
+    await expectAccepted(output, {
+      ...validServerFacts(),
+      accountLabel: "someone@example.com",
+    });
+
+    // A path, a username or an account label is never a diagnostics literal.
+    for (const forged of [
+      { ...validServerFacts(), runtime: { platform: "C:Userssomeone" } },
+      { ...validServerFacts(), runtime: { release: "/home/someone/kernel" } },
+      { ...validServerFacts(), runtime: { loadMode: "C:checkout" } },
+      { ...validServerFacts(), build: "not-a-build" },
+      { ...validServerFacts(), version: "someone@example.com" },
+      {
+        ...validServerFacts(),
+        usageHistory: { engine: "sqlite", oldestReadingDate: "2026-01-02T10:00:00Z" },
+      },
+      { ...validServerFacts(), analyticsWorker: "running" },
+      { ...validServerFacts(), imports: [{ harness: "someone", enabled: true, status: "ok" }] },
+      { ...validServerFacts(), imports: [{ harness: "codex", enabled: "yes", status: "ok" }] },
+      { app: "opencode-quota-gui" },
+      { app: "other", contractVersion: 2 },
+    ]) {
+      await expectRejected(output, forged, "output does not match the dashboard contract");
+    }
   });
 
   it("allows only controlled error detail keys", async () => {

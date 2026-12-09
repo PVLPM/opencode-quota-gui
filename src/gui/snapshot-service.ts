@@ -56,7 +56,9 @@ import type {
 import { isRecord } from "../contracts/dto-guards.js";
 import { isTransientProviderFailureCategory } from "../contracts/provider-failure.js";
 import type { RangeKey } from "../contracts/ranges.js";
+import type { UsageActivitySnapshot, UsageRangeKey } from "../contracts/usage.js";
 import { createGuiLogger, type GuiLogger } from "./log.js";
+import type { UsageActivityRetention } from "./usage-activity-retention.js";
 
 /** Default quota/provider poll interval (spec §4.2; existing config overrides). */
 export const DEFAULT_QUOTA_INTERVAL_MS = 60_000;
@@ -89,6 +91,14 @@ export const MAX_TRACKED_PAGES = 16;
 /** Same-key home reads must coalesce, including foreground priority joins. */
 export type SnapshotSource = Pick<DashboardDataSource, "home" | "project" | "session"> & {
   quota?: DashboardDataSource["quota"];
+  /** Local history only; absent means `/api/v1/usage` answers unavailable. */
+  usage?: DashboardDataSource["usage"];
+  /**
+   * Analytics-fed recorded-activity enrichment for the same range. It is an
+   * analytics key on purpose (D13): it may start the worker and may be slow,
+   * which is exactly why the chart read never waits for it.
+   */
+  usageActivity?: DashboardDataSource["usageActivity"];
   groups?: DashboardDataSource["groups"];
   refreshAnalytics?: () => Promise<void>;
   /** Optional worker generation notifications; never starts analytics eagerly. */
@@ -110,6 +120,13 @@ export interface SnapshotServiceOptions {
   analyticsIntervalMs?: number | (() => number);
   /** Test seam for deterministic event timestamps. */
   now?: () => number;
+  /**
+   * The host's last known recorded-activity snapshot per range, written by the
+   * Usage enrichment read. Seeding the cache with it answers a cold open in
+   * milliseconds: the payload is marked stale and a background read replaces it,
+   * so the owner sees the numbers recorded last time instead of an empty header.
+   */
+  retainedActivity?: Pick<UsageActivityRetention, "read">;
   logger?: GuiLogger;
 }
 
@@ -127,7 +144,10 @@ export interface SnapshotViewer {
 }
 
 export interface SnapshotService
-  extends Pick<DashboardDataSource, "home" | "quota" | "project" | "session" | "groups"> {
+  extends Pick<
+    DashboardDataSource,
+    "home" | "quota" | "usage" | "usageActivity" | "project" | "session" | "groups"
+  > {
   /** Invalidations broadcast over SSE (three topics, never raw snapshots). */
   subscribe(listener: (event: DashboardEvent) => void): () => void;
   /**
@@ -148,6 +168,12 @@ export interface SnapshotService
    * current selected-provider set.
    */
   notifySettingsChanged(options?: { scope?: "visibility" }): void;
+  /**
+   * Local usage history changed outside a quota cycle (an import, or the
+   * imported-history delete). Emitted as `quota.changed` with the scope
+   * `usage-history`, so a client drops the rows a delete may have removed.
+   */
+  notifyUsageChanged(): void;
   /**
    * Viewer-scoped interest signal. An explicit `signal` (UI route change) wins
    * over an inferred `request` (a read of that kind) until the last disconnect;
@@ -172,6 +198,12 @@ interface CacheEntry {
   invalidated?: boolean;
   /** Source identity that produced this entry; old entries are only last-good. */
   sourceGeneration: number;
+  /**
+   * Usage-history version this entry was computed under (usage-history keys
+   * only). A payload older than the current version predates a delete, so it is
+   * last-good at most and never a fallback for a failed read.
+   */
+  usageVersion?: number;
 }
 
 interface InflightTask {
@@ -183,6 +215,8 @@ interface InflightTask {
   sourceGeneration: number;
   /** Recency generation captured when this compute should be allowed to cache. */
   version: number;
+  /** Usage invalidation generation at creation; older work never re-caches. */
+  usageVersion: number;
 }
 
 function quotaKey(): string {
@@ -191,6 +225,15 @@ function quotaKey(): string {
 
 function homeKey(range: RangeKey): string {
   return `home\u0000\u0000${range}`;
+}
+
+function usageKey(range: UsageRangeKey): string {
+  return `usage\u0000\u0000${range}`;
+}
+
+/** The enrichment read's own cache entry: never shared with the chart read. */
+function usageActivityKey(range: UsageRangeKey): string {
+  return `usageActivity\u0000\u0000${range}`;
 }
 
 function projectKey(projectId: string, range: RangeKey): string {
@@ -210,11 +253,38 @@ function kindOf(key: string): string {
   return separator === -1 ? key : key.slice(0, separator);
 }
 
+/**
+ * Keys the analytics worker feeds. Quota and Usage are filled by the provider
+ * poll (Usage reads the stored observations only), so neither waits on, is
+ * invalidated by, nor is re-derived for an analytics generation. The Usage
+ * enrichment (`usageActivity`) *is* analytics-fed, so it re-derives with an
+ * analytics generation while the chart read never does (D13).
+ */
+function isAnalyticsKey(key: string): boolean {
+  const kind = kindOf(key);
+  return kind !== "quota" && kind !== "usage";
+}
+
+/**
+ * Reads derived from the local usage history. Both are versioned by
+ * `staleUsageEntries`: an observation landing, an import switch or an
+ * imported-history delete invalidates them, so a read that started before the
+ * invalidation is never joined, never caches its pre-invalidation result, and is
+ * never a fallback after a later failure.
+ */
+function isUsageHistoryKey(key: string): boolean {
+  const kind = kindOf(key);
+  return kind === "usage" || kind === "usageActivity";
+}
+
 function topicFor(key: string): DashboardEventTopic {
   // Home used to include provider cards and emit quota.changed. It is now
-  // analytics-only (usage/projects), so only the independent quota key emits
-  // quota.changed; every analytics key is a session change.
-  return kindOf(key) === "quota" ? "quota.changed" : "sessions.changed";
+  // analytics-only (usage/projects), so the independent quota read and the
+  // observation-history read emit quota.changed; every analytics key is a
+  // session change. Usage history is filled by the quota poll, so it refreshes
+  // with that topic rather than pretending to be analytics.
+  const kind = kindOf(key);
+  return kind === "quota" || kind === "usage" ? "quota.changed" : "sessions.changed";
 }
 
 /**
@@ -345,6 +415,9 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
   /** Key -> recency generation; Map insertion order is LRU order. */
   const tracked = new Map<string, number>();
   let versionCounter = 0;
+  /** Bumped on every Usage invalidation; in-flight usage work is versioned. */
+  let usageVersionCounter = 0;
+  const MAX_USAGE_INVALIDATION_RETRIES = 3;
 
   let viewers = 0;
   /**
@@ -376,6 +449,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
   let quotaTicking = false;
   let analyticsTicking = false;
   let analyticsRetryPending = false;
+  /** A pending retry keeps the Usage derivation an arrived notification asked for. */
+  let analyticsRetryDerivesActivity = false;
   let closed = false;
   let unsubscribeAnalytics: (() => void) | undefined;
   let analyticsNotifyChain: Promise<void> | undefined;
@@ -387,15 +462,18 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // Let reads already in flight finish first; otherwise an old result could
       // re-cache itself after invalidation and delay the fresh SSE event.
       const pending = Array.from(inflight.entries())
-        .filter(([key]) => kindOf(key) !== "quota")
+        .filter(([key]) => isAnalyticsKey(key))
         .map(([, task]) => task.promise.catch(() => undefined));
       if (pending.length > 0) await Promise.all(pending);
       if (closed || viewerEpoch !== epoch || viewers === 0) return;
       for (const [key, entry] of cache) {
-        if (kindOf(key) !== "quota") entry.stale = true;
+        if (isAnalyticsKey(key)) entry.stale = true;
       }
-      // Derivation only: the worker already produced this generation.
-      await tickAnalytics(false, true);
+      // Derivation only: the worker already produced this generation. The
+      // Usage enrichment is re-derived whatever surface the viewers are on: it
+      // is analytics-fed, yet the Usage view signals the quota scope, and a
+      // generation that finally certifies its span must still reach it.
+      await tickAnalytics(false, true, true);
     };
     analyticsNotifyChain = (analyticsNotifyChain ?? Promise.resolve())
       .then(run, run)
@@ -579,9 +657,11 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     force = false,
     promote?: () => void,
     foreground = false,
+    usageRetry = 0,
   ): Promise<T> {
     const epoch = viewerEpoch;
     const generation = sourceGeneration;
+    const usageVersion = usageVersionCounter;
     // A closed service does not track, register, or cache: the caller still
     // gets its computation, but a probe (or a late request) cannot repopulate
     // state that close() released.
@@ -601,7 +681,14 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     }
 
     const pending = inflight.get(key);
-    if (pending && pending.epoch === epoch && pending.sourceGeneration === generation) {
+    if (
+      pending &&
+      pending.epoch === epoch &&
+      pending.sourceGeneration === generation &&
+      // A usage-history read must not join work that started before the latest
+      // local history invalidation: that result may already be known stale.
+      (!isUsageHistoryKey(key) || pending.usageVersion === usageVersion)
+    ) {
       if (foreground && pending.promote) {
         pending.promote();
         pending.promote = undefined;
@@ -643,6 +730,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       sourceGeneration: generation,
       promise: Promise.resolve(),
       version,
+      usageVersion,
     };
     const attempt = (async (): Promise<T> => {
       let snapshot: T;
@@ -653,8 +741,12 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         // A previous owner's last-good entry may be served only when the DTO
         // can carry the stale marker. Session snapshots cannot, so their
         // failure is surfaced rather than presented as fresh old-owner data.
+        // A usage-history payload computed before the latest invalidation is
+        // older than the current history (a delete removed its rows), so it is
+        // never served either.
         if (
           !fallback ||
+          (isUsageHistoryKey(key) && fallback.usageVersion !== usageVersionCounter) ||
           (fallback.sourceGeneration !== sourceGeneration && !hasStaleMarker(fallback.snapshot))
         ) {
           if (!closed) {
@@ -676,6 +768,16 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         return markStale(fallback.snapshot) as T;
       }
 
+      // Local history changed while this usage read was computed: the result
+      // may predate the newest observation. Drop it and retry rather than paint
+      // or cache it; a bounded retry prevents a pathological livelock.
+      if (isUsageHistoryKey(key) && task.usageVersion !== usageVersionCounter) {
+        if (usageRetry >= MAX_USAGE_INVALIDATION_RETRIES) {
+          throw new Error("usage snapshot invalidated");
+        }
+        return loadSingleFlight(key, compute, true, promote, foreground, usageRetry + 1);
+      }
+
       settledFailures.delete(key);
       // A commit belongs to the viewer session and source identity that started
       // the load: a disconnect or owner handoff already dirtied the entries, so
@@ -684,6 +786,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         !closed &&
         task.epoch === viewerEpoch &&
         task.sourceGeneration === sourceGeneration &&
+        task.usageVersion === usageVersionCounter &&
         tracked.get(key) === task.version
       ) {
         cache.set(key, {
@@ -694,6 +797,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
           // stale data as fresh until the next poll.
           stale: payloadIsStale(snapshot),
           sourceGeneration: task.sourceGeneration,
+          ...(isUsageHistoryKey(key) ? { usageVersion: task.usageVersion } : {}),
         });
         return snapshot;
       }
@@ -728,6 +832,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     onSnapshot?: (snapshot: unknown) => void,
   ): Promise<boolean> {
     const generation = sourceGeneration;
+    const usageVersion = usageVersionCounter;
     if (closed || viewerEpoch !== epoch || viewers === 0) return false;
     if (computes.get(key) !== compute) return true;
     if (inflight.has(key)) return true;
@@ -755,6 +860,14 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     if (closed || viewerEpoch !== epoch || viewers === 0) return false;
     if (sourceGeneration !== generation) return false;
     if (tracked.get(key) !== version || computes.get(key) !== compute) return true;
+    // A usage-history derivation that read the history before the latest
+    // invalidation must not publish or cache its result: the imported rows it
+    // counted are gone, so the entry stays stale and the next read recomputes.
+    if (isUsageHistoryKey(key) && usageVersion !== usageVersionCounter) {
+      const entry = cache.get(key);
+      if (entry) entry.stale = true;
+      return true;
+    }
     const substantive = substantiveOf(snapshot);
     const entry = cache.get(key);
     const stale = payloadIsStale(snapshot);
@@ -770,6 +883,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       substantive,
       stale,
       sourceGeneration: generation,
+      ...(isUsageHistoryKey(key) ? { usageVersion } : {}),
     });
     onSnapshot?.(snapshot);
     if (changedNow) changed.add(topicFor(key));
@@ -836,27 +950,52 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         quotaRetryTimer.unref();
       }
     }
-    if (changed.has("quota.changed")) emit({ topic: "quota.changed", at: now() });
+    if (changed.has("quota.changed")) {
+      // New provider observations change the local history this read serves.
+      // Mark it stale instead of polling it: the next Usage read recomputes from
+      // the stored observations without touching a provider.
+      staleUsageEntries();
+      emit({ topic: "quota.changed", at: now() });
+    }
   }
 
-  async function tickAnalytics(refresh = true, retryIfBusy = false): Promise<void> {
+  /**
+   * `deriveUsageActivity` re-derives the loaded Usage enrichment even while
+   * every viewer sits on the quota surface. It is the one analytics-fed key the
+   * Usage view owns, and its view never signals the analytics scope, so a
+   * generation notification is the only thing that can refresh it. Existing
+   * keys only: this starts no timer and polls nothing that was not loaded.
+   */
+  async function tickAnalytics(
+    refresh = true,
+    retryIfBusy = false,
+    deriveUsageActivity = false,
+  ): Promise<void> {
     if (analyticsTicking) {
       // A periodic tick or another notification tick is still running. Only a
       // generation notification retries after it; periodic ticks still skip
       // (the running tick already covers their interval).
-      if (retryIfBusy && !closed && viewers > 0) analyticsRetryPending = true;
+      if (retryIfBusy && !closed && viewers > 0) {
+        analyticsRetryPending = true;
+        // The pending request keeps the derivation scope it asked for, even
+        // when the tick that is running was a periodic one that never derives.
+        if (deriveUsageActivity) analyticsRetryDerivesActivity = true;
+      }
       return;
     }
     if (closed || viewers === 0) return;
     // Visited once is not an active interest: while every live viewer is on
     // the quota surface, no analytics refresh or range derivation runs even
     // though keys are loaded.
-    if (!analyticsViewActive()) return;
+    const analyticsActive = analyticsViewActive();
+    if (!analyticsActive && !deriveUsageActivity) return;
     const epoch = viewerEpoch;
-    // Analytics interests are exactly the loaded home/project/session keys.
-    // With only quota viewers this list is empty, so no analytics refresh and
-    // no worker start happens.
-    const analyticsComputes = Array.from(computes).filter(([key]) => kindOf(key) !== "quota");
+    // Analytics interests are exactly the loaded home/project/session keys, plus
+    // the Usage enrichment when a generation notification asks for it. With
+    // only quota viewers this list is empty, so no refresh and no worker start.
+    const analyticsComputes = Array.from(computes).filter(([key]) =>
+      analyticsActive ? isAnalyticsKey(key) : kindOf(key) === "usageActivity",
+    );
     if (analyticsComputes.length === 0) return;
 
     analyticsTicking = true;
@@ -865,7 +1004,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       // A generation notification means fresh data already exists: derive the
       // loaded views without forcing another refresh (no feedback loop).
       // A periodic tick still performs one shared underlying refresh first.
-      if (refresh && options.source.refreshAnalytics) {
+      // A quota-only surface never asks for a new worker generation.
+      if (refresh && analyticsActive && options.source.refreshAnalytics) {
         try {
           await options.source.refreshAnalytics();
         } catch (error: unknown) {
@@ -879,11 +1019,15 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       }
     } finally {
       analyticsTicking = false;
+      // OR-merge the scopes: a notification that arrived while this tick ran
+      // must still derive the Usage enrichment, whatever this tick asked for.
+      const retryDerivesUsageActivity = deriveUsageActivity || analyticsRetryDerivesActivity;
+      analyticsRetryDerivesActivity = false;
       if (analyticsRetryPending) {
         analyticsRetryPending = false;
         if (!closed && viewers > 0 && viewerEpoch === epoch) {
           queueMicrotask(() => {
-            void tickAnalytics(false, true);
+            void tickAnalytics(false, true, retryDerivesUsageActivity);
           });
         }
       }
@@ -933,6 +1077,48 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       entry.stale = true;
       entry.invalidated = true;
     }
+  }
+
+  /**
+   * Local history changed: recompute every cached Usage range on next read,
+   * including the enrichment read, which serves the imported sections.
+   */
+  function staleUsageEntries(): void {
+    // Version the invalidation so in-flight reads cannot join pre-invalidation
+    // work or cache its result, and retry instead.
+    usageVersionCounter += 1;
+    for (const [key, entry] of cache) {
+      if (isUsageHistoryKey(key)) entry.stale = true;
+    }
+  }
+
+  /**
+   * A cold open has no cache entry for the enrichment, so the analytics-fed read
+   * would be its first paint. The host's last known payload stands in for it: it
+   * is stored marked stale, which is exactly how `load` treats a last-good
+   * payload — this caller gets it at once, the read runs once in the background,
+   * and the replacement announces itself when it lands.
+   */
+  function seedRetainedActivity(range: UsageRangeKey): void {
+    if (closed) return;
+    const retained = options.retainedActivity;
+    if (retained === undefined) return;
+    const key = usageActivityKey(range);
+    if (cache.has(key) || inflight.has(key)) return;
+    let snapshot: UsageActivitySnapshot | undefined;
+    try {
+      snapshot = retained.read(range);
+    } catch {
+      return;
+    }
+    if (snapshot === undefined || snapshot.range !== range) return;
+    cache.set(key, {
+      snapshot: { ...snapshot, stale: true as const },
+      substantive: substantiveOf(snapshot),
+      stale: true,
+      sourceGeneration,
+      usageVersion: usageVersionCounter,
+    });
   }
 
   return {
@@ -1034,7 +1220,11 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         const forcedCompute = () => options.source.quota!({ refresh: true });
         try {
           const result = await load(quotaKey(), forcedCompute, true);
-          if (!closed) emit({ topic: "quota.changed", at: now() });
+          if (!closed) {
+            // A manual refresh records observations too, exactly like the timer.
+            staleUsageEntries();
+            emit({ topic: "quota.changed", at: now() });
+          }
           return result;
         } finally {
           if (!closed && computes.get(quotaKey()) === forcedCompute)
@@ -1048,6 +1238,22 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         })
         .catch(() => undefined);
       return refresh;
+    },
+    usage: (input) =>
+      load(usageKey(input.range), () => {
+        if (!options.source.usage) {
+          return Promise.reject(new Error("Usage source unavailable"));
+        }
+        return options.source.usage(input);
+      }),
+    usageActivity: (input) => {
+      seedRetainedActivity(input.range);
+      return load(usageActivityKey(input.range), () => {
+        if (!options.source.usageActivity) {
+          return Promise.reject(new Error("Usage activity source unavailable"));
+        }
+        return options.source.usageActivity(input);
+      });
     },
     project: (input) =>
       load(projectKey(input.projectId, input.range), () =>
@@ -1098,6 +1304,14 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       };
     },
 
+    notifyUsageChanged(): void {
+      if (closed) return;
+      staleUsageEntries();
+      // The scope tells a client this is a local history change, not a poll: a
+      // delete may have removed rows it still shows, so it drops that payload.
+      emit({ topic: "quota.changed", at: now(), scope: "usage-history" });
+    },
+
     notifySettingsChanged(settingsOptions?: { scope?: "visibility" }): void {
       if (closed) return;
       if (settingsOptions?.scope !== "visibility") {
@@ -1108,6 +1322,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
             entry.invalidated = true;
           }
         }
+        // Import toggles and visibility settings change what Usage serves.
+        staleUsageEntries();
         // Re-read both interval getters from live settings (R16).
         restartPollers();
       }

@@ -21,6 +21,8 @@ import type {
   DashboardDataSource,
   DashboardEvent,
   DashboardHealth,
+  DashboardServerFacts,
+  DeleteImportedHistoryResult,
   HomeSnapshot,
   ImportPreview,
   JsonValue,
@@ -32,6 +34,12 @@ import type {
 } from "../contracts/dashboard.js";
 import { isDashboardEvent } from "../contracts/guards.js";
 import type { RangeKey } from "../contracts/ranges.js";
+import type {
+  UsageActivitySnapshot,
+  UsageImportHarness,
+  UsageQuery,
+  UsageSnapshot,
+} from "../contracts/usage.js";
 import type {
   DashboardRpcCacheObserverEvent,
   DashboardRpcEventData,
@@ -56,7 +64,16 @@ export interface DashboardRpcCallOptions {
  */
 export interface DashboardRpcCaller {
   health(input: DashboardRpcNoInput, options?: DashboardRpcCallOptions): Promise<DashboardHealth>;
+  diagnostics(
+    input: DashboardRpcNoInput,
+    options?: DashboardRpcCallOptions,
+  ): Promise<DashboardServerFacts>;
   quota(input: { refresh?: boolean }, options?: DashboardRpcCallOptions): Promise<QuotaSnapshot>;
+  usage(input: UsageQuery, options?: DashboardRpcCallOptions): Promise<UsageSnapshot>;
+  usageActivity(
+    input: UsageQuery,
+    options?: DashboardRpcCallOptions,
+  ): Promise<UsageActivitySnapshot>;
   home(
     input: { range: RangeKey; background?: boolean },
     options?: DashboardRpcCallOptions,
@@ -97,6 +114,10 @@ export interface DashboardRpcCaller {
     input: DashboardRpcNoInput,
     options?: DashboardRpcCallOptions,
   ): Promise<{ opened: true }>;
+  deleteImportedHistory(
+    input: { harness: UsageImportHarness },
+    options?: DashboardRpcCallOptions,
+  ): Promise<DeleteImportedHistoryResult>;
   watch(
     input: DashboardRpcWatchInput,
     options?: DashboardRpcCallOptions,
@@ -117,6 +138,12 @@ export interface NativeDashboardClient extends DashboardDataSource {
   /** Current transport state; last known product data remains usable as stale. */
   connection(): NativeDashboardConnection;
   onConnectionChange(listener: (state: NativeDashboardConnection) => void): () => void;
+  /**
+   * Server-side debug facts for "Copy diagnostics". A one-shot read outside the
+   * connection lifecycle: a failure is reported to the caller and never changes
+   * the transport state or the product data on screen.
+   */
+  diagnostics(): Promise<DashboardServerFacts>;
   /** Called after successful transport recovery; consumers refetch here. */
   onReconnect(listener: () => void): () => void;
   /** Fires when the current attempt's shared invalidation stream is retired. */
@@ -409,8 +436,17 @@ export function createNativeDashboardClient(
     async health() {
       return rpc.health({});
     },
+    async diagnostics() {
+      return rpc.diagnostics({});
+    },
     async quota(input) {
       return rpc.quota(input ?? {});
+    },
+    async usage(input) {
+      return rpc.usage(input);
+    },
+    async usageActivity(input) {
+      return rpc.usageActivity(input);
     },
     async home(input) {
       return rpc.home(input);
@@ -441,6 +477,9 @@ export function createNativeDashboardClient(
     },
     async openSettingsFile() {
       await rpc.openSettingsFile({});
+    },
+    async deleteImportedHistory(harness) {
+      return rpc.deleteImportedHistory({ harness });
     },
 
     connection: () => state,

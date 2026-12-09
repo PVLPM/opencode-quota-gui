@@ -10,15 +10,10 @@
  * diagnostics are never copied into a payload.
  */
 import { orderCardsByPreference } from "../contracts/card-order.js";
-import {
-  PRIMARY_QUOTA_WINDOW_LIMIT,
-  type PrimaryQuotaWindowRef,
-  type PrimaryQuotaWindowSlot,
-  type ProviderCard,
-  type QuotaCardRow,
-} from "../contracts/dashboard.js";
+import type { PrimaryQuotaWindowRef, ProviderCard, QuotaCardRow } from "../contracts/dashboard.js";
 import type { CardId } from "../contracts/identity.js";
 import { optionalRowId, rowIdForEntry } from "../contracts/identity.js";
+import { orderRowsByPreference } from "../contracts/row-order.js";
 import {
   formatAccountingQuantity,
   interpretAccountingRow,
@@ -57,7 +52,7 @@ import {
 } from "../lib/quota-identity.js";
 import type { QuotaStatusLiveProbe } from "../lib/quota-render-data.js";
 import type { QuotaToastConfig } from "../lib/types.js";
-import { primaryQuotaWindowSlot } from "./primary-quota-windows.js";
+import { primaryQuotaWindowSlots } from "./primary-quota-windows.js";
 
 /** Controlled fallback for unknown/unsafe provider errors (spec §9 R38). */
 export const PROVIDER_ERROR_GENERIC_MESSAGE =
@@ -93,7 +88,8 @@ export interface ProviderCardPreferences {
    * Sparse per-card row display order (`dashboard.rowOrder`) is presentation
    * only and applied by the UI, native header and Settings surfaces. The card
    * payload keeps provider emission order so legacy aggregate hidden ids keep
-   * resolving to the row that was emitted first.
+   * resolving to the row that was emitted first. It is also the ring order: the
+   * card's `primaryQuotaWindows` slots follow this order.
    */
   rowOrder?: Readonly<Record<string, readonly string[]>>;
 }
@@ -227,6 +223,17 @@ function detailRowsFor(basis: AccountingPercentageBasis): { label: string; value
 }
 
 /**
+ * Whether the row's basis belongs in the value-badge tooltip rather than under
+ * the row. The entry opts in (`basisInBadge`); no accounting-detail preference
+ * gates it, because a tooltip costs the card no space and the preference only
+ * decides which amounts the card face shows.
+ */
+function badgeDetailsFor(entry: QuotaPercentEntry): { label: string; value: string }[] {
+  if (entry.basisInBadge !== true || !entry.basis) return [];
+  return detailRowsFor(entry.basis);
+}
+
+/**
  * The canonical label for an entry. `interpretAccountingRow` formats a
  * quantity eagerly, and a provider-supplied non-canonical decimal would throw;
  * fall back to the raw display name so one malformed row cannot fail a read.
@@ -278,7 +285,12 @@ function mapEntryRow(params: {
     }
     applyResetFields(row, entry, preferences);
     applyRunway(row, entry, nowMs);
-    if (preferences.accountingDetail === "detailed" && entry.basis) {
+    // An opted-in row keeps its amounts in the badge tooltip only; every other
+    // provider keeps the standalone detail rows.
+    const badgeDetails = badgeDetailsFor(entry);
+    if (badgeDetails.length > 0) {
+      row.badgeDetails = badgeDetails;
+    } else if (preferences.accountingDetail === "detailed" && entry.basis) {
       const detailRows = detailRowsFor(entry.basis);
       if (detailRows.length > 0) row.detailRows = detailRows;
     }
@@ -300,6 +312,25 @@ function mapEntryRow(params: {
 }
 
 /**
+ * Each row's position in the card's effective display order, aligned with
+ * `rows`.
+ *
+ * This is the exact rule the Quota card, the native preview and Settings apply
+ * (`orderRowsByPreference`), so a ring can never disagree with the row it names.
+ * The saved order is sparse: listed rows come first, every other row keeps
+ * emission position after them, and an absent order keeps emission order.
+ */
+function displayPositionsFor(
+  rows: readonly QuotaCardRow[],
+  rowOrder: readonly string[] | undefined,
+  controls: ProviderCard["visibilityRows"],
+): (number | undefined)[] {
+  const ordered = orderRowsByPreference(rows, rowOrder, (row) => row.rowId, controls ?? []);
+  const positionByRowId = new Map(ordered.map((row, index) => [row.rowId, index] as const));
+  return rows.map((row) => positionByRowId.get(row.rowId));
+}
+
+/**
  * Rows are deduplicated by `rowId`: two entries that resolve to the same typed
  * key (a provider metadata gap the provider must fix with `semantic`/`rowKey`)
  * never produce duplicate DOM ids. The first occurrence in emission order wins.
@@ -316,7 +347,7 @@ function mapEntryRows(params: {
   visibilityRows: ProviderCard["visibilityRows"];
 } {
   const rows: QuotaCardRow[] = [];
-  const windowsBySlot = new Map<PrimaryQuotaWindowSlot, PrimaryQuotaWindowRef>();
+  const keptEntries: QuotaToastEntry[] = [];
   const seen = new Set<string>();
   for (const entry of params.entries) {
     const { row, sanitizedEntry } = mapEntryRow({
@@ -328,21 +359,30 @@ function mapEntryRows(params: {
     if (seen.has(row.rowId)) continue;
     seen.add(row.rowId);
     rows.push(row);
-    const slot = primaryQuotaWindowSlot(params.providerId, sanitizedEntry);
-    if (
-      slot !== undefined &&
-      windowsBySlot.size < PRIMARY_QUOTA_WINDOW_LIMIT &&
-      !windowsBySlot.has(slot)
-    ) {
-      windowsBySlot.set(slot, { rowId: row.rowId, slot });
-    }
+    keptEntries.push(sanitizedEntry);
   }
   const visibilityRows = optionalVisibilityRowsFor(params.providerId, params.cardId, rows);
-  return {
+  // Ring order is the row order: the server resolves the saved order here, so no
+  // surface has to decide which window is outermost.
+  const displayPositions = displayPositionsFor(
     rows,
-    primaryQuotaWindows: [...windowsBySlot.values()].sort((left, right) => left.slot - right.slot),
+    params.preferences.rowOrder?.[params.cardId],
     visibilityRows,
-  };
+  );
+  // Ring tracks come from the windows this card actually kept, packed from the
+  // outermost track, so the slots are read after deduplication.
+  const primaryQuotaWindows: PrimaryQuotaWindowRef[] = [];
+  for (const [index, slot] of primaryQuotaWindowSlots(
+    params.providerId,
+    keptEntries,
+    displayPositions,
+  ).entries()) {
+    const row = rows[index];
+    if (slot === undefined || row === undefined) continue;
+    primaryQuotaWindows.push({ rowId: row.rowId, slot });
+  }
+  primaryQuotaWindows.sort((left, right) => left.slot - right.slot);
+  return { rows, primaryQuotaWindows, visibilityRows };
 }
 
 /** The stable row id an optional declared row carries once the provider emits it. */
@@ -448,6 +488,11 @@ function buildAccountCard(params: {
   providerScopeHash: string;
   account: QuotaProviderAccount;
   accountIndex: number;
+  /**
+   * Card id this account's card stands in for on every list, when the provider
+   * proved another account of the same billing group represents it instead.
+   */
+  duplicateOf?: CardId;
   entries: readonly QuotaToastEntry[];
   errors: readonly QuotaToastError[];
   secrets: readonly string[];
@@ -462,6 +507,9 @@ function buildAccountCard(params: {
   const sanitizedLabel = rawLabel ? sanitizeSingleLineDisplayText(rawLabel) : "";
   const planLabel = params.account.planLabel
     ? sanitizeSingleLineDisplayText(params.account.planLabel).trim()
+    : "";
+  const sourceLabel = params.account.sourceLabel
+    ? sanitizeSingleLineDisplayText(params.account.sourceLabel).trim()
     : "";
   const mapped = mapEntryRows({
     entries: params.entries,
@@ -479,11 +527,44 @@ function buildAccountCard(params: {
     // Display-only fallback numbering; never an identity input.
     accountLabel: sanitizedLabel || `Account ${params.accountIndex + 1}`,
     ...(planLabel ? { planLabel } : {}),
+    // Settings-only: which of the user's own connections this card is.
+    ...(sourceLabel ? { accountSourceLabel: sourceLabel } : {}),
+    ...(params.duplicateOf !== undefined && params.duplicateOf !== cardId
+      ? { presentation: { duplicateOf: params.duplicateOf } }
+      : {}),
     labelSource: sanitizedLabel ? "connection" : "account",
     rows: mapped.rows,
     errors: params.errors.map((error) => mapProviderError(error, params.secrets)),
   };
   return finishCard(card, mapped, params.entries);
+}
+
+/**
+ * Resolve each account's presentation hint to the card id it is replaced by.
+ *
+ * A hint survives only when it names another account of this same result, that
+ * account carries no hint of its own (one hop, never a chain) and the two cards
+ * differ. Anything else is dropped, so a malformed hint can never hide every
+ * card of a provider.
+ */
+function duplicateCardIds(
+  providerId: string,
+  accounts: readonly QuotaProviderAccount[],
+): Map<string, CardId> {
+  const bySourceId = new Map(accounts.map((account) => [account.sourceId, account] as const));
+  const resolved = new Map<string, CardId>();
+  for (const account of accounts) {
+    const targetSourceId = account.duplicateOfSourceId;
+    if (targetSourceId === undefined || targetSourceId === account.sourceId) continue;
+    const shown = bySourceId.get(targetSourceId);
+    if (shown === undefined || shown.duplicateOfSourceId !== undefined) continue;
+    const shownIdentityKey = shown.identityKey?.trim() ? shown.identityKey : shown.sourceId;
+    const duplicateOf = buildCardId(providerId, shownIdentityKey);
+    const ownIdentityKey = account.identityKey?.trim() ? account.identityKey : account.sourceId;
+    if (duplicateOf === buildCardId(providerId, ownIdentityKey)) continue;
+    resolved.set(account.sourceId, duplicateOf);
+  }
+  return resolved;
 }
 
 /**
@@ -506,6 +587,7 @@ export function buildProviderCards(input: BuildProviderCardsInput): ProviderCard
     const providerScopeHash = hashQuotaCardIdentity(providerId, PROVIDER_SCOPE_IDENTITY_KEY);
     const accounts = dedupeAccounts(probe.result.accounts ?? []);
     const accountSourceIds = new Set(accounts.map((account) => account.sourceId));
+    const duplicateOfBySourceId = duplicateCardIds(providerId, accounts);
     const secrets = collectRawIdentities(probe);
     const preferences = input.preferences;
     const nowMs = input.nowMs;
@@ -555,6 +637,7 @@ export function buildProviderCards(input: BuildProviderCardsInput): ProviderCard
     }
 
     for (const [accountIndex, account] of accounts.entries()) {
+      const duplicateOf = duplicateOfBySourceId.get(account.sourceId);
       const card = buildAccountCard({
         providerId,
         providerLabel,
@@ -562,6 +645,7 @@ export function buildProviderCards(input: BuildProviderCardsInput): ProviderCard
         providerScopeHash,
         account,
         accountIndex,
+        ...(duplicateOf === undefined ? {} : { duplicateOf }),
         entries: entriesBySource.get(account.sourceId) ?? [],
         errors: errorsBySource.get(account.sourceId) ?? [],
         secrets,

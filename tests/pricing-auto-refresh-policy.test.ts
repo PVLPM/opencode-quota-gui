@@ -2,11 +2,31 @@ import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from "fs/promises";
 import { tmpdir } from "os";
 import { join } from "path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { OpencodeRuntimeDirs } from "../src/lib/opencode-runtime-paths.js";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * The budget lock polls every 20 ms and gives up once `Date.now()` passes its
+ * deadline, which defaults to 250 ms. That bound is a wall-clock race, so on a
+ * loaded machine a refresh that should have spent a budget slot instead returns
+ * `busy`, and every expectation about which reason came back shifts with the
+ * spare CPU. Freezing the clock keeps that deadline out of reach while the real
+ * 20 ms retry timer still lets waiters make progress, so the assertions observe
+ * policy and a load only makes the file slower.
+ *
+ * Sampled at load, before any fixture file exists, so directories created by a
+ * test still look fresher than "now" and are never mistaken for stale locks.
+ * A `timeoutMs: 0` caller still expires immediately, and the deadline itself is
+ * covered by `tests/lib.state-file-lock.test.ts`.
+ */
+const FROZEN_CLOCK_MS = Date.now();
+
+function freezeLockClock() {
+  vi.spyOn(Date, "now").mockReturnValue(FROZEN_CLOCK_MS);
+}
 
 function createBootstrapSnapshot(generatedAt: number) {
   return {
@@ -94,6 +114,10 @@ async function loadPricingModule() {
 }
 
 describe("pricing runtime refresh policy", () => {
+  beforeEach(() => {
+    freezeLockClock();
+  });
+
   it("does not fetch when snapshot is fresh", async () => {
     const pricing = await loadPricingModule();
     const runtimeDirs = await createTempRuntimeDirs();

@@ -37,6 +37,18 @@ export const SYNTHETIC_PROVIDER_AMOUNT = "42.50";
 export const SYNTHETIC_OPENAI_PROVIDER_ID = "openai";
 export const SYNTHETIC_OPENAI_PROVIDER_LABEL = "OpenAI";
 
+/**
+ * The real Mistral provider id, used only for quota-card QA: one invented Vibe
+ * subscription row and one invented Studio pay-as-you-go row, both with the
+ * badge-tooltip amounts. No credential, provider call or network path is used.
+ */
+export const SYNTHETIC_MISTRAL_PROVIDER_ID = "mistral";
+export const SYNTHETIC_MISTRAL_PROVIDER_LABEL = "Mistral Vibe";
+
+/** The real Antigravity CLI provider id, used only for quota-ring QA. */
+export const SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID = "antigravity-cli";
+export const SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_LABEL = "Antigravity CLI";
+
 /** Stable synthetic ids the smoke test asserts on. */
 export const SYNTHETIC_IDS = {
   projects: { alpha: "proj_alpha", beta: "proj_beta", empty: "proj_empty" },
@@ -536,12 +548,18 @@ export function seedSyntheticFixture(rootDir, nowMs) {
 }
 
 /**
- * Two providers, both plain DTOs: one wholly synthetic provider with two
- * discovered accounts and a provider-reported currency row, plus one
- * provider-scope card under a real public brand id with fake quota data. No
- * provider implementation, credential, or network is used.
+ * Plain DTO probes: one wholly synthetic provider with two discovered accounts
+ * and a provider-reported currency row, one provider-scope card under a real
+ * public brand id with fake quota data, one Mistral card with both budget rows,
+ * and one Antigravity CLI card. No provider implementation, credential, or
+ * network is used.
+ *
+ * `antigravityWindows` picks the Antigravity account's reported bucket set,
+ * because the ring rule depends on how many windows an account has: `3` is the
+ * only account observed so far (`gemini-weekly`, `3p-weekly`, `3p-5h`), and `4`
+ * adds the inferred `gemini-5h` bucket.
  */
-export function buildSyntheticProviderProbes(nowMs) {
+export function buildSyntheticProviderProbes(nowMs, options = {}) {
   const observedAtIso = new Date(nowMs).toISOString();
   return [
     {
@@ -617,6 +635,11 @@ export function buildSyntheticProviderProbes(nowMs) {
             name: "Five hour quota",
             percentRemaining: 55,
             resetTimeIso: new Date(nowMs + 4 * HOUR_MS).toISOString(),
+            // Presentation-only projection, so Usage can draw its dashed runway.
+            runway: {
+              kind: "before_reset",
+              projectedAtIso: new Date(nowMs + 2 * HOUR_MS).toISOString(),
+            },
             accounting: {
               resultType: "quota",
               acquisitionMethod: "remote_api",
@@ -630,5 +653,163 @@ export function buildSyntheticProviderProbes(nowMs) {
         errors: [],
       },
     },
+    {
+      providerId: SYNTHETIC_MISTRAL_PROVIDER_ID,
+      result: {
+        attempted: true,
+        accounts: [
+          {
+            sourceId: "synthetic-mistral-account",
+            identityKey:
+              "synthetic-mistral-account-identity-0000000000000000000000000000000000000000",
+            label: SYNTHETIC_MISTRAL_PROVIDER_LABEL,
+            planLabel: "Pro",
+            active: true,
+          },
+        ],
+        entries: [
+          {
+            kind: "percent",
+            name: "Mistral Vibe Vibe",
+            label: "Vibe:",
+            percentRemaining: 82,
+            resetTimeIso: new Date(nowMs + 18 * DAY_MS).toISOString(),
+            resetPrecision: "exact",
+            // The card keeps one line per row; these amounts render inside the
+            // value badge tooltip, exactly as the provider declares them.
+            basisInBadge: true,
+            basis: {
+              used: {
+                quantity: { decimal: "45.54", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+              limit: {
+                quantity: { decimal: "255.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "provider_reported",
+              },
+              remaining: {
+                quantity: { decimal: "209.46", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+            },
+            accounting: {
+              resultType: "budget",
+              acquisitionMethod: "remote_api",
+              ownership: "maintained",
+              authority: "provider_reported",
+              sourceId: "synthetic-mistral-account",
+              observedAtIso,
+            },
+            semantic: { metric: { kind: "named", name: "Vibe budget" }, prominence: "primary" },
+          },
+          {
+            kind: "percent",
+            name: "Mistral Vibe Studio",
+            label: "Studio:",
+            percentRemaining: 64,
+            resetTimeIso: new Date(nowMs + 18 * DAY_MS).toISOString(),
+            resetPrecision: "exact",
+            basisInBadge: true,
+            basis: {
+              used: {
+                quantity: { decimal: "18.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+              limit: {
+                quantity: { decimal: "50.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "provider_reported",
+              },
+              remaining: {
+                quantity: { decimal: "32.00", unit: { kind: "currency", code: "EUR" } },
+                authority: "locally_derived",
+              },
+            },
+            accounting: {
+              resultType: "budget",
+              acquisitionMethod: "remote_api",
+              ownership: "maintained",
+              authority: "provider_reported",
+              sourceId: "synthetic-mistral-account",
+              observedAtIso,
+            },
+            semantic: {
+              metric: { kind: "named", name: "API budget" },
+              prominence: "supplementary",
+            },
+          },
+        ],
+        errors: [],
+      },
+    },
+    {
+      providerId: SYNTHETIC_ANTIGRAVITY_CLI_PROVIDER_ID,
+      result: {
+        attempted: true,
+        accounts: [],
+        entries: buildSyntheticAntigravityEntries({
+          windowCount: options.antigravityWindows === 4 ? 4 : 3,
+          observedAtIso,
+        }),
+        errors: [],
+      },
+    },
   ];
+}
+
+/**
+ * The `agy /usage` buckets an Antigravity account reports, mapped the way the
+ * reader maps them: the CLI's own bucket ids as `named:` row keys, and the
+ * window labels the reader derives. `windowCount` 3 is the account observed so
+ * far; 4 adds the inferred `gemini-5h` bucket, which stops the weekly windows
+ * from ringing.
+ *
+ * The entries arrive in the provider's own card order (model group, shorter
+ * window first), because this probe stands in for the provider's output: the
+ * order comes from `sortAgyBucketsByDisplayOrder`, not from this fixture.
+ */
+export function buildSyntheticAntigravityEntries({ windowCount, observedAtIso }) {
+  const buckets = [
+    ...(windowCount >= 4
+      ? [
+          {
+            bucketId: "gemini-5h",
+            groupName: "Gemini Models",
+            window: "5h",
+            percentRemaining: 71,
+          },
+        ]
+      : []),
+    {
+      bucketId: "gemini-weekly",
+      groupName: "Gemini Models",
+      window: "weekly",
+      percentRemaining: 88,
+    },
+    { bucketId: "3p-5h", groupName: "Claude and GPT models", window: "5h", percentRemaining: 64 },
+    {
+      bucketId: "3p-weekly",
+      groupName: "Claude and GPT models",
+      window: "weekly",
+      percentRemaining: 42,
+    },
+  ];
+  return buckets.map((bucket) => {
+    const label = bucket.window === "weekly" ? "Weekly" : "5h";
+    const modelGroup = bucket.bucketId.startsWith("gemini") ? "Gemini" : "Claude/GPT";
+    return {
+      kind: "percent",
+      name: `${modelGroup} ${label}`,
+      group: bucket.groupName,
+      label: `${modelGroup} ${label}:`,
+      rowKey: `named:${bucket.bucketId}`,
+      percentRemaining: bucket.percentRemaining,
+      accounting: {
+        resultType: "quota",
+        acquisitionMethod: "local_cli",
+        ownership: "maintained",
+        authority: "provider_reported",
+        observedAtIso,
+      },
+    };
+  });
 }

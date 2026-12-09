@@ -37,6 +37,12 @@ import {
   rangeBucketUnit,
   rangeWindow,
 } from "../contracts/ranges.js";
+import type {
+  UsageActivityEntry,
+  UsageActivityInterval,
+  UsageActivityQuery,
+  UsageActivityResult,
+} from "../contracts/usage-activity.js";
 import { lookupCost, selectCostAtContext } from "../lib/modelsdev-pricing.js";
 import {
   getTemporalPolicy,
@@ -52,13 +58,18 @@ import {
   rawAssistantRowFingerprint,
   rawAssistantRowHasTokenUsage,
 } from "../lib/opencode-storage.js";
-import {
-  type PricingResolution,
-  priceTokenBucketsWithRecordedCost,
-  resolvePricingKey,
-} from "../lib/quota-stats.js";
+import { type PricingResolution, resolvePricingKey } from "../lib/quota-stats.js";
 import { type ForkOwnerCandidate, selectForkOwners } from "../lib/usage-ownership.js";
-import { recordedCostFields, UNKNOWN_PROJECT_ID, UNTITLED_SESSION_TITLE } from "./aggregation.js";
+import {
+  addPricedUsageRow,
+  createUsageCostAccumulator,
+  finalizeUsageCost,
+  mergeUsageCost,
+  priceUsageRow,
+  removePricedUsageRow,
+  type UsageCostAccumulator,
+} from "../lib/usage-pricing.js";
+import { UNKNOWN_PROJECT_ID, UNTITLED_SESSION_TITLE } from "./aggregation.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -74,27 +85,16 @@ export interface OwnedStep {
   providerID?: string;
   modelID?: string;
   agent?: string;
+  /** Recorded reasoning effort; absent = unknown, `"default"` is explicit. */
+  effort?: string;
   costUsd: number;
   pricedAny: boolean;
   unpricedTokens: number;
   unknownTokens: number;
   recordedCostUsd: number;
   recordedCostTokens: number;
-}
-
-interface Accumulator {
-  input: number;
-  cacheRead: number;
-  cacheWrite: number;
-  output: number;
-  reasoning: number;
-  costUsd: number;
-  /** Count of priced contributions; keeps price status exact on removal. */
-  pricedCount: number;
-  unpricedTokens: number;
-  unknownTokens: number;
-  recordedCostUsd: number;
-  recordedCostTokens: number;
+  /** Cache hits charged at the input rate: this step's cost is an upper bound. */
+  upperBound: boolean;
 }
 
 /**
@@ -104,7 +104,7 @@ interface Accumulator {
  */
 interface HourBucket {
   startMs: number;
-  totals: Accumulator;
+  totals: UsageCostAccumulator;
   steps: Map<string, OwnedStep>;
 }
 
@@ -127,12 +127,15 @@ interface GroupOccurrence {
   providerID?: string;
   modelID?: string;
   agent?: string;
+  variant?: string;
   costUsd: number;
   pricedAny: boolean;
   unpricedTokens: number;
   unknownTokens: number;
   recordedCostUsd: number;
   recordedCostTokens: number;
+  /** Cache hits charged at the input rate: this row's cost is an upper bound. */
+  upperBound: boolean;
 }
 
 export interface HomeAnalyticsRollup {
@@ -141,11 +144,11 @@ export interface HomeAnalyticsRollup {
 }
 
 interface RangeSum {
-  totals: Accumulator;
+  totals: UsageCostAccumulator;
   stepCount: number;
   sessions: Set<string>;
   /** Populated only when the caller asked for per-bucket sums. */
-  bucketTotals: Map<number, Accumulator> | undefined;
+  bucketTotals: Map<number, UsageCostAccumulator> | undefined;
 }
 
 /**
@@ -154,7 +157,7 @@ interface RangeSum {
  * series accumulate them, so long lifetimes stay output-bounded.
  */
 interface GroupNode {
-  totals: Accumulator;
+  totals: UsageCostAccumulator;
   sessions: Set<string>;
   stepCount: number;
   children: Map<string | undefined, GroupNode>;
@@ -165,85 +168,9 @@ interface GroupEntry {
   node: GroupNode;
 }
 
-function createAccumulator(): Accumulator {
-  return {
-    input: 0,
-    cacheRead: 0,
-    cacheWrite: 0,
-    output: 0,
-    reasoning: 0,
-    costUsd: 0,
-    pricedCount: 0,
-    unpricedTokens: 0,
-    unknownTokens: 0,
-    recordedCostUsd: 0,
-    recordedCostTokens: 0,
-  };
-}
-
-function addStepToAccumulator(accumulator: Accumulator, step: OwnedStep): void {
-  accumulator.input += step.tokens.input;
-  accumulator.cacheRead += step.tokens.cacheRead;
-  accumulator.cacheWrite += step.tokens.cacheWrite;
-  accumulator.output += step.tokens.output;
-  accumulator.reasoning += step.tokens.reasoning;
-  accumulator.costUsd += step.costUsd;
-  if (step.pricedAny) accumulator.pricedCount += 1;
-  accumulator.unpricedTokens += step.unpricedTokens;
-  accumulator.unknownTokens += step.unknownTokens;
-  accumulator.recordedCostUsd += step.recordedCostUsd;
-  accumulator.recordedCostTokens += step.recordedCostTokens;
-}
-
-function subtractStepFromAccumulator(accumulator: Accumulator, step: OwnedStep): void {
-  accumulator.input -= step.tokens.input;
-  accumulator.cacheRead -= step.tokens.cacheRead;
-  accumulator.cacheWrite -= step.tokens.cacheWrite;
-  accumulator.output -= step.tokens.output;
-  accumulator.reasoning -= step.tokens.reasoning;
-  accumulator.costUsd -= step.costUsd;
-  if (step.pricedAny) accumulator.pricedCount -= 1;
-  accumulator.unpricedTokens -= step.unpricedTokens;
-  accumulator.unknownTokens -= step.unknownTokens;
-  accumulator.recordedCostUsd -= step.recordedCostUsd;
-  accumulator.recordedCostTokens -= step.recordedCostTokens;
-}
-
-function mergeAccumulator(target: Accumulator, source: Accumulator): void {
-  target.input += source.input;
-  target.cacheRead += source.cacheRead;
-  target.cacheWrite += source.cacheWrite;
-  target.output += source.output;
-  target.reasoning += source.reasoning;
-  target.costUsd += source.costUsd;
-  target.pricedCount += source.pricedCount;
-  target.unpricedTokens += source.unpricedTokens;
-  target.unknownTokens += source.unknownTokens;
-  target.recordedCostUsd += source.recordedCostUsd;
-  target.recordedCostTokens += source.recordedCostTokens;
-}
-
-function finalize(accumulator: Accumulator): CostedTokens {
-  const stack: TokenStack = {
-    input: accumulator.input,
-    cacheRead: accumulator.cacheRead,
-    cacheWrite: accumulator.cacheWrite,
-    output: accumulator.output,
-    reasoning: accumulator.reasoning,
-  };
-  return {
-    ...stack,
-    total: sumTokenStack(stack),
-    apiEquivalentCostUsd: accumulator.pricedCount > 0 ? accumulator.costUsd : null,
-    unpricedTokens: accumulator.unpricedTokens,
-    unknownTokens: accumulator.unknownTokens,
-    ...recordedCostFields(accumulator.recordedCostUsd, accumulator.recordedCostTokens),
-  };
-}
-
 function createGroupNode(): GroupNode {
   return {
-    totals: createAccumulator(),
+    totals: createUsageCostAccumulator(),
     sessions: new Set(),
     stepCount: 0,
     children: new Map(),
@@ -265,7 +192,7 @@ function compareIdentities(a: AnalyticsEntityIdentity, b: AnalyticsEntityIdentit
   return 0;
 }
 
-function accumulatorTotal(accumulator: Accumulator): number {
+function accumulatorTotal(accumulator: UsageCostAccumulator): number {
   return (
     accumulator.input +
     accumulator.cacheRead +
@@ -291,19 +218,19 @@ function sortedChildEntries(node: GroupNode): GroupEntry[] {
 }
 
 function materializeBuckets(
-  bucketTotals: ReadonlyMap<number, Accumulator> | undefined,
+  bucketTotals: ReadonlyMap<number, UsageCostAccumulator> | undefined,
   bucketCount: number,
 ): CostedTokens[] {
   const buckets: CostedTokens[] = new Array(bucketCount);
   for (let index = 0; index < bucketCount; index += 1) {
     const accumulator = bucketTotals?.get(index);
-    buckets[index] = finalize(accumulator ?? createAccumulator());
+    buckets[index] = finalizeUsageCost(accumulator ?? createUsageCostAccumulator());
   }
   return buckets;
 }
 
 function addStepToGroupNode(node: GroupNode, step: OwnedStep): void {
-  addStepToAccumulator(node.totals, step);
+  addPricedUsageRow(node.totals, step);
   node.sessions.add(step.sessionID);
   node.stepCount += 1;
 }
@@ -311,7 +238,7 @@ function addStepToGroupNode(node: GroupNode, step: OwnedStep): void {
 function materializeGroupRow(raw: string | undefined, node: GroupNode): AnalyticsGroupRow {
   return {
     identity: identityOf(raw),
-    tokens: finalize(node.totals),
+    tokens: finalizeUsageCost(node.totals),
     sessionCount: node.sessions.size,
     stepCount: node.stepCount,
     children: sortedChildEntries(node).map((entry) => materializeGroupRow(entry.raw, entry.node)),
@@ -319,21 +246,21 @@ function materializeGroupRow(raw: string | undefined, node: GroupNode): Analytic
 }
 
 function addStepToBucket(
-  bucketTotals: Map<number, Accumulator>,
+  bucketTotals: Map<number, UsageCostAccumulator>,
   step: OwnedStep,
   bucketIndex: number,
 ): void {
   if (bucketIndex < 0) return;
   let bucket = bucketTotals.get(bucketIndex);
   if (!bucket) {
-    bucket = createAccumulator();
+    bucket = createUsageCostAccumulator();
     bucketTotals.set(bucketIndex, bucket);
   }
-  addStepToAccumulator(bucket, step);
+  addPricedUsageRow(bucket, step);
 }
 
 /** Per-entity bucket accumulators for one chart series (exact raw key). */
-type SeriesEntityBuckets = Map<string | undefined, Map<number, Accumulator>>;
+type SeriesEntityBuckets = Map<string | undefined, Map<number, UsageCostAccumulator>>;
 
 function addStepToEntityBucket(
   entityBuckets: SeriesEntityBuckets,
@@ -365,7 +292,7 @@ function materializeEntityBuckets(
     for (const [bucketIndex, accumulator] of bucketTotals) {
       const bucket = buckets[bucketIndex];
       if (bucket === undefined) continue;
-      bucket.push({ identity: identityOf(raw), tokens: finalize(accumulator) });
+      bucket.push({ identity: identityOf(raw), tokens: finalizeUsageCost(accumulator) });
     }
   }
   for (const entries of buckets) {
@@ -380,8 +307,8 @@ function materializeEntityBuckets(
 
 interface SeriesSource {
   raw: string | undefined;
-  totals: Accumulator;
-  bucketTotals: Map<number, Accumulator>;
+  totals: UsageCostAccumulator;
+  bucketTotals: Map<number, UsageCostAccumulator>;
   childBuckets: SeriesEntityBuckets;
   /** Only Other: hidden same-dimension parents aggregated by this series. */
   parentBuckets?: SeriesEntityBuckets;
@@ -401,14 +328,14 @@ function buildSeries(
   const series: AnalyticsSeries[] = top.map((source) => ({
     kind: "entity",
     identity: identityOf(source.raw),
-    tokens: finalize(source.totals),
+    tokens: finalizeUsageCost(source.totals),
     buckets: materializeBuckets(source.bucketTotals, bucketCount),
     childBuckets: materializeEntityBuckets(source.childBuckets, bucketCount),
   }));
   if (other !== undefined) {
     series.push({
       kind: "other",
-      tokens: finalize(other.totals),
+      tokens: finalizeUsageCost(other.totals),
       buckets: materializeBuckets(other.bucketTotals, bucketCount),
       childBuckets: materializeEntityBuckets(other.childBuckets, bucketCount),
       ...(other.parentBuckets === undefined
@@ -486,6 +413,12 @@ function projectIdOfSession(session: OpenCodeSessionInfo): string {
   return projectId ? projectId : UNKNOWN_PROJECT_ID;
 }
 
+/** Recorded effort semantics: absent/empty is unknown; `"default"` is explicit. */
+function effortOf(variant: string | undefined): string | undefined {
+  const value = variant?.trim();
+  return value ? value : undefined;
+}
+
 function inWindow(timestampMs: number | undefined, window: RangeWindow): boolean {
   if (timestampMs === undefined || !Number.isFinite(timestampMs)) return false;
   if (timestampMs >= window.untilMs) return false;
@@ -507,6 +440,8 @@ export interface AnalyticsModel {
   home(range: RangeKey, nowMs: number): HomeAnalyticsRollup;
   project(projectId: string, range: RangeKey, nowMs: number): ProjectSnapshot;
   groups(query: AnalyticsGroupQuery, nowMs: number): AnalyticsGroupSnapshot;
+  /** Bounded per-interval activity read over the owned hour buckets. */
+  activity(query: UsageActivityQuery): UsageActivityResult;
   earliestActivityMs(): number | undefined;
   ownedStepCount(): number;
   /** Distinct analytics routes whose last pricing outcome had no cost. */
@@ -539,6 +474,11 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
   let earliestStepGlobal: number | undefined;
   let earliestDirty = false;
 
+  /**
+   * One row's price, through the shared helper. Analytics is the surface that
+   * falls back to OpenCode's recorded cost when no models.dev rate prices the
+   * route; the tiers, status and upper-bound rule are the helper's.
+   */
   function priceRow(
     row: OpenCodeRawAssistantRow,
   ): Pick<
@@ -549,76 +489,34 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     | "unknownTokens"
     | "recordedCostUsd"
     | "recordedCostTokens"
+    | "upperBound"
   > {
-    const total =
-      row.tokens.input +
-      row.tokens.output +
-      row.tokens.reasoning +
-      row.tokens.cacheRead +
-      row.tokens.cacheWrite;
-    const outcome = priceTokenBucketsWithRecordedCost({
-      providerID: row.providerID,
-      modelID: row.modelID,
-      tokens: {
-        input: row.tokens.input,
-        output: row.tokens.output,
-        reasoning: row.tokens.reasoning,
-        cache_read: row.tokens.cacheRead,
-        cache_write: row.tokens.cacheWrite,
+    const priced = priceUsageRow(
+      {
+        providerID: row.providerID,
+        modelID: row.modelID,
+        tokens: {
+          input: row.tokens.input,
+          output: row.tokens.output,
+          reasoning: row.tokens.reasoning,
+          cache_read: row.tokens.cacheRead,
+          cache_write: row.tokens.cacheWrite,
+        },
+        recordedCostUsd: row.cost,
+        // Historical temporal pricing follows the physical assistant completion
+        // instant, not the enclosing range window or the worker's wall clock.
+        atMs: row.completedAtMs,
       },
-      recordedCostUsd: row.cost,
-      // Historical temporal pricing follows the physical assistant completion
-      // instant, not the enclosing range window or the worker's wall clock.
-      atMs: row.completedAtMs,
-      cache: pricingCache,
-    });
-    if (outcome.status === "partial") {
-      return {
-        costUsd: outcome.costUsd,
-        pricedAny: true,
-        unpricedTokens: outcome.unpricedTokens,
-        unknownTokens: 0,
-        recordedCostUsd: 0,
-        recordedCostTokens: 0,
-      };
-    }
-    if (outcome.status === "priced") {
-      return {
-        costUsd: outcome.costUsd,
-        pricedAny: true,
-        unpricedTokens: 0,
-        unknownTokens: 0,
-        recordedCostUsd: 0,
-        recordedCostTokens: 0,
-      };
-    }
-    if (outcome.status === "recorded_cost") {
-      return {
-        costUsd: outcome.costUsd,
-        pricedAny: true,
-        unpricedTokens: 0,
-        unknownTokens: 0,
-        recordedCostUsd: outcome.costUsd,
-        recordedCostTokens: outcome.recordedTokens,
-      };
-    }
-    if (outcome.status === "unpriced") {
-      return {
-        costUsd: 0,
-        pricedAny: false,
-        unpricedTokens: total,
-        unknownTokens: 0,
-        recordedCostUsd: 0,
-        recordedCostTokens: 0,
-      };
-    }
+      { recordedCostFallback: true, cache: pricingCache },
+    );
     return {
-      costUsd: 0,
-      pricedAny: false,
-      unpricedTokens: 0,
-      unknownTokens: total,
-      recordedCostUsd: 0,
-      recordedCostTokens: 0,
+      costUsd: priced.costUsd,
+      pricedAny: priced.pricedAny,
+      unpricedTokens: priced.unpricedTokens,
+      unknownTokens: priced.unknownTokens,
+      recordedCostUsd: priced.recordedCostUsd,
+      recordedCostTokens: priced.recordedCostTokens,
+      upperBound: priced.upperBound,
     };
   }
 
@@ -760,7 +658,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     if (!bucket) {
       bucket = {
         startMs,
-        totals: createAccumulator(),
+        totals: createUsageCostAccumulator(),
         steps: new Map(),
       };
       hours.set(startMs, bucket);
@@ -772,7 +670,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     const startMs = Math.floor(step.completedAtMs / HOUR_MS) * HOUR_MS;
     if (earliestHourMs === undefined || startMs < earliestHourMs) earliestHourMs = startMs;
     const bucket = bucketFor(startMs);
-    addStepToAccumulator(bucket.totals, step);
+    addPricedUsageRow(bucket.totals, step);
     bucket.steps.set(`${step.sessionID}\u0000${step.messageID}`, step);
 
     let sessionSteps = ownedBySession.get(step.sessionID);
@@ -798,7 +696,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     const startMs = Math.floor(step.completedAtMs / HOUR_MS) * HOUR_MS;
     const bucket = hours.get(startMs);
     if (bucket) {
-      subtractStepFromAccumulator(bucket.totals, step);
+      removePricedUsageRow(bucket.totals, step);
       bucket.steps.delete(`${step.sessionID}\u0000${step.messageID}`);
       if (bucket.steps.size <= 0) {
         hours.delete(startMs);
@@ -857,10 +755,13 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       unknownTokens: occurrence.unknownTokens,
       recordedCostUsd: occurrence.recordedCostUsd,
       recordedCostTokens: occurrence.recordedCostTokens,
+      upperBound: occurrence.upperBound,
     };
     if (occurrence.providerID !== undefined) step.providerID = occurrence.providerID;
     if (occurrence.modelID !== undefined) step.modelID = occurrence.modelID;
     if (occurrence.agent !== undefined) step.agent = occurrence.agent;
+    const effort = effortOf(occurrence.variant);
+    if (effort !== undefined) step.effort = effort;
     return step;
   }
 
@@ -872,13 +773,15 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       step.tokens.output === occurrence.output &&
       step.tokens.reasoning === occurrence.reasoning &&
       step.agent === occurrence.agent &&
+      step.effort === effortOf(occurrence.variant) &&
       step.completedAtMs === occurrence.completedAtMs &&
       step.costUsd === occurrence.costUsd &&
       step.pricedAny === occurrence.pricedAny &&
       step.unpricedTokens === occurrence.unpricedTokens &&
       step.unknownTokens === occurrence.unknownTokens &&
       step.recordedCostUsd === occurrence.recordedCostUsd &&
-      step.recordedCostTokens === occurrence.recordedCostTokens
+      step.recordedCostTokens === occurrence.recordedCostTokens &&
+      step.upperBound === occurrence.upperBound
     );
   }
 
@@ -1028,6 +931,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     if (row.providerID !== undefined) occurrence.providerID = row.providerID;
     if (row.modelID !== undefined) occurrence.modelID = row.modelID;
     if (row.agent !== undefined) occurrence.agent = row.agent;
+    if (row.variant !== undefined) occurrence.variant = row.variant;
     const index = occurrences.findIndex((entry) => entry.messageID === row.messageID);
     if (index >= 0) occurrences[index] = occurrence;
     else occurrences.push(occurrence);
@@ -1192,25 +1096,28 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     bucketStarts?: readonly number[];
   }
 
+  /** The first hour start a range scan from `sinceMs` can find a step in. */
+  function firstScannedHour(sinceMs: number | undefined): number {
+    const requested = Math.floor((sinceMs ?? 0) / HOUR_MS) * HOUR_MS;
+    return earliestHourMs === undefined ? requested : Math.max(requested, earliestHourMs);
+  }
+
   function accumulateRange(
     sinceMs: number | undefined,
     untilMs: number,
     options: SumOptions = {},
   ): RangeSum {
-    const totals = createAccumulator();
+    const totals = createUsageCostAccumulator();
     const sessionsSet = new Set<string>();
     const collectSessions = options.collectSessions !== false;
     const bucketStarts = options.bucketStarts;
-    const bucketTotals = bucketStarts === undefined ? undefined : new Map<number, Accumulator>();
+    const bucketTotals =
+      bucketStarts === undefined ? undefined : new Map<number, UsageCostAccumulator>();
     let stepCount = 0;
     if (untilMs <= (sinceMs ?? Number.NEGATIVE_INFINITY)) {
       return { totals, stepCount, sessions: sessionsSet, bucketTotals };
     }
-    const requestedFirstHour = Math.floor((sinceMs ?? 0) / HOUR_MS) * HOUR_MS;
-    const firstHour =
-      earliestHourMs === undefined
-        ? requestedFirstHour
-        : Math.max(requestedFirstHour, earliestHourMs);
+    const firstHour = firstScannedHour(sinceMs);
     const lastHour = Math.floor((untilMs - 1) / HOUR_MS) * HOUR_MS;
     if (firstHour > lastHour) return { totals, stepCount, sessions: sessionsSet, bucketTotals };
     const unfiltered =
@@ -1224,7 +1131,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       const hourEnd = startMs + HOUR_MS;
       const fullyInside = hourEnd <= untilMs && (sinceMs === undefined || startMs >= sinceMs);
       if (fullyInside && unfiltered) {
-        mergeAccumulator(totals, bucket.totals);
+        mergeUsageCost(totals, bucket.totals);
         stepCount += bucket.steps.size;
         continue;
       }
@@ -1234,7 +1141,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
         if (step.completedAtMs >= untilMs) continue;
         if (options.sessionIds && !options.sessionIds.has(step.sessionID)) continue;
         if (options.projectId !== undefined && step.projectID !== options.projectId) continue;
-        addStepToAccumulator(totals, step);
+        addPricedUsageRow(totals, step);
         stepCount += 1;
         if (collectSessions) sessionsSet.add(step.sessionID);
         if (bucketTotals !== undefined && bucketStarts !== undefined) {
@@ -1244,6 +1151,60 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       }
     }
     return { totals, stepCount, sessions: sessionsSet, bucketTotals };
+  }
+
+  /**
+   * `accumulateRange` for many disjoint step subsets in one pass: each step in
+   * the range is summed into the subset `keyOf` names (none when undefined).
+   * The per-key result, including the order each accumulator sees its steps,
+   * is exactly what `accumulateRange` returns for that subset's filter. Callers
+   * with one subset per project or root session tree would otherwise visit
+   * every step of the range once per subset.
+   */
+  function accumulateRangeBy<K>(
+    sinceMs: number | undefined,
+    untilMs: number,
+    keyOf: (step: OwnedStep) => K | undefined,
+    bucketStarts?: readonly number[],
+  ): Map<K, RangeSum> {
+    const sums = new Map<K, RangeSum>();
+    if (untilMs <= (sinceMs ?? Number.NEGATIVE_INFINITY)) return sums;
+    const firstHour = firstScannedHour(sinceMs);
+    const lastHour = Math.floor((untilMs - 1) / HOUR_MS) * HOUR_MS;
+    for (let startMs = firstHour; startMs <= lastHour; startMs += HOUR_MS) {
+      const bucket = hours.get(startMs);
+      if (!bucket) continue;
+      const hourEnd = startMs + HOUR_MS;
+      for (const step of bucket.steps.values()) {
+        if (step.completedAtMs < startMs || step.completedAtMs >= hourEnd) continue;
+        if (sinceMs !== undefined && step.completedAtMs < sinceMs) continue;
+        if (step.completedAtMs >= untilMs) continue;
+        const key = keyOf(step);
+        if (key === undefined) continue;
+        let sum = sums.get(key);
+        if (sum === undefined) {
+          sum = emptyRangeSum(bucketStarts);
+          sums.set(key, sum);
+        }
+        addPricedUsageRow(sum.totals, step);
+        sum.stepCount += 1;
+        if (sum.bucketTotals !== undefined && bucketStarts !== undefined) {
+          const bucketIndex = bucketIndexAt(bucketStarts, step.completedAtMs);
+          if (bucketIndex >= 0) addStepToBucket(sum.bucketTotals, step, bucketIndex);
+        }
+      }
+    }
+    return sums;
+  }
+
+  /** What `accumulateRange` returns for a subset with no step in the range. */
+  function emptyRangeSum(bucketStarts?: readonly number[]): RangeSum {
+    return {
+      totals: createUsageCostAccumulator(),
+      stepCount: 0,
+      sessions: new Set(),
+      bucketTotals: bucketStarts === undefined ? undefined : new Map(),
+    };
   }
 
   /** Populated hour starts intersecting the window, chronologically ordered. */
@@ -1292,7 +1253,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       }
     }
 
-    const totals = createAccumulator();
+    const totals = createUsageCostAccumulator();
     const sessions = new Set<string>();
     const parentGroups = new Map<string | undefined, GroupNode>();
     const childDimension = oppositeDimension(dimension);
@@ -1300,7 +1261,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     const wantsTemporalBreakdown =
       dimension === "provider" && filter?.dimension === "model" && filter.identity.kind === "known";
     const temporalPhases = wantsTemporalBreakdown
-      ? new Map<string | undefined, { peak: Accumulator; offpeak: Accumulator }>()
+      ? new Map<string | undefined, { peak: UsageCostAccumulator; offpeak: UsageCostAccumulator }>()
       : undefined;
     let stepCount = 0;
     let earliestMatchedMs: number | undefined;
@@ -1312,7 +1273,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       }
       const parentRaw = rawIdForDimension(step, dimension);
       const childRaw = rawIdForDimension(step, childDimension);
-      addStepToAccumulator(totals, step);
+      addPricedUsageRow(totals, step);
       sessions.add(step.sessionID);
       stepCount += 1;
 
@@ -1333,10 +1294,10 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
         if (phase !== undefined) {
           let phases = temporalPhases.get(parentRaw);
           if (!phases) {
-            phases = { peak: createAccumulator(), offpeak: createAccumulator() };
+            phases = { peak: createUsageCostAccumulator(), offpeak: createUsageCostAccumulator() };
             temporalPhases.set(parentRaw, phases);
           }
-          addStepToAccumulator(phases[phase], step);
+          addPricedUsageRow(phases[phase], step);
         }
       }
     });
@@ -1363,8 +1324,8 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
         if (phases === undefined) continue;
         breakdownRows.push({
           identity: identityOf(entry.raw),
-          peak: finalize(phases.peak),
-          offpeak: finalize(phases.offpeak),
+          peak: finalizeUsageCost(phases.peak),
+          offpeak: finalizeUsageCost(phases.offpeak),
         });
       }
       if (breakdownRows.length > 0) temporalBreakdown = { rows: breakdownRows };
@@ -1372,9 +1333,10 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
 
     const topEntries = ranked.slice(0, 5);
     const otherEntries = ranked.slice(5);
-    const topBucketTotals = topEntries.map(() => new Map<number, Accumulator>());
+    const topBucketTotals = topEntries.map(() => new Map<number, UsageCostAccumulator>());
     const topChildBuckets: SeriesEntityBuckets[] = topEntries.map(() => new Map());
-    const otherBucketTotals = otherEntries.length > 0 ? new Map<number, Accumulator>() : undefined;
+    const otherBucketTotals =
+      otherEntries.length > 0 ? new Map<number, UsageCostAccumulator>() : undefined;
     const otherChildBuckets: SeriesEntityBuckets | undefined =
       otherEntries.length > 0 ? new Map() : undefined;
     const otherParentBuckets: SeriesEntityBuckets | undefined =
@@ -1419,8 +1381,8 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     }));
     let otherSource: SeriesSource | undefined;
     if (otherEntries.length > 0) {
-      const otherTotals = createAccumulator();
-      for (const entry of otherEntries) mergeAccumulator(otherTotals, entry.node.totals);
+      const otherTotals = createUsageCostAccumulator();
+      for (const entry of otherEntries) mergeUsageCost(otherTotals, entry.node.totals);
       otherSource = {
         raw: undefined,
         totals: otherTotals,
@@ -1440,7 +1402,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
         startMs: boundary.startMs,
         endMs: boundary.endMs,
       })),
-      totals: finalize(totals),
+      totals: finalizeUsageCost(totals),
       sessionCount: sessions.size,
       stepCount,
       rows,
@@ -1450,6 +1412,207 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     if (filter !== undefined) snapshot.filter = filter;
     if (temporalBreakdown !== undefined) snapshot.temporalBreakdown = temporalBreakdown;
     return snapshot;
+  }
+
+  interface ActivityGroup {
+    providerId: string;
+    modelId: string;
+    effort?: string;
+    accumulator: UsageCostAccumulator;
+    stepCount: number;
+  }
+
+  function compareEfforts(a: string | undefined, b: string | undefined): number {
+    if (a === b) return 0;
+    if (a === undefined) return 1;
+    if (b === undefined) return -1;
+    return compareIds(a, b);
+  }
+
+  /** Last interval with `startMs < timeMs`, or -1 when none can contain it. */
+  function intervalIndexFor(
+    intervals: UsageActivityQuery["intervals"],
+    fromIndex: number,
+    timeMs: number,
+  ): number {
+    let low = fromIndex;
+    let high = intervals.length - 1;
+    let found = -1;
+    while (low <= high) {
+      const middle = (low + high) >>> 1;
+      const interval = intervals[middle];
+      if (interval === undefined) return found;
+      if (interval.startMs < timeMs) {
+        found = middle;
+        low = middle + 1;
+      } else {
+        high = middle - 1;
+      }
+    }
+    const interval = found < 0 ? undefined : intervals[found];
+    if (interval === undefined || timeMs > interval.endMs) return -1;
+    return found;
+  }
+
+  interface ActivityCounts {
+    tokens: number;
+    steps: number;
+  }
+
+  function stepTokenTotal(step: OwnedStep): number {
+    return (
+      step.tokens.input +
+      step.tokens.output +
+      step.tokens.reasoning +
+      step.tokens.cacheRead +
+      step.tokens.cacheWrite
+    );
+  }
+
+  function materializeActivityInterval(
+    interval: UsageActivityQuery["intervals"][number],
+    groups: Map<string, ActivityGroup> | undefined,
+    unidentified: ActivityCounts | undefined,
+    unmatched: ActivityCounts | undefined,
+  ): UsageActivityInterval {
+    const entries: UsageActivityEntry[] = [];
+    let incomplete = false;
+    let unpricedTokens = 0;
+    let unknownTokens = 0;
+    for (const group of groups?.values() ?? []) {
+      const tokens = finalizeUsageCost(group.accumulator);
+      unpricedTokens += tokens.unpricedTokens;
+      unknownTokens += tokens.unknownTokens;
+      if (
+        tokens.apiEquivalentCostUsd === null ||
+        tokens.unpricedTokens > 0 ||
+        tokens.unknownTokens > 0
+      ) {
+        incomplete = true;
+      }
+      const entry: UsageActivityEntry = {
+        providerId: group.providerId,
+        modelId: group.modelId,
+        tokens,
+        stepCount: group.stepCount,
+      };
+      if (group.effort !== undefined) entry.effort = group.effort;
+      entries.push(entry);
+    }
+    entries.sort(
+      (a, b) =>
+        compareIds(a.providerId, b.providerId) ||
+        compareIds(a.modelId, b.modelId) ||
+        compareEfforts(a.effort, b.effort),
+    );
+    if ((unidentified?.steps ?? 0) > 0) incomplete = true;
+    return {
+      startMs: interval.startMs,
+      endMs: interval.endMs,
+      entries,
+      incomplete,
+      unpricedTokens,
+      unknownTokens,
+      unidentifiedTokens: unidentified?.tokens ?? 0,
+      unidentifiedSteps: unidentified?.steps ?? 0,
+      unmatchedTokens: unmatched?.tokens ?? 0,
+      unmatchedSteps: unmatched?.steps ?? 0,
+    };
+  }
+
+  /**
+   * One sweep over populated hour buckets intersecting the sorted intervals,
+   * then a binary search per owned step. No interval rescans the step list and
+   * no storage read happens here. Identified provider/model steps are grouped;
+   * a requested provider with no model identity is counted as unidentified and
+   * a step with no provider identity is counted as unmatched. Neither guessed
+   * group is attributed.
+   */
+  function activity(query: UsageActivityQuery): UsageActivityResult {
+    const intervals = query.intervals;
+    const providerIds = new Set(query.providerIds);
+    const groupsByInterval: Array<Map<string, ActivityGroup> | undefined> = new Array(
+      intervals.length,
+    );
+    const unidentifiedByInterval: Array<ActivityCounts | undefined> = new Array(intervals.length);
+    const unmatchedByInterval: Array<ActivityCounts | undefined> = new Array(intervals.length);
+    if (intervals.length > 0 && providerIds.size > 0 && hours.size > 0) {
+      const hourStarts = [...hours.keys()].sort((a, b) => a - b);
+      let intervalCursor = 0;
+      for (const hourStart of hourStarts) {
+        const hourEnd = hourStart + HOUR_MS;
+        while (
+          intervalCursor < intervals.length &&
+          (intervals[intervalCursor]?.endMs ?? 0) < hourStart
+        ) {
+          intervalCursor += 1;
+        }
+        if (intervalCursor >= intervals.length) break;
+        const activeInterval = intervals[intervalCursor];
+        if (activeInterval === undefined || activeInterval.startMs >= hourEnd) continue;
+        const bucket = hours.get(hourStart);
+        if (!bucket) continue;
+        for (const step of bucket.steps.values()) {
+          const completedAtMs = step.completedAtMs;
+          if (completedAtMs < hourStart || completedAtMs >= hourEnd) continue;
+          const providerId = step.providerID;
+          const modelId = step.modelID;
+          if (!providerId || !modelId) {
+            const totalTokens = stepTokenTotal(step);
+            if (!(totalTokens > 0)) continue;
+            const intervalIndex = intervalIndexFor(intervals, intervalCursor, completedAtMs);
+            if (intervalIndex < 0) continue;
+            const target =
+              providerId && providerIds.has(providerId)
+                ? unidentifiedByInterval
+                : providerId
+                  ? undefined
+                  : unmatchedByInterval;
+            if (target === undefined) continue;
+            let counts = target[intervalIndex];
+            if (counts === undefined) {
+              counts = { tokens: 0, steps: 0 };
+              target[intervalIndex] = counts;
+            }
+            counts.tokens += totalTokens;
+            counts.steps += 1;
+            continue;
+          }
+          if (!providerIds.has(providerId)) continue;
+          const intervalIndex = intervalIndexFor(intervals, intervalCursor, completedAtMs);
+          if (intervalIndex < 0) continue;
+          const key = `${providerId}\u0000${modelId}\u0000${step.effort ?? ""}`;
+          let groups = groupsByInterval[intervalIndex];
+          if (groups === undefined) {
+            groups = new Map();
+            groupsByInterval[intervalIndex] = groups;
+          }
+          let group = groups.get(key);
+          if (group === undefined) {
+            group = {
+              providerId,
+              modelId,
+              accumulator: createUsageCostAccumulator(),
+              stepCount: 0,
+            };
+            if (step.effort !== undefined) group.effort = step.effort;
+            groups.set(key, group);
+          }
+          addPricedUsageRow(group.accumulator, step);
+          group.stepCount += 1;
+        }
+      }
+    }
+    return {
+      intervals: intervals.map((interval, index) =>
+        materializeActivityInterval(
+          interval,
+          groupsByInterval[index],
+          unidentifiedByInterval[index],
+          unmatchedByInterval[index],
+        ),
+      ),
+    };
   }
 
   function buildUsage(
@@ -1468,7 +1631,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       return {
         startMs: boundary.startMs,
         endMs: boundary.endMs,
-        tokens: finalize(sum.totals),
+        tokens: finalizeUsageCost(sum.totals),
       };
     });
     const totals = accumulateRange(window.sinceMs, window.untilMs, options);
@@ -1478,7 +1641,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       bucketUnit: rangeBucketUnit(range),
       timeZone,
       buckets,
-      totals: finalize(totals.totals),
+      totals: finalizeUsageCost(totals.totals),
       stepCount: totals.stepCount,
       sessionCount: totals.sessions.size,
       stale: false,
@@ -1605,24 +1768,20 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     const window = rangeWindow(range, nowMs);
     const usage = buildUsage(range, nowMs);
     const bucketStarts = usage.buckets.map((bucket) => bucket.startMs);
+    const sums = accumulateRangeBy(
+      window.sinceMs,
+      window.untilMs,
+      (step) => step.projectID,
+      bucketStarts,
+    );
     const rows: ProjectActivityRow[] = [];
     for (const projectId of projectIds()) {
       const latest = projectLatestInWindow(projectId, window);
-      let sum: RangeSum | undefined;
-      const rangeSum = (): RangeSum => {
-        if (sum === undefined) {
-          sum = accumulateRange(window.sinceMs, window.untilMs, {
-            projectId,
-            collectSessions: false,
-            bucketStarts,
-          });
-        }
-        return sum;
-      };
+      const sum = sums.get(projectId) ?? emptyRangeSum(bucketStarts);
       // A project is active when its metadata, its newest step, or any owned
       // step falls inside the range. The last check keeps the row available
       // for the tokens global usage already counts.
-      if (range !== "lifetime" && latest === undefined && rangeSum().stepCount === 0) continue;
+      if (range !== "lifetime" && latest === undefined && sum.stepCount === 0) continue;
       const stepLatest =
         latest === undefined || projectHasOutOfWindowLatestStep(projectId, window)
           ? projectLatestOwnedStepInWindow(projectId, window)
@@ -1645,8 +1804,8 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       rows.push({
         projectId,
         name: projectName(projectId),
-        tokens: finalize(rangeSum().totals),
-        buckets: materializeBuckets(rangeSum().bucketTotals, bucketStarts.length),
+        tokens: finalizeUsageCost(sum.totals),
+        buckets: materializeBuckets(sum.bucketTotals, bucketStarts.length),
         rootSessionCount,
         latestActivityAtMs: latestActivity ?? 0,
       });
@@ -1669,19 +1828,24 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       projectEarliestActivity(projectId, nowMs),
     );
     const roots: ProjectRootRow[] = [];
-    for (const tree of treesFor(projectId)) {
+    const trees = treesFor(projectId);
+    const treeOfSession = new Map<string, number>();
+    trees.forEach((tree, index) => {
+      for (const sessionId of tree.memberIds) treeOfSession.set(sessionId, index);
+    });
+    const treeSums = accumulateRangeBy(window.sinceMs, window.untilMs, (step) =>
+      treeOfSession.get(step.sessionID),
+    );
+    for (const [index, tree] of trees.entries()) {
       const latest = treeLatestInWindow(tree, window);
       if (range !== "lifetime" && latest === undefined) continue;
-      const sum = accumulateRange(window.sinceMs, window.untilMs, {
-        sessionIds: new Set(tree.memberIds),
-        collectSessions: false,
-      });
+      const sum = treeSums.get(index) ?? emptyRangeSum();
       const rootSession = sessions[tree.rootId];
       if (!rootSession) continue;
       const row: ProjectRootRow = {
         sessionId: tree.rootId,
         title: sessionTitle(rootSession),
-        tokens: finalize(sum.totals),
+        tokens: finalizeUsageCost(sum.totals),
         latestActivityAtMs: latest ?? 0,
       };
       const worktreeLabel = basenameOf(rootSession.directory);
@@ -1702,7 +1866,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       range,
       window,
       roots,
-      totals: { ...finalize(totals.totals), sessionCount: totals.sessions.size },
+      totals: { ...finalizeUsageCost(totals.totals), sessionCount: totals.sessions.size },
       usage,
       stale: false,
     };
@@ -1775,6 +1939,7 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
     home,
     project,
     groups: groupedSnapshot,
+    activity,
     earliestActivityMs: earliestActivity,
     ownedStepCount() {
       let count = 0;
