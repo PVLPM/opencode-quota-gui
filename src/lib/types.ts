@@ -3,6 +3,7 @@
  */
 
 import type { ProviderFailureCategory } from "../contracts/provider-failure.js";
+import type { FixedWindowProjectionEvidence } from "./entries.js";
 import type { QuotaFormatStyle } from "./quota-format-style.js";
 import { DEFAULT_QUOTA_FORMAT_STYLE } from "./quota-format-style.js";
 import type { QuotaProviderDefinition } from "./quota-providers.js";
@@ -1037,6 +1038,8 @@ export interface OpenCodeGoWindow {
   percentRemaining: number;
   /** Canonical ISO reset timestamp; absent for a window that has no own reset. */
   resetTimeIso?: string;
+  /** Internal provider evidence for the shared runway forecast; absent when the start is unproven. */
+  fixedWindow?: FixedWindowProjectionEvidence;
 }
 
 /** Strictly validated result from the OpenCode Go usage API. */

@@ -110,6 +110,7 @@ function buildOpenCodeGoEntries(
       semantic: windowSemantic(OPENCODE_GO_WINDOW_METRICS[window]),
       percentRemaining: usage.percentRemaining,
       ...(usage.resetTimeIso !== undefined ? { resetTimeIso: usage.resetTimeIso } : {}),
+      ...(usage.fixedWindow ? { fixedWindow: { ...usage.fixedWindow } } : {}),
     });
   }
 
