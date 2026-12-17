@@ -1232,6 +1232,12 @@ function createContributionHost() {
     Refresh: () => refreshes.push(kind),
   });
   const ctx = {
+    /**
+     * The host services the contribution reaches by name: the pill's reduced
+     * motion preference is `App.ReducedMotion()` (`opencode.d.ts:10191-10194`).
+     * The window here never asks for less motion.
+     */
+    GetService: () => ({ ReducedMotion: () => false }),
     /** The window's disposal edge, which the pill releases its interest on. */
     Disposing: {
       Connect(callback: () => void) {
