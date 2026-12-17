@@ -3,9 +3,14 @@
  * result: a replay inside the TTL is the same observation, not a new one.
  */
 import { rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-usage-measurement-tests";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-usage-measurement-tests-${run}`;
+});
 
 vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
   getOpencodeRuntimeDirs: () => ({
@@ -45,6 +50,10 @@ afterEach(async () => {
 });
 
 beforeEach(async () => {
+  await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+});
+
+afterAll(async () => {
   await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
 });
 
