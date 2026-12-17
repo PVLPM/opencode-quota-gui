@@ -33,6 +33,7 @@ import {
   formatTimestampMinutes,
   type ZoneOffset,
 } from "../../shared/date-format.js";
+import { resolveProviderPresentation } from "../../ui/provider-catalog.js";
 
 /** The popover's visible heading. The pill's own `title` names it for assistive technology. */
 export const MENU_HEADING = "Cache observation";
@@ -77,15 +78,52 @@ export function safeSegment(value: string | undefined): string | undefined {
   return clean;
 }
 
-/** One row's model, as `provider/model#variant`, or nothing when either half is missing. */
-export function sessionModel(meta: CacheObserverSessionMeta | undefined): string | undefined {
+/**
+ * One row's model, as v1.4.0's `NativeModelIdentityLabel` drew it.
+ *
+ * `ModelIdentityMark` (`74e8fcfd:src/ui/components/model-identity-mark.tsx`)
+ * draws a known provider's mark and the bare `model#effort` beside it, keeps
+ * the whole `provider/model#effort` text for a provider it has no mark for, and
+ * names both by that whole text. The pill reached it through
+ * `74e8fcfd:src/native/model-identity.tsx`, which took the mark from the
+ * provider catalog.
+ */
+export interface CachePillModelIdentity {
+  /** The catalog's mark name for the provider. */
+  readonly logoKey: string;
+  /** `provider/model#variant`: the tooltip, and the accessible name with a mark. */
+  readonly full: string;
+  /** `model#variant`: what the row draws beside a mark. */
+  readonly short: string;
+  /** `Provider: provider/model#variant`: what a mark says to assistive technology. */
+  readonly spoken: string;
+  /** Whether the catalog has a specific mark for this provider. */
+  readonly hasMark: boolean;
+}
+
+export function modelIdentity(
+  meta: CacheObserverSessionMeta | undefined,
+): CachePillModelIdentity | undefined {
   const provider = safeSegment(meta?.model?.providerID);
   const modelId = safeSegment(meta?.model?.id);
-  if (provider !== undefined && modelId !== undefined) {
-    const effort = safeSegment(meta?.model?.variant);
-    return `${provider}/${modelId}${effort === undefined ? "" : `#${effort}`}`;
-  }
-  return undefined;
+  if (provider === undefined || modelId === undefined) return undefined;
+  const effort = safeSegment(meta?.model?.variant);
+  const suffix = effort === undefined ? "" : `#${effort}`;
+  // Exact raw id in, exact raw id out: the catalog only decides the mark and
+  // the label, never the identity a row or a route token carries.
+  const presentation = resolveProviderPresentation(provider);
+  return {
+    logoKey: presentation.logoKey,
+    full: `${provider}/${modelId}${suffix}`,
+    short: `${modelId}${suffix}`,
+    spoken: `${presentation.label}: ${provider}/${modelId}${suffix}`,
+    hasMark: presentation.hasSpecificLogo,
+  };
+}
+
+/** One row's model, as `provider/model#variant`, or nothing when either half is missing. */
+export function sessionModel(meta: CacheObserverSessionMeta | undefined): string | undefined {
+  return modelIdentity(meta)?.full;
 }
 
 /**

@@ -115,6 +115,15 @@ function textOfKey(node: unknown, key: string): string | undefined {
   return undefined;
 }
 
+/** The style a render gave the `text` node drawing `content`. */
+function styleOfText(node: unknown, content: string): Record<string, unknown> | undefined {
+  for (const rendered of nodesOf(node)) {
+    if (rendered.kind !== "text" || String(rendered.args[0]) !== content) continue;
+    return rendered.args[1] as Record<string, unknown> | undefined;
+  }
+  return undefined;
+}
+
 /** The props of the first node whose props carry `field` (and `value`, if given). */
 function nodeWith(
   node: unknown,
@@ -411,7 +420,9 @@ describe("the cache pill's popover", () => {
 
     expect(texts).toContain("Main session");
     expect(texts).toContain("build");
-    expect(texts).toContain("openai/gpt-5");
+    // A known provider's mark replaces the text prefix, so the row draws
+    // `model#effort` (`74e8fcfd:src/ui/components/model-identity-mark.tsx:39-47`).
+    expect(texts).toContain("gpt-5");
     expect(texts).toContain("~4:00");
     expect(texts).toContain(" · 80.00% · Partial reuse");
     // The hover bubble's four lines, under the row.
@@ -488,8 +499,8 @@ describe("the cache pill's popover", () => {
     expect(texts.indexOf("Older worker")).toBeLessThan(texts.indexOf("Untitled child session"));
     expect(texts.indexOf("Untitled child session")).toBeLessThan(texts.indexOf("Newer worker"));
     expect(texts.indexOf("Newer worker")).toBeLessThan(texts.lastIndexOf("Main session"));
-    // A child's model line and its `Running` marker are announced.
-    expect(texts).toContain("anthropic/sonnet#high");
+    // A child's model line is its bare identity beside the provider's mark.
+    expect(texts).toContain("sonnet#high");
   });
 
   it("marks a busy child as running in its spoken state", () => {
@@ -619,6 +630,91 @@ describe("the cache pill's popover", () => {
     expect(view.versionOf("cache-pill-menu")).toBe(version);
     expect(textOfKey(render(), "ttl-ses_child")).toBe("~3:59");
     expect(view.versionOf("cache-pill-menu")).not.toBe(version);
+  });
+
+  it("draws a known provider as its mark and model#effort, and an unknown one in full", () => {
+    const { render } = createPill(
+      baseFixture({
+        metadata: {
+          ses_main: {
+            title: "Main session",
+            model: { providerID: "openai", id: "gpt-5", variant: "high" },
+          },
+          ses_bare: { title: "Bare provider", model: { providerID: "nonesuch", id: "m1" } },
+        },
+        children: {
+          status: "ready",
+          children: [{ sessionId: "ses_bare", label: "Bare provider" }],
+        },
+      }),
+    );
+    const rendered = render();
+
+    // The catalog knows openai: the row draws its mark beside `model#effort`,
+    // and names both with the whole identity (`…:1027-1031`).
+    expect(textOfKey(rendered, "model-text-ses_main")).toBe("gpt-5#high");
+    const marked = nodeWith(rendered, "key", "model-ses_main");
+    expect(marked?.role).toBe("img");
+    expect(marked?.label).toBe("OpenAI: openai/gpt-5#high");
+    expect(marked?.help).toBe("openai/gpt-5#high");
+    expect(
+      nodesOf(rendered).some((entry) => entry.kind === "icon" && entry.args[0] === "openai"),
+    ).toBe(true);
+
+    // An unknown provider keeps the full text, so no generic mark loses the
+    // identity it stands for.
+    expect(textOfKey(rendered, "model-text-ses_bare")).toBe("nonesuch/m1");
+    expect(nodeWith(rendered, "key", "model-ses_bare")?.label).toBeUndefined();
+    expect(nodeWith(rendered, "key", "model-ses_bare")?.help).toBe("nonesuch/m1");
+  });
+
+  it("draws the busy ring on a running child row, and never on the selected one", () => {
+    const { render } = createPill(
+      baseFixture({
+        statusById: { ses_child: "busy" },
+        metadata: {
+          ses_main: { title: "Main session" },
+          ses_child: { title: "Worker" },
+          ses_idle: { title: "Idle worker" },
+        },
+        children: {
+          status: "ready",
+          children: [
+            { sessionId: "ses_child", label: "Worker" },
+            { sessionId: "ses_idle", label: "Idle worker" },
+          ],
+        },
+      }),
+    );
+    const rendered = render();
+
+    // v1.4.0 reserved the slot on every child row and drew the ring only while
+    // the host reported the session busy (`…:921-932`).
+    expect(nodesOf(rendered).filter((entry) => entry.kind === "loader")).toHaveLength(1);
+    const ring = nodeWith(rendered, "key", "busy-ses_child");
+    expect(ring?.role).toBe("img");
+    expect(ring?.label).toBe("Running");
+    // The idle child keeps the slot: a state change never shifts the row.
+    const slot = nodeWith(rendered, "key", "busy-ses_idle");
+    expect(slot).toMatchObject({ w: 10, h: 10 });
+    expect(slot?.label).toBeUndefined();
+    // The selected session has no slot at all.
+    expect(nodeWith(rendered, "key", "busy-ses_main")).toBeUndefined();
+  });
+
+  it("draws the state and the expiry as primary lines, and the basis and share as notes", () => {
+    const { render } = createPill();
+    const rendered = render();
+
+    // v1.4.0's bubble: two primary lines and two notes (`…:1122-1131`).
+    expect(styleOfText(rendered, "Estimated within retention")?.size).toBe(12);
+    expect(styleOfText(rendered, "Estimated expiry 00:14")?.size).toBe(12);
+    expect(styleOfText(rendered, "Basis · Current host settings snapshot (configured)")?.size).toBe(
+      11,
+    );
+    expect(
+      styleOfText(rendered, "Cache 80.00% · Partial reuse · last completed call 00:09")?.size,
+    ).toBe(11);
   });
 
   it("draws the pill's own session once, even when the child list names it", () => {

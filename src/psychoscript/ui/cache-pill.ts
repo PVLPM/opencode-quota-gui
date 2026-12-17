@@ -52,6 +52,7 @@ import {
   LEGEND_LINES,
   MENU_HEADING,
   MISMATCH_DETAIL,
+  modelIdentity,
   nextCountdownBoundary,
   presentation,
   safeSegment,
@@ -204,6 +205,21 @@ const ROW_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
 const ROW_NAME: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
 /** The row's figures: `TTL ~4:30 · 98.70% · Hit`. */
 const ROW_METRICS: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, align: "center" });
+/**
+ * A row's model: the provider's mark, then `model#effort`
+ * (`74e8fcfd:src/ui/components/model-identity.tsx:26-38`).
+ */
+const MODEL_IDENTITY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
+/** The provider mark's own box, so a long model name never squeezes it. */
+const MODEL_MARK: UiIconProps = Object.freeze<UiIconProps>({ w: 12, h: 12, shrink: true });
+/**
+ * A child row's busy slot: v1.4.0 reserved it on every child row so the row
+ * stayed aligned when the session's state changed, and drew the ring in it only
+ * while the session was busy (`74e8fcfd:src/native/native.css:189-227`).
+ */
+const BUSY_SLOT: UiBoxProps = Object.freeze<UiBoxProps>({ w: 10, h: 10, shrink: true });
+const BUSY_MARK: UiBoxProps = Object.freeze<UiBoxProps>({ w: 10, h: 10, shrink: true });
+
 /** The dot's own box: v1.4.0's 8 px status mark. */
 const DOT: UiBoxProps = Object.freeze<UiBoxProps>({ w: 8, h: 8, radius: 4, shrink: true });
 
@@ -712,10 +728,14 @@ export function createCachePill(
     const meta = observer.metadata(sessionId);
     const title = safeTitle(meta?.title, fallback);
     const agent = safeSegment(meta?.agent);
-    const model = sessionModel(meta);
+    const identity = modelIdentity(meta);
+    const model = identity?.full;
     const busy = child && observer.status(sessionId) === "busy";
     const detail = mainMismatch ? MISMATCH_DETAIL : result.detail;
-    const lines = [detail, result.expiry, result.basis, result.source].filter(
+    // v1.4.0 drew the state and the expiry as the bubble's primary lines, and
+    // the basis and the share beneath them as notes (`…:1122-1131`).
+    const primary = [detail, result.expiry].filter((line): line is string => line !== undefined);
+    const notes = [result.basis, result.source].filter(
       (line): line is string => line !== undefined,
     );
     // v1.4.0's hidden description, as the row's accessible name: who, what
@@ -738,6 +758,13 @@ export function createCachePill(
       }),
     ];
     return ui.row(ROW, { key: `row-${sessionId}`, align: "start" }, [
+      // A child row carries the busy slot v1.4.0 reserved for its ring
+      // (`…:928-932`); the selected session never shows one.
+      child
+        ? busy
+          ? ui.loader({ ...BUSY_MARK, key: `busy-${sessionId}`, role: "img", label: "Running" })
+          : ui.box({ ...BUSY_SLOT, key: `busy-${sessionId}` })
+        : null,
       ui.box({
         ...DOT,
         key: `dot-${sessionId}`,
@@ -757,7 +784,26 @@ export function createCachePill(
         },
         [
           ui.row(ROW_NAME, { key: `name-${sessionId}` }, name),
-          model === undefined ? null : ui.text(model, HINT, { key: `model-${sessionId}` }),
+          identity === undefined
+            ? null
+            : ui.row(
+                MODEL_IDENTITY,
+                {
+                  key: `model-${sessionId}`,
+                  // 1.4.0 named the mark, and left a provider it has no mark
+                  // for to say its own name in text (`…:1027-1031`).
+                  ...(identity.hasMark ? { role: "img" as const, label: identity.spoken } : {}),
+                  help: identity.full,
+                },
+                [
+                  identity.hasMark
+                    ? ui.icon(identity.logoKey, MODEL_MARK, { key: `mark-${sessionId}` })
+                    : null,
+                  ui.text(identity.hasMark ? identity.short : identity.full, HINT, {
+                    key: `model-text-${sessionId}`,
+                  }),
+                ],
+              ),
           ui.row(ROW_METRICS, { key: `metrics-${sessionId}` }, [
             ui.text(result.ttl.short, result.ttl.expired ? HINT : VALUE_LINE, {
               key: `ttl-${sessionId}`,
@@ -768,11 +814,11 @@ export function createCachePill(
               { key: `share-${sessionId}` },
             ),
           ]),
-          ...lines.map((line, index) =>
-            ui.text(line, index === 0 ? LABEL : NOTE, {
-              key: `line-${index}-${sessionId}`,
-              wrap: true,
-            }),
+          ...primary.map((line, index) =>
+            ui.text(line, LABEL, { key: `line-${index}-${sessionId}`, wrap: true }),
+          ),
+          ...notes.map((line, index) =>
+            ui.text(line, NOTE, { key: `note-${index}-${sessionId}`, wrap: true }),
           ),
         ],
       ),
