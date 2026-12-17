@@ -640,27 +640,55 @@ describe("the session header preview's disclosure", () => {
     expect(propsOf(previewTooltip(bubbling.draw())).open).toBe(false);
   });
 
-  it("takes focus on the strip, so Tab reaches the preview and Escape leaves it", () => {
+  it("makes each mark its own keyboard stop, in the frame's one focus group", () => {
     vi.useFakeTimers();
     const harness = createHarness();
     const tree = harness.draw();
     const marks = marksRow(tree);
     const frame = keyed(tree, "frame", "quota-marks-frame");
 
-    // Focus is opt-in (`focusable`, `opencode.d.ts:929`) and a frame's `keys`
-    // reach `onKey` only while focus is on the frame or inside it
-    // (`opencode.d.ts:1313-1316`). So the focus stop is the marks row — the node
-    // that takes the press — and the Escape frame is the box around it. Without
-    // it Tab never reaches the strip and neither path is reachable at all.
-    expect(propsOf(marks).focusable).toBe(true);
+    // One Tab stop for the whole strip: the frame's `focusGroup` is the stop and
+    // the arrow keys move between the controls inside it, Space pressing the
+    // focused one (`opencode.d.ts:1308-1311`). Tab reaching an unnamed role-less
+    // row — the old stop — never reached the panel action at all.
+    expect(propsOf(frame).focusGroup).toBe(true);
     expect(propsOf(frame).keys).toEqual(["Escape"]);
     expect(nodesOf(frame, "row")).toContain(marks);
+    expect(propsOf(marks).focusable).toBeUndefined();
 
-    // The keyboard's whole trip: Return on the focused strip opens the preview.
-    fire(marks, "onPress", { kind: "press", key: "quota-marks" });
+    // The controls are the marks, as v1.4.0's were its mark buttons
+    // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`): focus is opt-in
+    // (`focusable`, `opencode.d.ts:929`), and each mark keeps the button role
+    // and the accessible name it already had — the rings, in the default
+    // remaining mode the empty settings values select.
+    const mark = keyed(tree, "row", CLAUDE.cardId);
+    expect(propsOf(mark).focusable).toBe(true);
+    expect(propsOf(mark).role).toBe("button");
+    expect(propsOf(mark).label).toBe("Claude: 5h 80%, Weekly 25%");
+
+    // The row the controls live in is a named group, not a stop of its own: a
+    // screen reader announces the set before the marks inside it.
+    expect(propsOf(marks).role).toBe("group");
+    expect(propsOf(marks).label).toBe("quota usage, 3 providers");
+
+    // Pressing a focused mark is the panel action: the host's Space on a focused
+    // control is that control's own press, and it still opens the panel once.
+    fire(mark, "onPress", { kind: "press", key: CLAUDE.cardId });
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_1" }]);
+    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
+  });
+
+  it("keeps Escape working for a keyboard that is inside the frame", () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const tree = harness.draw();
+    const frame = keyed(tree, "frame", "quota-marks-frame");
+
+    // A frame's `keys` reach `onKey` while focus is on the frame or inside it
+    // (`opencode.d.ts:1313-1316`), and the marks row still opens the preview, so
+    // the keyboard's other trip is unchanged: press the row, then Escape.
+    fire(marksRow(harness.draw()), "onPress", { kind: "press", key: "quota-marks" });
     expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-
-    // Escape reaches the frame the focus is inside, and closes what it opened.
     fire(frame, "onKey", { kind: "press", keyName: "Escape" });
     expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
   });

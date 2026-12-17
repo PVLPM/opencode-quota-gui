@@ -157,6 +157,12 @@ function tokenNode(
       key: token.key,
       role: "button",
       label: token.ariaLabel,
+      // Focus is opt-in, and this mark is a control: it is what the keyboard
+      // reaches inside the frame's focus group, and the host presses it on Space
+      // exactly as the pointer does (`opencode.d.ts:928-930`, `:1308-1311`).
+      // v1.4.0's stops were its mark buttons for the same reason
+      // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`).
+      focusable: true,
       onPress: view.Handler(() => {
         // The panel takes over from the preview: v1.4.0 closed the disclosure on
         // the way to `onOpenPanel` (`74e8fcfd:src/native/session-header.tsx:286-289`).
@@ -334,6 +340,12 @@ function previewBody(
  *
  * The answer is read on the first strip it has to judge and then kept for that
  * frame, so the frames that draw one strip never ask the host anything.
+ *
+ * The assumption is that every header the host draws belongs to a session it
+ * routes or keeps open, because those two lists are the only ones the surface
+ * publishes. Its consequence is one-sided: a strip drawn for a session neither
+ * list names is judged gone, and the preview it opened is released on the next
+ * frame. That costs such a strip its own disclosure and never another's.
  */
 function drawnStrips(
   surface: Surface,
@@ -415,13 +427,14 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
     // strip had no card left to list (`session-header-preview.ts:44-56`).
     if (cards.length === 0 || props.active === false) disclosure.reset();
     // The strip is an action row, so its members are a named group rather than a
-    // list: a screen reader announces the set before the marks inside it.
+    // list: a screen reader announces the set before the marks inside it. The
+    // marks' own group is named with the same words, so Tab's one stop says what
+    // the controls inside it are the set of.
+    const marksLabel = `quota usage, ${tokens.length} ${
+      tokens.length === 1 ? "provider" : "providers"
+    }`;
     const spoken: string[] = [];
-    if (tokens.length > 0) {
-      spoken.push(
-        `quota usage, ${tokens.length} ${tokens.length === 1 ? "provider" : "providers"}`,
-      );
-    }
+    if (tokens.length > 0) spoken.push(marksLabel);
     if (chips.length > 0) {
       spoken.push(
         `peak and off-peak pricing, ${chips.length} ${chips.length === 1 ? "provider" : "providers"}`,
@@ -455,6 +468,16 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
             ui.frame(
               {
                 key: "quota-marks-frame",
+                // One Tab stop for the whole strip, and the reason the panel
+                // action is reachable at all: `focusGroup` makes the frame that
+                // stop and lets the arrow keys move between the focusable
+                // controls inside it, Space pressing the focused one
+                // (`opencode.d.ts:1308-1311`). The controls are the marks, as
+                // v1.4.0's were its mark buttons
+                // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`); Tab
+                // stopping on an unnamed role-less row opened the preview and
+                // never reached a mark at all.
+                focusGroup: true,
                 keys: ["Escape"],
                 onKey: view.Handler(() => {
                   disclosure.close();
@@ -465,19 +488,17 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
                   MARKS,
                   {
                     key: MARKS_KEY,
-                    // The focus stop, and the reason the keyboard path exists at
-                    // all: a frame's `keys` reach `onKey` only while focus is on
-                    // it or inside it (`opencode.d.ts:1313-1316`), and focus is
-                    // opt-in (`focusable`, `opencode.d.ts:929`). On the marks row
-                    // — the one node that takes the press — Tab lands on the
-                    // strip, Return opens the preview, and Escape then reaches
-                    // the frame around it. v1.4.0's strip was the same focus stop
-                    // through its mark buttons
-                    // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`).
-                    focusable: true,
+                    // The set the marks belong to, named for the screen reader
+                    // ahead of the controls inside it: v1.4.0's strip was the
+                    // same labelled group over its mark buttons
+                    // (`74e8fcfd:src/native/session-header-strip.tsx:44-46`,
+                    // `:67-92`). The row itself is no focus stop — the frame is
+                    // — so pressing it stays a pointer path to the preview.
+                    role: "group",
+                    label: marksLabel,
                     onHover: hoverHandler(view, "strip", disclosure),
                     // A press opens the preview: with no focus event to open on,
-                    // this is the keyboard's path to the same surface
+                    // this is the pointer's path to the same surface
                     // (`api.md:1470-1490` lists every event kind; none is focus).
                     onPress: view.Handler((event: UiEvent) => {
                       // A press that came from a mark is that mark's own — it opens
