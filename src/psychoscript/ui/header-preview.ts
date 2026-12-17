@@ -67,6 +67,35 @@ export interface PreviewDisclosure {
 const disclosures = new WeakMap<Surface, Map<string, PreviewDisclosure>>();
 
 /**
+ * Releases the disclosure of every strip this surface still files, except the
+ * ones `live` names.
+ *
+ * The disclosure outlives a render because a render cannot hold state, and a
+ * slot's render is a slot's whole lifecycle: `SlotSpec.render` has no unmount
+ * (`opencode.d.ts:7905-7913`), so a strip the host stops drawing — a tab it
+ * closes, a session the window no longer routes — is never told. Left alone its
+ * entry keeps the close timer it armed and the parts it saw under the pointer,
+ * and that timer asks for a redraw of a strip no frame draws any more. v1.4.0
+ * released the same state from `onCleanup`
+ * (`74e8fcfd:src/native/session-header.tsx:160`); here the frame that does draw
+ * asks the host which strips are still on screen, and drops the rest.
+ */
+export function releasePreviewDisclosures(
+  surface: Surface,
+  live: (stripKey: string) => boolean,
+): void {
+  const byStrip = disclosures.get(surface);
+  if (byStrip === undefined) return;
+  for (const [stripKey, disclosure] of [...byStrip]) {
+    if (live(stripKey)) continue;
+    // `reset` is the release: it clears the timer and the parts without asking
+    // for a redraw, because no frame will read this answer again.
+    disclosure.reset();
+    byStrip.delete(stripKey);
+  }
+}
+
+/**
  * The disclosure of one strip.
  *
  * `stripKey` is the session the strip was drawn for: the host keeps several

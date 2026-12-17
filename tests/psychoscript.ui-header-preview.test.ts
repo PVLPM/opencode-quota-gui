@@ -29,6 +29,7 @@ import type {
   SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
 import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
+import { PREVIEW_CLOSE_DELAY_MS } from "../src/psychoscript/ui/header-preview.js";
 import type { Surface } from "../src/psychoscript/ui/surface.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
@@ -237,10 +238,15 @@ afterEach(() => {
 });
 
 /** One surface whose reads answer at once, and whose writes are recorded. */
-function createHarness(fields: { quota?: Partial<QuotaSnapshot>; active?: boolean } = {}) {
+function createHarness(
+  fields: { quota?: Partial<QuotaSnapshot>; active?: boolean; sessions?: string[] } = {},
+) {
   const quota: QuotaSnapshot = { ...QUOTA, ...(fields.quota ?? {}) };
   let redraws = 0;
   const panels: { panelId: string; sessionId?: string }[] = [];
+  // The sessions the fake host draws a header for: the routed one, then the tabs
+  // it keeps mounted (`Sessions.Routed()`, `Sessions.Open()`).
+  let drawn = fields.sessions ?? ["ses_1"];
   const reads = {
     quota: {
       ensure: () => undefined,
@@ -257,6 +263,10 @@ function createHarness(fields: { quota?: Partial<QuotaSnapshot>; active?: boolea
   };
   const surface = {
     reads,
+    sessions: {
+      Routed: () => (drawn[0] === undefined ? null : { id: drawn[0] }),
+      Open: () => drawn.map((id) => ({ id })),
+    },
     // `ZoneOffset` is a lookup, not a value: UTC everywhere here.
     zoneOf: () => () => 0,
     fire: () => {
@@ -274,6 +284,10 @@ function createHarness(fields: { quota?: Partial<QuotaSnapshot>; active?: boolea
     panels: () => [...panels],
     draw(props: { sessionId?: string; compact?: boolean; active?: boolean } = {}) {
       return renderSessionHeader(surface, view, { sessionId: "ses_1", ...props } as never);
+    },
+    /** The host routes another session, or reopens this one. */
+    draws(next: string[]) {
+      drawn = next;
     },
   };
 }
@@ -661,6 +675,30 @@ describe("the session header preview's disclosure", () => {
     expect(propsOf(frame).keys).toEqual(["Escape"]);
     fire(frame, "onKey", { kind: "press", keyName: "Escape" });
 
+    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
+  });
+
+  it("drops a strip's preview state when the host stops drawing that session", () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    // The pointer opens the preview, and leaving the strip arms the close.
+    hover(marksRow(harness.draw()), true);
+    hover(marksRow(harness.draw()), false);
+    const redraws = harness.redraws();
+
+    // The window routes another session, so this strip is drawn no more: a slot's
+    // render has no unmount (`opencode.d.ts:7905-7913`) and nothing else would
+    // ever release it. The strip that is drawn now releases it instead.
+    harness.draws(["ses_2"]);
+    expect(propsOf(previewTooltip(harness.draw({ sessionId: "ses_2" }))).open).toBe(false);
+
+    // The released entry took its close timer with it: no redraw arrives for a
+    // strip no frame draws any more.
+    vi.advanceTimersByTime(PREVIEW_CLOSE_DELAY_MS);
+    expect(harness.redraws()).toBe(redraws);
+
+    // Drawn again, it starts from nothing rather than from the state it left.
+    harness.draws(["ses_1"]);
     expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
   });
 

@@ -47,7 +47,12 @@ import {
   TOOLTIP_ROW,
   VALUE,
 } from "./design.js";
-import { type PreviewDisclosure, type PreviewPart, previewDisclosure } from "./header-preview.js";
+import {
+  type PreviewDisclosure,
+  type PreviewPart,
+  previewDisclosure,
+  releasePreviewDisclosures,
+} from "./header-preview.js";
 import {
   headerTokens,
   type PreviewCardView,
@@ -318,6 +323,37 @@ function previewBody(
   );
 }
 
+/**
+ * Which strips the host is still drawing, asked of the host itself.
+ *
+ * A window draws the header of the session it routes and of every tab it keeps
+ * mounted, which is what `Sessions.Routed()` and `Sessions.Open()` answer
+ * (`opencode.d.ts:9822-9825`). A window that exposes no sessions service —
+ * `surface.sessions` is optional — says nothing, and then no strip is released on
+ * a guess. `current` is live by definition: it is the strip this frame is drawing.
+ *
+ * The answer is read on the first strip it has to judge and then kept for that
+ * frame, so the frames that draw one strip never ask the host anything.
+ */
+function drawnStrips(
+  surface: Surface,
+  current: string,
+): ((stripKey: string) => boolean) | undefined {
+  const sessions = surface.sessions;
+  if (sessions === undefined) return undefined;
+  let drawn: Set<string> | undefined;
+  return (stripKey) => {
+    if (stripKey === current) return true;
+    if (drawn === undefined) {
+      drawn = new Set<string>([current]);
+      for (const session of sessions.Open()) drawn.add(session.id);
+      const routed = sessions.Routed();
+      if (routed) drawn.add(routed.id);
+    }
+    return drawn.has(stripKey);
+  };
+}
+
 export function renderSessionHeader(surface: Surface, view: View, props: SlotProps): UiNode | null {
   const quota = surface.reads.quota;
   const settings = surface.reads.settings;
@@ -326,9 +362,19 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
   quota.ensure();
   settings.ensure();
 
+  // One disclosure per session the host draws a header for, and never one for a
+  // strip it stopped drawing: a slot's render is a slot's whole lifecycle, so
+  // nothing else would ever hear that the strip went away
+  // (`opencode.d.ts:7905-7913`). A strip that came with no session is filed under
+  // the fallback key, which the host's own list never names, so it is left alone
+  // rather than judged against sessions it does not know.
+  const stripKey = props.sessionId ?? "routed";
+  const live = props.sessionId === undefined ? undefined : drawnStrips(surface, props.sessionId);
+  if (live !== undefined) releasePreviewDisclosures(surface, live);
+
   // The preview's own answer is part of the frame: the host keeps the subtree
   // its version names, so an open preview has to move that version.
-  const disclosure = previewDisclosure(surface, props.sessionId ?? "routed", surface.fire);
+  const disclosure = previewDisclosure(surface, stripKey, surface.fire);
 
   // The marks are built once and pressed later, and their handlers close over
   // the session this render was given, so routing another session with the same
