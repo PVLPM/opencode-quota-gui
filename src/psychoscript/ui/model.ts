@@ -458,8 +458,10 @@ export function temporalProvider(
  * the two facts are read instead of re-derived: the phase the server evaluated
  * at `generatedAtMs` says "Peak now", and the transitions it names supply the
  * countdown, measured from that same instant rather than from whenever this
- * frame was drawn. A provider the settings file overrides off keeps no text,
- * exactly as v1.4.0 dropped its peak on the same switch.
+ * frame was drawn. A transition the answer has already passed is a Peak that has
+ * begun, so it says "Peak now" too rather than counting down to a moment in the
+ * past. A provider the settings file overrides off keeps no text, exactly as
+ * v1.4.0 dropped its peak on the same switch.
  */
 export function previewPeakText(
   provider: TemporalProviderStatus | undefined,
@@ -474,7 +476,12 @@ export function previewPeakText(
     const atMs = model.nextChangeAtMs;
     if (model.nextState !== "peak" || atMs === undefined) continue;
     const delta = atMs - generatedAtMs;
-    if (delta <= 0 || delta > PEAK_SOON_WINDOW_MS) continue;
+    // The answer can predate the transition it names by up to one poll interval;
+    // once the stored target has passed, calling it Peak now is truer than
+    // printing nothing, which is what v1.4.0 did
+    // (`74e8fcfd:src/native/session-header-model.ts:573-588`).
+    if (delta <= 0) return "Peak now";
+    if (delta > PEAK_SOON_WINDOW_MS) continue;
     if (soonest === undefined || atMs < soonest) soonest = atMs;
   }
   if (soonest !== undefined) return `Peak in ${formatTemporalCountdown(generatedAtMs, soonest)}`;

@@ -554,6 +554,13 @@ describe("the session header's combined preview", () => {
       previewPeakText(provider("offpeak", at + 61 * MINUTE_MS), at, undefined),
     ).toBeUndefined();
     expect(previewPeakText(provider("offpeak"), at, undefined)).toBeUndefined();
+    // A soon target the answer has already passed is a Peak that began inside
+    // the poll it was measured at: v1.4.0 called that Peak now rather than
+    // counting down to a moment in the past
+    // (`74e8fcfd:src/native/session-header-model.ts:573-588`).
+    expect(previewPeakText(provider("offpeak", at), at, undefined)).toBe("Peak now");
+    expect(previewPeakText(provider("offpeak", at - MINUTE_MS), at, undefined)).toBe("Peak now");
+    expect(previewPeakText(provider("mixed", at - MINUTE_MS), at, undefined)).toBe("Peak now");
     expect(previewPeakText(provider("mixed"), at, undefined)).toBeUndefined();
     // An unresolved phase says nothing rather than guessing a price band, and a
     // provider the settings file switches off says nothing at all.
