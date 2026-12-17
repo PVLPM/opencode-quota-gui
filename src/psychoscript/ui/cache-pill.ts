@@ -72,6 +72,9 @@ export type CachePillObserver = Pick<
   | "metadata"
   | "modelMismatch"
   | "transport"
+  | "subscribeTransport"
+  | "subscribeGaps"
+  | "subscribeHistoryEligibility"
   | "subscribeChildren"
   | "bootstrapHistory"
 >;
@@ -205,8 +208,28 @@ export function createCachePill(
   let children: CacheObserverChildrenSnapshot | undefined;
   /** The history read 1.4.0 started for a session with no live observation yet. */
   let historyStatus: "idle" | "loading" | "ready" | "error" = "idle";
-  const historyAsked = new Set<string>();
+  /** The observer notifications 1.4.0's setup subscribed to once, and their releases. */
+  let releases: (() => void)[] | undefined;
+  /** The sessions the last frame found in demand, for the completion queue. */
+  let demand: readonly string[] = [];
+  /** The batch identity of the history read in flight, as 1.4.0 keyed it. */
+  let historyBatch: string | undefined;
   let historyController: AbortController | undefined;
+  /** Sessions a stream gap invalidated, and the epoch its gaps count. */
+  const historyGaps = new Set<string>();
+  let gapEpoch = 0;
+  /** Demanded completions waiting for the active read to settle or abort. */
+  const pendingRetry = new Set<string>();
+  /**
+   * Whether a frame may start a history read.
+   *
+   * v1.4.0's coordinator re-ran on events — a new observation, a child list, a
+   * gap, a transport edge, a queued completion — and never merely because a
+   * frame was drawn (`74e8fcfd:src/native/cache-composer-pill.tsx:562-600`).
+   * The distinction is load-bearing here: a failed batch is retryable, so a
+   * frame that started it again would start it for ever.
+   */
+  let historyTriggered = true;
   /** The window's zone, asked for once: the seam is a function of the instant. */
   let windowZone: ZoneOffset | undefined;
   /** The one pending countdown timer and the boundary it was armed for. */
@@ -257,11 +280,13 @@ export function createCachePill(
     release = undefined;
     watched = sessionId;
     historyStatus = "idle";
+    historyTriggered = true;
     revision += 1;
     if (sessionId === "") return;
     subscribing = true;
     try {
       release = observer.subscribe(sessionId, () => {
+        historyTriggered = true;
         revision += 1;
         if (!subscribing) host.fire();
       });
@@ -271,7 +296,6 @@ export function createCachePill(
     } finally {
       subscribing = false;
     }
-    ensureHistory(sessionId);
     watchChildren(sessionId);
   }
 
@@ -291,6 +315,7 @@ export function createCachePill(
     try {
       releaseChildren = observer.subscribeChildren(sessionId, (snapshot) => {
         children = snapshot;
+        historyTriggered = true;
         revision += 1;
         if (!subscribing) host.fire();
       });
@@ -302,56 +327,175 @@ export function createCachePill(
   }
 
   /**
-   * The one-shot history read, as 1.4.0 made it: a session with no usable live
-   * observation asks the server to walk its newest completed message
-   * (`74e8fcfd:src/native/cache-composer-pill.tsx:523-600`). One request per
-   * session — a session that answers nothing stays unknown instead of polling —
-   * and the settle asks for the frame that draws the share it found.
+   * The observer notifications the coordinator reads, subscribed once.
+   *
+   * 1.4.0's setup attached these for the life of the pill
+   * (`74e8fcfd:src/native/cache-composer-pill.tsx:386-420`): transport edges,
+   * stream gaps, and the completions that can newly justify a read. They are
+   * attached on the first frame instead, because a pill that never draws holds
+   * no interest at all, and released with the pill.
    */
-  function ensureHistory(sessionId: string): void {
-    if (historyAsked.has(sessionId)) return;
-    historyAsked.add(sessionId);
-    if (observer.query(sessionId)?.primaryCacheReadRatio !== undefined) {
-      historyStatus = "ready";
+  function attach(): void {
+    if (releases !== undefined || disposed) return;
+    const attached: (() => void)[] = [];
+    releases = attached;
+    /** Every one of these is an event: it may start or settle a read. */
+    const note = (consume: () => boolean): void => {
+      revision += 1;
+      if (subscribing) return;
+      if (consume()) historyTriggered = true;
+      host.fire();
+    };
+    try {
+      attached.push(
+        observer.subscribeTransport(() => {
+          note(() => true);
+        }),
+      );
+    } catch {
+      // An observer without transport edges leaves the read to the frames its
+      // own notifications ask for.
+    }
+    try {
+      attached.push(
+        observer.subscribeGaps((sessionId) => {
+          note(() => claimGap(sessionId));
+        }),
+      );
+    } catch {
+      // No gap source: a recovered stream is still re-asked by the next
+      // observation, which is the event that carries the new evidence.
+    }
+    try {
+      attached.push(
+        observer.subscribeHistoryEligibility((sessionId) => {
+          note(() => {
+            // Queue a demanded completion even while its own read is active:
+            // the read may have started before the completion was persisted.
+            // The active read is never aborted from here; its settlement drains
+            // the queue (`…:406-420`).
+            if (!demand.includes(sessionId)) return false;
+            if (pendingRetry.has(sessionId)) return false;
+            pendingRetry.add(sessionId);
+            return true;
+          });
+        }),
+      );
+    } catch {
+      // No eligibility source: the session's next observation re-asks on its
+      // own, because a completed step moves it.
+    }
+  }
+
+  /**
+   * Records one gap on a session the pill draws, and counts it.
+   *
+   * 1.4.0 kept a gap only for the selected session and the children it lists,
+   * and counted it so an identical demand after a gap re-bootstraps while an
+   * ordinary event does not (`74e8fcfd:src/native/cache-composer-pill.tsx:390-405,570-580`).
+   */
+  function claimGap(sessionId: string): boolean {
+    const listed =
+      sessionId === watched ||
+      (children?.children ?? []).some((child) => child.sessionId === sessionId);
+    if (!listed) return false;
+    historyGaps.add(sessionId);
+    gapEpoch += 1;
+    return true;
+  }
+
+  /**
+   * One step of 1.4.0's history coordinator, run on the frame that follows an
+   * event (`74e8fcfd:src/native/cache-composer-pill.tsx:500-621`).
+   *
+   * The demand is every watched session with no usable share, plus any session
+   * a stream gap invalidated (`…:490-503`). With no transport to read through
+   * the coordinator starts nothing and forgets an unfinished batch
+   * (`…:562-570`); with no demand it writes `ready`, which is also what clears a
+   * failed read's warning (`…:600-605`); otherwise it starts one read for the
+   * whole demand, unless that exact batch is already in flight — a failed one
+   * stays retryable on the next event (`…:570-600`).
+   */
+  function syncHistory(sessionId: string): void {
+    const live = observer.transport().rpc === "live";
+    const ids =
+      selected(sessionId) && sessionId !== ""
+        ? [...new Set([sessionId, ...(children?.children ?? []).map((child) => child.sessionId)])]
+        : [];
+    const missing = ids.filter(
+      (id) => historyGaps.has(id) || observer.query(id)?.primaryCacheReadRatio === undefined,
+    );
+    demand = missing;
+    if (live && missing.length === 0) {
+      historyBatch = undefined;
+      pendingRetry.clear();
+      if (historyStatus !== "ready") {
+        historyStatus = "ready";
+        revision += 1;
+      }
       return;
     }
-    historyStatus = "loading";
+    if (ids.length === 0 || !live) {
+      historyBatch = undefined;
+      pendingRetry.clear();
+      if (historyStatus === "loading") historyStatus = "idle";
+      return;
+    }
+    if (!historyTriggered) return;
+    historyTriggered = false;
+    // A completion queued behind an active read retries only for sessions still
+    // in demand, and only once the full demand is already covered. A new demand
+    // identity — a gap, a selection, a recovery — instead reads everything
+    // missing, so it cannot be starved by a child-only retry (`…:570-590`).
+    const queued = [...pendingRetry].filter((id) => missing.includes(id));
+    pendingRetry.clear();
+    // The gap epoch is part of the batch identity: an identical missing set
+    // after a gap must re-bootstrap, while ordinary events that do not change
+    // the demand must not restart — or abort — the read in flight.
+    const batch = `${gapEpoch}|${sessionId}|${missing.join(",")}`;
+    if (batch === historyBatch) {
+      if (queued.length > 0) startHistoryRead(queued, batch);
+      return;
+    }
+    historyBatch = batch;
+    startHistoryRead(missing, batch);
+  }
+
+  /**
+   * Starts one history read, as 1.4.0's `startHistoryRead` did (`…:505-560`).
+   *
+   * `bootstrapHistory` is load-once per session — a read that applied something
+   * is not repeated, and one that applied nothing stays retryable
+   * (`src/shared/cache-observer-runtime.ts:1147-1200`) — so re-asking after a gap
+   * or a queued completion costs a no-op for the sessions that already answered.
+   */
+  function startHistoryRead(sessionIds: readonly string[], batch: string): void {
     const controller = new AbortController();
     historyController?.abort();
     historyController = controller;
+    if (historyStatus !== "loading") {
+      historyStatus = "loading";
+      revision += 1;
+    }
     const settle = (status: "ready" | "error") => () => {
       if (disposed || controller.signal.aborted) return;
+      if (status === "ready") {
+        for (const id of sessionIds) historyGaps.delete(id);
+      } else if (historyBatch === batch) {
+        // A failed batch stays retryable on the next triggering event.
+        historyBatch = undefined;
+      }
       historyStatus = status;
       revision += 1;
       host.fire();
     };
     try {
       void observer
-        .bootstrapHistory([sessionId], controller.signal)
+        .bootstrapHistory(sessionIds, controller.signal)
         .then(settle("ready"), settle("error"));
     } catch {
       settle("error")();
     }
-  }
-
-  /**
-   * Forgets the history read once its session no longer needs one.
-   *
-   * v1.4.0 recomputed its demand — every watched session with no usable share —
-   * on every frame, and the coordinator wrote `ready` as soon as that list came
-   * back empty (`74e8fcfd:src/native/cache-composer-pill.tsx:600-605`). `ready`
-   * is what `hasError` reads (`…:705,:717-719`), so a failed read is over the
-   * moment a live share arrives; without it one failed bootstrap kept the
-   * warning icon, the warning tone and the "Could not load cache history." line
-   * for the rest of the session, however fresh the share the pill then drew.
-   */
-  function settleHistoryIfShared(sessionId: string): void {
-    if (historyStatus === "ready" || !selected(sessionId)) return;
-    if (observer.query(sessionId)?.primaryCacheReadRatio === undefined) return;
-    historyStatus = "ready";
-    // The popover draws the same read as a notice under its rows, and its memo
-    // versions on this revision: without the bump the line outlives the read.
-    revision += 1;
   }
 
   /**
@@ -624,7 +768,8 @@ export function createCachePill(
     show(props: ComposerPillProps): ComposerPillView {
       const sessionId = props.sessionId;
       watch(sessionId);
-      settleHistoryIfShared(sessionId);
+      attach();
+      syncHistory(sessionId);
       const isSelected = selected(sessionId);
       // One reading, shared by the label and the countdown: a second `query`
       // could see an observation the label did not.
@@ -651,7 +796,8 @@ export function createCachePill(
 
     renderMenu(view: View, props: ComposerPillProps): UiNode | null {
       watch(props.sessionId);
-      settleHistoryIfShared(props.sessionId);
+      attach();
+      syncHistory(props.sessionId);
       // The legend's own state is part of the frame: a press that opened it
       // cannot reach the memo through `show`.
       const version = `${props.sessionId}|${revision}|${legendOpen ? "legend" : "-"}`;
@@ -662,8 +808,11 @@ export function createCachePill(
       if (disposed) return;
       disposed = true;
       stopCountdown();
+      for (const release of releases ?? []) release();
+      releases = undefined;
       historyController?.abort();
       historyController = undefined;
+      historyBatch = undefined;
       releaseChildren?.();
       releaseChildren = undefined;
       children = undefined;

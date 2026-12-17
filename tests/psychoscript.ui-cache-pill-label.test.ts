@@ -86,6 +86,9 @@ interface ObserverFixture {
 /** An observer whose every reading is a value the test can move. */
 function createObserver(fixture: ObserverFixture) {
   const listeners = new Set<() => void>();
+  const transportListeners = new Set<(transport: CacheObserverTransport) => void>();
+  const gapListeners = new Set<(sessionId: string) => void>();
+  const eligibilityListeners = new Set<(sessionId: string) => void>();
   let settleHistory: (() => void) | undefined;
   let failHistory: (() => void) | undefined;
   const observer: CachePillObserver = {
@@ -100,6 +103,24 @@ function createObserver(fixture: ObserverFixture) {
     metadata: vi.fn((sessionId: string) => fixture.metadata[sessionId]),
     modelMismatch: vi.fn(() => fixture.mismatch),
     transport: vi.fn(() => fixture.transport),
+    subscribeTransport: vi.fn((listener: (transport: CacheObserverTransport) => void) => {
+      transportListeners.add(listener);
+      return () => {
+        transportListeners.delete(listener);
+      };
+    }),
+    subscribeGaps: vi.fn((listener: (sessionId: string) => void) => {
+      gapListeners.add(listener);
+      return () => {
+        gapListeners.delete(listener);
+      };
+    }),
+    subscribeHistoryEligibility: vi.fn((listener: (sessionId: string) => void) => {
+      eligibilityListeners.add(listener);
+      return () => {
+        eligibilityListeners.delete(listener);
+      };
+    }),
     subscribeChildren: vi.fn(() => () => {}),
     bootstrapHistory: vi.fn(
       () =>
@@ -116,6 +137,19 @@ function createObserver(fixture: ObserverFixture) {
       for (const listener of [...listeners]) listener();
     },
     interests: () => listeners.size,
+    /** Reports a transport edge, the way the runtime notifies its listeners. */
+    transportChanged(next: CacheObserverTransport) {
+      fixture.transport = next;
+      for (const listener of [...transportListeners]) listener(next);
+    },
+    /** Reports a stream gap for one session. */
+    gapped(sessionId: string) {
+      for (const listener of [...gapListeners]) listener(sessionId);
+    },
+    /** Reports a completion that can newly justify a read. */
+    eligible(sessionId: string) {
+      for (const listener of [...eligibilityListeners]) listener(sessionId);
+    },
     async completeHistory() {
       settleHistory?.();
       await flush();
@@ -500,6 +534,84 @@ describe("the cache pill's label", () => {
       tone: "success",
       title: "TTL ~4:30 · Cache 90.00% · Hit",
     });
+  });
+
+  it("reads no history until the live connection arrives", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    // A window still connecting: v1.4.0's coordinator read only through a live
+    // transport and started nothing while there was none
+    // (`74e8fcfd:src/native/cache-composer-pill.tsx:562-570`).
+    const fixture = baseFixture({ transport: { rpc: "connecting", hostEvents: "unverified" } });
+    const { pill, observer, transportChanged } = createPill(fixture);
+
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache unknown");
+    expect(observer.bootstrapHistory).not.toHaveBeenCalled();
+    // A frame is not an event: nothing about the demand changed.
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache unknown");
+    expect(observer.bootstrapHistory).not.toHaveBeenCalled();
+
+    transportChanged({ rpc: "live", hostEvents: "observed" });
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
+    expect(observer.bootstrapHistory).toHaveBeenCalledTimes(1);
+    expect(observer.bootstrapHistory).toHaveBeenLastCalledWith(["ses_main"], expect.anything());
+  });
+
+  it("re-asks the history after a stream gap fences the share it drew", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const fixture = baseFixture({ observed: observation({ ratio: 0.8 }) });
+    const { pill, observer, gapped, completeHistory } = createPill(fixture);
+
+    expect(pill.show(PROPS).label).toBe("TTL ~4:30 · Cache 80.00% · Partial reuse");
+    expect(observer.bootstrapHistory).not.toHaveBeenCalled();
+
+    // A gap fences the share the runtime had drawn — its own classification for
+    // one is `observation-gap` with no ratio — so 1.4.0 put the session back in
+    // demand and keyed the batch on the gap (`…:390-405,:570-580`).
+    fixture.observed = { color: "gray", reason: "observation-gap" };
+    gapped("ses_main");
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
+    expect(observer.bootstrapHistory).toHaveBeenCalledTimes(1);
+    expect(observer.bootstrapHistory).toHaveBeenLastCalledWith(["ses_main"], expect.anything());
+
+    // The re-read answers: the gap is over and the fresh share is drawn.
+    fixture.observed = observation({ ratio: 0.8 });
+    await completeHistory();
+    expect(pill.show(PROPS).label).toBe("TTL ~4:30 · Cache 80.00% · Partial reuse");
+    // One batch per demand identity: the settled read is never re-asked.
+    expect(observer.bootstrapHistory).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues a demanded completion behind the read that is already running", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const { pill, observer, eligible } = createPill();
+
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
+    expect(observer.bootstrapHistory).toHaveBeenCalledTimes(1);
+
+    // The read started before the completion was persisted, so the completion
+    // queues a retry rather than aborting it (`…:406-420`).
+    eligible("ses_main");
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
+    expect(observer.bootstrapHistory).toHaveBeenCalledTimes(2);
+    // The queue is drained: a second frame re-asks nothing.
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
+    expect(observer.bootstrapHistory).toHaveBeenCalledTimes(2);
+  });
+
+  it("ignores a completion for a session that already holds its share", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const { pill, observer, eligible } = createPill(
+      baseFixture({ observed: observation({ ratio: 0.8 }) }),
+    );
+
+    expect(pill.show(PROPS).label).toBe("TTL ~4:30 · Cache 80.00% · Partial reuse");
+    eligible("ses_main");
+    expect(pill.show(PROPS).label).toBe("TTL ~4:30 · Cache 80.00% · Partial reuse");
+    expect(observer.bootstrapHistory).not.toHaveBeenCalled();
   });
 
   it("releases its interest on disposal", () => {

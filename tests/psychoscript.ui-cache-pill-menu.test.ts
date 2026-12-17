@@ -210,6 +210,11 @@ function createPill(fixture: Fixture = baseFixture(), routed = "ses_main") {
     metadata: (sessionId: string) => fixture.metadata[sessionId],
     modelMismatch: () => fixture.mismatch,
     transport: () => fixture.transport,
+    // The seams the history coordinator listens to: inert, because the popover
+    // cases move the share directly.
+    subscribeTransport: () => () => {},
+    subscribeGaps: () => () => {},
+    subscribeHistoryEligibility: () => () => {},
     subscribeChildren: (
       _sessionId: string,
       listener: (snapshot: CacheObserverChildrenSnapshot) => void,

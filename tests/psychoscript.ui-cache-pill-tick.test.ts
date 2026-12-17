@@ -105,6 +105,11 @@ function createObserver(state: { observed: CacheObserverClassification | undefin
     metadata: (_sessionId: string): CacheObserverSessionMeta | undefined => undefined,
     modelMismatch: (): CacheObserverModelMismatch => ({ status: "unknown" }),
     transport: (): CacheObserverTransport => ({ rpc: "live", hostEvents: "observed" }),
+    // The seams the history coordinator listens to, inert here: every case in
+    // this file is about the clock.
+    subscribeTransport: () => () => {},
+    subscribeGaps: () => () => {},
+    subscribeHistoryEligibility: () => () => {},
     subscribeChildren:
       (_sessionId: string, _listener: (snapshot: CacheObserverChildrenSnapshot) => void) =>
       () => {},
@@ -241,10 +246,12 @@ describe("the cache pill's countdown", () => {
     expect(pill.show(PROPS).label).toBe("TTL ~4:30 · Cache 98.70% · Hit");
     expect(vi.getTimerCount()).toBe(1);
 
-    // A later classification with no estimate: the observer's own shape for a
-    // route it could not verify, or a call with no start time.
+    // A later classification with no estimate and no share: the observer's own
+    // shape for a route it could not verify. The fenced share is back in demand,
+    // so the coordinator re-reads it and the pill says so until it answers
+    // (`74e8fcfd:src/native/cache-composer-pill.tsx:562-600`).
     state.observed = { color: "gray", reason: "route-unverified" };
-    expect(pill.show(PROPS).label).toBe("TTL — · Cache unknown");
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
     expect(vi.getTimerCount()).toBe(0);
   });
 
