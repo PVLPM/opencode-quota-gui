@@ -68,12 +68,15 @@ async function readHistory(
     if (isCompletedCacheObserverHistoryCompaction(message)) return {};
     const invocation = projectOpenCodeCacheObserverHistoryMessage(sessionId, message);
     if (invocation === undefined) continue;
-    // The projection carries the message's own identity strings, and the
-    // contract bounds each of them (256 characters, no control characters). An
-    // identity the contract cannot carry is not an answer a window may receive,
-    // so the message is skipped like any other ineligible one instead of
-    // answering with a response the output guard rejects.
-    if (isDashboardRpcCacheObserverHistoryOutput({ invocation })) return { invocation };
+    // The newest eligible message is the only candidate: 1.4.0 asked
+    // `message.list` for one message, newest first (`limit: 1`, `order: "desc"`,
+    // 74e8fcfd:src/native/cache-observer-runtime.ts:1154-1180) and answered with
+    // it or with nothing, so an older message never stands in for it. The
+    // projection carries the message's own identity strings and the contract
+    // bounds each of them (256 characters, no control characters), so an
+    // identity the contract cannot carry is no history rather than an older
+    // invocation — a response the output guard rejects is not an answer either.
+    return isDashboardRpcCacheObserverHistoryOutput({ invocation }) ? { invocation } : {};
   }
   return {};
 }

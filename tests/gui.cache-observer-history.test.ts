@@ -24,7 +24,8 @@ import { DashboardRpc } from "../src/rpc.js";
  * load the host's context twice, so the one-in-flight read is covered here,
  * including after a rejection. A reply that is not a message array is a host
  * fault and must not read as an empty history, and a message whose identity the
- * output contract cannot carry is skipped rather than answered.
+ * output contract cannot carry answers no history rather than an older
+ * invocation.
  */
 
 type RpcMethodName = keyof typeof DashboardRpc.methods;
@@ -221,27 +222,25 @@ describe("dashboard cache observer history RPC", () => {
     await expect(read(ineligible)).resolves.toEqual({});
   });
 
-  it("skips a message whose identity the output contract cannot carry", async () => {
-    // The projection copies the message id into the answer; the contract bounds
-    // it, so an id of 257 characters is not something a window may receive and
-    // the walk reads the older eligible message instead.
+  it("answers no history when the newest eligible message cannot be sent", async () => {
+    // The projection copies the message id into the answer and the contract
+    // bounds it, so an id of 257 characters is not something a window may
+    // receive. 1.4.0 read one message, newest first, and answered with it or
+    // with nothing, so the eligible message before it is not a substitute.
     const longMessageId = await setup(
       staticSource([
-        assistantMessage({ id: "msg_fallback", created: 900, completed: 950 }),
+        assistantMessage({ id: "msg_older", created: 900, completed: 950 }),
         assistantMessage({ id: "m".repeat(257), created: 1_000, completed: 1_100 }),
       ]),
     );
-    const output = await read(longMessageId);
-    expect(invocationOf(output).messageId).toBe("msg_fallback");
-    expect(invocationOf(output).completedAtMs).toBe(950);
-    expect(isDashboardRpcCacheObserverHistoryOutput(output)).toBe(true);
+    await expect(read(longMessageId)).resolves.toEqual({});
 
-    // Nothing eligible remains once the only candidate is skipped.
+    // Nothing eligible at all: the same empty answer.
     const onlyLong = await setup(staticSource([assistantMessage({ id: "m".repeat(257) })]));
     await expect(read(onlyLong)).resolves.toEqual({});
 
-    // The route identity is copied too, so a message whose provider id the
-    // contract cannot carry is skipped the same way.
+    // The route identity is copied too, so a provider id the contract cannot
+    // carry loses the whole answer rather than falling back to the older one.
     const longProviderId = await setup(
       staticSource([
         assistantMessage(),
@@ -251,7 +250,7 @@ describe("dashboard cache observer history RPC", () => {
         }),
       ]),
     );
-    await expect(read(longProviderId)).resolves.toEqual(GOLDEN);
+    await expect(read(longProviderId)).resolves.toEqual({});
   });
 
   it("shares one host read between concurrent calls and reads again after it settles", async () => {
