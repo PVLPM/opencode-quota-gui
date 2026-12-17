@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const TEST_ACCOUNTING = {
   resultType: "quota",
@@ -10,24 +10,32 @@ const TEST_ACCOUNTING = {
   authority: "provider_reported",
 } as const;
 
-const { mockProviders, runtimeDirs, statusData } = vi.hoisted(() => ({
-  mockProviders: [] as any[],
-  runtimeDirs: {
-    value: {
-      dataDir: "/tmp/opencode-quota-cli-reports-data",
-      configDir: "/tmp/opencode-quota-cli-reports-config",
-      cacheDir: "/tmp/opencode-quota-cli-reports-cache",
-      stateDir: "/tmp/opencode-quota-cli-reports-state",
+const { mockProviders, runtimeDirs, statusData, TEST_RUNTIME_ROOT } = vi.hoisted(() => {
+  // One root per run: two overlapping runs of this file would otherwise share
+  // the state dir they write, and whichever finished first would take the
+  // other's dirs away mid-test. `afterAll` removes this run's.
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  const root = `/tmp/opencode-quota-cli-reports-tests-${run}`;
+  return {
+    mockProviders: [] as any[],
+    runtimeDirs: {
+      value: {
+        dataDir: `${root}/data`,
+        configDir: `${root}/config`,
+        cacheDir: `${root}/cache`,
+        stateDir: `${root}/state`,
+      },
     },
-  },
-  statusData: {
-    value: null as null | {
-      output: string;
-      payload: Record<string, unknown>;
-      hasComparableProviderData?: boolean;
+    statusData: {
+      value: null as null | {
+        output: string;
+        payload: Record<string, unknown>;
+        hasComparableProviderData?: boolean;
+      },
     },
-  },
-}));
+    TEST_RUNTIME_ROOT: root,
+  };
+});
 
 vi.mock("../src/providers/registry.js", () => ({
   getProviders: () => mockProviders,
@@ -130,10 +138,10 @@ describe("CLI reports", () => {
     mkdirSync(globalConfigDir, { recursive: true });
     mkdirSync(workspaceDir, { recursive: true });
     runtimeDirs.value = {
-      dataDir: "/tmp/opencode-quota-cli-reports-data",
+      dataDir: `${TEST_RUNTIME_ROOT}/data`,
       configDir: globalConfigDir,
       cacheDir: join(tempDir, "cache"),
-      stateDir: "/tmp/opencode-quota-cli-reports-state",
+      stateDir: `${TEST_RUNTIME_ROOT}/state`,
     };
     mockProviders.length = 0;
     statusData.value = null;
@@ -149,6 +157,10 @@ describe("CLI reports", () => {
     statusData.value = null;
     __resetQuotaStateForTests();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  afterAll(() => {
+    rmSync(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 
   describe("buildCliShowText", () => {

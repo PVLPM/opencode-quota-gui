@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const TEST_ACCOUNTING = {
   resultType: "quota",
@@ -10,22 +10,30 @@ const TEST_ACCOUNTING = {
   authority: "provider_reported",
 } as const;
 
-const { authMocks, mockProviders, runtimeDirs } = vi.hoisted(() => ({
-  authMocks: {
-    anthropicConfigured: false,
-    kimiGlobalState: "none" as "none" | "configured",
-    kimiCnState: "none" as "none" | "configured",
-  },
-  mockProviders: [] as any[],
-  runtimeDirs: {
-    value: {
-      dataDir: "/tmp/opencode-quota-cli-show-data",
-      configDir: "/tmp/opencode-quota-cli-show-config",
-      cacheDir: "/tmp/opencode-quota-cli-show-cache",
-      stateDir: "/tmp/opencode-quota-cli-show-state",
+const { authMocks, mockProviders, runtimeDirs, TEST_RUNTIME_ROOT } = vi.hoisted(() => {
+  // One root per run: two overlapping runs of this file would otherwise share
+  // the state dir they write, and whichever finished first would take the
+  // other's dirs away mid-test. `afterAll` removes this run's.
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  const root = `/tmp/opencode-quota-cli-show-tests-${run}`;
+  return {
+    authMocks: {
+      anthropicConfigured: false,
+      kimiGlobalState: "none" as "none" | "configured",
+      kimiCnState: "none" as "none" | "configured",
     },
-  },
-}));
+    mockProviders: [] as any[],
+    runtimeDirs: {
+      value: {
+        dataDir: `${root}/data`,
+        configDir: `${root}/config`,
+        cacheDir: `${root}/cache`,
+        stateDir: `${root}/state`,
+      },
+    },
+    TEST_RUNTIME_ROOT: root,
+  };
+});
 
 vi.mock("../src/lib/anthropic.js", () => ({
   hasAnthropicCredentialsConfigured: vi.fn(async () => authMocks.anthropicConfigured),
@@ -89,10 +97,10 @@ describe("runCliShowCommand", () => {
     mkdirSync(globalConfigDir, { recursive: true });
     mkdirSync(workspaceDir, { recursive: true });
     runtimeDirs.value = {
-      dataDir: "/tmp/opencode-quota-cli-show-data",
+      dataDir: `${TEST_RUNTIME_ROOT}/data`,
       configDir: globalConfigDir,
       cacheDir: join(tempDir, "cache"),
-      stateDir: "/tmp/opencode-quota-cli-show-state",
+      stateDir: `${TEST_RUNTIME_ROOT}/state`,
     };
     vi.stubEnv("OPENCODE_DB", join(tempDir, "opencode.db"));
     mockProviders.length = 0;
@@ -107,6 +115,10 @@ describe("runCliShowCommand", () => {
     __resetQuotaStateForTests();
     clearReadAuthFileCacheForTests();
     rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  afterAll(() => {
+    rmSync(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 
   function writeQuotaConfig(quotaToast: Record<string, unknown>): void {
