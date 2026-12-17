@@ -451,6 +451,19 @@ describe("the session header's combined preview", () => {
     expect(cards[1]?.peakText).toBe("Peak in 42m");
   });
 
+  it("opens no preview over a stale quota answer", () => {
+    const preferences = { percentMode: "used" as const, detailed: true };
+    const providers = { cards: [CLAUDE, ZAI] };
+
+    // The same cards, one answer fresh and one last-known: v1.4.0 built no
+    // preview card over a stale answer at all, so nothing here is dressed as
+    // this poll's figures (`74e8fcfd:src/native/session-header-model.ts:539`).
+    expect(previewCards({ providers }, preferences, [], [], QUOTA.temporal)).toHaveLength(2);
+    expect(previewCards({ stale: true, providers }, preferences, [], [], QUOTA.temporal)).toEqual(
+      [],
+    );
+  });
+
   it("reads the peak text off the payload's evaluation, not off a clock", () => {
     const at = POLLED_AT_MS;
     const provider = (

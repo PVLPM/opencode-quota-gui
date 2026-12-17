@@ -179,6 +179,11 @@ function accountsLine(card: ProviderCard): string | undefined {
 /** What both quota answers carry: the card list a panel or a strip draws. */
 export interface QuotaCardsSource {
   readonly providers: { readonly cards: readonly ProviderCard[] };
+  /**
+   * Last-known values rather than an answer from this poll. Absent means fresh,
+   * which is what a hand-built source in a test is.
+   */
+  readonly stale?: boolean;
 }
 
 /** The cards a surface lists: duplicates and hidden ones removed, then ordered. */
@@ -492,11 +497,13 @@ function previewPercentRows(
  * The cards the combined preview lists, in the strip's own card order.
  *
  * The eligibility is v1.4.0's, ported rather than re-decided
- * (`74e8fcfd:src/native/session-header-model.ts:495-529`, `:551`): a hidden card is not
- * listed, neither is one whose own answer is stale or failing, and neither is a
- * card that reports no meaningful percentage row — that one belongs in the full
- * panel only. A card with no classified primary window keeps its section with
- * zero rings, which is why nothing here reads `primaryQuotaWindows`.
+ * (`74e8fcfd:src/native/session-header-model.ts:495-529`, `:551`): a stale
+ * answer builds no card at all — its numbers are last-known, never this poll's
+ * (`:539`) — a hidden card is not listed, neither is one whose own answer is
+ * stale or failing, and neither is a card that reports no meaningful percentage
+ * row — that one belongs in the full panel only. A card with no classified
+ * primary window keeps its section with zero rings, which is why nothing here
+ * reads `primaryQuotaWindows`.
  */
 export function previewCards(
   snapshot: QuotaCardsSource,
@@ -505,6 +512,7 @@ export function previewCards(
   hiddenRows: readonly string[],
   temporal?: TemporalStatusSnapshot,
 ): PreviewCardView[] {
+  if (snapshot.stale === true) return [];
   const cards: PreviewCardView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
     if (card.stale === true || card.errors.length > 0) continue;
