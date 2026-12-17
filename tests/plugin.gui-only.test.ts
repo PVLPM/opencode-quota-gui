@@ -6,7 +6,7 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
 import { createConnection, createServer as createNetServer, type Socket } from "node:net";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   clearAnthropicApiObservations,
   digestAnthropicApiKey,
@@ -19,8 +19,15 @@ vi.mock("../src/lib/quota-retry-wait.js", () => ({
   resolveQuotaResetRetryDelayMs: resolveRetryDelay,
 }));
 
-// Synthetic runtime dirs: no test may read or write the user's real config/state.
-const TEST_RUNTIME_ROOT = vi.hoisted(() => "/tmp/opencode-quota-gui-only-plugin-tests");
+/**
+ * Synthetic runtime dirs: no test may read or write the user's real
+ * config/state. The per-run suffix keeps two overlapping runs off one root,
+ * where the first run to finish takes the other's dirs away mid-test.
+ */
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-gui-only-plugin-tests-${run}`;
+});
 vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
   getOpencodeRuntimeDirs: () => ({
     dataDir: `${TEST_RUNTIME_ROOT}/data`,
@@ -157,6 +164,10 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) {
     await cleanup();
   }
+  await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+});
+
+afterAll(async () => {
   await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
 });
 
