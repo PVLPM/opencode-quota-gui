@@ -16,7 +16,11 @@
  */
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
+import type { GuiData } from "../src/psychoscript/data/index.js";
+import { createDataTokens } from "../src/psychoscript/data/tokens.js";
 import type { CachePillHost, CachePillObserver } from "../src/psychoscript/ui/cache-pill.js";
+import { createSurface } from "../src/psychoscript/ui/surface.js";
 import type { CacheObserverClassification } from "../src/shared/cache-observer.js";
 import type {
   CacheObserverChildrenSnapshot,
@@ -283,6 +287,80 @@ function createPill(fixture: Fixture = baseFixture(), routed = "ses_main") {
 }
 
 /* The popover --------------------------------------------------------------- */
+
+describe("the cache pill's zone", () => {
+  /**
+   * One pill wired the way `contributions.ts` wires it: the zone comes from the
+   * surface's own window offset, not from `zoneOf(undefined)`.
+   */
+  function createWiredPill(observed: CacheObserverClassification | undefined) {
+    const warnings: string[] = [];
+    const surface = createSurface({
+      data: {
+        tokens: createDataTokens(),
+        epoch: createServerEpoch(),
+        reads: { read: () => Promise.resolve({ ok: true as const, data: undefined }) },
+      } as unknown as GuiData,
+      layout: { OpenPanel: () => {}, OpenSettings: () => {} },
+      tabs: { Open: () => {} },
+      windowOffset: () => 3_600,
+      warn: (message: string) => {
+        warnings.push(message);
+      },
+      signal: { Fire: () => {} },
+    } as unknown as Parameters<typeof createSurface>[0]);
+    const listeners = new Set<() => void>();
+    const observer: CachePillObserver = {
+      query: (sessionId: string) => (sessionId === "ses_main" ? observed : undefined),
+      subscribe: (_sessionId: string, listener: () => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
+      },
+      status: () => "idle",
+      metadata: () => ({ title: "Main session" }),
+      modelMismatch: () => ({ status: "unknown" }),
+      transport: () => ({ rpc: "live", hostEvents: "observed" }),
+      subscribeTransport: () => () => {},
+      subscribeGaps: () => () => {},
+      subscribeHistoryEligibility: () => () => {},
+      subscribeModelMismatchTransitions: () => () => {},
+      subscribeChildren: () => () => {},
+      bootstrapHistory: () => new Promise<void>(() => {}),
+    };
+    const pill = createCachePill(
+      {
+        routed: () => "ses_main",
+        zoneOffset: () => surface.windowOffset,
+        reducedMotion: () => false,
+        fire: () => {},
+        openSession: () => {},
+      },
+      observer,
+    );
+    return { pill, surface, warnings, view: createFakeView() };
+  }
+
+  it("writes the window's wall time without asking for a payload offset table", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    // The pill dates the observer's own events, which carry no offset table:
+    // it must not be told that "that server predates the field".
+    const { pill, surface, warnings, view } = createWiredPill(observation());
+    const texts = textsOf(pill.renderMenu(view as unknown as View, PROPS));
+
+    expect(warnings).toEqual([]);
+    expect(texts).toContain("Estimated expiry 01:14");
+    expect(texts).toContain("Cache 80.00% · Partial reuse · last completed call 01:09");
+
+    // The payload path is unchanged: a dated payload without its table is
+    // reported, once, and drawn in the window's zone.
+    expect(surface.zoneOf(undefined)(0)).toBe(3_600);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("A dated payload carried no zone offsets");
+  });
+});
 
 describe("the cache pill's popover", () => {
   it("draws v1.4.0's heading, and the legend only when its (i) is pressed", () => {

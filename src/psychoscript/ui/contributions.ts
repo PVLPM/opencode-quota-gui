@@ -45,9 +45,12 @@ export function registerContributions(
       // The routed session is the host's own record; a host without `Sessions`
       // routes nothing, and the pill then reads the session it is asked about.
       routed: () => surface.sessions?.Routed()?.id,
-      // Wall-clock times follow the window's zone, as v1.4.0's did: the pill has
-      // no payload to carry an offset table (`src/psychoscript/ui/surface.ts:139-151`).
-      zoneOffset: () => surface.zoneOf(undefined),
+      // Wall-clock times follow the window's zone, as v1.4.0's did. The pill
+      // dates the cache observer's own events, which carry no offset table, so
+      // it asks for the window's offset itself rather than through `zoneOf` —
+      // a payload that never had the field is not a payload missing it
+      // (`src/psychoscript/ui/surface.ts:139-160`).
+      zoneOffset: () => surface.windowOffset,
       reducedMotion: () => app.ReducedMotion(),
       fire: surface.fire,
       openSession: (sessionId) => surface.openSessionPanel(sessionId),

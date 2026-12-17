@@ -48,6 +48,16 @@ export interface Surface {
    * than silently per frame.
    */
   zoneOf(utcOffsets: readonly UtcOffsetSpan[] | undefined): ZoneOffset;
+  /**
+   * The window's own offset from UTC, and no warning.
+   *
+   * It is `System.UtcOffset` — the zone v1.4.0 formatted in — for a caller that
+   * has no payload at all: the composer pill dates the cache observer's own
+   * events, which never carry an offset table, so `zoneOf(undefined)` would
+   * report a missing payload field that was never missing. A view that does draw
+   * a payload keeps `zoneOf(payload.utcOffsets)`.
+   */
+  readonly windowOffset: ZoneOffset;
   /** Redraws every memo that reads from this surface. */
   readonly fire: () => void;
   /**
@@ -191,6 +201,7 @@ export function createSurface(options: SurfaceOptions): Surface {
     tabs: options.tabs,
     sessions: options.sessions,
     zoneOf,
+    windowOffset: options.windowOffset,
     fire,
 
     onFire(listener) {
