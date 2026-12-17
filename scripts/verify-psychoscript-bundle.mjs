@@ -82,9 +82,22 @@ const EMPTY_EXPORT_ASSIGNMENT =
  * matched against the entry's code only — the bundle is free to print or carry
  * those names as data — and `Intl`/`Reflect` are matched as bare words so an
  * indirection (`var k = Intl`) is caught as well as a use.
+ *
+ * Locale formatting is absent for the same reason and is now a rule of its own.
+ * A locale-aware call *is* an `Intl` formatter at runtime, so the window dies on
+ * the first date or count it formats rather than on a missing name, and the
+ * three names below are the three shapes that reach one: the accessor
+ * (`toLocale`, covering `toLocaleString`, `toLocaleDateString` and their
+ * siblings), the formatter taken off the global (`Intl.`), and a formatter built
+ * or passed by name (`DateTimeFormat`). The last two overlap the bare `Intl`
+ * rule above on purpose: a build that reaches for either should say which shape
+ * it reached for, not only that the global is missing.
  */
 const FORBIDDEN_ENTRY_PATTERNS = [
   { name: "Intl", pattern: /\bIntl\b/u },
+  { name: "Intl.", pattern: /\bIntl\s*\./u },
+  { name: "toLocale", pattern: /\btoLocale\w*/u },
+  { name: "DateTimeFormat", pattern: /\bDateTimeFormat\b/u },
   { name: "Reflect", pattern: /\bReflect\b/u },
   { name: "Symbol(", pattern: /\bSymbol\s*\(/u },
   { name: "globalThis", pattern: /\bglobalThis\b/u },
@@ -684,8 +697,17 @@ if (problems.length > 0) {
 }
 
 const bytes = files.reduce((sum, file) => sum + statSync(path.join(outDir, file)).size, 0);
+/**
+ * The entry's own size, printed on every run.
+ *
+ * It is the number that moves when a dependency is pulled into the window half —
+ * a locale table, a chart library, a second copy of a catalog — and the folder
+ * total hides it behind the icons. A jump from one `pnpm verify` to the next is
+ * meant to be visible in the log, not only in a failing host cap.
+ */
+const entryBytes = statSync(path.join(outDir, ENTRY_FILE)).size;
 console.log(
-  `Psychoscript bundle verified: ${folder} (${files.length} files, ${formatBytes(bytes)}); ${MANIFEST_FILE} declares ${String(manifest.id)} v${String(manifest.version)} contract ${String(manifest.contract)} with capabilities ${(manifest.capabilities ?? []).join(", ")}.`,
+  `Psychoscript bundle verified: ${folder} (${files.length} files, ${formatBytes(bytes)}); ${ENTRY_FILE} is ${formatBytes(entryBytes)}; ${MANIFEST_FILE} declares ${String(manifest.id)} v${String(manifest.version)} contract ${String(manifest.contract)} with capabilities ${(manifest.capabilities ?? []).join(", ")}.`,
 );
 console.log(
   `${ENTRY_FILE} is one CommonJS entry requiring ${requires.length === 0 ? "nothing" : requires.join(", ")}; every require is a quoted module name the host provides, its code has no ${FORBIDDEN_ENTRY_PATTERNS.map(({ name }) => name).join(", ")} and no private class member, and the folder is inside the host caps (${MAX_FILES} files, ${formatBytes(MAX_FILE_BYTES)} per file, ${formatBytes(MAX_TOTAL_BYTES)} total).`,

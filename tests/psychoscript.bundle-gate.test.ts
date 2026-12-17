@@ -224,10 +224,36 @@ require(mirror["ui"]);`),
     );
   });
 
-  it("rejects Intl in code", () => {
+  it("rejects Intl in code, and names the formatter it reached for", () => {
     const result = verify(buildFixture({ entry: entry("const clock = Intl.DateTimeFormat;") }));
 
-    expectSingleProblem(result, "contains Intl in its code");
+    // Two rules, because the build broke two: the global is gone, and the
+    // formatter it was about to build is the reason the first one matters.
+    expectProblem(result, "contains Intl in its code");
+    expectProblem(result, "contains Intl. in its code");
+    expectProblem(result, "contains DateTimeFormat in its code");
+  });
+
+  it("rejects a locale formatter call, which is Intl at runtime", () => {
+    const result = verify(
+      buildFixture({ entry: entry('const exact = count.toLocaleString("en-US");') }),
+    );
+
+    expectSingleProblem(result, "contains toLocale in its code");
+  });
+
+  it("rejects a locale date call by its longer name", () => {
+    const result = verify(
+      buildFixture({ entry: entry('const day = new Date(ms).toLocaleDateString("en-GB");') }),
+    );
+
+    expectSingleProblem(result, "contains toLocale in its code");
+  });
+
+  it("rejects a formatter built by name, with no Intl in sight", () => {
+    const result = verify(buildFixture({ entry: entry("const clock = new DateTimeFormat();") }));
+
+    expectSingleProblem(result, "contains DateTimeFormat in its code");
   });
 
   it("rejects a bare Intl that only names the global", () => {
@@ -274,7 +300,7 @@ require(mirror["ui"]);`),
 
     // The literal carries a quote of each kind; a scanner that took them for
     // string delimiters would blank the `Intl` below and pass the artifact.
-    expectSingleProblem(result, "contains Intl in its code");
+    expectProblem(result, "contains Intl in its code");
   });
 
   it("rejects a manifest id that is not the package name", () => {
