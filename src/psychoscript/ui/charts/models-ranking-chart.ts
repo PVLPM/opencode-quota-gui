@@ -10,7 +10,7 @@
  * page is that chart plus a Provider/Model switch
  * (`74e8fcfd:src/ui/views/models.tsx:139-160`); the model detail page is the same
  * chart under a breadcrumb and a title, with the totals strip widened by the
- * cache hit rate (`74e8fcfd:src/ui/views/model.tsx:113-121`).
+ * cache hit rate (`74e8fcfd:src/ui/views/model.tsx:63-72`).
  *
  * The geometry is reused, not rebuilt: `buildModelChartGeometry` ranks the
  * segments into each bucket (`src/ui/model-chart-geometry.ts:65`) and
@@ -323,7 +323,7 @@ function bucketRange(
 /**
  * One bucket's accessible name: its tick, its exact total and every series row
  * the tooltip carries — v1.4.0's `bucketLabel`
- * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:299-318`).
+ * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:222-229`).
  */
 function bucketLabel(
   unit: "hour" | "day",

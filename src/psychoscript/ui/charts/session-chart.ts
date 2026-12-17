@@ -7,7 +7,7 @@
  * and the token-weighted cache rate on a fixed 0–100% scale, plus compaction
  * markers, model/effort transitions and prompt markers. The focus variant is one
  * session's individual chart, with no descendants at all
- * (`session.tsx:130-133`, `focusSessionSnapshot`). Its summary carried the tree
+ * (`74e8fcfd:src/ui/views/session.tsx:135-140`, `focusSessionSnapshot`). Its summary carried the tree
  * total, the own total and the two observed gap metrics, and its aside carried
  * the step counts and the compaction count.
  *

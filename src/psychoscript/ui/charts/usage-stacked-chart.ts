@@ -142,7 +142,7 @@ export interface UsageStackedChartInput {
    * A page's own figures, after the two shared ones.
    *
    * v1.4.0's Project page passed its session count here
-   * (`74e8fcfd:src/ui/views/project.tsx:57-72`), keeping the chart's own two.
+   * (`74e8fcfd:src/ui/views/project.tsx:38-56`), keeping the chart's own two.
    */
   figures?: readonly ChartFigure[];
   /** A page's own sentence for a range with no bucket. */
@@ -259,7 +259,7 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
  *
  * It is v1.4.0's own `bucketLabel`: the bucket's tick, the exact total, every
  * visible category's exact count, and the exact cache rate
- * (`74e8fcfd:src/ui/components/usage-chart.tsx:244-262`).
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:242-254`).
  */
 function bucketLabel(
   usage: Usage,

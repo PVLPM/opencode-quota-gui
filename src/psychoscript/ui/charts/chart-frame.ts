@@ -3,9 +3,9 @@
  *
  * v1.4.0 gave Analytics, Project, Session and both model surfaces one shell — a
  * heading row, one bordered panel, a summary strip above the plot and the
- * legend beside it (`74e8fcfd:src/ui/components/chart-shell.tsx:70-106`) — and
+ * legend beside it (`74e8fcfd:src/ui/components/chart-shell.tsx:74-107`) — and
  * one way to read a value: the chart inspection tooltip under the pointer
- * (`74e8fcfd:src/ui/components/usage-chart.tsx:495-575`). The Psychoscript host
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:498`). The Psychoscript host
  * draws boxes, not an SVG scene: there is no line, path or circle node in
  * `UiLibrary` (its whole member list is `opencode.d.ts:11446-11610`; `perfChart`
  * at `opencode.d.ts:11604` is a GPU performance chart, not a general plot), so a
@@ -300,7 +300,7 @@ export function columnNode(column: ChartColumn): UiNode {
  *
  * The head row is the tooltip's title — the bucket and its exact total — and
  * each detail is one label/figure line, which is exactly what 1.4.0's
- * `<output>` carried (`74e8fcfd:src/ui/components/usage-chart.tsx:495-575`).
+ * `<output>` carried (`74e8fcfd:src/ui/components/usage-chart.tsx:498`).
  */
 export function tooltipNode(
   key: string,

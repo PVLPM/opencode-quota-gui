@@ -3,12 +3,12 @@
  * breadcrumb, its totals strip widened by the cache hit rate.
  *
  * v1.4.0's detail page was `ModelDetailView`
- * (`74e8fcfd:src/ui/views/model.tsx:25-131`): a breadcrumb trail
+ * (`74e8fcfd:src/ui/views/model.tsx:34-131`): a breadcrumb trail
  * `Analytics › Models › <label>`, the entity's own name as the page title, then
  * the Models chart and its breakdown. Its totals strip is the shared Analytics
  * one — total tokens, the API-equivalent estimate and the session count
- * (`src/ui/summary-items.tsx:12-33`) — plus a cache hit rate when the existing
- * cache semantics yield a denominator (`74e8fcfd:src/ui/views/model.tsx:73-81`).
+ * (`src/ui/summary-items.tsx:11-33`) — plus a cache hit rate when the existing
+ * cache semantics yield a denominator (`74e8fcfd:src/ui/views/model.tsx:63-72`).
  *
  * The chart itself is the component the Models page draws, so this module reuses
  * `buildModelUsageChartModel` and `renderModelUsageChart` instead of repeating
@@ -151,7 +151,7 @@ function crumbsNode(crumbs: readonly DetailCrumb[]): UiNode {
  * The detail page's chart: the trail, the entity's name, then the chart.
  *
  * v1.4.0 put the breadcrumb and its own `h2` above the chart shell
- * (`74e8fcfd:src/ui/views/model.tsx:99-112`); here the trail is a labelled row
+ * (`74e8fcfd:src/ui/views/model.tsx:76-112`); here the trail is a labelled row
  * and the name a heading above the chart's own.
  */
 export function renderModelDetailChart(model: ModelDetailChartModel): UiNode {

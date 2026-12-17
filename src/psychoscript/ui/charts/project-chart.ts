@@ -4,9 +4,9 @@
  *
  * v1.4.0's Project page (`74e8fcfd:src/ui/views/project.tsx`) drew one header —
  * the project's name, and the worktree label when every root agrees on it
- * (`project.tsx:36-44`) — then the shared `UsageChart` over that project's own
+ * (`project.tsx:30-36`) — then the shared `UsageChart` over that project's own
  * `usage`, with a three-figure strip: total tokens, the API-equivalent estimate
- * and the session count (`project.tsx:45-72`). Its roots table below the chart
+ * and the session count (`project.tsx:38-56`). Its roots table below the chart
  * is a list, not a plot, so it stays the panel's own row list.
  *
  * The chart is the Analytics one, so this module reuses
@@ -57,7 +57,7 @@ export interface ProjectChartInput {
  * The worktree label every root agrees on.
  *
  * v1.4.0 showed it only when all roots named the same one
- * (`74e8fcfd:src/ui/views/project.tsx:36-44`); a disagreement names none rather
+ * (`74e8fcfd:src/ui/views/project.tsx:30-36`); a disagreement names none rather
  * than picking one.
  */
 function sharedWorktree(snapshot: ProjectSnapshot): string | undefined {
