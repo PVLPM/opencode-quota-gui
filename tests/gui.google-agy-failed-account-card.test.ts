@@ -1,4 +1,7 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { createDashboardReadSource } from "../src/gui/sources.js";
 import type { QuotaProvider } from "../src/lib/entries.js";
@@ -7,7 +10,15 @@ import { __resetQuotaStateForTests } from "../src/lib/quota-state.js";
 import { DEFAULT_CONFIG, type GoogleAgyQuotaBucket } from "../src/lib/types.js";
 import { googleAgyProvider } from "../src/providers/google-agy.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-state-agy-dashboard-tests";
+let TEST_RUNTIME_ROOT = "";
+
+beforeAll(async () => {
+  TEST_RUNTIME_ROOT = await mkdtemp(join(tmpdir(), "opencode-quota-state-agy-dashboard-tests-"));
+});
+
+afterAll(async () => {
+  await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+});
 
 vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
   getOpencodeRuntimeDirs: () => ({

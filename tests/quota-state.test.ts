@@ -1,13 +1,14 @@
 import { createHash } from "node:crypto";
-import { access, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { basename } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { access, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSnapshotService } from "../src/gui/snapshot-service.js";
 import type { QuotaProvider, QuotaProviderResult } from "../src/lib/entries.js";
 import { validateQuotaProviders } from "../src/lib/quota-providers.js";
 import { PROVIDER_CACHE_POLICIES } from "../src/providers/cache-policies.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-state-tests";
+let TEST_RUNTIME_ROOT = "";
 const POSIX_IDENTITY_STORAGE = process.platform !== "win32" && typeof process.getuid === "function";
 const TEST_ACCOUNTING = {
   resultType: "quota",
@@ -15,6 +16,14 @@ const TEST_ACCOUNTING = {
   ownership: "maintained",
   authority: "provider_reported",
 } as const;
+
+beforeAll(async () => {
+  TEST_RUNTIME_ROOT = await mkdtemp(join(tmpdir(), "opencode-quota-state-tests-"));
+});
+
+afterAll(async () => {
+  await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+});
 
 vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
   getOpencodeRuntimeDirs: () => ({
