@@ -435,14 +435,18 @@ afterAll(() => {
  * settles through its real path — no tick is guessed at. Each request is
  * recorded with its method and input, which is how a test says which answer a
  * topic invalidated and which one it left alone. `failing` names the methods
- * the server refuses, and every `OpenPanel` the surface asks for is recorded
- * with the session it named.
+ * the server refuses, and `failingAfterFirstAnswer` the methods it refuses only
+ * once they have answered — a refresh that did not land, whose first answer the
+ * read keeps (`src/psychoscript/ui/state.ts:112-120`). Every `OpenPanel` the
+ * surface asks for is recorded with the session it named.
  */
 function createHarness(
   home: Partial<HomeSnapshot> = {},
   settings: Partial<SettingsSnapshot> = {},
   options: {
     readonly failing?: readonly string[];
+    /** Refused from the second request on: the answer stays, the failure is set. */
+    readonly failingAfterFirstAnswer?: readonly string[];
     readonly routed?: string;
     readonly session?: Partial<SessionSnapshot>;
     /** `System.UtcOffset`: the fallback a payload without a table falls back to. */
@@ -455,6 +459,8 @@ function createHarness(
   const pending: Promise<unknown>[] = [];
   const calls: { method: string; input: unknown }[] = [];
   const refused = new Set(options.failing ?? []);
+  const refusedAfterAnswer = new Set(options.failingAfterFirstAnswer ?? []);
+  const answered = new Set<string>();
   const panels: { panelId: string; sessionId?: string }[] = [];
   const warnings: string[] = [];
   let redraws = 0;
@@ -485,8 +491,11 @@ function createHarness(
   const reads = {
     read(method: string, input: unknown) {
       calls.push({ method, input });
+      const refuse =
+        refused.has(method) || (refusedAfterAnswer.has(method) && answered.has(method));
+      if (!refuse) answered.add(method);
       const settled = Promise.resolve(
-        refused.has(method)
+        refuse
           ? {
               ok: false as const,
               error: {
@@ -815,6 +824,119 @@ describe("the panel's memo version and what it covers", () => {
     const analytics = panelVersion(harness.surface, false);
     expect(analytics).toContain(harness.surface.reads.session("ses_root").version());
     expect(analytics).toContain(harness.surface.reads.usageActivity.version());
+  });
+});
+
+/* The Quota tab's read states ------------------------------------------------ */
+
+/**
+ * The panel's Quota tab, once a refresh that did not land has settled.
+ *
+ * The first frame asks for the read and the settle draws the answer it got; the
+ * retry is the one the tab's own button fires, which restarts the read, and this
+ * time the server refuses it. The answer is kept and the failure is set — the
+ * state `state.ts` reaches whenever a re-read fails
+ * (`src/psychoscript/ui/state.ts:112-120`) — so this last frame is the one a
+ * reader of a failed refresh sees.
+ */
+async function renderQuotaAfterFailedRefresh(harness: ReturnType<typeof createHarness>) {
+  harness.surface.selectTab("quota");
+  renderPanel(harness.surface, harness.view, PANEL_PROPS);
+  await harness.settleReads();
+  harness.surface.retry();
+  renderPanel(harness.surface, harness.view, PANEL_PROPS);
+  await harness.settleReads();
+  return renderPanel(harness.surface, harness.view, PANEL_PROPS);
+}
+
+/** The `Stale` pills a tree draws: the card head's mark, one per listed card. */
+function stalePillsOf(tree: unknown): FakeNode[] {
+  return nodesOf(tree, "pill").filter(
+    (pill) => (pill.args[0] as { text?: string }).text === "Stale",
+  );
+}
+
+/** An answer that landed and reports no provider account at all. */
+function noCardQuota(): Partial<QuotaSnapshot> {
+  return {
+    providers: {
+      cards: [],
+      enabledProviders: "auto",
+      polledAtMs: QUOTA.providers.polledAtMs,
+    },
+  };
+}
+
+describe("the Quota tab's read states", () => {
+  it("marks the kept answer stale when its refresh refused, as v1.4.0 did", async () => {
+    const harness = createHarness({}, {}, { failingAfterFirstAnswer: ["quota"] });
+    const tree = await renderQuotaAfterFailedRefresh(harness);
+
+    // `home.tsx:98` drew `stale={props.stale || card.stale === true}`, and
+    // `props.stale` was the failure's own presence (`view-model.ts:189`): a
+    // refresh that did not land marked every card, not only an answer the
+    // server had already flagged.
+    expect(stalePillsOf(tree)).toHaveLength(QUOTA_CARDS.length);
+    // The answer is kept, not replaced: the figures it carries still draw.
+    expect(textsOf(tree)).toContain("Monthly");
+    // v1.4.0 restated nothing above the list (`home.tsx:69-114`): the mark is
+    // the card's own, and the topbar's separate one is not this tab.
+    expect(textsOf(tree)).not.toContain("The server refused the request.");
+  });
+
+  it("says the quota data is unavailable, with its retry, when no card is left", async () => {
+    const harness = createHarness(
+      {},
+      {},
+      { failingAfterFirstAnswer: ["quota"], quota: noCardQuota() },
+    );
+    const tree = await renderQuotaAfterFailedRefresh(harness);
+
+    // `home.tsx:73-79`: no card and a stale answer was `Quota data is
+    // unavailable.` with the read's own retry, not the empty copy below it.
+    expect(textsOf(tree)).toContain("Quota data is unavailable.");
+    expect(textsOf(tree)).not.toContain("No provider is reporting quota yet.");
+
+    // The retry is the read: pressing it asks the server once more.
+    harness.forgetRequests();
+    const retry = nodesOf(tree, "button").find(
+      (node) => (node.args[0] as { text?: string }).text === "Retry",
+    );
+    expect(retry).toBeDefined();
+    (retry?.args[0] as { onPress: () => void }).onPress();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(harness.countOf("quota")).toBe(1);
+  });
+
+  it("keeps the empty copy for an answer that is empty rather than unread", async () => {
+    const harness = createHarness({}, {}, { quota: noCardQuota() });
+    harness.surface.selectTab("quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    // An answer that landed and lists no card is empty, not unavailable, and it
+    // has nothing to retry.
+    expect(textsOf(tree)).toContain("No provider is reporting quota yet.");
+    expect(textsOf(tree)).not.toContain("Quota data is unavailable.");
+    expect(
+      nodesOf(tree, "button").filter(
+        (node) => (node.args[0] as { text?: string }).text === "Retry",
+      ),
+    ).toEqual([]);
+  });
+
+  it("announces the read it is waiting for, before any answer lands", () => {
+    const harness = createHarness();
+    harness.surface.selectTab("quota");
+    const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    const loaders = nodesOf(tree, "loader");
+    expect(loaders).toHaveLength(1);
+    expect((loaders[0].args[0] as { label?: string }).label).toBe("Reading providers…");
+    // Neither the body for data nor the body for a failure: this read has neither.
+    expect(textsOf(tree)).not.toContain("No provider is reporting quota yet.");
+    expect(textsOf(tree)).not.toContain("Quota data is unavailable.");
   });
 });
 

@@ -314,19 +314,30 @@ function quotaSection(surface: Surface, view: View, narrow: boolean, version: st
     settings?.visibility.hiddenRows ?? [],
     offsetAt,
   );
-  // v1.4.0 marked every card stale when the answer it kept was
-  // (`74e8fcfd:src/ui/views/home.tsx:100`: `stale={props.stale || card.stale === true}`).
-  const cards = snapshot.stale ? drawn.map((card) => ({ ...card, stale: true })) : drawn;
+  // A refresh that did not land keeps the answer it had and sets the failure
+  // (`./state.ts`), and v1.4.0 called that answer stale for the same reason:
+  // `props.stale` was the failure's own presence
+  // (`74e8fcfd:src/ui/view-model.ts:186-191`), which every card then carried
+  // (`74e8fcfd:src/ui/views/home.tsx:98`). The tab restated nothing above the
+  // list for it (`74e8fcfd:src/ui/views/home.tsx:69-114`).
+  const stale = snapshot.stale || failure !== undefined;
+  const cards = stale ? drawn.map((card) => ({ ...card, stale: true })) : drawn;
   const footer = quotaFooter(snapshot, offsetAt);
   if (cards.length === 0) {
     return ui.col(STACK, [
-      ui.col(MESSAGE, [
-        ui.text("No provider is reporting quota yet.", TITLE),
-        ui.text(
-          "A provider appears here once it answers a quota read. Settings lists the providers you enabled.",
-          NOTE,
-        ),
-      ]),
+      // An answer that carries no card and is not fresh has nothing to show:
+      // v1.4.0 said the data was unavailable and offered the read again
+      // (`74e8fcfd:src/ui/views/home.tsx:73-79`). An answer that is merely
+      // empty keeps the copy below, which is what the tab always drew for it.
+      stale && snapshot.providers.cards.length === 0
+        ? failureNotice(view, surface, "Quota data is unavailable.", "quota-unavailable")
+        : ui.col(MESSAGE, [
+            ui.text("No provider is reporting quota yet.", TITLE),
+            ui.text(
+              "A provider appears here once it answers a quota read. Settings lists the providers you enabled.",
+              NOTE,
+            ),
+          ]),
       footer,
     ]);
   }
