@@ -95,6 +95,23 @@ function probeStepMs(spanMs: number): number {
  * its own entry: without it a table would format a local hour on the wrong side
  * of the change for up to half the year.
  *
+ * Exact only while a probe step holds at most one transition. The search reads
+ * one step at a time: the first second whose offset matches the step's end is
+ * recorded as the change, and a step whose two ends agree in offset is read as
+ * no change at all. While the step is a day — any span up to
+ * {@link MAX_PROBE_COUNT} days, about two years — that holds for the zones and
+ * years a payload dates. Past it the step stretches with the span
+ * ({@link probeStepMs}), so a table for an instant a century away probes in
+ * steps of a month or more and collapses transitions closer together than the
+ * step into one entry, dropping a pair entirely when it returns to the offset
+ * the step opened in. Europe/London's 1947 double summer time is the case to
+ * keep in mind: four changes that year, two of them a month apart (16 March to
+ * +01:00, 13 April to +02:00, 10 August back to +01:00). Every dated field of a
+ * real payload is one poll, one reset or one expiry, so its span stays inside a
+ * year and inside the exact range; the stretched table is for the pathological
+ * instant, where a transition-coarse answer is still better than an unbounded
+ * number of `Intl` reads.
+ *
  * An unusable zone falls back to `"UTC"`, matching `resolveHostTimeZone`, so a
  * payload never carries a table the platform refused to compute. An instant
  * outside {@link TABLE_WINDOW_START_MS}..{@link TABLE_WINDOW_END_MS} is dated

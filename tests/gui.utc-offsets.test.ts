@@ -21,6 +21,12 @@ import type {
   OpenCodeRawAssistantRow,
   OpenCodeSessionInfo,
 } from "../src/lib/opencode-storage.js";
+import {
+  isAnalyticsGroupSnapshot as isAnalyticsGroupSnapshotV140,
+  isProjectSnapshot as isProjectSnapshotV140,
+  isQuotaSnapshot as isQuotaSnapshotV140,
+  isSessionSnapshot as isSessionSnapshotV140,
+} from "./fixtures/dto-guards-1.4.0.js";
 
 /**
  * The zone-offset table every dated payload carries.
@@ -262,14 +268,18 @@ function quotaSnapshot(): QuotaSnapshot {
   };
 }
 
-describe("the client guards still accept the payloads", () => {
+describe("the v1.4.0 client guards still accept the payloads", () => {
   /**
-   * The guards on these four payloads enumerate the fields they know and ignore
-   * every other key, and they are unchanged since v1.4.0 (`74e8fcfd:src/contracts/
-   * dto-guards.ts`), so a v1.4.0 client reads a payload carrying `utcOffsets`
-   * exactly as it read the same payload without it. That equivalence is what the
-   * tests below assert: the verdict of each guard is the same with the table and
-   * without it, and it is `true` both ways.
+   * The claim is compatibility with the client that read these payloads before
+   * `utcOffsets` existed, so the guards asked are that release's own, vendored
+   * from `74e8fcfd:src/contracts/dto-guards.ts` into `tests/fixtures/
+   * dto-guards-1.4.0.ts`. Asking the current guards proves nothing: they are the
+   * ones that were taught to read the field.
+   *
+   * Those guards enumerate the fields they know and ignore every other key, so
+   * a v1.4.0 client reads a payload carrying `utcOffsets` exactly as it read the
+   * same payload without it. That equivalence is what the tests below assert:
+   * the verdict is `true` both ways, and it is the same verdict.
    */
   function verdictWithAndWithoutTable(
     guard: (value: unknown) => boolean,
@@ -293,11 +303,19 @@ describe("the client guards still accept the payloads", () => {
       withTable: true,
       withoutTable: true,
     });
+    expect(projectVerdict(isProjectSnapshotV140, project)).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
   });
 
   it("accepts the SessionSnapshot", () => {
     const session = analytics().session("session-1");
     expect(verdictWithAndWithoutTable(isSessionSnapshot, session)).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+    expect(verdictWithAndWithoutTable(isSessionSnapshotV140, session)).toEqual({
       withTable: true,
       withoutTable: true,
     });
@@ -308,6 +326,10 @@ describe("the client guards still accept the payloads", () => {
       withTable: true,
       withoutTable: true,
     });
+    expect(verdictWithAndWithoutTable(isAnalyticsGroupSnapshotV140, groupedAnswer())).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
   });
 
   it("accepts the QuotaSnapshot", () => {
@@ -315,6 +337,32 @@ describe("the client guards still accept the payloads", () => {
       withTable: true,
       withoutTable: true,
     });
+    expect(verdictWithAndWithoutTable(isQuotaSnapshotV140, quotaSnapshot())).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+  });
+
+  /**
+   * The vendored guard is that release's guard, not a stand-in that says yes:
+   * it rejects a payload whose known fields are wrong, and it never looks at
+   * the key it predates — even when the table is nonsense. The current guard
+   * rejects that same nonsense, which is the one behaviour the field added.
+   */
+  it("rejects what v1.4.0 rejected, and never inspects the key it predates", () => {
+    const quota = quotaSnapshot();
+    const nonsense = [{ fromMs: "later" }];
+
+    expect(isQuotaSnapshotV140({ ...quota, stale: "no" })).toBe(false);
+    expect(isQuotaSnapshotV140({ ...quota, providers: { cards: {} } })).toBe(false);
+    expect(isQuotaSnapshotV140({ ...quota, utcOffsets: undefined })).toBe(true);
+
+    expect(isQuotaSnapshotV140({ ...quota, utcOffsets: nonsense })).toBe(true);
+    expect(isQuotaSnapshot({ ...quota, utcOffsets: nonsense })).toBe(false);
+
+    const session = analytics().session("session-1");
+    expect(isSessionSnapshotV140({ ...session, focusSessionId: 7 })).toBe(false);
+    expect(isSessionSnapshotV140({ ...session, utcOffsets: nonsense })).toBe(true);
   });
 
   it("rejects a table that is out of order, unrounded or out of range", () => {
