@@ -699,6 +699,44 @@ describe("the cache pill's label", () => {
     expect(pill.show(PROPS).tone).toBe("success");
   });
 
+  it("restarts the beat when a second mismatch lands mid-flash", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const { pill, selectionChanged } = createPill(baseFixture({ observed: observation() }));
+    const mismatch: CacheObserverModelMismatch = {
+      status: "mismatched",
+      selectedModel: { providerID: "openai", id: "gpt-5" },
+      cacheRoute: { providerID: "anthropic", id: "sonnet" },
+    };
+
+    // The pill subscribes on its first frame, so it has to have drawn once.
+    expect(pill.show(PROPS).tone).toBe("success");
+    // The first beat: `warning` from 100 ms to 280 ms.
+    selectionChanged("ses_main", mismatch);
+    vi.advanceTimersByTime(150);
+    expect(pill.show(PROPS).tone).toBe("warning");
+
+    // A second transition clears the flash in flight before it arms its own, so
+    // the tone drops back to `danger` and the 100 ms waits again
+    // (`74e8fcfd:src/native/cache-composer-pill.tsx:365-378`).
+    selectionChanged("ses_main", mismatch);
+    expect(pill.show(PROPS).tone).toBe("danger");
+    vi.advanceTimersByTime(99);
+    expect(pill.show(PROPS).tone).toBe("danger");
+    vi.advanceTimersByTime(1);
+    expect(pill.show(PROPS).tone).toBe("warning");
+
+    // The first flash would have ended here, at 280 ms. Its timer went with it,
+    // so the second beat is still lit.
+    vi.advanceTimersByTime(30);
+    expect(pill.show(PROPS).tone).toBe("warning");
+    // And the second flash ends 180 ms after its own start, at 430 ms.
+    vi.advanceTimersByTime(149);
+    expect(pill.show(PROPS).tone).toBe("warning");
+    vi.advanceTimersByTime(1);
+    expect(pill.show(PROPS).tone).toBe("danger");
+  });
+
   it("keeps the steady mismatch tone when the window asks for reduced motion", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(NOW));
