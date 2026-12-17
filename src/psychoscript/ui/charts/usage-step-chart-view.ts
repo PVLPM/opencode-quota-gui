@@ -17,10 +17,12 @@
  * normalized position inside the fitted image (`opencode.d.ts:1883-1914`), so no
  * measurement is taken and no geometry is rebuilt.
  *
- * Keys are the ones the dashboard's slider answered: left and right walk the steps,
- * Home and End take the ends, Escape clears. A surface only receives them while it
- * holds focus, so `focusable` is set although `onKeyDown` also turns it on
- * (`opencode.d.ts:2066-2076`).
+ * Keys are the ones the dashboard's slider answered
+ * (`74e8fcfd:src/ui/chart-inspection.ts:55-71`): left and right, up and down, walk
+ * the steps and clamp at both ends, Home and End take the ends, and a key that
+ * function did not answer changes nothing — it had no Escape either. A surface only
+ * receives them while it holds focus, so `focusable` is set although `onKeyDown`
+ * also turns it on (`opencode.d.ts:2066-2072`).
  *
  * The image is released when a new one replaces it, and the replacement is created
  * first: the host draws what the render returns, so the frame that swaps images
