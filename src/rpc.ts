@@ -10,6 +10,8 @@ import { isAnalyticsGroupQuery } from "./contracts/analytics-entity.js";
 import {
   type DashboardRpcCacheObserverEvent,
   isDashboardRpcCacheObserverEvent,
+  isDashboardRpcCacheObserverHistoryOutput,
+  isValidResourceId,
 } from "./contracts/cache-observer.js";
 import {
   type AnalyticsGroupQuery,
@@ -57,8 +59,11 @@ import {
 export {
   type DashboardRpcCacheObserverEvent,
   type DashboardRpcCacheObserverEventData,
+  type DashboardRpcCacheObserverHistoryInvocation,
+  type DashboardRpcCacheObserverHistoryOutput,
   isDashboardRpcCacheObserverEvent,
   isDashboardRpcCacheObserverEventData,
+  isDashboardRpcCacheObserverHistoryOutput,
 } from "./contracts/cache-observer.js";
 
 export const QUOTA_RPC_ID = "opencode-quota-gui";
@@ -246,8 +251,6 @@ export type DashboardRpcErrorDetails = {
   reason?: string;
 };
 
-const MAX_RESOURCE_ID_LENGTH = 256;
-
 const NO_INPUT = schema<DashboardRpcNoInput>(
   (value) =>
     value === undefined || (isObject(value) && Object.keys(value).length === 0)
@@ -302,10 +305,6 @@ const QUOTA_NOTIFICATION_KINDS: readonly DashboardRpcQuotaNotificationKind[] = [
   "provider-error",
 ];
 
-function isValidResourceId(value: string): boolean {
-  return value.length > 0 && value.length <= MAX_RESOURCE_ID_LENGTH && !hasControlCharacters(value);
-}
-
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
 }
@@ -325,6 +324,16 @@ function usageQuerySchema(): QuotaRpcSchema<UsageQuery> {
       : "range must be one of current, 24h, 7d, 30d, lifetime";
   });
 }
+
+/** Every session-scoped read takes exactly one session resource id. */
+const SESSION_ID_INPUT = schema<{ sessionId: string }>((value) => {
+  if (!isObject(value) || !hasExactKeys(value, ["sessionId"])) {
+    return "input must contain only sessionId";
+  }
+  return typeof value.sessionId === "string" && isValidResourceId(value.sessionId)
+    ? null
+    : "sessionId must be a non-empty resource id";
+});
 
 /**
  * The explicit typed dashboard RPC. Methods map to a dashboard data-source or
@@ -470,15 +479,18 @@ export const DashboardRpc = {
       errors: DASHBOARD_RPC_ERRORS,
     },
     session: {
-      input: schema<{ sessionId: string }>((value) => {
-        if (!isObject(value) || !hasExactKeys(value, ["sessionId"])) {
-          return "input must contain only sessionId";
-        }
-        return typeof value.sessionId === "string" && isValidResourceId(value.sessionId)
-          ? null
-          : "sessionId must be a non-empty resource id";
-      }),
+      input: SESSION_ID_INPUT,
       output: output(isSessionSnapshot),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    /**
+     * The one completed cache invocation a window may date an observation with:
+     * at most one, and none when the session has no eligible request since its
+     * last completed compaction. Additive: the 1.4.0 client never calls it.
+     */
+    cacheObserverHistory: {
+      input: SESSION_ID_INPUT,
+      output: output(isDashboardRpcCacheObserverHistoryOutput),
       errors: DASHBOARD_RPC_ERRORS,
     },
     settings: {

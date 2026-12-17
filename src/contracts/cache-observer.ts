@@ -7,7 +7,7 @@
  * browser-safe contracts, and `src/rpc.ts` re-exports them, which keeps the RPC
  * definition and every existing importer unchanged.
  *
- * Both guards stay strict: exact key sets, bounded resource ids, and a payload
+ * The guards stay strict: exact key sets, bounded resource ids, and a payload
  * that carries none of the session's content. A malformed or unsafe observation
  * is dropped rather than repaired, because a window that guessed at one would
  * compare a model the server never observed.
@@ -120,8 +120,12 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function isValidResourceId(value: string): boolean {
+export function isValidResourceId(value: string): boolean {
   return value.length > 0 && value.length <= MAX_RESOURCE_ID_LENGTH && !hasControlCharacters(value);
+}
+
+function isNonNegativeFiniteNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
 }
 
 /** Bounded single-line text for a user-facing notification event. */
@@ -389,5 +393,113 @@ export function isDashboardRpcCacheObserverEventData(
     Number.isFinite(value.at) &&
     value.at >= 0 &&
     isDashboardRpcCacheObserverEvent(value.cacheObserverEvent)
+  );
+}
+
+/**
+ * One completed cache invocation, projected from the host's own session
+ * messages.
+ *
+ * The projection never carries message content, tools, cost or the host's
+ * private ids: only the identity a window needs to date an observation, the
+ * selected route with the evidence that established it, and the reported
+ * token counts. Omitted fields mean the host did not report the category; a
+ * reported zero is a real value.
+ */
+export interface DashboardRpcCacheObserverHistoryInvocation {
+  sessionId: string;
+  messageId: string;
+  /** Physical assistant-message completion time; never a request start. */
+  completedAtMs: number;
+  /**
+   * The host request-dispatch side (`time.created`), omitted when absent,
+   * invalid, or later than completion. Never synthesized from completion.
+   */
+  dispatchAtMs?: number;
+  /** The selected model identity and the evidence basis that named it. */
+  route: {
+    providerId: string;
+    modelId: string;
+    variantId?: string;
+    basis: { source: string; reference: string };
+  };
+  counts: { fresh?: number; read?: number; write?: number };
+}
+
+/**
+ * The `cacheObserverHistory` answer: at most one invocation, and none when the
+ * session has no eligible request since its last completed compaction.
+ */
+export interface DashboardRpcCacheObserverHistoryOutput {
+  invocation?: DashboardRpcCacheObserverHistoryInvocation;
+}
+
+function isDashboardRpcCacheObserverHistoryRoute(value: unknown): boolean {
+  if (!isObject(value) || !hasOnlyKeys(value, ["providerId", "modelId", "variantId", "basis"])) {
+    return false;
+  }
+  if (typeof value.providerId !== "string" || !isValidResourceId(value.providerId)) return false;
+  if (typeof value.modelId !== "string" || !isValidResourceId(value.modelId)) return false;
+  if (value.variantId !== undefined) {
+    if (typeof value.variantId !== "string" || !isValidResourceId(value.variantId)) return false;
+  }
+  return (
+    isObject(value.basis) &&
+    hasExactKeys(value.basis, ["source", "reference"]) &&
+    isSafeNotificationText(value.basis.source, MAX_RESOURCE_ID_LENGTH) &&
+    isSafeNotificationText(value.basis.reference, MAX_RESOURCE_ID_LENGTH)
+  );
+}
+
+function isDashboardRpcCacheObserverHistoryCounts(value: unknown): boolean {
+  if (!isObject(value) || !hasOnlyKeys(value, ["fresh", "read", "write"])) return false;
+  return [value.fresh, value.read, value.write].every(
+    (count) => count === undefined || isNonNegativeFiniteNumber(count),
+  );
+}
+
+function isDashboardRpcCacheObserverHistoryInvocation(
+  value: unknown,
+): value is DashboardRpcCacheObserverHistoryInvocation {
+  if (
+    !isObject(value) ||
+    !hasOnlyKeys(value, [
+      "sessionId",
+      "messageId",
+      "completedAtMs",
+      "dispatchAtMs",
+      "route",
+      "counts",
+    ])
+  ) {
+    return false;
+  }
+  if (typeof value.sessionId !== "string" || !isValidResourceId(value.sessionId)) return false;
+  if (typeof value.messageId !== "string" || !isValidResourceId(value.messageId)) return false;
+  if (!isNonNegativeFiniteNumber(value.completedAtMs)) return false;
+  if (value.dispatchAtMs !== undefined && !isNonNegativeFiniteNumber(value.dispatchAtMs)) {
+    return false;
+  }
+  return (
+    isDashboardRpcCacheObserverHistoryRoute(value.route) &&
+    isDashboardRpcCacheObserverHistoryCounts(value.counts)
+  );
+}
+
+/**
+ * Strict runtime validation for the history answer, beside the DTO it admits.
+ *
+ * Like the event guards above, the key sets are exact at every level, so a
+ * response carrying a field this contract never declared — extra message
+ * content, say — is dropped rather than read as an observation.
+ */
+export function isDashboardRpcCacheObserverHistoryOutput(
+  value: unknown,
+): value is DashboardRpcCacheObserverHistoryOutput {
+  return (
+    isObject(value) &&
+    hasOnlyKeys(value, ["invocation"]) &&
+    (value.invocation === undefined ||
+      isDashboardRpcCacheObserverHistoryInvocation(value.invocation))
   );
 }

@@ -477,10 +477,13 @@ export const QuotaToastPlugin = Plugin.define({
 
     // Attach the native RPC transport to the same host runtime the web
     // transport receives. It is available when web is disabled or its bind
-    // failed, and it never constructs another source/snapshot/service.
+    // failed, and it never constructs another source/snapshot/service. The
+    // Session domain is the host's own read, so it joins the runtime here
+    // rather than being reconstructed by the transport.
     if (dashboardLease?.runtime && ctx.rpc) {
       try {
-        dashboardRpc = await registerDashboardRpc(ctx.rpc, dashboardLease.runtime, {
+        const rpcRuntime = { ...dashboardLease.runtime, session: ctx.session };
+        dashboardRpc = await registerDashboardRpc(ctx.rpc, rpcRuntime, {
           location: ctx.location,
           onWatchSnapshot: (attemptNonce) => {
             const at = Date.now();

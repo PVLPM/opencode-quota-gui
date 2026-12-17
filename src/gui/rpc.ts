@@ -47,6 +47,10 @@ import {
   type DashboardRpcWatchInput,
   type DashboardRpcWatchOutput,
 } from "../rpc.js";
+import {
+  type CacheObserverHistorySource,
+  createCacheObserverHistoryReader,
+} from "./cache-observer-history.js";
 import { GuiSettingsError } from "./config.js";
 import {
   DASHBOARD_ERROR_MESSAGES,
@@ -77,6 +81,12 @@ export interface DashboardRpcRuntime {
   readonly hostVersion?: string;
   /** Closed analytics worker state; reading it never starts the worker. */
   readonly analyticsState?: () => AnalyticsWorkerState;
+  /**
+   * Host session reads. Absent on a host that does not expose the Session
+   * domain, which makes the history read a controlled `internal` failure rather
+   * than an empty answer.
+   */
+  readonly session?: CacheObserverHistorySource;
 }
 
 /** The complete OpenCode location whose event stream this transport serves. */
@@ -297,6 +307,12 @@ function createHandlers(
     });
   }
 
+  // One in-flight history read per session for this registration: concurrent
+  // calls for the same session join it instead of loading the host's context
+  // twice, and the entry clears as the read settles.
+  const history =
+    runtime.session === undefined ? undefined : createCacheObserverHistoryReader(runtime.session);
+
   const handlers = {
     health: async (): Promise<DashboardHealth> => ({
       ...DASHBOARD_HEALTH,
@@ -318,6 +334,11 @@ function createHandlers(
     groups: (input, context) => guard(context, () => runtime.snapshots.groups(input)),
     project: (input, context) => guard(context, () => runtime.snapshots.project(input)),
     session: (input, context) => guard(context, () => runtime.snapshots.session(input)),
+    cacheObserverHistory: (input, context) =>
+      guard(context, async () => {
+        if (history === undefined) throw new Error("Cache observer history is unavailable");
+        return await history(input.sessionId);
+      }),
     settings: (_input, context) => guard(context, () => runtime.settings.settings()),
     saveSettings: (input, context) =>
       guard(context, async () => {

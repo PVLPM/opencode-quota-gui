@@ -85,6 +85,7 @@ describe("dashboard RPC definition", () => {
       "groups",
       "project",
       "session",
+      "cacheObserverHistory",
       "settings",
       "saveSettings",
       "saveVisibility",
@@ -199,6 +200,18 @@ describe("dashboard RPC definition", () => {
       methods.session.input,
       { sessionId: "" },
       "sessionId must be a non-empty resource id",
+    );
+
+    await expectAccepted(methods.cacheObserverHistory.input, { sessionId: "session-1" });
+    await expectRejected(
+      methods.cacheObserverHistory.input,
+      { sessionId: "" },
+      "sessionId must be a non-empty resource id",
+    );
+    await expectRejected(
+      methods.cacheObserverHistory.input,
+      { sessionId: "session-1", extra: true },
+      "input must contain only sessionId",
     );
   });
 
