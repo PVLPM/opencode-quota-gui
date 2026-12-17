@@ -121,11 +121,6 @@ export function modelIdentity(
   };
 }
 
-/** One row's model, as `provider/model#variant`, or nothing when either half is missing. */
-export function sessionModel(meta: CacheObserverSessionMeta | undefined): string | undefined {
-  return modelIdentity(meta)?.full;
-}
-
 /**
  * A 24-hour clock time in the given zone, through the product's en-GB
  * formatters, never the locale's 12-hour default. A time on another day also

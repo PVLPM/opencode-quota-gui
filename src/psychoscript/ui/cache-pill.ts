@@ -57,7 +57,6 @@ import {
   presentation,
   safeSegment,
   safeTitle,
-  sessionModel,
   WARMING_SEGMENT,
   WARMING_SPOKEN,
 } from "./cache-pill-model.js";
