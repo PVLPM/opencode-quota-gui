@@ -917,6 +917,35 @@ function surfaceProps(node: unknown): Record<string, unknown> {
   return (drawn[0]?.args[0] ?? {}) as Record<string, unknown>;
 }
 
+/**
+ * The box that owns the surface: the node the host reports the pointer's arrival
+ * and departure on, since a surface has no leave event of its own
+ * (`opencode.d.ts:1973-2104`).
+ */
+function plotBox(node: unknown): RenderedNode {
+  const drawn = allOf(node, "box").find((rendered) => {
+    const children = childrenOf(rendered);
+    return children.some((child) => (child as RenderedNode | null)?.kind === "surface");
+  });
+  expect(drawn).toBeDefined();
+  return drawn as RenderedNode;
+}
+
+/** The hover handler that box was given, so a test can move the pointer out. */
+function hoverOf(node: unknown): (event: { kind: "hover"; entered: boolean }) => void {
+  const props = plotBox(node).args[0] as Record<string, unknown>;
+  expect(props.onHover).toBeTypeOf("function");
+  return props.onHover as (event: { kind: "hover"; entered: boolean }) => void;
+}
+
+/** The crosshair's spacer: the box sized to the inspected step's own share. */
+function crosshairSpacer(node: unknown): RenderedNode | undefined {
+  return allOf(node, "box").find((rendered) => {
+    const props = rendered.args[0] as { w?: string } | undefined;
+    return typeof props?.w === "string" && props.w.endsWith("%");
+  });
+}
+
 /** The readout row: the only row in the tree laid out with a gap. */
 function readoutTexts(node: unknown): string[] {
   const row = allOf(node, "row").find((rendered) => {
@@ -1088,6 +1117,40 @@ describe("the usage step chart surface", () => {
     expect(spacer).toBeDefined();
     // The surface still draws the image it already had.
     expect(surfaceProps(drawn).image).toEqual({ id: 1 });
+    view.dispose();
+  });
+
+  it("clears the crosshair and the readout when the pointer leaves", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const input = chartInput();
+    const chart = buildUsageStepChart(input);
+    view.render(input);
+    const move = surfaceProps(view.render(input)).onPointerMove as (event: {
+      inside: boolean;
+      nx: number;
+      ny: number;
+    }) => void;
+    move({ inside: true, nx: 0.5, ny: 0.5 });
+    const inspected = view.inspected();
+    expect(inspected).toBeTypeOf("number");
+    expect(crosshairSpacer(view.render(input))).toBeDefined();
+    const hover = hoverOf(view.render(input));
+    // The pointer arriving says nothing about the step the keyboard chose, so
+    // only the departure clears (1.4.0's `onPointerLeave`,
+    // `74e8fcfd:src/ui/components/usage-window-chart.tsx:629`).
+    hover({ kind: "hover", entered: true });
+    expect(view.inspected()).toBe(inspected);
+    hover({ kind: "hover", entered: false });
+    expect(view.inspected()).toBeUndefined();
+    const cleared = view.render(input);
+    // Nothing is inspected, so nothing is drawn over the figure and nothing is
+    // read out under it: the crosshair and the readout both go.
+    expect(crosshairSpacer(cleared)).toBeUndefined();
+    expect(readoutTexts(cleared)).toEqual([]);
+    // The figure itself never moved: a leave costs a node, not a decode.
+    expect(images.created).toHaveLength(1);
+    expect(fires).toHaveLength(2);
     view.dispose();
   });
 

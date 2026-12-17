@@ -319,10 +319,24 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
         onKeyDown: (event: SurfaceKeyEvent) => keyAt(chart, event),
       });
       return ui.box({ key: "usage-step-chart-frame", w: "full", gap: 2 }, [
-        ui.box({ key: "usage-step-chart-plot", w: "full", h: chart.size.height }, [
-          surface,
-          step === undefined ? null : crosshair(chart, step),
-        ]),
+        ui.box(
+          {
+            key: "usage-step-chart-plot",
+            w: "full",
+            h: chart.size.height,
+            // A surface reports presses, moves, scrolls and keys, never the
+            // pointer's departure (`opencode.d.ts:1973-2104`), so the box
+            // around it carries the hover (`opencode.d.ts:939-940`) and clears
+            // the step the way 1.4.0's `onPointerLeave` did
+            // (`74e8fcfd:src/ui/components/usage-window-chart.tsx:629`). Only
+            // the departure clears: the keyboard's own inspection survives the
+            // pointer passing over the figure.
+            onHover: (event: UiEvent) => {
+              if (event.entered === false) inspect(undefined);
+            },
+          },
+          [surface, step === undefined ? null : crosshair(chart, step)],
+        ),
         chart.empty
           ? ui.text("No history in this range.", NOTE)
           : step === undefined
