@@ -60,6 +60,7 @@ import {
   temporalModelPhaseLabel,
   temporalPhaseLabel,
 } from "../../ui/temporal-format.js";
+import type { ReadFailure } from "../data/rpc.js";
 import type { Severity } from "./design.js";
 import { clampRingPercent } from "./percent.js";
 
@@ -343,15 +344,20 @@ export function quotaCards(
  * (`74e8fcfd:src/native/session-header-model.ts:534-539`, `:554`): a stale
  * answer draws no mark at all — last-known values are never dressed as this
  * poll's figures — and neither does a card whose own answer is stale or failing.
- * The panel still lists both, with their staleness and their errors.
+ * A read whose last attempt failed draws none either, even though it keeps the
+ * answer it had (`./state.ts`): v1.4.0's stale flag was that failure
+ * (`74e8fcfd:src/ui/view-model.ts:186-191`), not a flag inside the payload, so
+ * the figures survive a failed refresh in the panel alone. The panel still
+ * lists all of them, with their staleness and their errors.
  */
 export function headerTokens(
   snapshot: QuotaCardsSource,
   preferences: DisplayPreferences,
   hiddenCards: readonly string[],
   hiddenRows: readonly string[],
+  failure?: ReadFailure,
 ): TokenView[] {
-  if (snapshot.stale === true) return [];
+  if (failure !== undefined || snapshot.stale === true) return [];
   const tokens: TokenView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
     if (card.stale === true || card.errors.length > 0) continue;

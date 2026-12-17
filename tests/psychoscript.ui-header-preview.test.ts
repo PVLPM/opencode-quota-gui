@@ -29,9 +29,19 @@ import type {
   SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
 import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
+import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
 import { PREVIEW_CLOSE_DELAY_MS } from "../src/psychoscript/ui/header-preview.js";
 import type { Surface } from "../src/psychoscript/ui/surface.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
+
+/* The failure the strip has to answer for ----------------------------------- */
+
+/** One failed read, as the RPC seam reports it. */
+const TIMED_OUT: ReadFailure = {
+  kind: "timeout",
+  status: 0,
+  message: "The server did not answer in time.",
+};
 
 /* The fake view ------------------------------------------------------------- */
 
@@ -239,7 +249,13 @@ afterEach(() => {
 
 /** One surface whose reads answer at once, and whose writes are recorded. */
 function createHarness(
-  fields: { quota?: Partial<QuotaSnapshot>; active?: boolean; sessions?: string[] } = {},
+  fields: {
+    quota?: Partial<QuotaSnapshot>;
+    /** The quota read's last attempt failed, keeping the answer it had. */
+    failure?: ReadFailure;
+    active?: boolean;
+    sessions?: string[];
+  } = {},
 ) {
   const quota: QuotaSnapshot = { ...QUOTA, ...(fields.quota ?? {}) };
   let redraws = 0;
@@ -251,7 +267,7 @@ function createHarness(
     quota: {
       ensure: () => undefined,
       data: () => quota,
-      failure: () => undefined,
+      failure: () => fields.failure,
       version: () => "quota-1",
     },
     settings: {
@@ -371,6 +387,18 @@ function marksRow(tree: unknown): FakeNode {
   return keyed(tree, "row", "quota-marks");
 }
 
+/**
+ * The marks themselves: the strip's own focusable controls, one per card.
+ *
+ * They are the only rows that carry the button role and `focusable`, so nothing
+ * here depends on the row's accessible name.
+ */
+function marksOf(tree: unknown): FakeNode[] {
+  return nodesOf(tree, "row").filter(
+    (node) => propsOf(node).role === "button" && propsOf(node).focusable === true,
+  );
+}
+
 /** Fire one handler the render attached, as the host would. */
 function fire(node: FakeNode, name: string, event: Record<string, unknown>): void {
   const handler = propsOf(node)[name];
@@ -479,6 +507,26 @@ describe("the session header's combined preview", () => {
     expect(previewCards({ stale: true, providers }, preferences, [], [], QUOTA.temporal)).toEqual(
       [],
     );
+  });
+
+  it("hides the marks and the preview when a failed refresh keeps the answer", () => {
+    const harness = createHarness({ failure: TIMED_OUT });
+    const tree = harness.draw();
+
+    // A failed read keeps the answer it had and sets the failure beside it
+    // (`src/psychoscript/ui/state.ts`), so nothing in the payload is marked
+    // stale on its own. v1.4.0 built no header card for it at all — no mark and
+    // no preview row — because its `input.stale` was the read's own error
+    // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
+    // `74e8fcfd:src/ui/view-model.ts:186-191`).
+    expect(marksOf(tree)).toEqual([]);
+    expect(textsOf(previewBodyOf(tree))).not.toContain("Claude");
+    expect(textsOf(previewBodyOf(tree))).not.toContain("5h");
+
+    // The strip still draws: the peak/off-peak chips are the same answer's other
+    // half and carry no figure the failed read cast doubt on.
+    expect(tree).not.toBeNull();
+    expect(propsOf(previewTooltip(tree)).open).toBe(false);
   });
 
   it("hides and orders a row saved under one of its other shapes", () => {

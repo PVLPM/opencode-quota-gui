@@ -408,8 +408,23 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
     const preferences = preferencesOf(settings.data());
     const hiddenCards = settings.data()?.visibility.hiddenCards ?? [];
     const hiddenRows = settings.data()?.visibility.hiddenRows ?? [];
-    const tokens = headerTokens(snapshot, preferences, hiddenCards, hiddenRows);
-    const cards = previewCards(snapshot, preferences, hiddenCards, hiddenRows, snapshot.temporal);
+    // A refresh that did not land keeps the answer it had and sets the failure
+    // beside it (`./state.ts`), and v1.4.0 called that answer stale for it:
+    // `input.stale` was the read's own error
+    // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
+    // `74e8fcfd:src/ui/view-model.ts:186-191`). No mark is drawn for it.
+    const failure = quota.failure();
+    const tokens = headerTokens(snapshot, preferences, hiddenCards, hiddenRows, failure);
+    // The same read built no preview card either (`:534-539`, `:551`), and the
+    // preview decides that from the answer's own staleness, which is the one
+    // field a failed read has no way to set on a snapshot it kept.
+    const cards = previewCards(
+      failure === undefined ? snapshot : { ...snapshot, stale: true },
+      preferences,
+      hiddenCards,
+      hiddenRows,
+      snapshot.temporal,
+    );
     // The peak/off-peak half of the same answer: the phase the server evaluated
     // at this poll, and each model's own state. A clock in a render would make
     // the frame depend on when it was drawn, so the payload's own evaluation is

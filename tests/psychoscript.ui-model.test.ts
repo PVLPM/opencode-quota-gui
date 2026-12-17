@@ -16,8 +16,16 @@ import type {
   QuotaCardRow,
 } from "../src/contracts/dashboard.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
+import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
 import { headerTokens } from "../src/psychoscript/ui/model.js";
 import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
+
+/** One failed read, as the RPC seam reports it. */
+const TIMED_OUT: ReadFailure = {
+  kind: "timeout",
+  status: 0,
+  message: "The server did not answer in time.",
+};
 
 /** The used share, so a row's own `percentUsed` is the figure asserted here. */
 const PREFERENCES: DisplayPreferences = { percentMode: "used", detailed: true };
@@ -158,5 +166,28 @@ describe("the session header's marks", () => {
     expect(
       headerTokens({ providers: { cards } }, PREFERENCES, [], []).map((token) => token.key),
     ).toEqual(["github-copilot"]);
+  });
+
+  it("draws no mark from an answer a failed refresh left behind", () => {
+    const kept = card({
+      cardId: "github-copilot",
+      providerLabel: "GitHub Copilot",
+      rows: [percentRow("monthly", "Monthly", 20)],
+    });
+    const snapshot = { providers: { cards: [kept] } };
+
+    // A failed read keeps the answer it had and sets the failure, so nothing in
+    // the snapshot is marked stale on its own (`src/psychoscript/ui/state.ts`).
+    // v1.4.0 dropped every header card for it anyway: its `input.stale` was the
+    // read's own error, not the payload's flag
+    // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
+    // `74e8fcfd:src/ui/view-model.ts:186-191`).
+    expect(headerTokens(snapshot, PREFERENCES, [], [], TIMED_OUT)).toEqual([]);
+
+    // The same answer with the read intact draws its mark, so the case above is
+    // the failure's doing and not the snapshot's shape.
+    expect(headerTokens(snapshot, PREFERENCES, [], []).map((token) => token.key)).toEqual([
+      "github-copilot",
+    ]);
   });
 });
