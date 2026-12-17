@@ -2,7 +2,7 @@ import type { JsonValue, SettingsSnapshot, SettingsWriteResult } from "../contra
 import { isRecord, isText } from "../contracts/dto-guards";
 import { AUTO_RESUME_SUPPORTED_PROVIDER_LABELS } from "../contracts/provider-auto-resume";
 import { isLegacyImportKey } from "../contracts/settings";
-import type { DisplayPreferences } from "./components/quota-card";
+import type { DisplayPreferences } from "./quota-semantics";
 
 /**
  * Settings model (design spec §5.4, §7, §10; R14, R15).

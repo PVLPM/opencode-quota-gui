@@ -1,30 +1,54 @@
-import type { Attention, Toasts } from "@opencode/plugin/gui";
 import type { SettingsSnapshot } from "../contracts/dashboard.js";
-import type { NativeCacheObserverModelMismatchTransition } from "./cache-observer-runtime.js";
-import type { NativeDashboardConnection } from "./dashboard-client.js";
+import type { DashboardConnection } from "./connection-state.js";
+import { createNotificationIdGate } from "./notification-id-gate.js";
+import type { NotificationHost } from "./quota-notification-presenter.js";
 
-const MAX_REMEMBERED_TRANSITIONS = 128;
 const TITLE = "Selected model changed";
 const DESCRIPTION =
   "The selected model differs from the route of the last cache observation. The existing estimate is preserved until new cache activity is observed.";
 
-export interface ModelMismatchNotificationSource {
-  subscribeModelMismatchTransitions(
-    listener: (transition: NativeCacheObserverModelMismatchTransition) => void,
-  ): () => void;
+/**
+ * The transition fields a notice reads.
+ *
+ * The observation layer's transition carries more (`atMs`, the previous and
+ * current comparisons); naming only what a notice uses keeps this rule free of
+ * the observation runtime's transport and Node dependencies, so the GUI
+ * window's VM can present a mismatch too.
+ */
+export interface ModelMismatchTransitionNotice {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly current: { readonly status: "unknown" | "matched" | "mismatched" };
 }
 
-export interface ModelMismatchNotificationHost {
-  readonly toast: Pick<Toasts, "show">;
-  readonly attention: Pick<Attention, "notify">;
+export interface ModelMismatchNotificationSource {
+  subscribeModelMismatchTransitions(
+    listener: (transition: ModelMismatchTransitionNotice) => void,
+  ): () => void;
 }
 
 export interface ModelChangeToastSettingsSource {
   settings(): Promise<SettingsSnapshot>;
-  connection(): NativeDashboardConnection;
-  onConnectionChange(listener: (state: NativeDashboardConnection) => void): () => void;
+  connection(): DashboardConnection;
+  onConnectionChange(listener: (state: DashboardConnection) => void): () => void;
   subscribeSettingsChanged(listener: () => void): () => void;
   onReconnect(listener: () => void): () => void;
+}
+
+/**
+ * The focused-toast policy a settings snapshot declares, or nothing when it does
+ * not say.
+ *
+ * The value is nested in the notification policy object and may be absent on an
+ * older server, so a caller keeps the preference it already has instead of
+ * reading a missing field as "off". Both the transports that follow the
+ * settings lifecycle and the window that reads them on demand share this read.
+ */
+export function modelChangeToastPolicy(snapshot: SettingsSnapshot): boolean | undefined {
+  const policy = snapshot.values.nativeQuotaNotifications;
+  if (typeof policy !== "object" || policy === null || Array.isArray(policy)) return undefined;
+  const flag = (policy as Record<string, unknown>).modelChangeToastEnabled;
+  return typeof flag === "boolean" ? flag : undefined;
 }
 
 /** Keeps the focused-toast preference in step with the window's live settings lifecycle. */
@@ -45,15 +69,8 @@ export function createModelChangeToastSetting(source: ModelChangeToastSettingsSo
       void source.settings().then(
         (snapshot) => {
           if (stopped || version !== readVersion) return;
-          const policy = snapshot.values.nativeQuotaNotifications;
-          if (
-            typeof policy === "object" &&
-            policy !== null &&
-            !Array.isArray(policy) &&
-            typeof policy.modelChangeToastEnabled === "boolean"
-          ) {
-            enabled = policy.modelChangeToastEnabled;
-          }
+          const policy = modelChangeToastPolicy(snapshot);
+          if (policy !== undefined) enabled = policy;
           pending = false;
         },
         () => {
@@ -101,13 +118,13 @@ export function createModelChangeToastSetting(source: ModelChangeToastSettingsSo
 export function startModelMismatchNotificationSubscription(options: {
   readonly source: ModelMismatchNotificationSource;
   readonly currentSession: () => { readonly id: string; readonly builtin: boolean } | undefined;
-  readonly host: ModelMismatchNotificationHost;
+  readonly host: NotificationHost;
   readonly focused: () => boolean;
   /** Gates only the focused-window toast; detection and background notifications stay active. */
   readonly modelChangeToastEnabled?: () => boolean;
 }): () => void {
   let stopped = false;
-  const delivered = new Set<string>();
+  const delivered = createNotificationIdGate();
 
   const release = options.source.subscribeModelMismatchTransitions((transition) => {
     if (stopped || transition.current.status !== "mismatched") return;
@@ -118,12 +135,7 @@ export function startModelMismatchNotificationSubscription(options: {
       return;
     }
     if (current?.builtin !== true || current.id !== transition.sessionId) return;
-    if (delivered.has(transition.id)) return;
-    delivered.add(transition.id);
-    if (delivered.size > MAX_REMEMBERED_TRANSITIONS) {
-      const oldest = delivered.values().next().value;
-      if (oldest !== undefined) delivered.delete(oldest);
-    }
+    if (!delivered.accept(transition.id)) return;
 
     let focused = false;
     try {
@@ -153,7 +165,7 @@ export function startModelMismatchNotificationSubscription(options: {
   return () => {
     if (stopped) return;
     stopped = true;
-    delivered.clear();
+    delivered.reset();
     release();
   };
 }

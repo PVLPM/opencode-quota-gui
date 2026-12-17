@@ -26,6 +26,7 @@ import {
   type ImportedHistoryDeleter,
   type JsonValue,
 } from "../contracts/dashboard.js";
+import { hasControlCharacters, hasExactKeys } from "../contracts/guards.js";
 import { DEFAULT_RANGE_KEY, isRangeKey, type RangeKey } from "../contracts/ranges.js";
 import { isUsageImportHarness, isUsageRangeKey, type UsageRangeKey } from "../contracts/usage.js";
 import { GuiSettingsError } from "./config.js";
@@ -161,11 +162,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(record);
-  return actual.length === keys.length && actual.every((key) => keys.includes(key));
-}
-
 function isJsonValue(value: unknown): value is JsonValue {
   if (value === null || typeof value === "string" || typeof value === "boolean") return true;
   if (Number.isFinite(value)) return true;
@@ -257,14 +253,6 @@ function readRawBody(req: IncomingMessage): Promise<BodyOutcome> {
     req.on("error", () => settle({ ok: false, tooLarge: false, body: "" }));
     req.on("aborted", () => settle({ ok: false, tooLarge: false, body: "" }));
   });
-}
-
-function hasControlCharacters(value: string): boolean {
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
 }
 
 function decodeSegments(pathname: string): string[] | undefined {
