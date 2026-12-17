@@ -91,6 +91,18 @@ function offsetAt(ms: number, timeZone: string): number {
   );
 }
 
+/**
+ * The zone's offset from UTC at `ms`, in seconds — the payload-facing form of
+ * {@link offsetAt}.
+ *
+ * It exists so the host's dated payloads can be built without a second `Intl`
+ * part reader beside this one: a payload carries an offset table, and this is
+ * the function that says what a table entry is (`UtcOffsetSpan.offsetSeconds`).
+ */
+export function zoneOffsetSeconds(ms: number, timeZone: string): number {
+  return Math.round(offsetAt(ms, timeZone) / 1000);
+}
+
 function labelFor(parts: ZonedParts, unit: ZonedUnit): WallLabel {
   if (unit === "month") return { year: parts.year, month: parts.month, day: 1, hour: 0 };
   if (unit === "week") {

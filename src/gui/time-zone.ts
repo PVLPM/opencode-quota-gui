@@ -13,7 +13,7 @@
  */
 
 import type { UtcOffsetSpan } from "../contracts/dashboard.js";
-import { isValidTimeZone } from "../contracts/time-zone.js";
+import { isValidTimeZone, zoneOffsetSeconds } from "../contracts/time-zone.js";
 
 /** IANA zone of the machine hosting the plugin; `"UTC"` only if Intl is unusable. */
 export function resolveHostTimeZone(): string {
@@ -41,55 +41,28 @@ const TABLE_MARGIN_MS = 2 * 24 * 3_600_000;
  *
  * A zone changes offset at most twice a year in practice, and never twice inside
  * a day in the modern tz database, so a day step cannot step over a transition;
- * each step that does show a change is refined to the exact second below.
+ * each step that does show a change is refined to the exact second below. A span
+ * far longer than a year — a payload dating a reset in 2099, or an error whose
+ * retry time sits near the end of the epoch — would otherwise cost one `Intl`
+ * read per day of it, so the step stretches with the span instead and the probe
+ * count stays bounded. Real transitions are months apart, so a stretched grid
+ * still separates them.
  */
 const TRANSITION_PROBE_STEP_MS = 24 * 3_600_000;
 
-const offsetFormatters = new Map<string, Intl.DateTimeFormat>();
-
-function offsetFormatterFor(timeZone: string): Intl.DateTimeFormat {
-  const cached = offsetFormatters.get(timeZone);
-  if (cached) return cached;
-  const formatter = new Intl.DateTimeFormat("en-US", {
-    timeZone,
-    hourCycle: "h23",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-  });
-  offsetFormatters.set(timeZone, formatter);
-  return formatter;
-}
-
-function readPart(parts: Intl.DateTimeFormatPart[], type: Intl.DateTimeFormatPartTypes): number {
-  const part = parts.find((entry) => entry.type === type);
-  const value = part === undefined ? Number.NaN : Number(part.value);
-  return Number.isFinite(value) ? value : Number.NaN;
-}
+/** The most probes one table costs, however far apart its instants are. */
+const MAX_PROBE_COUNT = 750;
 
 /**
- * The zone's offset from UTC at `ms`, in seconds: the wall clock there minus the
- * instant, so `ms + offsetSeconds * 1000` read as UTC is that wall clock.
+ * The window a table can date, and the reason it is not the whole epoch.
  *
- * Truncated to the whole second first, because the parts carry no milliseconds
- * and a sub-second instant would otherwise look like an offset change.
+ * Outside it the platform's rules are extrapolation, no dated field of a real
+ * payload lands there, and an instant near the edge of `Date`'s range would cost
+ * a hundred thousand years of probing for nothing. An instant outside the window
+ * is dated with the nearest entry, which is the window's own edge.
  */
-export function utcOffsetSeconds(ms: number, timeZone: string): number {
-  const whole = Math.floor(ms / 1000) * 1000;
-  const parts = offsetFormatterFor(timeZone).formatToParts(new Date(whole));
-  const wallClockMs = Date.UTC(
-    readPart(parts, "year"),
-    readPart(parts, "month") - 1,
-    readPart(parts, "day"),
-    readPart(parts, "hour") % 24,
-    readPart(parts, "minute"),
-    readPart(parts, "second"),
-  );
-  return Math.round((wallClockMs - whole) / 1000);
-}
+const TABLE_WINDOW_START_MS = Date.UTC(1900, 0, 1);
+const TABLE_WINDOW_END_MS = Date.UTC(2100, 0, 1);
 
 /** The first whole second in `(low, high]` whose offset is `highOffset`. */
 function firstSecondWithOffset(
@@ -101,11 +74,16 @@ function firstSecondWithOffset(
   let before = low;
   let after = high;
   while (after - before > 1000) {
-    const middle = before + Math.floor((after - before) / 2000) * 1000;
-    if (utcOffsetSeconds(middle, timeZone) === highOffset) after = middle;
+    const middle = before + Math.max(1000, Math.floor((after - before) / 2000) * 1000);
+    if (zoneOffsetSeconds(middle, timeZone) === highOffset) after = middle;
     else before = middle;
   }
   return after;
+}
+
+/** The probe step a span earns: a day when it can afford one, stretched otherwise. */
+function probeStepMs(spanMs: number): number {
+  return Math.ceil(Math.max(TRANSITION_PROBE_STEP_MS, spanMs / MAX_PROBE_COUNT) / 1000) * 1000;
 }
 
 /**
@@ -118,7 +96,9 @@ function firstSecondWithOffset(
  * of the change for up to half the year.
  *
  * An unusable zone falls back to `"UTC"`, matching `resolveHostTimeZone`, so a
- * payload never carries a table the platform refused to compute.
+ * payload never carries a table the platform refused to compute. An instant
+ * outside {@link TABLE_WINDOW_START_MS}..{@link TABLE_WINDOW_END_MS} is dated
+ * with the nearest entry rather than widening the search.
  */
 export function utcOffsetTable(instants: readonly number[], timeZone: string): UtcOffsetSpan[] {
   let earliest = Number.POSITIVE_INFINITY;
@@ -131,16 +111,23 @@ export function utcOffsetTable(instants: readonly number[], timeZone: string): U
   if (earliest > latest) return [];
 
   const zone = isValidTimeZone(timeZone) ? timeZone : "UTC";
-  const startMs = Math.floor((earliest - TABLE_MARGIN_MS) / 1000) * 1000;
-  const endMs = Math.ceil((latest + TABLE_MARGIN_MS) / 1000) * 1000;
+  const startMs = Math.min(
+    TABLE_WINDOW_END_MS,
+    Math.max(TABLE_WINDOW_START_MS, Math.floor((earliest - TABLE_MARGIN_MS) / 1000) * 1000),
+  );
+  const endMs = Math.min(
+    TABLE_WINDOW_END_MS,
+    Math.max(TABLE_WINDOW_START_MS, Math.ceil((latest + TABLE_MARGIN_MS) / 1000) * 1000),
+  );
   const spans: UtcOffsetSpan[] = [
-    { fromMs: startMs, offsetSeconds: utcOffsetSeconds(startMs, zone) },
+    { fromMs: startMs, offsetSeconds: zoneOffsetSeconds(startMs, zone) },
   ];
   let current = spans[0]!.offsetSeconds;
+  const stepMs = probeStepMs(endMs - startMs);
 
-  for (let probe = startMs; probe < endMs; probe += TRANSITION_PROBE_STEP_MS) {
-    const next = Math.min(probe + TRANSITION_PROBE_STEP_MS, endMs);
-    const nextOffset = utcOffsetSeconds(next, zone);
+  for (let probe = startMs; probe < endMs; probe += stepMs) {
+    const next = Math.min(probe + stepMs, endMs);
+    const nextOffset = zoneOffsetSeconds(next, zone);
     if (nextOffset === current) continue;
     const transitionMs = firstSecondWithOffset(probe, next, nextOffset, zone);
     spans.push({ fromMs: transitionMs, offsetSeconds: nextOffset });

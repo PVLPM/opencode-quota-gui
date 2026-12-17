@@ -12,9 +12,10 @@ import {
   isQuotaSnapshot,
   isSessionSnapshot,
 } from "../src/contracts/dto-guards.js";
+import { zoneOffsetSeconds } from "../src/contracts/time-zone.js";
 import { createUsageAnalytics, type UsageAnalyticsDataset } from "../src/gui/aggregation.js";
 import { createAnalyticsModel } from "../src/gui/analytics-model.js";
-import { utcOffsetSeconds, utcOffsetTable } from "../src/gui/time-zone.js";
+import { utcOffsetTable } from "../src/gui/time-zone.js";
 import type {
   OpenCodeProjectInfo,
   OpenCodeRawAssistantRow,
@@ -36,6 +37,13 @@ const DAY_MS = 86_400_000;
 /** 2026-03-29T01:00:00Z: Europe/London's spring-forward and the +01:00 change. */
 const LONDON_SPRING_FORWARD_MS = Date.UTC(2026, 2, 29, 1, 0, 0);
 const NOW = Date.UTC(2026, 2, 30, 12, 0, 0);
+
+/**
+ * The most entries a table may carry: its probe budget, plus the transitions the
+ * grid can refine inside that span. A table that grows with the days of its span
+ * instead of with its transitions fails here.
+ */
+const MAX_PROBES_UNDER_TEST = 760;
 
 function assistantRow(
   sessionID: string,
@@ -131,7 +139,7 @@ describe("utcOffsetTable", () => {
       expect(table[index]!.fromMs).toBeGreaterThan(table[index - 1]!.fromMs);
     }
     // The last entry covers the latest instant, so nothing falls off the end.
-    expect(offsetAt(table, latest)).toBe(utcOffsetSeconds(latest, "America/New_York"));
+    expect(offsetAt(table, latest)).toBe(zoneOffsetSeconds(latest, "America/New_York"));
   });
 
   it("keeps a half-hour DST shift, which is not a whole-hour change", () => {
@@ -146,6 +154,29 @@ describe("utcOffsetTable", () => {
   it("collapses a zone without transitions to one entry", () => {
     const table = utcOffsetTable([Date.UTC(2025, 0, 1), Date.UTC(2026, 0, 1)], "Asia/Kolkata");
     expect(table).toEqual([{ fromMs: expect.any(Number), offsetSeconds: 19800 }]);
+  });
+
+  it("bounds the probes for an instant far past the platform's rules", () => {
+    // An error's retry time near the end of the epoch used to cost one `Intl`
+    // read per day of the span — a quarter of a million years of them — and the
+    // payload that carried it never came back. The grid stretches instead.
+    const farFuture = 9e15;
+    const table = utcOffsetTable([NOW, farFuture], "Europe/London");
+
+    expect(table.length).toBeGreaterThan(1);
+    expect(table.length).toBeLessThanOrEqual(MAX_PROBES_UNDER_TEST);
+    // Past the window the nearest entry dates it: the table's own edge.
+    expect(offsetAt(table, farFuture)).toBe(table[table.length - 1]!.offsetSeconds);
+    for (let index = 1; index < table.length; index += 1) {
+      expect(table[index]!.fromMs).toBeGreaterThan(table[index - 1]!.fromMs);
+      expect(Number.isInteger(table[index]!.offsetSeconds)).toBe(true);
+    }
+  });
+
+  it("starts a table for an instant past the window at the window's edge", () => {
+    expect(utcOffsetTable([9e15], "UTC")).toEqual([
+      { fromMs: Date.UTC(2100, 0, 1), offsetSeconds: 0 },
+    ]);
   });
 
   it("falls back to UTC for a zone the platform refuses, and to nothing for no instant", () => {
@@ -166,7 +197,7 @@ describe("payloads carry the table", () => {
     // A bucket that opens or closes on a transition must read the right side.
     for (const bucket of usage.buckets) {
       for (const instant of [bucket.startMs, bucket.endMs]) {
-        expect(offsetAt(table, instant)).toBe(utcOffsetSeconds(instant, usage.timeZone));
+        expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, usage.timeZone));
       }
     }
     expect(table.map((entry) => entry.offsetSeconds)).toContain(3600);
@@ -180,7 +211,7 @@ describe("payloads carry the table", () => {
     for (const step of session.steps) {
       for (const instant of [step.atMs, step.createdAtMs]) {
         if (instant === undefined) continue;
-        expect(offsetAt(table, instant)).toBe(utcOffsetSeconds(instant, session.timeZone));
+        expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, session.timeZone));
       }
     }
   });
@@ -192,7 +223,7 @@ describe("payloads carry the table", () => {
     expect(table.length).toBeGreaterThan(0);
     for (const bucket of groups.buckets) {
       for (const instant of [bucket.startMs, bucket.endMs]) {
-        expect(offsetAt(table, instant)).toBe(utcOffsetSeconds(instant, groups.timeZone));
+        expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, groups.timeZone));
       }
     }
   });

@@ -103,22 +103,25 @@ interface WallClock {
   second: number;
 }
 
+/** `23/11/2026, 23:05` — the date-and-minute head both timestamp forms share. */
+function dateAndMinute(clock: WallClock): string {
+  return `${pad(clock.day)}/${pad(clock.month)}/${clock.year}, ${pad(clock.hour)}:${pad(clock.minute)}`;
+}
+
 /** `23/11/2026, 23:05:04` — the v1.4.0 `formatTimestamp`. */
 export function formatTimestamp(ms: number | undefined, offsetAt: ZoneOffset): string {
   if (ms === undefined || !Number.isFinite(ms)) return "—";
   const clock = wallClockOf(ms, offsetAt);
-  return `${pad(clock.day)}/${pad(clock.month)}/${clock.year}, ${pad(clock.hour)}:${pad(
-    clock.minute,
-  )}:${pad(clock.second)}`;
+  return `${dateAndMinute(clock)}:${pad(clock.second)}`;
 }
 
-/** `23/11/2026, 23:05` — the v1.4.0 `formatTimestampMinutes`. */
+/**
+ * `23/11/2026, 23:05` — the v1.4.0 `formatTimestampMinutes`, which is the same
+ * date and clock as `formatTimestamp` with the seconds left off.
+ */
 export function formatTimestampMinutes(ms: number | undefined, offsetAt: ZoneOffset): string {
   if (ms === undefined || !Number.isFinite(ms)) return "—";
-  const clock = wallClockOf(ms, offsetAt);
-  return `${pad(clock.day)}/${pad(clock.month)}/${clock.year}, ${pad(clock.hour)}:${pad(
-    clock.minute,
-  )}`;
+  return dateAndMinute(wallClockOf(ms, offsetAt));
 }
 
 /** `23/11/2026` — the v1.4.0 `formatDateOnly`. */
@@ -188,24 +191,30 @@ interface WallLabel {
   hour: number;
 }
 
+/** A label written as the calendar fields a `Date` reads back. */
+function labelOf(date: Date, hour: number): WallLabel {
+  return {
+    year: date.getUTCFullYear(),
+    month: date.getUTCMonth() + 1,
+    day: date.getUTCDate(),
+    hour,
+  };
+}
+
+/** The label a unit opens at, from the wall clock that contains `ms`. */
 function wallLabelOf(clock: WallClock, unit: ZonedUnit): WallLabel {
   if (unit === "month") return { year: clock.year, month: clock.month, day: 1, hour: 0 };
   if (unit === "week") {
+    // Monday first: a local Sunday belongs to the week that opened six days
+    // earlier. The weekday of a calendar date is the same in every zone.
     const weekday = new Date(Date.UTC(clock.year, clock.month - 1, clock.day)).getUTCDay();
-    const monday = new Date(Date.UTC(clock.year, clock.month - 1, clock.day - ((weekday + 6) % 7)));
-    return {
-      year: monday.getUTCFullYear(),
-      month: monday.getUTCMonth() + 1,
-      day: monday.getUTCDate(),
-      hour: 0,
-    };
+    return labelOf(
+      new Date(Date.UTC(clock.year, clock.month - 1, clock.day - ((weekday + 6) % 7))),
+      0,
+    );
   }
-  return {
-    year: clock.year,
-    month: clock.month,
-    day: clock.day,
-    hour: unit === "hour" ? clock.hour : 0,
-  };
+  const day = unit === "hour" ? clock.hour : 0;
+  return { year: clock.year, month: clock.month, day: clock.day, hour: day };
 }
 
 function naiveMsOf(label: WallLabel): number {
@@ -290,27 +299,15 @@ function firstInstantAfterGap(ms: number, unit: ZonedUnit, offsetAt: ZoneOffset)
   return naiveMs;
 }
 
+/** The next label of the same unit: one hour, one day, seven days, one month. */
 function shiftLabel(label: WallLabel, unit: ZonedUnit): WallLabel {
-  if (unit === "hour") {
-    const next = new Date(Date.UTC(label.year, label.month - 1, label.day, label.hour + 1));
-    return {
-      year: next.getUTCFullYear(),
-      month: next.getUTCMonth() + 1,
-      day: next.getUTCDate(),
-      hour: next.getUTCHours(),
-    };
-  }
-  const days = unit === "week" ? 7 : 1;
   const next =
-    unit === "month"
-      ? new Date(Date.UTC(label.year, label.month, 1))
-      : new Date(Date.UTC(label.year, label.month - 1, label.day + days));
-  return {
-    year: next.getUTCFullYear(),
-    month: next.getUTCMonth() + 1,
-    day: next.getUTCDate(),
-    hour: 0,
-  };
+    unit === "hour"
+      ? new Date(Date.UTC(label.year, label.month - 1, label.day, label.hour + 1))
+      : unit === "month"
+        ? new Date(Date.UTC(label.year, label.month, 1))
+        : new Date(Date.UTC(label.year, label.month - 1, label.day + (unit === "week" ? 7 : 1)));
+  return labelOf(next, unit === "hour" ? next.getUTCHours() : 0);
 }
 
 /**
