@@ -176,7 +176,9 @@ function dashboardList(surface: Surface, view: View, settings: SettingsSnapshot)
 
 export function renderSettingsPage(surface: Surface, view: View): UiNode {
   surface.reads.settings.ensure();
-  surface.reads.home.ensure();
+  // The visibility list draws the quota answer's cards; it asks for that read
+  // where it is drawn, and the version below carries it so the list redraws.
+  surface.reads.quota.ensure();
 
   const settings = surface.reads.settings.data();
   const failure = surface.reads.settings.failure();
@@ -185,7 +187,7 @@ export function renderSettingsPage(surface: Surface, view: View): UiNode {
   // reports it, so a second failure with a new reason has to rebuild the memo.
   // `SettingsPageProps.target` is not here on purpose — it names the entry the
   // host scrolls to, and the rows that carry those ids are already drawn.
-  const version = `${surface.reads.settings.version()}|${surface.reads.home.version()}|${
+  const version = `${surface.reads.settings.version()}|${surface.reads.quota.version()}|${
     surface.state.revision
   }|${write.status}|${write.message ?? ""}`;
 

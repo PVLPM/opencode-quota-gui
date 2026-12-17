@@ -183,8 +183,14 @@ export function visibilityList(
   note: string,
   sectionId: string = CONTROL_IDS.visibility,
 ): UiNode {
-  const home = surface.reads.home;
-  const snapshot = home.data();
+  // The cards to switch are the quota answer's, the same read the tab and the
+  // header strip draw: the home answer's own `providers` is the empty set the
+  // window's home read always carried, so this list could only ever say
+  // "0 of 0". The list asks for that read itself, the way every section that
+  // draws a read does.
+  const quota = surface.reads.quota;
+  quota.ensure();
+  const snapshot = quota.data();
   const cards =
     snapshot === undefined
       ? []
@@ -193,7 +199,7 @@ export function visibilityList(
           displayPreferencesFromValues(settings.values),
           [],
           [],
-          surface.zoneOf(snapshot.usage.utcOffsets),
+          surface.zoneOf(snapshot.utcOffsets),
         );
   const shown = cards.filter(
     (card) => !settings.visibility.hiddenCards.includes(card.cardId),
@@ -212,7 +218,7 @@ export function visibilityList(
           description: visibilitySummary(
             cards.length,
             shown,
-            home.failure(),
+            quota.failure(),
             snapshot === undefined,
           ),
         },

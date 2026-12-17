@@ -68,43 +68,55 @@ function createFakeView() {
 
 /* Fixtures ------------------------------------------------------------------ */
 
+/**
+ * The cards a quota read carries: one provider with a window, one that failed.
+ *
+ * They are the quota answer's, not the home answer's, because that is where the
+ * server puts them: the window's home read fills `providers` with the empty set
+ * (`src/gui/sources.ts` — `cards: []`, `enabledProviders: []`) and the quota
+ * read is the one that polls providers. A home fixture that carried cards made
+ * the panel's old home-sourced Quota tab look right in a test and empty in the
+ * window.
+ */
+const QUOTA_CARDS: QuotaSnapshot["providers"]["cards"] = [
+  {
+    cardId: "github-copilot",
+    providerId: "github-copilot",
+    providerLabel: "GitHub Copilot",
+    labelSource: "provider",
+    rows: [
+      {
+        rowId: "monthly",
+        label: "Monthly",
+        kind: "percent",
+        resultType: "allowance",
+        percentRemaining: 62,
+        percentUsed: 38,
+        countdown: "12d",
+        detailRows: [{ label: "Requests", value: "620 of 1000" }],
+      },
+    ],
+    primaryQuotaWindows: [{ rowId: "monthly", slot: 0 }],
+    errors: [],
+  },
+  {
+    cardId: "openai",
+    providerId: "openai",
+    providerLabel: "OpenAI",
+    labelSource: "provider",
+    rows: [],
+    errors: [{ label: "Quota", message: "The plan read timed out." }],
+  },
+];
+
 const HOME: HomeSnapshot = {
   generatedAtMs: 1_700_000_000_000,
   range: "7d",
   stale: false,
   providers: {
     polledAtMs: 1_700_000_000_000,
-    enabledProviders: "auto",
-    cards: [
-      {
-        cardId: "github-copilot",
-        providerId: "github-copilot",
-        providerLabel: "GitHub Copilot",
-        labelSource: "provider",
-        rows: [
-          {
-            rowId: "monthly",
-            label: "Monthly",
-            kind: "percent",
-            resultType: "allowance",
-            percentRemaining: 62,
-            percentUsed: 38,
-            countdown: "12d",
-            detailRows: [{ label: "Requests", value: "620 of 1000" }],
-          },
-        ],
-        primaryQuotaWindows: [{ rowId: "monthly", slot: 0 }],
-        errors: [],
-      },
-      {
-        cardId: "openai",
-        providerId: "openai",
-        providerLabel: "OpenAI",
-        labelSource: "provider",
-        rows: [],
-        errors: [{ label: "Quota", message: "The plan read timed out." }],
-      },
-    ],
+    enabledProviders: [],
+    cards: [],
   },
   usage: {
     range: "7d",
@@ -326,12 +338,16 @@ const ACTIVITY: UsageActivitySnapshot = {
   importedActivity: [],
 };
 
-/** The quota answer the session header draws, with a provider in each phase. */
+/** The quota answer the session header draws and the panel's tab lists. */
 const QUOTA: QuotaSnapshot = {
   generatedAtMs: 1_700_000_000_000,
   stale: false,
   timeZone: "UTC",
-  providers: HOME.providers,
+  providers: {
+    cards: QUOTA_CARDS,
+    enabledProviders: "auto",
+    polledAtMs: 1_700_000_000_000,
+  },
   temporal: {
     generatedAtMs: 1_700_000_000_000,
     snapshot: { revision: "pinned-1", generatedAtMs: 1_700_000_000_000 },
@@ -826,7 +842,17 @@ function usageWithTable(): HomeSnapshot["usage"] {
 
 describe("the dates the panel draws", () => {
   it("closes the quota tab with v1.4.0's polled footer, in the payload's zone", async () => {
-    const harness = createHarness({ usage: usageWithTable() });
+    // The tab is the quota answer: its poll time and its zone, not the usage
+    // table's. `QuotaRoute` read `client.quota()` and `QuotaView` formatted
+    // `snapshot.providers.polledAtMs` in `snapshot.timeZone`
+    // (`74e8fcfd:src/ui/routes.tsx:355-440`, `src/ui/views/home.tsx:105-111`).
+    const harness = createHarness(
+      { usage: usageWithTable() },
+      {},
+      {
+        quota: { utcOffsets: AHEAD_ONE_HOUR },
+      },
+    );
     harness.surface.selectTab("quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
@@ -838,10 +864,20 @@ describe("the dates the panel draws", () => {
   });
 
   it("names the providers the read covered, pluralized like v1.4.0", async () => {
-    const harness = createHarness({
-      usage: usageWithTable(),
-      providers: { ...HOME.providers, enabledProviders: ["openai", "github-copilot"] },
-    });
+    const harness = createHarness(
+      {},
+      {},
+      {
+        quota: {
+          providers: {
+            cards: QUOTA_CARDS,
+            enabledProviders: ["openai", "github-copilot"],
+            polledAtMs: POLLED_AT_MS,
+          },
+          utcOffsets: AHEAD_ONE_HOUR,
+        },
+      },
+    );
     harness.surface.selectTab("quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
@@ -864,34 +900,43 @@ describe("the dates the panel draws", () => {
   });
 
   it("draws a banked reset's expiry in the row's detail, as v1.4.0's tooltip did", async () => {
-    const harness = createHarness({
-      usage: usageWithTable(),
-      providers: {
-        ...HOME.providers,
-        cards: [
-          {
-            cardId: "openai",
-            providerId: "openai",
-            providerLabel: "OpenAI",
-            labelSource: "provider",
-            rows: [
+    const harness = createHarness(
+      {},
+      {},
+      {
+        quota: {
+          utcOffsets: AHEAD_ONE_HOUR,
+          providers: {
+            enabledProviders: "auto",
+            polledAtMs: POLLED_AT_MS,
+            cards: [
               {
-                rowId: "openai:resets",
-                label: "Resets",
-                kind: "value",
-                resultType: "status",
-                value: "1 available",
-                bankedResets: {
-                  availableCount: 1,
-                  credits: [{ expiresAtIso: new Date(POLLED_AT_MS + 86_400_000).toISOString() }],
-                },
+                cardId: "openai",
+                providerId: "openai",
+                providerLabel: "OpenAI",
+                labelSource: "provider",
+                rows: [
+                  {
+                    rowId: "openai:resets",
+                    label: "Resets",
+                    kind: "value",
+                    resultType: "status",
+                    value: "1 available",
+                    bankedResets: {
+                      availableCount: 1,
+                      credits: [
+                        { expiresAtIso: new Date(POLLED_AT_MS + 86_400_000).toISOString() },
+                      ],
+                    },
+                  },
+                ],
+                errors: [],
               },
             ],
-            errors: [],
           },
-        ],
+        },
       },
-    });
+    );
     harness.surface.selectTab("quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
@@ -1069,7 +1114,15 @@ describe("the settings page's search entries", () => {
   });
 
   it("still carries the visibility entry when no provider card is listed", async () => {
-    const harness = createHarness({ providers: { ...HOME.providers, cards: [] } });
+    const harness = createHarness(
+      {},
+      {},
+      {
+        quota: {
+          providers: { cards: [], enabledProviders: "auto", polledAtMs: POLLED_AT_MS },
+        },
+      },
+    );
     expectEveryEntryRevealed(await render(harness));
   });
 
@@ -1100,7 +1153,7 @@ describe("the settings page's search entries", () => {
         (row) => (row.args[0] as { description?: string }).description ?? "",
       );
 
-    const failed = createHarness({}, {}, { failing: ["home"] });
+    const failed = createHarness({}, {}, { failing: ["quota"] });
     renderSettingsPage(failed.surface, failed.view);
     await failed.settleReads();
     // The quota read never answered: the list cannot know which cards exist.
@@ -1108,7 +1161,15 @@ describe("the settings page's search entries", () => {
       "The quota read failed, so no provider card can be listed.",
     );
 
-    const empty = createHarness({ providers: { ...HOME.providers, cards: [] } });
+    const empty = createHarness(
+      {},
+      {},
+      {
+        quota: {
+          providers: { cards: [], enabledProviders: "auto", polledAtMs: POLLED_AT_MS },
+        },
+      },
+    );
     renderSettingsPage(empty.surface, empty.view);
     await empty.settleReads();
     const descriptions = rowDescriptions(renderSettingsPage(empty.surface, empty.view));

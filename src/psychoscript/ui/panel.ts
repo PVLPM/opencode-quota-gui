@@ -13,10 +13,15 @@
 import type {
   AnalyticsDimension,
   HomeSnapshot,
+  QuotaSnapshot,
   SettingsSnapshot,
   UtcOffsetSpan,
 } from "../../contracts/dashboard.js";
-import { formatBucketTick, formatTimestampMinutes } from "../../shared/date-format.js";
+import {
+  formatBucketTick,
+  formatTimestampMinutes,
+  type ZoneOffset,
+} from "../../shared/date-format.js";
 import { pluralize } from "../../shared/number-format.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
@@ -265,37 +270,54 @@ function quotaItemNode(surface: Surface, view: View, item: QuotaItem, narrow: bo
  * The Quota footer, exactly as v1.4.0's quota section closed
  * (`74e8fcfd:src/ui/views/home.tsx:105-111`): the poll time to the minute, then
  * which providers the read covered.
+ *
+ * Both figures are the quota answer's own, because v1.4.0's Quota tab was that
+ * answer and nothing else: `QuotaRoute` read `client.quota()` and handed it to
+ * `QuotaView` (`74e8fcfd:src/ui/routes.tsx:355-440`), which closed with
+ * `props.snapshot.providers` and formatted the poll time in
+ * `props.snapshot.timeZone`. The analytics answer never carried either figure
+ * for that tab.
  */
-function quotaFooter(data: HomeSnapshot, offsetAt: (ms: number) => number): UiNode {
-  const enabled = data.providers.enabledProviders;
+function quotaFooter(snapshot: QuotaSnapshot, offsetAt: ZoneOffset): UiNode {
+  const enabled = snapshot.providers.enabledProviders;
   const covered =
     enabled === "auto"
       ? "automatic provider selection"
       : pluralize(enabled.length, "enabled provider");
   return ui.text(
-    `Polled ${formatTimestampMinutes(data.providers.polledAtMs, offsetAt)} · ${covered}`,
+    `Polled ${formatTimestampMinutes(snapshot.providers.polledAtMs, offsetAt)} · ${covered}`,
     NOTE,
     { key: "quota-polled" },
   );
 }
 
-function quotaSection(
-  surface: Surface,
-  view: View,
-  narrow: boolean,
-  data: HomeSnapshot,
-  version: string,
-): UiNode {
+function quotaSection(surface: Surface, view: View, narrow: boolean, version: string): UiNode {
+  // The tab draws the quota answer, which is the same read the header strip
+  // takes, so opening it costs no request of its own.
+  const read = surface.reads.quota;
+  read.ensure();
+  const failure = read.failure();
+  const snapshot = read.data();
   const settings = surface.reads.settings.data();
-  const offsetAt = surface.zoneOf(data.usage.utcOffsets);
-  const cards = quotaCards(
-    data,
+  if (snapshot === undefined) {
+    return ui.col(STACK, [
+      failure === undefined
+        ? ui.loader({ key: "quota", role: "status", label: "Reading providers…" })
+        : failureNotice(view, surface, failure.message, "quota-failed"),
+    ]);
+  }
+  const offsetAt = surface.zoneOf(snapshot.utcOffsets);
+  const drawn = quotaCards(
+    snapshot,
     preferencesOf(settings),
     settings?.visibility.hiddenCards ?? [],
     settings?.visibility.hiddenRows ?? [],
     offsetAt,
   );
-  const footer = quotaFooter(data, offsetAt);
+  // v1.4.0 marked every card stale when the answer it kept was
+  // (`74e8fcfd:src/ui/views/home.tsx:100`: `stale={props.stale || card.stale === true}`).
+  const cards = snapshot.stale ? drawn.map((card) => ({ ...card, stale: true })) : drawn;
+  const footer = quotaFooter(snapshot, offsetAt);
   if (cards.length === 0) {
     return ui.col(STACK, [
       ui.col(MESSAGE, [
@@ -1090,7 +1112,6 @@ function masthead(surface: Surface, view: View): UiNode {
 function body(surface: Surface, view: View, narrow: boolean, version: string): UiNode {
   const status = statusLine(surface, view);
   const settings = surface.reads.settings.data();
-  const data = surface.reads.home.data();
   const tab = surface.state.tab;
 
   // The visibility tab needs the settings file, not the quota answer, so it
@@ -1113,21 +1134,25 @@ function body(surface: Surface, view: View, narrow: boolean, version: string): U
     return analyticsSection(surface, view, version);
   }
   if (tab === "models") return rankingSection(surface, view, version);
-  if (data === undefined) {
-    return ui.col(SECTION, [
-      status,
-      surface.reads.home.failure() === undefined
-        ? ui.loader({ key: "loading", role: "status", label: "Reading quota…" })
-        : null,
-    ]);
-  }
+  // Usage is what the home answer lists — the range's buckets — and nothing
+  // else on the panel still draws it; a Quota tab that waited for it showed a
+  // loader for an answer it does not read.
   if (tab === "usage") {
+    const data = surface.reads.home.data();
+    if (data === undefined) {
+      return ui.col(SECTION, [
+        status,
+        surface.reads.home.failure() === undefined
+          ? ui.loader({ key: "loading", role: "status", label: "Reading quota…" })
+          : null,
+      ]);
+    }
     return ui.col(STACK, [
       status,
       usageSection(usageView(data.usage, dateLabelOf(surface, data.usage.utcOffsets)), version),
     ]);
   }
-  return ui.col(STACK, [status, quotaSection(surface, view, narrow, data, version)]);
+  return ui.col(STACK, [status, quotaSection(surface, view, narrow, version)]);
 }
 
 /**
@@ -1143,8 +1168,9 @@ function body(surface: Surface, view: View, narrow: boolean, version: string): U
  *
  * The split, level by level:
  * - every body opens with the status line, which is the home answer's;
- * - the Quota cards draw the visibility lists the settings answer carries, and
- *   the Settings body is that answer;
+ * - the Quota cards are the quota answer's and follow the settings answer's
+ *   display preferences; the Settings body is that answer, plus the visibility
+ *   list, which switches the quota answer's cards;
  * - Analytics at the project list draws its grouped answer and the projects the
  *   home answer lists; a level below draws its own project or session answer,
  *   and both end with the recorded activity;
@@ -1155,8 +1181,10 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   const drilldown = state.drilldown;
   const reads = surface.reads;
   const parts: string[] = [reads.home.version()];
-  if (state.tab === "settings" || state.tab === "quota") {
-    parts.push(reads.settings.version());
+  if (state.tab === "quota") {
+    parts.push(reads.quota.version(), reads.settings.version());
+  } else if (state.tab === "settings") {
+    parts.push(reads.settings.version(), reads.quota.version());
   } else if (state.tab === "analytics") {
     if (drilldown.level === "session") {
       if (drilldown.sessionId !== undefined) {
