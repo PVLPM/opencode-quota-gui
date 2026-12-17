@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { UsageInterval, UsageLink, UsagePoint } from "../src/contracts/usage.js";
+import { toMonotoneLinePath } from "../src/ui/chart-geometry.js";
 import {
   buildUsageStepGeometry,
   USAGE_MEASUREMENT_DOT_RADIUS,
@@ -655,5 +656,212 @@ describe("usage chart geometry", () => {
       }
       previous = { x: x as number, y: y as number };
     }
+  });
+});
+
+/**
+ * The monotone path, byte for byte against v1.4.0.
+ *
+ * `8da16e12` lifted the path writer out of `src/ui/chart-geometry.ts` into
+ * `src/ui/monotone-line-path.ts` and lost two statements on the way: the slope
+ * table and the interior tangent pass. The copy still clamped its (all-zero)
+ * tangents, so it drew *a* curve — a polyline through control points that sit on
+ * the line itself — and every assertion in this file passed, because a path is
+ * only ever compared with another path from the same function.
+ *
+ * So the expected value is not this repository's: it is the string v1.4.0 wrote.
+ * The reference below is that code, copied from
+ * `git show 74e8fcfd:src/ui/chart-geometry.ts` (`:505-586` and `:762-772`), and
+ * the short series pin their `d` literally, so a wrong copy cannot agree with a
+ * wrong writer. A 1,500-reading curve is 60 kB of path, so its reference string
+ * is pinned by a fingerprint instead of spelled out.
+ */
+function coordinate140(value: number): string {
+  return (Number.isFinite(value) ? value : 0).toFixed(2);
+}
+
+function monotoneTangents140(xs: number[], ys: number[]): number[] {
+  const count = xs.length;
+  const dx: number[] = [];
+  const slope: number[] = [];
+  const tangent = new Array<number>(count).fill(0);
+  for (let index = 0; index < count - 1; index += 1) {
+    const width = (xs[index + 1] as number) - (xs[index] as number);
+    dx.push(width);
+    slope.push(width > 0 ? ((ys[index + 1] as number) - (ys[index] as number)) / width : 0);
+  }
+  if (count === 2) {
+    tangent[0] = slope[0] as number;
+    tangent[1] = slope[0] as number;
+    return tangent;
+  }
+  tangent[0] = slope[0] as number;
+  tangent[count - 1] = slope[count - 2] as number;
+  for (let index = 1; index < count - 1; index += 1) {
+    const previous = slope[index - 1] as number;
+    const current = slope[index] as number;
+    if (previous === 0 || current === 0 || previous * current < 0) {
+      tangent[index] = 0;
+      continue;
+    }
+    const w1 = 2 * (dx[index] as number) + (dx[index - 1] as number);
+    const w2 = (dx[index] as number) + 2 * (dx[index - 1] as number);
+    tangent[index] = (w1 + w2) / (w1 / previous + w2 / current);
+  }
+  // Clamp tangents to the Fritsch–Carlson circle of monotonicity.
+  for (let index = 0; index < count - 1; index += 1) {
+    const current = slope[index] as number;
+    if (current === 0) {
+      tangent[index] = 0;
+      tangent[index + 1] = 0;
+      continue;
+    }
+    const alpha = (tangent[index] as number) / current;
+    const beta = (tangent[index + 1] as number) / current;
+    const magnitude = alpha * alpha + beta * beta;
+    if (magnitude > 9) {
+      const scale = 3 / Math.sqrt(magnitude);
+      tangent[index] = scale * alpha * current;
+      tangent[index + 1] = scale * beta * current;
+    }
+  }
+  return tangent;
+}
+
+function toLinePath140(points: { x: number; y: number }[]): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) {
+    const only = points[0] as { x: number; y: number };
+    return `M ${only.x.toFixed(2)} ${only.y.toFixed(2)}`;
+  }
+  return points
+    .map((point, index) => `${index === 0 ? "M" : "L"} ${point.x.toFixed(2)} ${point.y.toFixed(2)}`)
+    .join(" ");
+}
+
+function toMonotoneLinePath140(points: readonly { x: number; y: number }[]): string {
+  if (points.length === 0) return "";
+  if (points.length === 1) return toLinePath140([...points]);
+  for (let index = 1; index < points.length; index += 1) {
+    if (!((points[index] as { x: number }).x > (points[index - 1] as { x: number }).x)) {
+      return toLinePath140([...points]);
+    }
+  }
+  const xs = points.map((point) => point.x);
+  const ys = points.map((point) => point.y);
+  const tangents = monotoneTangents140(xs, ys);
+  let path = `M ${coordinate140(xs[0] as number)} ${coordinate140(ys[0] as number)}`;
+  for (let index = 0; index < points.length - 1; index += 1) {
+    const x0 = xs[index] as number;
+    const x1 = xs[index + 1] as number;
+    const y0 = ys[index] as number;
+    const y1 = ys[index + 1] as number;
+    const third = (x1 - x0) / 3;
+    path += ` C ${coordinate140(x0 + third)} ${coordinate140(y0 + (tangents[index] as number) * third)} ${coordinate140(x1 - third)} ${coordinate140(y1 - (tangents[index + 1] as number) * third)} ${coordinate140(x1)} ${coordinate140(y1)}`;
+  }
+  return path;
+}
+
+/** A short, stable digest of a path, so 60 kB of reference can be one literal. */
+function pathFingerprint(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
+/**
+ * A day and a bit of half-minute readings, drawn deterministically: a burn, a
+ * flat stretch, a replenishment and a reset every 211 readings, so the series
+ * holds every case the tangent pass branches on.
+ */
+function denseReadingSeries(count: number): { x: number; y: number }[] {
+  let remaining = 96;
+  let seed = 20260329;
+  return Array.from({ length: count }, (_, index) => {
+    if (index > 0 && index % 211 === 0) {
+      remaining = 100;
+    } else {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      const draw = seed / 2147483648;
+      if (draw < 0.62) remaining = Math.max(0, remaining - draw * 1.4);
+      else if (draw > 0.94) remaining = Math.min(100, remaining + 1.25);
+      else remaining = Math.round(remaining);
+    }
+    return { x: index * 0.6, y: Math.round(remaining * 100) / 100 };
+  });
+}
+
+describe("the monotone path", () => {
+  const seriesCases: { name: string; points: { x: number; y: number }[]; d: string }[] = [
+    {
+      name: "two points",
+      points: [
+        { x: 0, y: 10 },
+        { x: 100, y: 30 },
+      ],
+      d: "M 0.00 10.00 C 33.33 16.67 66.67 23.33 100.00 30.00",
+    },
+    {
+      name: "a flat run",
+      points: [
+        { x: 0, y: 50 },
+        { x: 40, y: 50 },
+        { x: 80, y: 50 },
+        { x: 120, y: 50 },
+      ],
+      d: "M 0.00 50.00 C 13.33 50.00 26.67 50.00 40.00 50.00 C 53.33 50.00 66.67 50.00 80.00 50.00 C 93.33 50.00 106.67 50.00 120.00 50.00",
+    },
+    {
+      name: "a rising run",
+      points: [
+        { x: 0, y: 90 },
+        { x: 30, y: 70 },
+        { x: 60, y: 45 },
+        { x: 90, y: 20 },
+        { x: 120, y: 5 },
+      ],
+      d: "M 0.00 90.00 C 10.00 83.33 20.00 77.41 30.00 70.00 C 40.00 62.59 50.00 53.33 60.00 45.00 C 70.00 36.67 80.00 26.25 90.00 20.00 C 100.00 13.75 110.00 10.00 120.00 5.00",
+    },
+    {
+      name: "a peak",
+      points: [
+        { x: 0, y: 20 },
+        { x: 40, y: 60 },
+        { x: 80, y: 95 },
+        { x: 120, y: 55 },
+        { x: 160, y: 30 },
+      ],
+      d: "M 0.00 20.00 C 13.33 33.33 26.67 47.56 40.00 60.00 C 53.33 72.44 66.67 95.00 80.00 95.00 C 93.33 95.00 106.67 65.26 120.00 55.00 C 133.33 44.74 146.67 38.33 160.00 30.00",
+    },
+  ];
+
+  for (const testCase of seriesCases) {
+    it(`writes the exact 1.4.0 curve through ${testCase.name}`, () => {
+      // The pinned string came from running 1.4.0's own function once.
+      expect(toMonotoneLinePath(testCase.points)).toBe(testCase.d);
+      // And the reference still produces it, so the pin is not a typo.
+      expect(toMonotoneLinePath140(testCase.points)).toBe(testCase.d);
+    });
+  }
+
+  it("flattens at a peak instead of running through it", () => {
+    const peak = seriesCases[3]?.points as { x: number; y: number }[];
+    // A zero tangent at the top is what keeps the curve under 95. Without the
+    // tangent pass every tangent is zero, so each control point sits on its own
+    // endpoint and the "curve" is the polyline through the readings.
+    expect(toMonotoneLinePath(peak)).toContain("C 53.33 72.44 66.67 95.00 80.00 95.00");
+  });
+
+  it("writes the exact 1.4.0 curve through 1,500 readings", () => {
+    const dense = denseReadingSeries(1_500);
+    const path = toMonotoneLinePath(dense);
+    // One knot per reading, and a curve that bends: 1,500 segments, no more.
+    expect(path.split(" C ")).toHaveLength(1_500);
+    expect(path).toBe(toMonotoneLinePath140(dense));
+    // The pinned digest of 1.4.0's own output for this exact series.
+    expect(pathFingerprint(path)).toBe("96d12e5b");
   });
 });

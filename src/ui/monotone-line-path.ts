@@ -30,6 +30,25 @@ function monotoneTangents(xs: number[], ys: number[]): number[] {
   for (let index = 0; index < count - 1; index += 1) {
     const width = (xs[index + 1] as number) - (xs[index] as number);
     dx.push(width);
+    slope.push(width > 0 ? ((ys[index + 1] as number) - (ys[index] as number)) / width : 0);
+  }
+  if (count === 2) {
+    tangent[0] = slope[0] as number;
+    tangent[1] = slope[0] as number;
+    return tangent;
+  }
+  tangent[0] = slope[0] as number;
+  tangent[count - 1] = slope[count - 2] as number;
+  for (let index = 1; index < count - 1; index += 1) {
+    const previous = slope[index - 1] as number;
+    const current = slope[index] as number;
+    if (previous === 0 || current === 0 || previous * current < 0) {
+      tangent[index] = 0;
+      continue;
+    }
+    const w1 = 2 * (dx[index] as number) + (dx[index - 1] as number);
+    const w2 = (dx[index] as number) + 2 * (dx[index - 1] as number);
+    tangent[index] = (w1 + w2) / (w1 / previous + w2 / current);
   }
   // Clamp tangents to the Fritsch–Carlson circle of monotonicity.
   for (let index = 0; index < count - 1; index += 1) {
