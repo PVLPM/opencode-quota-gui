@@ -476,6 +476,32 @@ describe("the cache pill's label", () => {
     });
   });
 
+  it("forgets a failed history read once a live share arrives", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const fixture = baseFixture();
+    const { pill, failHistory } = createPill(fixture);
+
+    expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
+    await failHistory();
+    expect(pill.show(PROPS)).toMatchObject({
+      icon: "circle-exclamation",
+      tone: "warning",
+    });
+
+    // The share the observer reports is the answer the failed read was for, so
+    // the read is over: v1.4.0's demand list is empty and its coordinator wrote
+    // `ready` (`74e8fcfd:src/native/cache-composer-pill.tsx:600-605`), which is
+    // what `hasError` reads (`…:705,:717-719`).
+    fixture.observed = observation({ ratio: 0.9 });
+    expect(pill.show(PROPS)).toEqual({
+      label: "TTL ~4:30 · Cache 90.00% · Hit",
+      icon: "archive",
+      tone: "success",
+      title: "TTL ~4:30 · Cache 90.00% · Hit",
+    });
+  });
+
   it("releases its interest on disposal", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date(NOW));

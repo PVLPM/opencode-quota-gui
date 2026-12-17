@@ -61,6 +61,11 @@ afterAll(() => {
 const NOW = Date.parse("2026-01-01T00:10:00Z");
 const PROPS: ComposerPillProps = { sessionId: "ses_main", directory: "/workspace" };
 
+/** Lets a settled promise's continuation and the frame it asks for run. */
+async function flush(turns = 4): Promise<void> {
+  for (let turn = 0; turn < turns; turn += 1) await Promise.resolve();
+}
+
 /** One node the fake `@opencode/ui` recorded: its kind and its arguments. */
 interface Rendered {
   readonly kind: string;
@@ -163,6 +168,8 @@ interface Fixture {
   transport: CacheObserverTransport;
   metadata: Record<string, CacheObserverSessionMeta>;
   children: CacheObserverChildrenSnapshot | undefined;
+  /** What the one history read does: stay in flight, fail, or never start. */
+  history: "pending" | "failing";
 }
 
 function baseFixture(overrides: Partial<Fixture> = {}): Fixture {
@@ -171,6 +178,7 @@ function baseFixture(overrides: Partial<Fixture> = {}): Fixture {
     status: "idle",
     mismatch: { status: "unknown" },
     transport: { rpc: "live", hostEvents: "observed" },
+    history: "pending",
     metadata: {
       ses_main: {
         title: "Main session",
@@ -212,7 +220,10 @@ function createPill(fixture: Fixture = baseFixture(), routed = "ses_main") {
         childrenListeners.delete(listener);
       };
     },
-    bootstrapHistory: () => new Promise<void>(() => {}),
+    bootstrapHistory: () =>
+      fixture.history === "failing"
+        ? Promise.reject(new Error("The history read failed."))
+        : new Promise<void>(() => {}),
   };
   const host: CachePillHost = {
     routed: () => routed,
@@ -403,6 +414,24 @@ describe("the cache pill's popover", () => {
       baseFixture({ children: { status: "error", children: [] }, observed: undefined }),
     );
     expect(textsOf(failed.render())).toContain("Could not load child sessions.");
+  });
+
+  it("drops the failed history line once the share it asked for arrives", async () => {
+    const { render, fixture } = createPill(
+      baseFixture({ observed: undefined, history: "failing" }),
+    );
+
+    // The read is in flight on the first frame, and its failure settles after
+    // the continuation runs (`74e8fcfd:src/native/cache-composer-pill.tsx:700-719`).
+    expect(textsOf(render())).toContain("Loading cache history…");
+    await flush();
+    expect(textsOf(render())).toContain("Could not load cache history.");
+
+    // A live share is the answer that read was for: v1.4.0's coordinator wrote
+    // `ready` when its demand list emptied (`…:600-605`).
+    fixture.observed = observation();
+    expect(textsOf(render())).not.toContain("Could not load cache history.");
+    expect(textsOf(render())).not.toContain("Loading cache history…");
   });
 
   it("draws the mismatched model's danger dot and its sentence, off the runtime", () => {

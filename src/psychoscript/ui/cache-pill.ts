@@ -335,6 +335,26 @@ export function createCachePill(
   }
 
   /**
+   * Forgets the history read once its session no longer needs one.
+   *
+   * v1.4.0 recomputed its demand — every watched session with no usable share —
+   * on every frame, and the coordinator wrote `ready` as soon as that list came
+   * back empty (`74e8fcfd:src/native/cache-composer-pill.tsx:600-605`). `ready`
+   * is what `hasError` reads (`…:705,:717-719`), so a failed read is over the
+   * moment a live share arrives; without it one failed bootstrap kept the
+   * warning icon, the warning tone and the "Could not load cache history." line
+   * for the rest of the session, however fresh the share the pill then drew.
+   */
+  function settleHistoryIfShared(sessionId: string): void {
+    if (historyStatus === "ready" || !selected(sessionId)) return;
+    if (observer.query(sessionId)?.primaryCacheReadRatio === undefined) return;
+    historyStatus = "ready";
+    // The popover draws the same read as a notice under its rows, and its memo
+    // versions on this revision: without the bump the line outlives the read.
+    revision += 1;
+  }
+
+  /**
    * Whether the pill's session is the one the window shows.
    *
    * v1.4.0 gated its reading on the routed session, on that session's server
@@ -604,6 +624,7 @@ export function createCachePill(
     show(props: ComposerPillProps): ComposerPillView {
       const sessionId = props.sessionId;
       watch(sessionId);
+      settleHistoryIfShared(sessionId);
       const isSelected = selected(sessionId);
       // One reading, shared by the label and the countdown: a second `query`
       // could see an observation the label did not.
@@ -630,6 +651,7 @@ export function createCachePill(
 
     renderMenu(view: View, props: ComposerPillProps): UiNode | null {
       watch(props.sessionId);
+      settleHistoryIfShared(props.sessionId);
       // The legend's own state is part of the frame: a press that opened it
       // cannot reach the memo through `show`.
       const version = `${props.sessionId}|${revision}|${legendOpen ? "legend" : "-"}`;
