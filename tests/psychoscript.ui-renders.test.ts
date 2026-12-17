@@ -862,15 +862,29 @@ function stalePillsOf(tree: unknown): FakeNode[] {
 }
 
 /** An answer that landed and reports no provider account at all. */
-function noCardQuota(): Partial<QuotaSnapshot> {
+function noCardQuota(enabledProviders: string[] | "auto" = "auto"): Partial<QuotaSnapshot> {
   return {
     providers: {
       cards: [],
-      enabledProviders: "auto",
+      enabledProviders,
       polledAtMs: QUOTA.providers.polledAtMs,
     },
   };
 }
+
+/**
+ * v1.4.0's `describeNoProviders`, branch for branch
+ * (`74e8fcfd:src/ui/view-model.ts:271-279`), and the one sentence it drew when
+ * the cards existed but every eye toggle was off
+ * (`74e8fcfd:src/ui/views/home.tsx:81-86`).
+ */
+const NO_ACCOUNTS_AUTO =
+  "No provider accounts are available for this workspace. Check the quota plugin configuration.";
+const NO_PROVIDERS_ENABLED =
+  "No providers are enabled. Turn at least one on under Settings → Advanced, or set providers to automatic.";
+const NO_ACCOUNTS_REPORTED = "The enabled providers reported no accounts for this workspace.";
+const EVERY_CARD_HIDDEN =
+  "Every provider card is hidden. Use the eye toggles in Settings to bring one back.";
 
 describe("the Quota tab's read states", () => {
   it("marks the kept answer stale when its refresh refused, as v1.4.0 did", async () => {
@@ -900,7 +914,7 @@ describe("the Quota tab's read states", () => {
     // `home.tsx:73-79`: no card and a stale answer was `Quota data is
     // unavailable.` with the read's own retry, not the empty copy below it.
     expect(textsOf(tree)).toContain("Quota data is unavailable.");
-    expect(textsOf(tree)).not.toContain("No provider is reporting quota yet.");
+    expect(textsOf(tree)).not.toContain(NO_ACCOUNTS_AUTO);
 
     // The retry is the read: pressing it asks the server once more.
     harness.forgetRequests();
@@ -913,22 +927,56 @@ describe("the Quota tab's read states", () => {
     expect(harness.countOf("quota")).toBe(1);
   });
 
-  it("keeps the empty copy for an answer that is empty rather than unread", async () => {
-    const harness = createHarness({}, {}, { quota: noCardQuota() });
+  it("words an empty answer as v1.4.0 did, one branch at a time", async () => {
+    // The plugin picked its providers itself and found none, the settings file
+    // enables none, and the providers it enables reported no account: three
+    // empty answers, three different sentences
+    // (`74e8fcfd:src/ui/view-model.ts:271-279`).
+    const branches: readonly (readonly [string[] | "auto", string])[] = [
+      ["auto", NO_ACCOUNTS_AUTO],
+      [[], NO_PROVIDERS_ENABLED],
+      [["anthropic"], NO_ACCOUNTS_REPORTED],
+    ];
+    for (const [enabledProviders, message] of branches) {
+      const harness = createHarness({}, {}, { quota: noCardQuota(enabledProviders) });
+      harness.surface.selectTab("quota");
+      renderPanel(harness.surface, harness.view, PANEL_PROPS);
+      await harness.settleReads();
+      const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+      // An answer that landed and lists no card is empty, not unavailable, and
+      // it has nothing to retry.
+      expect(textsOf(tree)).toContain(message);
+      expect(textsOf(tree)).not.toContain("Quota data is unavailable.");
+      expect(
+        nodesOf(tree, "button").filter(
+          (node) => (node.args[0] as { text?: string }).text === "Retry",
+        ),
+      ).toEqual([]);
+    }
+  });
+
+  it("says every card is hidden when the eye toggles hid them all", async () => {
+    const harness = createHarness(
+      {},
+      // Both cards this answer carries are hidden, so the tab has nothing to
+      // list although the answer is neither empty nor stale.
+      { visibility: { hiddenCards: ["github-copilot", "openai"], hiddenRows: [] } },
+    );
     harness.surface.selectTab("quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
 
-    // An answer that landed and lists no card is empty, not unavailable, and it
-    // has nothing to retry.
-    expect(textsOf(tree)).toContain("No provider is reporting quota yet.");
+    // `home.tsx:81-84` told the reader where the toggles are instead of claiming
+    // no provider reports anything.
+    expect(textsOf(tree)).toContain(EVERY_CARD_HIDDEN);
+    expect(textsOf(tree)).not.toContain(NO_ACCOUNTS_AUTO);
     expect(textsOf(tree)).not.toContain("Quota data is unavailable.");
+    // The answer's own footer still dates the poll it came from.
     expect(
-      nodesOf(tree, "button").filter(
-        (node) => (node.args[0] as { text?: string }).text === "Retry",
-      ),
-    ).toEqual([]);
+      textsOf(tree).filter((text) => text.includes("automatic provider selection")),
+    ).toHaveLength(1);
   });
 
   it("announces the read it is waiting for, before any answer lands", () => {
@@ -940,7 +988,7 @@ describe("the Quota tab's read states", () => {
     expect(loaders).toHaveLength(1);
     expect((loaders[0].args[0] as { label?: string }).label).toBe("Reading providers…");
     // Neither the body for data nor the body for a failure: this read has neither.
-    expect(textsOf(tree)).not.toContain("No provider is reporting quota yet.");
+    expect(textsOf(tree)).not.toContain(NO_ACCOUNTS_AUTO);
     expect(textsOf(tree)).not.toContain("Quota data is unavailable.");
   });
 });

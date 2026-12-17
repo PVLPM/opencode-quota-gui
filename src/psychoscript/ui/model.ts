@@ -282,6 +282,25 @@ function rowView(
 }
 
 /**
+ * Why a fresh quota answer lists no card, in v1.4.0's own words.
+ *
+ * This is the dashboard's `describeNoProviders`, ported rather than imported
+ * (`74e8fcfd:src/ui/view-model.ts:271-279`): that module builds the app's whole
+ * view model, and `src/ui/dashboard-client` comes with it — a module the window's
+ * VM has neither `globalThis` nor `Intl` to run. The three branches are the same
+ * three: nothing to choose from, nothing enabled, and nothing reported.
+ */
+export function describeNoProviders(enabledProviders: readonly string[] | "auto"): string {
+  if (enabledProviders === "auto") {
+    return "No provider accounts are available for this workspace. Check the quota plugin configuration.";
+  }
+  if (enabledProviders.length === 0) {
+    return "No providers are enabled. Turn at least one on under Settings → Advanced, or set providers to automatic.";
+  }
+  return "The enabled providers reported no accounts for this workspace.";
+}
+
+/**
  * Every card the panel draws, with its rows already resolved.
  *
  * `offsetAt` is the zone the payload dates are written in, for the one date a

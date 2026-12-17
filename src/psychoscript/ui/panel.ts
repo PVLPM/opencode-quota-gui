@@ -51,6 +51,7 @@ import {
   activityEmptyNote,
   activityItems,
   type CardView,
+  describeNoProviders,
   type GroupItem,
   groupItems,
   groupRows,
@@ -291,6 +292,17 @@ function quotaFooter(snapshot: QuotaSnapshot, offsetAt: ZoneOffset): UiNode {
   );
 }
 
+/**
+ * What the Quota tab says instead of a card, in v1.4.0's own words: the answer
+ * reports cards and every one of them is hidden behind the eye toggles, or there
+ * is no card to report at all (`74e8fcfd:src/ui/views/home.tsx:81-86`).
+ */
+function emptyQuotaNote(providers: QuotaSnapshot["providers"]): string {
+  return providers.cards.length > 0
+    ? "Every provider card is hidden. Use the eye toggles in Settings to bring one back."
+    : describeNoProviders(providers.enabledProviders);
+}
+
 function quotaSection(surface: Surface, view: View, narrow: boolean, version: string): UiNode {
   // The tab draws the quota answer, which is the same read the header strip
   // takes, so opening it costs no request of its own.
@@ -327,17 +339,11 @@ function quotaSection(surface: Surface, view: View, narrow: boolean, version: st
     return ui.col(STACK, [
       // An answer that carries no card and is not fresh has nothing to show:
       // v1.4.0 said the data was unavailable and offered the read again
-      // (`74e8fcfd:src/ui/views/home.tsx:73-79`). An answer that is merely
-      // empty keeps the copy below, which is what the tab always drew for it.
+      // (`74e8fcfd:src/ui/views/home.tsx:73-79`). An answer that is merely empty
+      // keeps the copy below, which says which empty state it is in.
       stale && snapshot.providers.cards.length === 0
         ? failureNotice(view, surface, "Quota data is unavailable.", "quota-unavailable")
-        : ui.col(MESSAGE, [
-            ui.text("No provider is reporting quota yet.", TITLE),
-            ui.text(
-              "A provider appears here once it answers a quota read. Settings lists the providers you enabled.",
-              NOTE,
-            ),
-          ]),
+        : ui.col(MESSAGE, [ui.text(emptyQuotaNote(snapshot.providers), NOTE)]),
       footer,
     ]);
   }
