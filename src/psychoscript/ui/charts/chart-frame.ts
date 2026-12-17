@@ -1,0 +1,410 @@
+/**
+ * The chrome every restored chart shares.
+ *
+ * v1.4.0 gave Analytics, Project, Session and both model surfaces one shell — a
+ * heading row, one bordered panel, a summary strip above the plot and the
+ * legend beside it (`74e8fcfd:src/ui/components/chart-shell.tsx:70-106`) — and
+ * one way to read a value: the chart inspection tooltip under the pointer
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:495-575`). The Psychoscript host
+ * draws boxes, not an SVG scene: there is no line, path or circle node in
+ * `UiLibrary` (its whole member list is `opencode.d.ts:11446-11610`; `perfChart`
+ * at `opencode.d.ts:11604` is a GPU performance chart, not a general plot), so a
+ * chart here is a row of columns whose bars are boxes sized as a share of a fixed
+ * plot height — a `${number}%` length is what `UiSize` is for
+ * (`opencode.d.ts:355`) — filled with a theme token (`fill` at
+ * `opencode.d.ts:859`).
+ *
+ * The inspection tooltip needs no state here: 1.4.0 positioned a floating
+ * `<output>` by hand because it drew its own DOM, while the host's `ui.tooltip`
+ * wraps the node under the pointer and shows rich content on hover
+ * (`opencode.d.ts:11548`). Each column therefore wraps itself in one, and the
+ * figure a chart would have put in a `title` attribute is the same tooltip body.
+ *
+ * A chart's percentages are shares of `PLOT_HEIGHT`, not device pixels: the host
+ * lays a box out, so a bar that is a third of the plot stays a third of the plot
+ * at every width the panel takes.
+ */
+import { HINT, LABEL, NOTE, PREVIEW_CARD, TITLE, TOOLTIP_ROW, VALUE } from "../design.js";
+
+const ui: UiLibrary = require("@opencode/ui");
+
+/** The plot's height in points: every bar's `${n}%` is a share of this. */
+export const PLOT_HEIGHT = 96;
+/** The derived-rate strip: shorter than the plot because it is one series. */
+export const RATE_HEIGHT = 24;
+/**
+ * The width a bar takes inside its column.
+ *
+ * 1.4.0 sized a bar at 72% of its bucket slot (`chart-geometry.ts:315`,
+ * `slot * 0.72`); the column here *is* the slot, so the share carries over.
+ */
+export const BAR_WIDTH_PCT = 72;
+
+const CHART: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6 });
+const HEAD: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "center", minW: 0 });
+const PANEL: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+  pad: 8,
+  radius: 6,
+  fill: "surface-1",
+  border: "border-weak",
+});
+const FIGURES: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 16, align: "start", wrap: true });
+const FIGURE: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 1, minW: 72 });
+const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 10, align: "center", wrap: true });
+const LEGEND_ENTRY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
+const SWATCH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 8, h: 8, radius: 2 });
+const AXIS: UiBoxProps = Object.freeze<UiBoxProps>({
+  w: 36,
+  h: PLOT_HEIGHT,
+  justify: "between",
+  align: "end",
+});
+const AXIS_ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "stretch" });
+const PLOT: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, align: "end" });
+const AXIS_TEXT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 9,
+  color: "text-weaker",
+  noWrap: true,
+});
+const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 9,
+  color: "text-weaker",
+  noWrap: true,
+  textAlign: "center",
+});
+const MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 12, color: "icon-base" });
+const EMPTY: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 4,
+  pad: 8,
+  radius: 6,
+  border: "border-weak",
+  fill: "surface-1",
+});
+
+/** One figure in the strip above a chart: v1.4.0's `ChartSummaryItem`. */
+export interface ChartFigure {
+  key: string;
+  label: string;
+  value: string;
+  /** The leading numbers read at full strength; the rest stay quiet. */
+  emphasis?: "primary" | "secondary";
+  /** The exact figure behind an abbreviated one, as a hover title. */
+  title?: string;
+  /** A qualification that belongs beside the figure, never in it. */
+  note?: string;
+}
+
+/** One line of a chart's tooltip: a label at the start, a figure at the end. */
+export interface ChartDetail {
+  key: string;
+  label: string;
+  value: string;
+}
+
+/** One legend entry: a swatch — or a provider's own mark — and its figures. */
+export interface ChartLegendItem {
+  key: string;
+  label: string;
+  value?: string;
+  /** The swatch's ink; a provider entry draws `logoKey` instead. */
+  fill: Color;
+  /** A provider's logo key, as `resolveProviderPresentation` names it. */
+  logoKey?: string;
+}
+
+/** A bar: a box whose size is its share of the plot. */
+export interface ChartBar {
+  key: string;
+  fill: Color;
+  /** A share of the plot's height, `0` to `100`. */
+  heightPct: number;
+  /** A share of its column's width; a stacked bar keeps `BAR_WIDTH_PCT`. */
+  widthPct?: number;
+  radius?: number;
+}
+
+/** One column of a plot: its bars from the bottom, and what hovering it says. */
+export interface ChartColumn {
+  key: string;
+  /** The axis tick under the column; empty when the axis skips that column. */
+  label: string;
+  /** The column's accessible name: the whole bucket, as v1.4.0 labelled it. */
+  ariaLabel: string;
+  /** Bottom-to-top, the order the host draws a column's children. */
+  bars: readonly ChartBar[];
+  /** The tooltip's first line: the bucket and its exact total. */
+  head?: ChartDetail;
+  details: readonly ChartDetail[];
+}
+
+/** A share of a whole, clamped and rounded to a tenth: never `NaN`, never over. */
+export function sharePercent(part: number, whole: number): number {
+  if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0) return 0;
+  const share = (part / whole) * 100;
+  if (!Number.isFinite(share)) return 0;
+  return Math.round(Math.min(100, Math.max(0, share)) * 10) / 10;
+}
+
+/** That share as the `UiSize` the host reads: a percentage of the parent. */
+export function percentSize(value: number): `${number}%` {
+  const clamped = Number.isFinite(value) ? Math.min(100, Math.max(0, value)) : 0;
+  return `${Math.round(clamped * 10) / 10}%`;
+}
+
+/** One bar box: its ink, its height and its width inside the column. */
+export function barNode(bar: ChartBar): UiNode {
+  return ui.box(
+    {
+      key: bar.key,
+      w: percentSize(bar.widthPct ?? BAR_WIDTH_PCT),
+      h: percentSize(bar.heightPct),
+      radius: bar.radius ?? 1,
+      fill: bar.fill,
+    },
+    [],
+  );
+}
+
+/** One figure: its label, its figure and the note beneath it. */
+function figureNode(figure: ChartFigure): UiNode {
+  return ui.col(FIGURE, { key: figure.key }, [
+    ui.text(figure.label, HINT, { key: "label" }),
+    ui.text(figure.value, figure.emphasis === "primary" ? TITLE : VALUE, {
+      key: "value",
+      ...(figure.title === undefined ? {} : { help: figure.title }),
+    }),
+    figure.note === undefined ? null : ui.text(figure.note, HINT, { key: "note" }),
+  ]);
+}
+
+/** The strip above the plot: every figure a chart reports, in reading order. */
+export function figuresNode(key: string, figures: readonly ChartFigure[]): UiNode | null {
+  if (figures.length === 0) return null;
+  return ui.row(
+    FIGURES,
+    { key, role: "group" },
+    figures.map((figure) => figureNode(figure)),
+  );
+}
+
+/** One legend entry: its swatch (or logo), its label and its figure. */
+function legendEntry(item: ChartLegendItem): UiNode {
+  return ui.row(LEGEND_ENTRY, { key: item.key }, [
+    item.logoKey === undefined
+      ? ui.box(SWATCH, { key: "swatch", fill: item.fill })
+      : ui.icon(item.logoKey, MARK, { key: "mark" }),
+    ui.text(item.label, HINT, { key: "label", truncate: true }),
+    item.value === undefined ? null : ui.text(item.value, VALUE, { key: "value" }),
+  ]);
+}
+
+/** The legend under a plot: one entry per series, in the chart's own order. */
+export function legendNode(key: string, items: readonly ChartLegendItem[]): UiNode | null {
+  if (items.length === 0) return null;
+  return ui.row(
+    LEGEND,
+    { key, role: "list" },
+    items.map((item) => legendEntry(item)),
+  );
+}
+
+/**
+ * One axis column beside the plot.
+ *
+ * The ticks are the geometry's own values, spread top to bottom: `justify`
+ * `between` puts the first at the plot's top and the last at its bottom, which
+ * is where an SVG tick would have landed.
+ */
+export function axisColumn(key: string, labels: readonly string[]): UiNode {
+  return ui.col(
+    AXIS,
+    { key, role: "group" },
+    labels.map((label, index) => ui.text(label, AXIS_TEXT, { key: `tick-${index}` })),
+  );
+}
+
+/** The tick under a column: one label per column, so the axis stays aligned. */
+export function tickRow(key: string, columns: readonly ChartColumn[]): UiNode {
+  return ui.row(
+    { ...PLOT, cols: Math.max(1, columns.length) },
+    { key, role: "group" },
+    columns.map((column) => ui.text(column.label, TICK_TEXT, { key: `tick-${column.key}` })),
+  );
+}
+
+/** One cell of a secondary strip: a bar at this bucket's own figure, or a gap. */
+export interface StripCell {
+  key: string;
+  /** The bar's share of the strip's height; absent draws the gap, never a zero. */
+  heightPct?: number;
+  fill: Color;
+  /** The cell's accessible name: this bucket's figure on the second axis. */
+  label: string;
+}
+
+/**
+ * A secondary series under the plot, one cell per bucket.
+ *
+ * v1.4.0 drew this as a line on a right axis — the cache-hit rate over the token
+ * bars, the API-equivalent cost over the model bars. A line is the one thing a
+ * host box cannot be (`opencode.d.ts:11446-11610`), so each point becomes a bar
+ * at its own value on the same fixed axis the right-hand ticks print, and a
+ * bucket with no value keeps an empty cell: a gap, exactly as the line broke.
+ */
+export function stripRow(key: string, cells: readonly StripCell[]): UiNode {
+  return ui.row(
+    { ...PLOT, h: RATE_HEIGHT, cols: Math.max(1, cells.length) },
+    { key, role: "group" },
+    cells.map((cell) =>
+      ui.col(
+        { key: `${cell.key}-cell`, grow: 1, h: RATE_HEIGHT, justify: "end", gap: 0, minW: 0 },
+        { role: "img", label: cell.label },
+        [
+          cell.heightPct === undefined
+            ? null
+            : ui.box({
+                key: `${cell.key}-bar`,
+                w: percentSize(BAR_WIDTH_PCT),
+                h: percentSize(cell.heightPct),
+                radius: 1,
+                fill: cell.fill,
+              }),
+        ],
+      ),
+    ),
+  );
+}
+
+/**
+ * One column: its bars stacked from the bottom, wrapped in the tooltip they open.
+ *
+ * A model lists its bars bottom-to-top, the way both geometry modules build
+ * them, while a column's children are laid out top to bottom — so the list is
+ * reversed here, once, rather than in every chart's model.
+ */
+export function columnNode(column: ChartColumn): UiNode {
+  const trigger = ui.col(
+    { key: `${column.key}-bars`, grow: 1, h: PLOT_HEIGHT, justify: "end", gap: 0, minW: 0 },
+    {
+      role: "img",
+      label: column.ariaLabel,
+    },
+    [...column.bars].reverse().map((bar) => barNode(bar)),
+  );
+  return tooltipNode(`tip-${column.key}`, trigger, column.head, column.details);
+}
+
+/**
+ * A trigger and the lines the tooltip shows over it.
+ *
+ * The head row is the tooltip's title — the bucket and its exact total — and
+ * each detail is one label/figure line, which is exactly what 1.4.0's
+ * `<output>` carried (`74e8fcfd:src/ui/components/usage-chart.tsx:495-575`).
+ */
+export function tooltipNode(
+  key: string,
+  trigger: UiNode,
+  head: ChartDetail | undefined,
+  details: readonly ChartDetail[],
+): UiNode {
+  const lines: (UiNode | null)[] = [];
+  if (head !== undefined) {
+    lines.push(
+      ui.row(TOOLTIP_ROW, { key: `head-${head.key}` }, [
+        ui.text(head.label, LABEL, { key: "label", grow: 1, truncate: true }),
+        ui.text(head.value, VALUE, { key: "value" }),
+      ]),
+    );
+  }
+  for (const detail of details) {
+    lines.push(
+      ui.row(TOOLTIP_ROW, { key: detail.key }, [
+        ui.text(detail.label, LABEL, { key: "label", grow: 1, truncate: true }),
+        ui.text(detail.value, VALUE, { key: "value" }),
+      ]),
+    );
+  }
+  return ui.tooltip({ key, side: "top", align: "center" }, [
+    trigger,
+    ui.col(PREVIEW_CARD, { key: `${key}-body` }, lines),
+  ]);
+}
+
+export interface ChartFrameInput {
+  key: string;
+  title: string;
+  /** Controls the page owns and places beside the heading, as v1.4.0 did. */
+  actions?: readonly UiNode[];
+  figures: readonly ChartFigure[];
+  /** The plot, its axes and anything else between the figures and the legend. */
+  body: UiNode;
+  legend?: readonly ChartLegendItem[];
+  /** The range's last instant, when the axis' final bucket carries no label. */
+  caption?: string;
+  /** A qualification the plot cannot show, such as late descendant traffic. */
+  note?: string;
+  /** Replaces the plot when the range has nothing to draw. */
+  empty?: string;
+}
+
+/**
+ * One chart: heading row, bordered panel, figures, plot, legend, caption.
+ *
+ * The structure is v1.4.0's `ChartShell` (`chart-shell.tsx:70-106`) in host
+ * nodes: a heading role on the title, the panel as the one raised surface, and
+ * the legend beneath the plot where the aside column used to sit.
+ */
+export function chartFrame(input: ChartFrameInput): UiNode {
+  const panel: (UiNode | null)[] = [figuresNode(`${input.key}-figures`, input.figures)];
+  if (input.empty !== undefined && input.empty.length > 0) {
+    panel.push(
+      ui.col(EMPTY, { key: `${input.key}-empty` }, [ui.text(input.empty, NOTE, { key: "text" })]),
+    );
+  } else {
+    panel.push(input.body);
+    panel.push(legendNode(`${input.key}-legend`, input.legend ?? []));
+    if (input.caption !== undefined && input.caption.length > 0) {
+      panel.push(ui.text(input.caption, HINT, { key: `${input.key}-caption` }));
+    }
+    if (input.note !== undefined && input.note.length > 0) {
+      panel.push(ui.text(input.note, NOTE, { key: `${input.key}-note` }));
+    }
+  }
+  const head: (UiNode | null)[] = [
+    ui.text(input.title, TITLE, { key: "title", role: "heading", grow: 1, truncate: true }),
+  ];
+  for (const action of input.actions ?? []) head.push(action);
+  return ui.col(CHART, { key: input.key }, [
+    ui.row(HEAD, { key: `${input.key}-head` }, head),
+    ui.col(PANEL, { key: `${input.key}-panel` }, panel),
+  ]);
+}
+
+/** The plot row: the left axis, the columns, the right axis. */
+export function plotRow(
+  key: string,
+  leftAxis: UiNode | null,
+  columns: readonly ChartColumn[],
+  rightAxis: UiNode | null,
+): UiNode {
+  return ui.row(AXIS_ROW, { key }, [
+    leftAxis,
+    ui.row(
+      { ...PLOT, cols: Math.max(1, columns.length) },
+      { key: `${key}-columns`, role: "group" },
+      columns.map((column) => columnNode(column)),
+    ),
+    rightAxis,
+  ]);
+}
+
+/** One axis' caption above the plot: "TOKEN USAGE", "CACHE HIT RATE". */
+export function axisTitles(key: string, left: string, right: string | undefined): UiNode {
+  return ui.row({ gap: 8, align: "center" }, { key, role: "group" }, [
+    ui.text(left, AXIS_TEXT, { key: "left", grow: 1 }),
+    right === undefined ? null : ui.text(right, AXIS_TEXT, { key: "right" }),
+  ]);
+}
+
+export { AXIS_ROW, PLOT, TICK_TEXT, MARK };
