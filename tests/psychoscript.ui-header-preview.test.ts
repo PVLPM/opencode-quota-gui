@@ -568,6 +568,31 @@ describe("the session header preview's disclosure", () => {
     expect(propsOf(previewTooltip(bubbling.draw())).open).toBe(false);
   });
 
+  it("takes focus on the strip, so Tab reaches the preview and Escape leaves it", () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const tree = harness.draw();
+    const marks = marksRow(tree);
+    const frame = keyed(tree, "frame", "quota-marks-frame");
+
+    // Focus is opt-in (`focusable`, `opencode.d.ts:929`) and a frame's `keys`
+    // reach `onKey` only while focus is on the frame or inside it
+    // (`opencode.d.ts:1313-1316`). So the focus stop is the marks row — the node
+    // that takes the press — and the Escape frame is the box around it. Without
+    // it Tab never reaches the strip and neither path is reachable at all.
+    expect(propsOf(marks).focusable).toBe(true);
+    expect(propsOf(frame).keys).toEqual(["Escape"]);
+    expect(nodesOf(frame, "row")).toContain(marks);
+
+    // The keyboard's whole trip: Return on the focused strip opens the preview.
+    fire(marks, "onPress", { kind: "press", key: "quota-marks" });
+    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
+
+    // Escape reaches the frame the focus is inside, and closes what it opened.
+    fire(frame, "onKey", { kind: "press", keyName: "Escape" });
+    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
+  });
+
   it("closes on Escape from the frame that carries the key", () => {
     vi.useFakeTimers();
     const harness = createHarness();

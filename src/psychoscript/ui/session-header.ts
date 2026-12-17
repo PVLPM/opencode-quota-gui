@@ -419,6 +419,16 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
                   MARKS,
                   {
                     key: MARKS_KEY,
+                    // The focus stop, and the reason the keyboard path exists at
+                    // all: a frame's `keys` reach `onKey` only while focus is on
+                    // it or inside it (`opencode.d.ts:1313-1316`), and focus is
+                    // opt-in (`focusable`, `opencode.d.ts:929`). On the marks row
+                    // — the one node that takes the press — Tab lands on the
+                    // strip, Return opens the preview, and Escape then reaches
+                    // the frame around it. v1.4.0's strip was the same focus stop
+                    // through its mark buttons
+                    // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`).
+                    focusable: true,
                     onHover: hoverHandler(view, "strip", disclosure),
                     // A press opens the preview: with no focus event to open on,
                     // this is the keyboard's path to the same surface
