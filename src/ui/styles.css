@@ -7,9 +7,11 @@
  * Charts have no library equivalent. No font is fetched from another origin.
  *
  * Document-level rules (`html`, `body`, the global box model, the reduced-motion
- * reset) live in `base.css`. This file is also injected into the OpenCode
- * Desktop window by the native GUI bundle, so `.qg-native` joins `:root` as a
- * variable carrier: the panel gets the same palette without restyling the host.
+ * reset) live in `base.css`. This is the browser dashboard's sheet, imported by
+ * `main.tsx`; the Psychoscript window paints with the host's own tokens instead
+ * (`../psychoscript/ui/design.ts`). `.qg-native` joins `:root` as a variable
+ * carrier so a page that embeds the panel gets the palette without restyling
+ * its own root, and it scopes the `sr-only` utility to that page.
  */
 
 :root,

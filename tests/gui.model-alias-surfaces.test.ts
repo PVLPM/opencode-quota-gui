@@ -12,7 +12,6 @@ import type {
   StepPoint,
   TokenStack,
 } from "../src/contracts/dashboard";
-import { NativeModelIdentityLabel } from "../src/native/model-identity";
 import {
   modelAliasPricingLines,
   modelAliasPricingSummary,
@@ -221,28 +220,6 @@ describe("session chart alias surface", () => {
     // The overlay is transient and pointer-events:none: no trigger may live there.
     expect(overlay.querySelector('[data-component="tooltip-v2-trigger"]')).toBeNull();
     expect(overlay.querySelector(".qg-alias-pricing-trigger")).toBeNull();
-    dispose();
-    container.remove();
-  });
-});
-
-describe("desktop cache pill model identity", () => {
-  it("renders a plain label because the observer supplies no pricing alias", () => {
-    const container = document.createElement("div");
-    document.body.append(container);
-    const dispose = render(
-      () =>
-        createComponent(NativeModelIdentityLabel, {
-          identity: { providerID: "claude-agent", id: "opus", variant: "medium" },
-        }),
-      container,
-    );
-    expect(container.querySelector('[data-component="tooltip-v2-trigger"]')).toBeNull();
-    expect(container.querySelector(".qg-alias-pricing-trigger")).toBeNull();
-    expect(container.querySelector("[tabindex]")).toBeNull();
-    const mark = container.querySelector<HTMLElement>(".qg-model-identity");
-    expect(mark?.textContent).toBe("opus#medium");
-    expect(mark?.getAttribute("title")).toBe("claude-agent/opus#medium");
     dispose();
     container.remove();
   });

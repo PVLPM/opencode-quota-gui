@@ -33,9 +33,7 @@ import {
   type UsageSeriesMetadata,
   type UsageStore,
 } from "../src/lib/usage-store.js";
-import { buildSessionHeaderView } from "../src/native/session-header-model.js";
 import { parseQuotaSnapshot } from "../src/ui/dashboard-client.js";
-import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
 import { isPresentationDuplicate, visibleCards } from "../src/ui/view-model.js";
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -44,12 +42,6 @@ const SHOWN_CARD_ID = `mistral:${"a".repeat(64)}` as CardId;
 const DUPLICATE_CARD_ID = `mistral:${"b".repeat(64)}` as CardId;
 const SHOWN_ROW_ID = `${SHOWN_CARD_ID}#named:Vibe budget|budget:percent` as RowId;
 const DUPLICATE_ROW_ID = `${DUPLICATE_CARD_ID}#named:Vibe budget|budget:percent` as RowId;
-
-const preferences: DisplayPreferences = {
-  percentMode: "remaining",
-  showRunway: false,
-  detailed: false,
-};
 
 function percentRow(rowId: RowId, percentRemaining: number): QuotaCardRow {
   return {
@@ -164,18 +156,6 @@ describe("card presentation on the Quota surfaces", () => {
       SHOWN_CARD_ID,
       DUPLICATE_CARD_ID,
     ]);
-  });
-
-  it("builds one native session-header token per shown account", () => {
-    const view = buildSessionHeaderView({
-      snapshot: snapshot([card(), duplicateCard()]),
-      hiddenCards: [],
-      hiddenRows: [],
-      preferences,
-      nowMs: NOW,
-    });
-    expect(view.cards.map((entry) => entry.cardId)).toEqual([SHOWN_CARD_ID]);
-    expect(view.cards[0]?.rings.length).toBeGreaterThan(0);
   });
 });
 

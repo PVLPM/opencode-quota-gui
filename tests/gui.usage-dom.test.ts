@@ -2664,7 +2664,6 @@ describe("Usage route", () => {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRODUCT_STYLES = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
-const NATIVE_STYLES = readFileSync(path.join(repoRoot, "src/native/native.css"), "utf8");
 
 /** First exact rule body for a selector; an absent selector is an empty body. */
 function cssRuleBody(source: string, selector: string): string {
@@ -2835,7 +2834,6 @@ if (output) output.textContent = JSON.stringify({ innerWidth: window.innerWidth,
 <title>Usage panel layout probe</title>
 <style>
 ${PRODUCT_STYLES}
-${NATIVE_STYLES}
 /* The pane height belongs to the host; the widths under test are the copies'. */
 .qg-panel-root { height: 560px; }
 html, body { margin: 0; }
