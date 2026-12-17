@@ -70,6 +70,7 @@ import {
   type UsageCostAccumulator,
 } from "../lib/usage-pricing.js";
 import { UNKNOWN_PROJECT_ID, UNTITLED_SESSION_TITLE } from "./aggregation.js";
+import { utcOffsetTable } from "./time-zone.js";
 
 const HOUR_MS = 3_600_000;
 
@@ -1392,16 +1393,22 @@ export function createAnalyticsModel(options: AnalyticsModelOptions = {}): Analy
       };
     }
 
+    const bucketBoundaries = boundaries.map((boundary) => ({
+      startMs: boundary.startMs,
+      endMs: boundary.endMs,
+    }));
     const snapshot: AnalyticsGroupSnapshot = {
       dimension,
       range,
       window,
       bucketUnit: rangeBucketUnit(range),
       timeZone,
-      buckets: boundaries.map((boundary) => ({
-        startMs: boundary.startMs,
-        endMs: boundary.endMs,
-      })),
+      // Every boundary is a label the client formats, so the table covers them.
+      utcOffsets: utcOffsetTable(
+        bucketBoundaries.flatMap((boundary) => [boundary.startMs, boundary.endMs]),
+        timeZone,
+      ),
+      buckets: bucketBoundaries,
       totals: finalizeUsageCost(totals),
       sessionCount: sessions.size,
       stepCount,

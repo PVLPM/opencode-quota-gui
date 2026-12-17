@@ -78,7 +78,7 @@ import {
   listTemporalProviderSources,
   readBundledTemporalCatalog,
 } from "./temporal-status.js";
-import { resolveHostTimeZone } from "./time-zone.js";
+import { resolveHostTimeZone, utcOffsetTable } from "./time-zone.js";
 import type { UsageActivityRetention } from "./usage-activity-retention.js";
 import { createUsageActivityRetention } from "./usage-activity-retention.js";
 import type { UsageImportStatus } from "./usage-import-service.js";
@@ -277,6 +277,45 @@ export function selectQuotaProviders(
 ): QuotaProvider[] {
   const enabled = config.enabledProviders === "auto" ? undefined : new Set(config.enabledProviders);
   return providers.filter((provider) => enabled === undefined || enabled.has(provider.id));
+}
+
+/**
+ * Every instant a quota answer dates: the poll time, each row's reset boundary,
+ * each banked reset's expiry, and each retry it schedules.
+ *
+ * A provider may report a reset months out (an annual window) or a reset credit
+ * that expires next quarter, so the table follows the payload's own instants
+ * rather than a fixed horizon around "now".
+ */
+function quotaInstants(cards: QuotaSnapshot["providers"]["cards"], polledAtMs: number): number[] {
+  const instants: number[] = [polledAtMs];
+  function consider(iso: string | null | undefined): void {
+    if (iso === undefined || iso === null) return;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) instants.push(ms);
+  }
+  for (const card of cards) {
+    for (const row of card.rows) {
+      consider(row.resetAtIso);
+      for (const credit of row.bankedResets?.credits ?? []) consider(credit.expiresAtIso);
+    }
+    for (const error of card.errors) {
+      if (error.retryAtMs !== undefined) instants.push(error.retryAtMs);
+    }
+  }
+  return instants;
+}
+
+/** Every instant the temporal half dates: the phase changes it names. */
+function temporalInstants(temporal: QuotaSnapshot["temporal"]): number[] {
+  const instants: number[] = [];
+  if (temporal === undefined) return instants;
+  for (const provider of temporal.providers) {
+    for (const model of provider.models) {
+      if (model.nextChangeAtMs !== undefined) instants.push(model.nextChangeAtMs);
+    }
+  }
+  return instants;
 }
 
 /**
@@ -782,17 +821,22 @@ export function createDashboardReadSource(
         nowMs: projectionNowMs,
         providerLabel: options.providerLabel,
       });
+      const temporal = temporalStatusForCards(cards, nowMs);
       const snapshot: QuotaSnapshot = {
         generatedAtMs: nowMs,
         stale: merged.substituted,
         timeZone,
+        // The poll, every reset expiry, retry and phase change this answer dates.
+        utcOffsets: utcOffsetTable(
+          [...quotaInstants(cards, projectionNowMs), ...temporalInstants(temporal)],
+          timeZone,
+        ),
         providers: {
           cards,
           enabledProviders: config.enabledProviders,
           polledAtMs: projectionNowMs,
         },
       };
-      const temporal = temporalStatusForCards(cards, nowMs);
       if (temporal) snapshot.temporal = temporal;
       // Genuine measurement identity per card, never part of the DTO: the
       // provider's own accounting time when supplied, else the fetch/cache

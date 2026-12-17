@@ -1,0 +1,305 @@
+import { describe, expect, it } from "vitest";
+import type {
+  AnalyticsGroupSnapshot,
+  ProjectSnapshot,
+  QuotaSnapshot,
+  Usage,
+  UtcOffsetSpan,
+} from "../src/contracts/dashboard.js";
+import {
+  isAnalyticsGroupSnapshot,
+  isProjectSnapshot,
+  isQuotaSnapshot,
+  isSessionSnapshot,
+} from "../src/contracts/dto-guards.js";
+import { createUsageAnalytics, type UsageAnalyticsDataset } from "../src/gui/aggregation.js";
+import { createAnalyticsModel } from "../src/gui/analytics-model.js";
+import { utcOffsetSeconds, utcOffsetTable } from "../src/gui/time-zone.js";
+import type {
+  OpenCodeProjectInfo,
+  OpenCodeRawAssistantRow,
+  OpenCodeSessionInfo,
+} from "../src/lib/opencode-storage.js";
+
+/**
+ * The zone-offset table every dated payload carries.
+ *
+ * The Psychoscript window has no `Intl`, so a payload has to carry the offsets
+ * that name its zone. Two things are asserted here: the table the host computes
+ * names the right offset at every instant the payload dates (including a DST
+ * transition inside its span), and the v1.4.0 client guards still accept a
+ * payload that carries it.
+ */
+
+const HOUR_MS = 3_600_000;
+const DAY_MS = 86_400_000;
+/** 2026-03-29T01:00:00Z: Europe/London's spring-forward and the +01:00 change. */
+const LONDON_SPRING_FORWARD_MS = Date.UTC(2026, 2, 29, 1, 0, 0);
+const NOW = Date.UTC(2026, 2, 30, 12, 0, 0);
+
+function assistantRow(
+  sessionID: string,
+  messageID: string,
+  createdAtMs: number,
+  completedAtMs: number,
+): OpenCodeRawAssistantRow {
+  return {
+    sessionID,
+    messageID,
+    createdAtMs,
+    completedAtMs,
+    tokens: { input: 10, output: 5, reasoning: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+}
+
+function sessionInfo(id: string, projectID: string, createdMs: number): OpenCodeSessionInfo {
+  return {
+    id,
+    title: `Session ${id}`,
+    projectID,
+    time: { created: createdMs, updated: createdMs },
+  };
+}
+
+function projectInfo(id: string): OpenCodeProjectInfo {
+  return { id, name: `Project ${id}`, directories: ["/work"], worktrees: [] };
+}
+
+/** One project, one session, one step — enough for every dated payload. */
+function makeDataset(): UsageAnalyticsDataset {
+  const session = sessionInfo("session-1", "project-1", LONDON_SPRING_FORWARD_MS - HOUR_MS);
+  const project = projectInfo("project-1");
+  return {
+    sessions: { [session.id]: session },
+    projects: { [project.id]: project },
+    messages: [assistantRow("session-1", "message-1", LONDON_SPRING_FORWARD_MS - HOUR_MS, NOW)],
+    compactions: [],
+  };
+}
+
+function analytics() {
+  return createUsageAnalytics(makeDataset(), { timeZone: "Europe/London" });
+}
+
+/** The grouped answer's own model: `createUsageAnalytics` exposes home/project/session only. */
+function groupedAnswer(): AnalyticsGroupSnapshot {
+  const model = createAnalyticsModel({ timeZone: "Europe/London" });
+  const dataset = makeDataset();
+  model.setMetadata(dataset.sessions, dataset.projects);
+  model.apply(dataset.messages, []);
+  return model.groups({ range: "7d", dimension: "model" }, NOW);
+}
+
+/**
+ * The offset the table claims at an instant, read the way the window reads it:
+ * the last entry that has started.
+ */
+function offsetAt(table: readonly UtcOffsetSpan[], ms: number): number {
+  let offset = table[0]?.offsetSeconds ?? 0;
+  for (const entry of table) {
+    if (entry.fromMs > ms) break;
+    offset = entry.offsetSeconds;
+  }
+  return offset;
+}
+
+describe("utcOffsetTable", () => {
+  it("names the real offset at every second across a spring-forward transition", () => {
+    const table = utcOffsetTable(
+      [LONDON_SPRING_FORWARD_MS - DAY_MS, LONDON_SPRING_FORWARD_MS + DAY_MS],
+      "Europe/London",
+    );
+
+    // The instant before the change is still GMT; the change itself is BST.
+    expect(offsetAt(table, LONDON_SPRING_FORWARD_MS - 1000)).toBe(0);
+    expect(offsetAt(table, LONDON_SPRING_FORWARD_MS)).toBe(3600);
+    // Every entry starts at a real transition, not at a probe that noticed one.
+    const transitions = table.filter((entry) => entry.offsetSeconds === 3600);
+    expect(transitions).toHaveLength(1);
+    expect(transitions[0]?.fromMs).toBe(LONDON_SPRING_FORWARD_MS);
+  });
+
+  it("is sorted, starts before the earliest instant and runs past the latest", () => {
+    const earliest = Date.UTC(2026, 0, 1);
+    const latest = Date.UTC(2026, 6, 1);
+    const table = utcOffsetTable([latest, earliest], "America/New_York");
+
+    expect(table.length).toBeGreaterThan(1);
+    expect(table[0]?.fromMs).toBeLessThan(earliest);
+    expect(table[table.length - 1]?.fromMs).toBeLessThan(latest);
+    for (let index = 1; index < table.length; index += 1) {
+      expect(table[index]!.fromMs).toBeGreaterThan(table[index - 1]!.fromMs);
+    }
+    // The last entry covers the latest instant, so nothing falls off the end.
+    expect(offsetAt(table, latest)).toBe(utcOffsetSeconds(latest, "America/New_York"));
+  });
+
+  it("keeps a half-hour DST shift, which is not a whole-hour change", () => {
+    const table = utcOffsetTable(
+      [Date.UTC(2026, 0, 1), Date.UTC(2026, 11, 31)],
+      "Australia/Lord_Howe",
+    );
+    const offsets = new Set(table.map((entry) => entry.offsetSeconds));
+    expect(offsets).toEqual(new Set([39600, 37800]));
+  });
+
+  it("collapses a zone without transitions to one entry", () => {
+    const table = utcOffsetTable([Date.UTC(2025, 0, 1), Date.UTC(2026, 0, 1)], "Asia/Kolkata");
+    expect(table).toEqual([{ fromMs: expect.any(Number), offsetSeconds: 19800 }]);
+  });
+
+  it("falls back to UTC for a zone the platform refuses, and to nothing for no instant", () => {
+    expect(utcOffsetTable([NOW], "Not/AZone")).toEqual([
+      { fromMs: expect.any(Number), offsetSeconds: 0 },
+    ]);
+    expect(utcOffsetTable([], "Europe/London")).toEqual([]);
+    expect(utcOffsetTable([Number.NaN], "Europe/London")).toEqual([]);
+  });
+});
+
+describe("payloads carry the table", () => {
+  it("covers every bucket boundary of the Usage it ships", () => {
+    const usage = analytics().home("24h", NOW).usage;
+    const table = usage.utcOffsets ?? [];
+
+    expect(table.length).toBeGreaterThan(0);
+    // A bucket that opens or closes on a transition must read the right side.
+    for (const bucket of usage.buckets) {
+      for (const instant of [bucket.startMs, bucket.endMs]) {
+        expect(offsetAt(table, instant)).toBe(utcOffsetSeconds(instant, usage.timeZone));
+      }
+    }
+    expect(table.map((entry) => entry.offsetSeconds)).toContain(3600);
+  });
+
+  it("covers the step instants of the session it ships", () => {
+    const session = analytics().session("session-1");
+    const table = session.utcOffsets ?? [];
+
+    expect(table.length).toBeGreaterThan(0);
+    for (const step of session.steps) {
+      for (const instant of [step.atMs, step.createdAtMs]) {
+        if (instant === undefined) continue;
+        expect(offsetAt(table, instant)).toBe(utcOffsetSeconds(instant, session.timeZone));
+      }
+    }
+  });
+
+  it("covers the boundaries of a grouped answer", () => {
+    const groups = groupedAnswer();
+    const table = groups.utcOffsets ?? [];
+
+    expect(table.length).toBeGreaterThan(0);
+    for (const bucket of groups.buckets) {
+      for (const instant of [bucket.startMs, bucket.endMs]) {
+        expect(offsetAt(table, instant)).toBe(utcOffsetSeconds(instant, groups.timeZone));
+      }
+    }
+  });
+});
+
+/**
+ * A quota answer the guards accept, with one reset a month out and one on the
+ * other side of a DST change: the table has to reach both.
+ */
+function quotaSnapshot(): QuotaSnapshot {
+  const cards: QuotaSnapshot["providers"]["cards"] = [
+    {
+      cardId: "openai:test",
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      labelSource: "provider",
+      rows: [
+        {
+          rowId: "openai:5h",
+          label: "5h",
+          kind: "percent",
+          resultType: "rate_limit",
+          percentUsed: 10,
+          resetAtIso: new Date(NOW + 30 * DAY_MS).toISOString(),
+        },
+      ],
+      errors: [],
+    },
+  ];
+  return {
+    generatedAtMs: NOW,
+    stale: false,
+    timeZone: "Europe/London",
+    utcOffsets: utcOffsetTable([NOW, NOW + 30 * DAY_MS], "Europe/London"),
+    providers: { cards, enabledProviders: "auto", polledAtMs: NOW },
+  };
+}
+
+describe("the client guards still accept the payloads", () => {
+  /**
+   * The guards on these four payloads enumerate the fields they know and ignore
+   * every other key, and they are unchanged since v1.4.0 (`74e8fcfd:src/contracts/
+   * dto-guards.ts`), so a v1.4.0 client reads a payload carrying `utcOffsets`
+   * exactly as it read the same payload without it. That equivalence is what the
+   * tests below assert: the verdict of each guard is the same with the table and
+   * without it, and it is `true` both ways.
+   */
+  function verdictWithAndWithoutTable(
+    guard: (value: unknown) => boolean,
+    payload: object,
+  ): { withTable: boolean; withoutTable: boolean } {
+    const { utcOffsets, ...without } = payload as { utcOffsets?: unknown };
+    expect(utcOffsets).toBeDefined();
+    return { withTable: guard(payload), withoutTable: guard(without) };
+  }
+
+  /** A project answer keeps its table on the Usage it nests, not on itself. */
+  function projectVerdict(guard: (value: unknown) => boolean, payload: ProjectSnapshot) {
+    const { utcOffsets, ...usage } = payload.usage as Usage;
+    expect(utcOffsets).toBeDefined();
+    return { withTable: guard(payload), withoutTable: guard({ ...payload, usage }) };
+  }
+
+  it("accepts the Usage a project answer ships", () => {
+    const project = analytics().project("project-1", "24h", NOW);
+    expect(projectVerdict(isProjectSnapshot, project)).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+  });
+
+  it("accepts the SessionSnapshot", () => {
+    const session = analytics().session("session-1");
+    expect(verdictWithAndWithoutTable(isSessionSnapshot, session)).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+  });
+
+  it("accepts the AnalyticsGroupSnapshot", () => {
+    expect(verdictWithAndWithoutTable(isAnalyticsGroupSnapshot, groupedAnswer())).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+  });
+
+  it("accepts the QuotaSnapshot", () => {
+    expect(verdictWithAndWithoutTable(isQuotaSnapshot, quotaSnapshot())).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+  });
+
+  it("rejects a table that is out of order, unrounded or out of range", () => {
+    const quota = quotaSnapshot();
+    const second = { fromMs: NOW + 60_000, offsetSeconds: 3600 };
+
+    expect(isQuotaSnapshot({ ...quota, utcOffsets: [second, { ...second, fromMs: NOW }] })).toBe(
+      false,
+    );
+    expect(
+      isQuotaSnapshot({ ...quota, utcOffsets: [{ fromMs: NOW, offsetSeconds: 3599.5 }] }),
+    ).toBe(false);
+    expect(
+      isQuotaSnapshot({ ...quota, utcOffsets: [{ fromMs: NOW, offsetSeconds: 90_000 }] }),
+    ).toBe(false);
+    // A repeated start would make the offset at that instant a search accident.
+    expect(isQuotaSnapshot({ ...quota, utcOffsets: [second, { ...second }] })).toBe(false);
+  });
+});

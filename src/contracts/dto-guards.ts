@@ -44,6 +44,7 @@ import type {
   SettingsWriteResult,
   StepPoint,
   Usage,
+  UtcOffsetSpan,
 } from "./dashboard.js";
 import {
   ANALYTICS_WORKER_STATES,
@@ -122,6 +123,13 @@ const TEMPORAL_EFFECT_UNITS = ["api_price", "quota_points"] as const;
 const TEMPORAL_HOLIDAYS = ["CN", "US", "CA"] as const;
 const TEMPORAL_WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 
+/**
+ * The widest zone offset a payload may carry, in seconds: one day either side.
+ * The real range is -12:00 to +14:00, so this only stops a table from claiming
+ * an offset no calendar has while leaving room for a historical local mean time.
+ */
+const MAX_UTC_OFFSET_SECONDS = 86_400;
+
 export function isRecord(value: unknown): value is RecordValue {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -152,6 +160,33 @@ function isArrayOf(value: unknown, guard: (entry: unknown) => boolean): value is
 
 function isOptional(value: unknown, guard: (entry: unknown) => boolean): boolean {
   return value === undefined || guard(value);
+}
+
+/**
+ * A payload's zone-offset table: sorted strictly ascending, so the entry in
+ * force at an instant is unambiguous, and every offset within a day of UTC.
+ *
+ * A table that repeated or reordered a `fromMs` would make the offset at that
+ * instant depend on the search, so it is rejected rather than read as the
+ * client's own choice. `undefined` is the field's absent case and passes here;
+ * each payload's guard keeps it optional, since a server older than the field
+ * sends no table at all.
+ */
+function isUtcOffsetSpans(value: unknown): value is UtcOffsetSpan[] {
+  if (!Array.isArray(value)) return false;
+  let previous = Number.NEGATIVE_INFINITY;
+  for (const entry of value) {
+    if (
+      !isRecord(entry) ||
+      !isFiniteNumber(entry.fromMs) ||
+      !isIntegerBetween(entry.offsetSeconds, -MAX_UTC_OFFSET_SECONDS, MAX_UTC_OFFSET_SECONDS) ||
+      entry.fromMs <= previous
+    ) {
+      return false;
+    }
+    previous = entry.fromMs;
+  }
+  return true;
 }
 
 function hasExactKeys(value: RecordValue, keys: readonly string[]): boolean {
@@ -420,6 +455,7 @@ function isUsage(value: unknown): value is Usage {
     isRangeWindow(value.window) &&
     isBucketUnit(value.bucketUnit) &&
     isText(value.timeZone) &&
+    isOptional(value.utcOffsets, isUtcOffsetSpans) &&
     isArrayOf(value.buckets, isBucket) &&
     isCostedTokens(value.totals) &&
     isFiniteNumber(value.stepCount) &&
@@ -633,6 +669,7 @@ export function isQuotaSnapshot(value: unknown): value is QuotaSnapshot {
     isFiniteNumber(value.generatedAtMs) &&
     isBoolean(value.stale) &&
     isText(value.timeZone) &&
+    isOptional(value.utcOffsets, isUtcOffsetSpans) &&
     isProviders(value.providers) &&
     isOptional(value.temporal, isTemporalStatus)
   );
@@ -1073,6 +1110,7 @@ export function isAnalyticsGroupSnapshot(value: unknown): value is AnalyticsGrou
     isRangeWindow(value.window) &&
     isBucketUnit(value.bucketUnit) &&
     isText(value.timeZone) &&
+    isOptional(value.utcOffsets, isUtcOffsetSpans) &&
     isOptional(value.filter, isAnalyticsGroupFilter) &&
     isArrayOf(
       value.buckets,
@@ -1201,6 +1239,7 @@ export function isSessionSnapshot(value: unknown): value is SessionSnapshot {
   return (
     isText(value.focusSessionId) &&
     isText(value.timeZone) &&
+    isOptional(value.utcOffsets, isUtcOffsetSpans) &&
     isText(value.projectId) &&
     isText(value.projectName) &&
     isArrayOf(value.breadcrumbs, isSessionBreadcrumb) &&
