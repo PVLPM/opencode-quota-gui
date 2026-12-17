@@ -1,0 +1,1176 @@
+/**
+ * The dashboard panel: quota, usage, grouped analytics, the model ranking and
+ * the project › session › activity drilldown in the session side region.
+ *
+ * The body scrolls in one column, and every list that grows without a bound — a
+ * provider's rows, the range's buckets, a grouped level's rows, a project's root
+ * sessions, a session's tree, a card's models — is a virtual list inside it, so
+ * forty rows on one card or a lifetime of days costs the rows on screen and
+ * nothing more. Every state is drawn: a failed read is a message with a retry, a
+ * refresh that did not land keeps the last answer with its status, and an empty
+ * answer says so instead of leaving the pane blank.
+ */
+import type {
+  AnalyticsDimension,
+  HomeSnapshot,
+  SettingsSnapshot,
+} from "../../contracts/dashboard.js";
+import { pluralize } from "../../ui/format.js";
+import type { DisplayPreferences } from "../../ui/quota-semantics.js";
+import { displayPreferencesFromValues } from "../../ui/settings-model.js";
+import { detailRow, displaySection, percentModeRow, visibilityList } from "./controls.js";
+import {
+  CARD_HEAD,
+  DETAIL,
+  HINT,
+  LABEL,
+  LINE,
+  MESSAGE,
+  NOTE,
+  PANEL_BODY,
+  PANEL_HEAD,
+  PRESSABLE,
+  SECTION,
+  STACK,
+  SUBTITLE,
+  severityColor,
+  TITLE,
+  VALUE,
+  VALUE_LINE,
+} from "./design.js";
+import {
+  type ActivityItem,
+  type AmountView,
+  activityEmptyNote,
+  activityItems,
+  type CardView,
+  type GroupItem,
+  groupItems,
+  groupRows,
+  groupTotals,
+  projectLevel,
+  projectRows,
+  quotaCards,
+  type RowView,
+  type SessionNodeView,
+  sessionLevel,
+  type UsageView,
+  usageView,
+} from "./model.js";
+import { clampRingPercent } from "./percent.js";
+import {
+  ANALYTICS_DIMENSIONS,
+  BREAKDOWN_SORTS,
+  DASHBOARD_RANGES,
+  DIMENSION_TITLES,
+  PANEL_TABS,
+  type PanelTab,
+  RANGE_TITLES,
+  SORT_TITLES,
+} from "./state.js";
+import { PANEL_ID, type Surface } from "./surface.js";
+
+const ui: UiLibrary = require("@opencode/ui");
+
+const TAB_LABELS: Readonly<Record<PanelTab, string>> = Object.freeze({
+  quota: "Quota",
+  usage: "Usage",
+  analytics: "Analytics",
+  models: "Models",
+  settings: "Visibility",
+});
+
+const TAB_ICONS: Readonly<Record<PanelTab, string>> = Object.freeze({
+  quota: "status",
+  usage: "waveform",
+  analytics: "window-analytics",
+  models: "models",
+  settings: "sliders",
+});
+
+const TAB_ITEMS: UiSegmentedItem[] = PANEL_TABS.map((tab) => ({
+  id: tab,
+  icon: TAB_ICONS[tab],
+  label: TAB_LABELS[tab],
+}));
+
+const RANGE_ITEMS: UiSegmentedItem[] = DASHBOARD_RANGES.map((range) => ({
+  id: range,
+  icon: "outline-rotate-clockwise",
+  label: RANGE_TITLES[range],
+}));
+
+const DIMENSION_ITEMS: UiSegmentedItem[] = ANALYTICS_DIMENSIONS.map((dimension) => ({
+  id: dimension,
+  icon: dimension === "provider" ? "globe" : "models",
+  label: DIMENSION_TITLES[dimension],
+}));
+
+const SORT_ITEMS: UiSegmentedItem[] = BREAKDOWN_SORTS.map((sort) => ({
+  id: sort,
+  icon: sort === "cost" ? "status" : "archive",
+  label: SORT_TITLES[sort],
+}));
+
+/** The dimension the Models tab ranks: models, whatever the Analytics tab groups by. */
+const RANKING_DIMENSION: AnalyticsDimension = "model";
+/** The one dimension a press on a grouped row discloses: the opposite of its own. */
+const OPEN_GLYPH = "chevron-down";
+const CLOSED_GLYPH = "chevron-right";
+const BACK_ICON = "arrow-left";
+
+/**
+ * The panel's own settings-row ids.
+ *
+ * The settings page owns the ids its search entries name, and the host scrolls
+ * to those; the panel draws the same controls in the session side region, so it
+ * names its rows apart from them. One id on two mounted rows would make a
+ * search result scroll to whichever surface drew first.
+ */
+const PANEL_ROW_ID = Object.freeze({
+  percentMode: `${PANEL_ID}.percentDisplayMode`,
+  detail: `${PANEL_ID}.accountingDetail`,
+  visibility: `${PANEL_ID}.visibility`,
+});
+
+const TOP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, grow: 1 });
+const HEAD: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, pad: 10, pb: 4 });
+const RANGE_BAR: UiBoxProps = Object.freeze<UiBoxProps>({ px: 10, pb: 6 });
+const ROW_MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-base" });
+const CARD_MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 16, color: "icon-base" });
+const DETAIL_LINE: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center" });
+/** The controls row above an analytics list: the two segmented controls. */
+const CONTROL_ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center", wrap: true });
+/** A child row of a grouped level, indented under its parent. */
+const CHILD_LINE: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 8,
+  align: "center",
+  pad: 4,
+  radius: 5,
+  minH: 26,
+  pl: 22,
+});
+/** The rank's own column, so the figures stay aligned down the list. */
+const RANK_TEXT: UiTextProps = Object.freeze<UiTextProps>({ minW: 22, ...HINT });
+
+function preferencesOf(settings: SettingsSnapshot | undefined): DisplayPreferences {
+  return displayPreferencesFromValues(settings?.values ?? {});
+}
+
+/* Quota -------------------------------------------------------------------- */
+
+/** One flat item of the quota list: a card's header, one of its rows, or an error. */
+type QuotaItem =
+  | { readonly kind: "card"; readonly key: string; readonly card: CardView }
+  | { readonly kind: "row"; readonly key: string; readonly card: CardView; readonly row: RowView }
+  | { readonly kind: "error"; readonly key: string; readonly message: string };
+
+function quotaItems(cards: readonly CardView[]): QuotaItem[] {
+  const items: QuotaItem[] = [];
+  for (const card of cards) {
+    items.push({ kind: "card", key: `card|${card.cardId}`, card });
+    for (const row of card.rows) items.push({ kind: "row", key: row.key, card, row });
+    card.errors.forEach((message, index) => {
+      items.push({ kind: "error", key: `error|${card.cardId}|${index}`, message });
+    });
+  }
+  return items;
+}
+
+function detailBlock(row: RowView): UiNode {
+  const lines: (UiNode | null)[] = [];
+  if (row.info !== undefined) lines.push(ui.text(row.info, NOTE));
+  for (const entry of row.detail) {
+    lines.push(
+      ui.row(DETAIL_LINE, { key: `detail-${entry.label}` }, [
+        ui.text(entry.label, HINT, { grow: 1 }),
+        ui.text(entry.value, VALUE),
+      ]),
+    );
+  }
+  if (lines.length === 0) lines.push(ui.text("No further detail is reported for this row.", NOTE));
+  return ui.col(DETAIL, { key: `detail-${row.rowId}` }, lines);
+}
+
+function rowLine(surface: Surface, view: View, card: CardView, row: RowView): UiNode {
+  const open = surface.state.expanded[row.key] === true;
+  const lines: (UiNode | null)[] = [
+    ui.row(
+      PRESSABLE,
+      {
+        key: row.key,
+        role: "button",
+        label: `${card.providerLabel}, ${row.label}: ${row.valueText}. ${open ? "Hide" : "Show"} detail.`,
+        onPress: view.Handler(() => {
+          surface.toggleDetail(row.key);
+        }),
+      },
+      [
+        ui.text(row.label, LABEL, { grow: 1 }),
+        row.countdown === undefined ? null : ui.text(row.countdown, HINT),
+        ui.text(row.valueText, VALUE_LINE, {
+          // A percentage carries the band's ink; an amount, a count or a state
+          // is not a severity and keeps the theme's own ink.
+          ...(row.percent === undefined ? {} : { color: severityColor(row.severity) }),
+        }),
+        row.percent === undefined
+          ? null
+          : ui.progressCircle({
+              size: 12,
+              strokeWidth: 2,
+              track: "surface-4",
+              percentage: clampRingPercent(row.percent),
+              progress: severityColor(row.severity),
+            }),
+      ],
+    ),
+  ];
+  if (open) lines.push(detailBlock(row));
+  return ui.col({ key: `lines-${row.key}` }, lines);
+}
+
+function cardHead(card: CardView, narrow: boolean): UiNode {
+  return ui.row(CARD_HEAD, { key: `head-${card.cardId}` }, [
+    ui.icon(card.logoKey, CARD_MARK),
+    ui.text(card.providerLabel, TITLE, { grow: 1, truncate: true }),
+    narrow || card.accounts === undefined
+      ? null
+      : ui.text(card.accounts, SUBTITLE, { truncate: true }),
+    card.stale
+      ? ui.pill({
+          key: "stale",
+          text: "Stale",
+          tone: "warning",
+          role: "status",
+          label: "Stale: these figures were kept from the last reading.",
+        })
+      : null,
+  ]);
+}
+
+function quotaItemNode(surface: Surface, view: View, item: QuotaItem, narrow: boolean): UiNode {
+  if (item.kind === "card") return cardHead(item.card, narrow);
+  if (item.kind === "error") {
+    return ui.row(MESSAGE, { key: item.key }, [
+      ui.icon("circle-exclamation", ROW_MARK, { tone: "warning" }),
+      ui.text(item.message, NOTE, { grow: 1 }),
+    ]);
+  }
+  return rowLine(surface, view, item.card, item.row);
+}
+
+function quotaSection(
+  surface: Surface,
+  view: View,
+  narrow: boolean,
+  data: HomeSnapshot,
+  version: string,
+): UiNode {
+  const settings = surface.reads.settings.data();
+  const cards = quotaCards(
+    data,
+    preferencesOf(settings),
+    settings?.visibility.hiddenCards ?? [],
+    settings?.visibility.hiddenRows ?? [],
+  );
+  if (cards.length === 0) {
+    return ui.col(MESSAGE, [
+      ui.text("No provider is reporting quota yet.", TITLE),
+      ui.text(
+        "A provider appears here once it answers a quota read. Settings lists the providers you enabled.",
+        NOTE,
+      ),
+    ]);
+  }
+  const items = quotaItems(cards);
+  return ui.virtualList({
+    key: "quota-rows",
+    count: items.length,
+    estimatedRowHeight: 28,
+    version,
+    // Only the row whose detail opened rebuilds: its open state is the one
+    // thing that changes without the data changing.
+    rowVersions: items.map((item) =>
+      item.kind === "row" ? `${item.key}|${surface.state.expanded[item.key] === true}` : item.key,
+    ),
+    rowKey: (index) => items[index].key,
+    scrollY: false,
+    renderRow: (index) => quotaItemNode(surface, view, items[index], narrow),
+  });
+}
+
+/* Usage -------------------------------------------------------------------- */
+
+function usageSection(usage: UsageView, version: string): UiNode {
+  const totals = usage.totals.map((entry) =>
+    ui.row(LINE, { key: `total-${entry.label}` }, [
+      ui.text(entry.label, LABEL, { grow: 1 }),
+      ui.text(entry.value, VALUE),
+    ]),
+  );
+  const buckets =
+    usage.buckets.length === 0
+      ? ui.col(MESSAGE, [
+          ui.text("No activity in this range.", TITLE),
+          ui.text("The range is measured from the plugin's own stored history.", NOTE),
+        ])
+      : ui.virtualList({
+          key: "usage-buckets",
+          count: usage.buckets.length,
+          estimatedRowHeight: 26,
+          version,
+          rowKey: (index) => usage.buckets[index].key,
+          scrollY: false,
+          renderRow: (index) => {
+            const bucket = usage.buckets[index];
+            return ui.row(LINE, { key: bucket.key }, [
+              ui.text(bucket.label, LABEL, { grow: 1 }),
+              ui.text(bucket.total, VALUE),
+              ui.text(bucket.cost, HINT),
+            ]);
+          },
+        });
+  return ui.col(STACK, [
+    ui.row(LINE, [
+      ui.text(
+        `${pluralize(usage.stepCount, "step")} · ${pluralize(usage.sessionCount, "session")}`,
+        SUBTITLE,
+        { grow: 1 },
+      ),
+      usage.stale
+        ? ui.pill({
+            key: "usage-stale",
+            text: "Stale",
+            tone: "warning",
+            role: "status",
+            label: "Stale: this usage was kept from the last reading.",
+          })
+        : null,
+    ]),
+    ui.col(SECTION, { key: "totals" }, totals),
+    ui.text(`Buckets by ${usage.bucketUnit}`, SUBTITLE),
+    buckets,
+  ]);
+}
+
+/* Visibility and display --------------------------------------------------- */
+
+function panelSettingsSection(surface: Surface, view: View, settings: SettingsSnapshot): UiNode {
+  return ui.col(STACK, [
+    ui.text(`Settings file: ${settings.pathLabel}`, NOTE, { selectable: true }),
+    displaySection([
+      percentModeRow(surface, view, settings, PANEL_ROW_ID.percentMode),
+      detailRow(surface, view, settings, PANEL_ROW_ID.detail),
+    ]),
+    visibilityList(
+      surface,
+      view,
+      settings,
+      "Providers",
+      "A hidden provider keeps its card in settings and stops drawing a strip mark.",
+      PANEL_ROW_ID.visibility,
+    ),
+    ui.row(DETAIL_LINE, [
+      ui.text("Alerts, providers and the web dashboard live on the settings page.", NOTE, {
+        grow: 1,
+      }),
+      ui.button({
+        key: "settings-page",
+        text: "Open settings",
+        icon: "settings-gear",
+        variant: "outline",
+        size: "small",
+        onPress: view.Handler(() => {
+          surface.openSettings();
+        }),
+      }),
+    ]),
+  ]);
+}
+
+/* Grouped analytics and the drilldown ------------------------------------- */
+
+/** The window's own label for one bucket boundary, as every usage list dates it. */
+function dateLabelOf(surface: Surface): (ms: number, unit: "hour" | "day") => string {
+  return (ms, unit) => surface.text.Date(ms, unit === "hour" ? "time" : "monthDay");
+}
+
+/** A level's summary: one labelled figure per line. */
+function totalLines(totals: readonly AmountView[], key: string): UiNode {
+  return ui.col(
+    SECTION,
+    { key },
+    totals.map((total) =>
+      ui.row(LINE, { key: `${key}|${total.label}` }, [
+        ui.text(total.label, LABEL, { grow: 1 }),
+        ui.text(total.value, VALUE),
+      ]),
+    ),
+  );
+}
+
+/** The row that walks one level back, at the top of every drilldown level. */
+function backRow(surface: Surface, view: View, label: string, key: string): UiNode {
+  return ui.row(LINE, [
+    ui.button({
+      key,
+      text: label,
+      icon: BACK_ICON,
+      variant: "ghost",
+      size: "small",
+      onPress: view.Handler(() => {
+        surface.drilldownBack();
+      }),
+    }),
+  ]);
+}
+
+/** A read that failed, with the retry that asks it again. */
+function failureNotice(view: View, surface: Surface, message: string, key: string): UiNode {
+  return ui.row(MESSAGE, { key }, [
+    ui.icon("circle-exclamation", ROW_MARK, { tone: "warning" }),
+    ui.text(message, NOTE, { grow: 1 }),
+    retryButton(surface, view),
+  ]);
+}
+
+/** One grouped row: a parent that discloses its children, or a child line. */
+function groupItemNode(surface: Surface, view: View, item: GroupItem, label: string): UiNode {
+  if (item.kind === "child") {
+    return ui.row(CHILD_LINE, { key: item.key, role: "listitem" }, [
+      ui.text(item.row.label, LABEL, { grow: 1, truncate: true }),
+      ui.text(item.row.cost, HINT),
+      ui.text(item.row.tokens, VALUE_LINE),
+    ]);
+  }
+  const figures: (UiNode | null)[] = [
+    ui.text(item.row.label, LABEL, { grow: 1, truncate: true }),
+    ui.text(item.row.cost, HINT),
+    ui.text(item.row.tokens, VALUE_LINE),
+  ];
+  if (item.row.children.length === 0) {
+    return ui.row(LINE, { key: item.key, role: "listitem", label }, figures);
+  }
+  return ui.row(
+    PRESSABLE,
+    {
+      key: item.key,
+      role: "button",
+      label: `${label}. ${item.row.label}: ${item.row.tokens} tokens, ${item.row.cost}. ${
+        item.open ? "Hide" : "Show"
+      } ${item.row.children.length} ${item.row.children.length === 1 ? "row" : "rows"}.`,
+      onPress: view.Handler(() => {
+        surface.toggleDetail(`analytics|${item.key}`);
+      }),
+    },
+    [ui.icon(item.open ? OPEN_GLYPH : CLOSED_GLYPH, ROW_MARK), ...figures],
+  );
+}
+
+/** The grouped level: one virtual list over both levels of the answer. */
+function groupedList(
+  surface: Surface,
+  view: View,
+  version: string,
+  rows: ReturnType<typeof groupRows>,
+  label: string,
+): UiNode {
+  if (rows.length === 0) {
+    return ui.col(MESSAGE, [
+      ui.text("No usage in this range.", TITLE),
+      ui.text("A model or provider appears here once it has recorded activity.", NOTE),
+    ]);
+  }
+  const items = groupItems(rows, (key) => surface.state.expanded[`analytics|${key}`] === true);
+  return ui.virtualList({
+    key: "analytics-rows",
+    count: items.length,
+    estimatedRowHeight: 26,
+    version,
+    rowVersions: items.map((item) =>
+      item.kind === "parent" ? `${item.key}|${item.open}` : item.key,
+    ),
+    rowKey: (index) => items[index].key,
+    scrollY: false,
+    renderRow: (index) => groupItemNode(surface, view, items[index], label),
+  });
+}
+
+/** The dimension and order controls both analytics tabs carry. */
+function analyticsControls(surface: Surface, view: View, withDimension: boolean): UiNode {
+  return ui.row(CONTROL_ROW, [
+    withDimension
+      ? ui.segmented({
+          key: "dimension",
+          items: DIMENSION_ITEMS,
+          value: surface.state.dimension,
+          onChange: view.Handler((event) => {
+            const dimension = ANALYTICS_DIMENSIONS.find((candidate) => candidate === event.value);
+            if (dimension !== undefined) surface.setDimension(dimension);
+          }),
+        })
+      : null,
+    ui.segmented({
+      key: "sort",
+      items: SORT_ITEMS,
+      value: surface.state.sort,
+      onChange: view.Handler((event) => {
+        const sort = BREAKDOWN_SORTS.find((candidate) => candidate === event.value);
+        if (sort !== undefined) surface.setSort(sort);
+      }),
+    }),
+  ]);
+}
+
+/** The Analytics tab's first level: the grouped answer and the projects it covers. */
+function analyticsSection(surface: Surface, view: View, version: string): UiNode {
+  const read = surface.reads.groups(surface.state.dimension);
+  read.ensure();
+  // The projects list below is the home answer's; its own section reports that
+  // read, so this level does not restate the quota status above it.
+  const data = surface.reads.home.data();
+  const parts: (UiNode | null)[] = [analyticsControls(surface, view, true)];
+  const failure = read.failure();
+  if (failure !== undefined)
+    parts.push(failureNotice(view, surface, failure.message, "analytics-failed"));
+  const snapshot = read.data();
+  if (snapshot === undefined) {
+    parts.push(
+      failure === undefined
+        ? ui.loader({ key: "analytics", role: "status", label: "Reading analytics…" })
+        : null,
+    );
+    return ui.col(STACK, parts);
+  }
+  parts.push(
+    ui.text(
+      `Grouped by ${DIMENSION_TITLES[snapshot.dimension].toLowerCase()}${
+        snapshot.stale ? " · the last answer, kept" : ""
+      }`,
+      SUBTITLE,
+    ),
+  );
+  parts.push(totalLines(groupTotals(snapshot), "analytics-totals"));
+  parts.push(
+    groupedList(
+      surface,
+      view,
+      version,
+      groupRows(snapshot, surface.state.sort),
+      `Grouped by ${DIMENSION_TITLES[snapshot.dimension].toLowerCase()}`,
+    ),
+  );
+  parts.push(ui.text("Projects", TITLE, { role: "heading" }));
+  parts.push(ui.text("Open a project to walk its sessions and their activity.", NOTE));
+  parts.push(projectsSection(surface, view, version, data));
+  return ui.col(STACK, parts);
+}
+
+/** The projects the range covers: each row opens that project's level. */
+function projectsSection(
+  surface: Surface,
+  view: View,
+  version: string,
+  data: HomeSnapshot | undefined,
+): UiNode {
+  if (data === undefined) {
+    // The projects come from the home answer, so an answer that has not landed
+    // is not "no project": it is still being read, or it failed.
+    const failure = surface.reads.home.failure();
+    return failure === undefined
+      ? ui.text("Reading projects…", NOTE, { key: "projects-reading", role: "status" })
+      : failureNotice(view, surface, failure.message, "projects-failed");
+  }
+  const rows = projectRows(data.projects);
+  if (rows.length === 0) {
+    return ui.col(MESSAGE, { key: "projects" }, [
+      ui.text("No project recorded activity in this range.", TITLE),
+      ui.text("Widen the range to see earlier projects.", NOTE),
+    ]);
+  }
+  return ui.virtualList({
+    key: "projects",
+    count: rows.length,
+    estimatedRowHeight: 26,
+    version,
+    rowKey: (index) => rows[index].key,
+    scrollY: false,
+    renderRow: (index) => {
+      const row = rows[index];
+      return ui.row(
+        PRESSABLE,
+        {
+          key: row.key,
+          role: "button",
+          label: `${row.name}: ${row.tokens} tokens. Open this project.`,
+          onPress: view.Handler(() => {
+            surface.openProject(row.key);
+          }),
+        },
+        [ui.text(row.name, LABEL, { grow: 1, truncate: true }), ui.text(row.tokens, VALUE_LINE)],
+      );
+    },
+  });
+}
+
+/** The Models tab: the same answer ranked, one figure-pair per model. */
+function rankingSection(surface: Surface, view: View, version: string): UiNode {
+  const read = surface.reads.groups(RANKING_DIMENSION);
+  read.ensure();
+  const parts: (UiNode | null)[] = [analyticsControls(surface, view, false)];
+  const failure = read.failure();
+  if (failure !== undefined)
+    parts.push(failureNotice(view, surface, failure.message, "ranking-failed"));
+  const snapshot = read.data();
+  if (snapshot === undefined) {
+    parts.push(
+      failure === undefined
+        ? ui.loader({ key: "ranking", role: "status", label: "Reading models…" })
+        : null,
+    );
+    return ui.col(STACK, parts);
+  }
+  const rows = groupRows(snapshot, surface.state.sort);
+  parts.push(ui.text(`Ranked by ${SORT_TITLES[surface.state.sort].toLowerCase()}`, SUBTITLE));
+  parts.push(totalLines(groupTotals(snapshot), "ranking-totals"));
+  if (rows.length === 0) {
+    parts.push(
+      ui.col(MESSAGE, [
+        ui.text("No model recorded usage in this range.", TITLE),
+        ui.text("A model appears here once it has recorded activity.", NOTE),
+      ]),
+    );
+    return ui.col(STACK, parts);
+  }
+  parts.push(
+    ui.virtualList({
+      key: "model-ranking",
+      count: rows.length,
+      estimatedRowHeight: 26,
+      version,
+      rowKey: (index) => rows[index].key,
+      scrollY: false,
+      renderRow: (index) => {
+        const row = rows[index];
+        const rank = index + 1;
+        return ui.row(
+          LINE,
+          {
+            key: row.key,
+            role: "listitem",
+            label: `${rank}. ${row.label}: ${row.tokens} tokens, ${row.cost}.`,
+          },
+          [
+            ui.text(`${rank}.`, RANK_TEXT),
+            ui.text(row.label, LABEL, { grow: 1, truncate: true }),
+            ui.text(row.cost, HINT),
+            ui.text(row.tokens, VALUE_LINE),
+          ],
+        );
+      },
+    }),
+  );
+  return ui.col(STACK, parts);
+}
+
+/* The drilldown's project and session levels --------------------------------- */
+
+/** The open project: its summary, the range's usage and the roots under it. */
+function projectSection(surface: Surface, view: View, version: string): UiNode {
+  const projectId = surface.state.drilldown.projectId;
+  const parts: (UiNode | null)[] = [backRow(surface, view, "Back to Analytics", "back-projects")];
+  if (projectId === undefined) return ui.col(STACK, parts);
+  const read = surface.reads.project(projectId);
+  read.ensure();
+  const failure = read.failure();
+  if (failure !== undefined)
+    parts.push(failureNotice(view, surface, failure.message, "project-failed"));
+  const snapshot = read.data();
+  if (snapshot === undefined) {
+    parts.push(
+      failure === undefined
+        ? ui.loader({ key: "project", role: "status", label: "Reading project…" })
+        : null,
+    );
+    return ui.col(STACK, parts);
+  }
+  const level = projectLevel(snapshot);
+  parts.push(
+    ui.col(SECTION, { key: "project-head" }, [
+      ui.text(level.name, TITLE, { role: "heading", truncate: true }),
+      level.worktree === undefined ? null : ui.text(`Worktree ${level.worktree}`, HINT),
+      snapshot.stale ? ui.text("The last answer; a refresh did not land.", NOTE) : null,
+    ]),
+  );
+  parts.push(totalLines(level.totals, "project-totals"));
+  parts.push(usageSection(usageView(snapshot.usage, dateLabelOf(surface)), version));
+  parts.push(ui.text("Sessions", TITLE, { role: "heading" }));
+  if (level.roots.length === 0) {
+    parts.push(
+      ui.col(MESSAGE, [
+        ui.text("No session had activity in this range.", TITLE),
+        ui.text("Widen the range to see earlier sessions.", NOTE),
+      ]),
+    );
+    return ui.col(STACK, parts);
+  }
+  parts.push(
+    ui.virtualList({
+      key: "project-roots",
+      count: level.roots.length,
+      estimatedRowHeight: 26,
+      version,
+      rowKey: (index) => level.roots[index].key,
+      scrollY: false,
+      renderRow: (index) => {
+        const root = level.roots[index];
+        return ui.row(
+          PRESSABLE,
+          {
+            key: root.key,
+            role: "button",
+            label: `${root.title}${root.worktree === undefined ? "" : `, ${root.worktree}`}: ${
+              root.tokens
+            } tokens. Open this session.`,
+            onPress: view.Handler(() => {
+              surface.openSession(root.sessionId);
+            }),
+          },
+          [
+            ui.text(root.title, LABEL, { grow: 1, truncate: true }),
+            root.worktree === undefined ? null : ui.text(root.worktree, HINT, { truncate: true }),
+            ui.text(root.tokens, VALUE_LINE),
+          ],
+        );
+      },
+    }),
+  );
+  return ui.col(STACK, parts);
+}
+
+/** One session of the open tree: its own figures, and the models it used. */
+function sessionNodeNode(surface: Surface, view: View, node: SessionNodeView): UiNode {
+  const key = `node|${node.sessionId}`;
+  const open = surface.state.expanded[key] === true;
+  const facts = `${node.tokens} tokens, ${node.steps}${
+    node.agent === undefined ? "" : `, ${node.agent}`
+  }`;
+  const figures: (UiNode | null)[] = [
+    ui.text(node.title, LABEL, { grow: 1, truncate: true }),
+    node.agent === undefined ? null : ui.text(node.agent, HINT),
+    ui.text(node.tokens, VALUE_LINE),
+  ];
+  if (node.models.length === 0) {
+    return ui.row(LINE, { key, role: "listitem", label: `${node.title}: ${facts}.` }, figures);
+  }
+  const detail = ui.col(
+    DETAIL,
+    { key: `${key}|models` },
+    node.models.map((model) =>
+      ui.row(DETAIL_LINE, { key: `${key}|${model}` }, [ui.text(model, HINT, { grow: 1 })]),
+    ),
+  );
+  return ui.col({ key }, [
+    ui.row(
+      PRESSABLE,
+      {
+        key: `${key}|row`,
+        role: "button",
+        label: `${node.title}: ${facts}. ${open ? "Hide" : "Show"} ${node.models.length} model ${
+          node.models.length === 1 ? "configuration" : "configurations"
+        }.`,
+        onPress: view.Handler(() => {
+          surface.toggleDetail(key);
+        }),
+      },
+      [ui.icon(open ? OPEN_GLYPH : CLOSED_GLYPH, ROW_MARK), ...figures],
+    ),
+    open ? detail : null,
+  ]);
+}
+
+/** The open session: its own totals, the tree under it and the activity read. */
+function sessionSection(surface: Surface, view: View, version: string): UiNode {
+  const sessionId = surface.state.drilldown.sessionId;
+  const parts: (UiNode | null)[] = [backRow(surface, view, "Back to project", "back-project")];
+  if (sessionId === undefined) return ui.col(STACK, parts);
+  const read = surface.reads.session(sessionId);
+  read.ensure();
+  const failure = read.failure();
+  if (failure !== undefined)
+    parts.push(failureNotice(view, surface, failure.message, "session-failed"));
+  const snapshot = read.data();
+  if (snapshot === undefined) {
+    parts.push(
+      failure === undefined
+        ? ui.loader({ key: "session", role: "status", label: "Reading session…" })
+        : null,
+    );
+    return ui.col(STACK, parts);
+  }
+  const level = sessionLevel(snapshot);
+  parts.push(
+    ui.col(SECTION, { key: "session-head" }, [
+      ui.text(level.title, TITLE, { role: "heading", truncate: true }),
+      ui.text(
+        `${level.projectName}${level.crumbs.length === 0 ? "" : ` › ${level.crumbs.map((crumb) => crumb.title).join(" › ")}`}`,
+        HINT,
+        { truncate: true },
+      ),
+    ]),
+  );
+  parts.push(totalLines(level.totals, "session-totals"));
+  if (level.nodes.length > 0) {
+    parts.push(ui.text("Session tree", TITLE, { role: "heading" }));
+    parts.push(
+      ui.virtualList({
+        key: "session-nodes",
+        count: level.nodes.length,
+        estimatedRowHeight: 26,
+        version: `${version}|${level.nodes
+          .map(
+            (node) =>
+              `${node.sessionId}|${surface.state.expanded[`node|${node.sessionId}`] === true}`,
+          )
+          .join(",")}`,
+        rowKey: (index) => level.nodes[index].key,
+        scrollY: false,
+        renderRow: (index) => sessionNodeNode(surface, view, level.nodes[index]),
+      }),
+    );
+  }
+  // The activity read is the last stop of the drilldown: project, then session,
+  // then what the range recorded beside it.
+  parts.push(activitySection(surface, view, version));
+  parts.push(ui.text(level.stepSemantics, NOTE));
+  return ui.col(STACK, parts);
+}
+
+/** The session level's usage activity: what the range recorded, per account. */
+function activitySection(surface: Surface, view: View, version: string): UiNode {
+  const read = surface.reads.usageActivity;
+  read.ensure();
+  const parts: (UiNode | null)[] = [
+    ui.text("Usage activity", TITLE, { role: "heading" }),
+    ui.text(
+      "Recorded activity of the whole range, per account card. It is a recorded quantity shown beside quota consumption, never a share of it and never this session's own.",
+      NOTE,
+    ),
+  ];
+  const failure = read.failure();
+  if (failure !== undefined)
+    parts.push(failureNotice(view, surface, failure.message, "activity-failed"));
+  const snapshot = read.data();
+  if (snapshot === undefined) {
+    parts.push(
+      failure === undefined
+        ? ui.loader({ key: "activity", role: "status", label: "Reading activity…" })
+        : null,
+    );
+    return ui.col(STACK, parts);
+  }
+  if (snapshot.stale === true) {
+    parts.push(
+      ui.pill({
+        key: "activity-stale",
+        text: "Stale",
+        tone: "warning",
+        role: "status",
+        label: "Stale: these figures were kept from the last reading.",
+      }),
+    );
+  }
+  const empty = activityEmptyNote(snapshot);
+  if (empty !== undefined) {
+    parts.push(ui.col(MESSAGE, [ui.text(empty, NOTE)]));
+    return ui.col(STACK, parts);
+  }
+  const items = activityItems(snapshot, (key) => surface.state.expanded[key] === true);
+  parts.push(
+    ui.virtualList({
+      key: "activity",
+      count: items.length,
+      estimatedRowHeight: 26,
+      version,
+      rowVersions: items.map((item) =>
+        item.kind === "card" ? `${item.key}|${item.open}` : item.key,
+      ),
+      rowKey: (index) => items[index].key,
+      scrollY: false,
+      renderRow: (index) => activityItemNode(surface, view, items[index]),
+    }),
+  );
+  return ui.col(STACK, parts);
+}
+
+/** One activity item: an account's own figures, or what this read cannot cover. */
+function activityItemNode(surface: Surface, view: View, item: ActivityItem): UiNode {
+  if (item.kind === "missing") {
+    return ui.row(MESSAGE, { key: item.key, role: "status" }, [
+      ui.text(item.label, LABEL, { grow: 1 }),
+      ui.text(item.note, NOTE),
+    ]);
+  }
+  const facts = `${item.tokens} tokens, ${item.cost}, ${item.steps}`;
+  const figures: (UiNode | null)[] = [
+    ui.text(item.label, LABEL, { grow: 1, truncate: true }),
+    ui.text(item.cost, HINT),
+    ui.text(item.tokens, VALUE_LINE),
+  ];
+  const row =
+    item.models.length === 0
+      ? ui.row(
+          LINE,
+          {
+            key: `${item.key}|row`,
+            role: "listitem",
+            label: `${item.label}: ${facts}. ${item.note}`,
+          },
+          figures,
+        )
+      : ui.row(
+          PRESSABLE,
+          {
+            key: `${item.key}|row`,
+            role: "button",
+            label: `${item.label}: ${facts}. ${item.note} ${item.open ? "Hide" : "Show"} ${
+              item.models.length
+            } ${item.models.length === 1 ? "model" : "models"}.`,
+            onPress: view.Handler(() => {
+              surface.toggleDetail(item.key);
+            }),
+          },
+          [ui.icon(item.open ? OPEN_GLYPH : CLOSED_GLYPH, ROW_MARK), ...figures],
+        );
+  return ui.col({ key: item.key }, [
+    row,
+    // What the figure covers, in the payload's own words, always visible: a
+    // scope read only on hover is a claim the row cannot keep.
+    ui.text(item.note, NOTE),
+    item.open
+      ? ui.col(
+          DETAIL,
+          { key: `${item.key}|models` },
+          item.models.map((model) =>
+            ui.row(DETAIL_LINE, { key: `${item.key}|${model.label}` }, [
+              ui.text(model.label, HINT, { grow: 1, truncate: true }),
+              ui.text(model.value, VALUE),
+            ]),
+          ),
+        )
+      : null,
+  ]);
+}
+
+/* The panel itself --------------------------------------------------------- */
+
+function statusLine(surface: Surface, view: View): UiNode | null {
+  const home = surface.reads.home;
+  const failure = home.failure();
+  if (failure !== undefined) {
+    return ui.row(MESSAGE, { key: "status" }, [
+      ui.icon("circle-exclamation", ROW_MARK, { tone: "warning" }),
+      ui.text(failure.message, NOTE, { grow: 1 }),
+      retryButton(surface, view),
+    ]);
+  }
+  // A read still in flight is the loader's to announce: it carries the same
+  // words with `role="status"`, and a second copy here would say them twice.
+  if (home.data() === undefined) return null;
+  if (home.data()?.stale === true) {
+    return ui.text("Showing the last answer; a refresh did not land.", NOTE);
+  }
+  return null;
+}
+
+function retryButton(surface: Surface, view: View): UiNode {
+  return ui.button({
+    key: "retry",
+    text: "Retry",
+    icon: "refresh",
+    variant: "outline",
+    size: "small",
+    onPress: view.Handler(() => {
+      surface.retry();
+    }),
+  });
+}
+
+function masthead(surface: Surface, view: View): UiNode {
+  const settings = surface.reads.settings.data();
+  const write = surface.state.write;
+  return ui.col(HEAD, [
+    ui.row(PANEL_HEAD, [
+      ui.icon("sliders", CARD_MARK, { color: "icon-strong" }),
+      ui.text("Quota & Usage", TITLE, { grow: 1, truncate: true, role: "heading" }),
+      settings?.values["dashboard.enabled"] === true
+        ? ui.pill({ key: "web", text: "Web", icon: "globe", tone: "accent" })
+        : null,
+      ui.button({
+        key: "refresh",
+        text: "Refresh",
+        icon: "refresh",
+        variant: "ghost",
+        size: "small",
+        onPress: view.Handler(() => {
+          surface.retry();
+        }),
+      }),
+      ui.button({
+        key: "open-settings",
+        text: "Settings",
+        icon: "settings-gear",
+        variant: "ghost",
+        size: "small",
+        onPress: view.Handler(() => {
+          surface.openSettings();
+        }),
+      }),
+    ]),
+    ui.segmented({
+      key: "tabs",
+      items: TAB_ITEMS,
+      value: surface.state.tab,
+      onChange: view.Handler((event) => {
+        const tab = PANEL_TABS.find((candidate) => candidate === event.value);
+        if (tab !== undefined) surface.selectTab(tab);
+      }),
+    }),
+    // Both halves of the write state are drawn: a change in flight says so, and
+    // the outcome replaces it. A status nothing draws is a status the window
+    // tracks for no one.
+    write.status === "saving" ? ui.text("Saving…", NOTE) : null,
+    write.status === "failed" ? ui.text(write.message ?? "The change was not saved.", NOTE) : null,
+  ]);
+}
+
+function body(surface: Surface, view: View, narrow: boolean, version: string): UiNode {
+  const status = statusLine(surface, view);
+  const settings = surface.reads.settings.data();
+  const data = surface.reads.home.data();
+  const tab = surface.state.tab;
+
+  // The visibility tab needs the settings file, not the quota answer, so it
+  // stays usable while a quota read is still in flight or has failed.
+  if (tab === "settings") {
+    return ui.col(STACK, [
+      status,
+      settings === undefined
+        ? ui.col(MESSAGE, [ui.text("Settings are not loaded yet.", NOTE)])
+        : panelSettingsSection(surface, view, settings),
+    ]);
+  }
+  // Analytics, Models and the drilldown read their own answers; the home answer
+  // is only what the Analytics level lists projects from, so neither waits for
+  // it to arrive before drawing.
+  if (tab === "analytics") {
+    const level = surface.state.drilldown.level;
+    if (level === "project") return projectSection(surface, view, version);
+    if (level === "session") return sessionSection(surface, view, version);
+    return analyticsSection(surface, view, version);
+  }
+  if (tab === "models") return rankingSection(surface, view, version);
+  if (data === undefined) {
+    return ui.col(SECTION, [
+      status,
+      surface.reads.home.failure() === undefined
+        ? ui.loader({ key: "loading", role: "status", label: "Reading quota…" })
+        : null,
+    ]);
+  }
+  if (tab === "usage") {
+    return ui.col(STACK, [
+      status,
+      usageSection(usageView(data.usage, dateLabelOf(surface)), version),
+    ]);
+  }
+  return ui.col(STACK, [status, quotaSection(surface, view, narrow, data, version)]);
+}
+
+/**
+ * The version the panel's body memo rebuilds on.
+ *
+ * It covers the reads the open tab and the drilldown level actually draw, and
+ * no others. A version that also carried the grouped answer behind Models, the
+ * ranking behind Analytics, or a session answer the open tab does not show,
+ * rebuilt the Quota, Usage and Settings bodies on every session-activity event
+ * — `sessions.changed` bumps `analytics` and `drilldown` — while nothing they
+ * draw had changed. Only a read a render asks for is created (`ensure` is what
+ * requests), so leaving one out cannot start work either.
+ *
+ * The split, level by level:
+ * - every body opens with the status line, which is the home answer's;
+ * - the Quota cards draw the visibility lists the settings answer carries, and
+ *   the Settings body is that answer;
+ * - Analytics at the project list draws its grouped answer and the projects the
+ *   home answer lists; a level below draws its own project or session answer,
+ *   and both end with the recorded activity;
+ * - Models draws its ranking.
+ */
+export function panelVersion(surface: Surface, narrow: boolean): string {
+  const state = surface.state;
+  const drilldown = state.drilldown;
+  const reads = surface.reads;
+  const parts: string[] = [reads.home.version()];
+  if (state.tab === "settings" || state.tab === "quota") {
+    parts.push(reads.settings.version());
+  } else if (state.tab === "analytics") {
+    if (drilldown.level === "session") {
+      if (drilldown.sessionId !== undefined) {
+        parts.push(reads.session(drilldown.sessionId).version());
+      }
+      parts.push(reads.usageActivity.version());
+    } else if (drilldown.level === "project") {
+      if (drilldown.projectId !== undefined) {
+        parts.push(reads.project(drilldown.projectId).version());
+      }
+      parts.push(reads.usageActivity.version());
+    } else {
+      parts.push(reads.groups(state.dimension).version());
+    }
+  } else if (state.tab === "models") {
+    parts.push(reads.groups(RANKING_DIMENSION).version());
+  }
+  parts.push(
+    state.tab,
+    state.range,
+    state.dimension,
+    state.sort,
+    drilldown.level,
+    drilldown.projectId ?? "",
+    drilldown.sessionId ?? "",
+    // The rows a press opened and the outcome of every write: `touch` moves it,
+    // and no read reports either.
+    String(state.revision),
+    narrow ? "narrow" : "wide",
+  );
+  return parts.join("|");
+}
+
+export function renderPanel(surface: Surface, view: View, props: PanelProps): UiNode {
+  surface.reads.home.ensure();
+  surface.reads.settings.ensure();
+
+  const narrow = props.placement === "mobile" || props.width < 340;
+  const version = panelVersion(surface, narrow);
+
+  return ui.col(TOP, [
+    masthead(surface, view),
+    surface.state.tab === "settings"
+      ? null
+      : ui.row(RANGE_BAR, [
+          ui.segmented({
+            key: "range",
+            items: RANGE_ITEMS,
+            value: surface.state.range,
+            onChange: view.Handler((event) => {
+              const range = DASHBOARD_RANGES.find((candidate) => candidate === event.value);
+              if (range !== undefined) surface.setRange(range);
+            }),
+          }),
+        ]),
+    ui.col(PANEL_BODY, { key: `body-${surface.state.tab}` }, [
+      view.Memo(`panel-${surface.state.tab}`, version, () => body(surface, view, narrow, version)),
+    ]),
+  ]);
+}

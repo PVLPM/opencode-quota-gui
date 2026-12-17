@@ -1,0 +1,275 @@
+/**
+ * The window's data layer, bound to the host.
+ *
+ * This is the only module in `data/` that names a host service: everything else
+ * takes a seam, which is what lets the layer be tested and re-read without a
+ * running window. It opens the three signal connections, holds one scoped
+ * viewer per view, and returns the read seam and the tokens the contributions
+ * render from.
+ *
+ * The window's focus state is a signal, not a reading, so it is tracked here:
+ * `FocusChanged` cannot be read synchronously, and the presenter asks for the
+ * current value once per event. The tracked value starts `false`, which is also
+ * what the host's notification service already assumes before the window
+ * reports otherwise.
+ *
+ * Three host services are more than signals. `Sessions` is the selection the
+ * model-mismatch verdict compares against the route the server observed, and
+ * `Toast` and `Notifications` are the two surfaces a notification lands on. The
+ * settings read is the layer's own, so the toast policy the verdict obeys comes
+ * from the same seam every other read uses.
+ *
+ * `Sessions` is looked up as "the host may not expose this one": the verdict
+ * compares nothing without it, and the surface asks for the same answer rather
+ * than reaching for the service a second time, so the two cannot disagree about
+ * whether the window has one. It also carries the only report of a server
+ * switch — the routed session's `serverId` — so `lifecycle` reads it from here
+ * rather than from `Servers`, whose capability this manifest does not declare
+ * (see `lifecycle.ts`).
+ *
+ * `init.ts` calls it once per window, from the setup that also creates the
+ * surface: the event stream, the viewers and the notification policy live for
+ * as long as the window does, and stop when it disposes.
+ *
+ * Nothing here reads on its own. A view's read starts inside a render, so a
+ * token that moved without the window drawing again leaves the strip and the
+ * panel showing the numbers they had at first paint until something else asks
+ * for a frame. So the layer takes one redraw seam — the surface's own `fire`,
+ * which the setup hands it — and asks for a frame when a server event
+ * invalidated what a view reads, and after `lifecycle` re-read everything
+ * (reconnect, switch, retry). It is not a timer: the redraw is the invalidation's
+ * own consequence, and a memo the tokens did not move costs no read.
+ */
+import type { NotificationHost } from "../../shared/quota-notification-presenter.js";
+import { createServerEpoch, type ServerEpoch } from "./epoch.js";
+import { type CacheObservation, startDataEvents } from "./events.js";
+import { type RoutedServerSource, startDataLifecycle } from "./lifecycle.js";
+import { createNotificationLayer } from "./notifications.js";
+import { createDashboardReads, type DashboardReads } from "./rpc.js";
+import { createSessionVerdict, type SessionVerdict } from "./session.js";
+import { createDataTokens, type DataTokens } from "./tokens.js";
+import { createScopedViewers, type ScopedViewers } from "./watch.js";
+
+/**
+ * Adapts the window's two notification services to the host shape the shared
+ * presenter takes: a toast is `Toast.Show`, and the system notification is
+ * `Notifications.Notify`, which the host itself holds back while the window is
+ * in front.
+ *
+ * `Notify` returns nothing, so the adapter answers with an already settled
+ * promise rather than wrapping the call in an `async` function: a synchronous
+ * throw then reaches the presenter's own boundary instead of becoming a
+ * rejected promise nothing is left to observe.
+ */
+function windowNotificationHost(
+  toast: ToastService,
+  notifications: NotificationsService,
+): NotificationHost {
+  return {
+    toast: {
+      show(spec) {
+        toast.Show({ title: spec.title, description: spec.description, variant: spec.variant });
+      },
+    },
+    attention: {
+      notify(spec) {
+        notifications.Notify({
+          id: spec.id,
+          title: spec.title,
+          body: spec.message,
+          variant: spec.variant,
+        });
+        return Promise.resolve();
+      },
+    },
+  };
+}
+
+export interface GuiData {
+  readonly tokens: DataTokens;
+  /**
+   * The server generation every read belongs to. It moves only when the window
+   * starts answering from another server, and a read from an older generation
+   * never draws (see `epoch.ts`).
+   */
+  readonly epoch: ServerEpoch;
+  readonly reads: DashboardReads;
+  /**
+   * The scoped viewers, kept on the surface: it is the seam a view that wants to
+   * say "the server stopped polling for this window" reads `state` and
+   * `failure` from.
+   */
+  readonly viewers: ScopedViewers;
+  /**
+   * The host's sessions, when it exposes the service.
+   *
+   * The verdict reads it, and so does the surface: one guarded lookup answers
+   * both, so a window whose host has no `Sessions` cannot end up with a verdict
+   * that expects one.
+   */
+  readonly sessions: SessionsService | undefined;
+  /**
+   * Subscribes to the cache observations the server sends, one per event: the
+   * seam for a view that wants the observation itself rather than the verdict it
+   * feeds.
+   */
+  onCacheObserver(listener: (event: CacheObservation) => void): () => void;
+  /** Re-reads everything once, on the user's behalf; no timer is involved. */
+  retry(): void;
+  dispose(): void;
+}
+
+export interface GuiDataOptions {
+  /**
+   * Asks the window to draw again. The setup passes the surface's `fire`, so a
+   * token that moved reaches the memos that version on it: an invalidation and
+   * a completed re-read are the two moments nothing else would draw.
+   *
+   * Absent in a test that drives the layer alone; then nothing is asked for.
+   */
+  readonly redraw?: () => void;
+}
+
+export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}): GuiData {
+  const server = ctx.GetService("Server");
+  const tokens = createDataTokens();
+  const epoch = createServerEpoch();
+
+  // The verdict's selection source, and the surface's own session reads. A host
+  // that does not expose it leaves the window with no routed session, which is
+  // what the verdict needs to compare at all; nothing is inferred in its place.
+  let sessions: SessionsService | undefined;
+  try {
+    sessions = ctx.GetService("Sessions");
+  } catch {
+    sessions = undefined;
+  }
+
+  // The window's active server, from the one service the contract ties it to.
+  // `Server` "is the server of the session or draft it shows"
+  // (`opencode.d.ts:9855`) and a session's `serverId` is "the key of the server
+  // that owns it" (`opencode.d.ts:6049`), so the routed session's key is the
+  // contract's own answer. `Servers` would answer the same question, but its
+  // `Changed` "fires when the list or a server's state changes"
+  // (`opencode.d.ts:9907`) — not when the route moves — and it is behind the
+  // `servers` capability (`opencode.d.ts:316`), which this manifest does not
+  // declare.
+  const routedServer: RoutedServerSource | undefined =
+    sessions === undefined
+      ? undefined
+      : {
+          Current() {
+            const routed = sessions === undefined ? null : sessions.Routed();
+            return routed === null || routed === undefined ? undefined : routed.serverId;
+          },
+          RoutedChanged: sessions.RoutedChanged,
+          Changed: sessions.Changed,
+        };
+
+  // The presenter chooses a surface per event from this one value.
+  let focused = false;
+  let focusConnection: Connection | undefined;
+  try {
+    focusConnection = ctx.FocusChanged.Connect((inFront: boolean) => {
+      focused = inFront;
+    });
+  } catch {
+    // A host that withdraws the signal leaves the window counted as background,
+    // which is what the host's own notification service assumes.
+  }
+
+  // The layer presents what the verdict detects, and asks the verdict which
+  // session and which toast policy apply, so one late binding breaks the cycle:
+  // the layer is only asked while it is already delivering a transition.
+  let delivered: SessionVerdict | undefined;
+  const notifications = createNotificationLayer({
+    host: windowNotificationHost(ctx.GetService("Toast"), ctx.GetService("Notifications")),
+    focused: () => focused,
+    currentSession: () => delivered?.currentSession(),
+    modelChangeToastEnabled: () => delivered?.toastEnabled() === true,
+  });
+  const reads = createDashboardReads((rpcId, method, input, options) =>
+    server.RpcAsync(rpcId, method, input, options),
+  );
+  const verdict = createSessionVerdict({ sessions, reads, notifications });
+  delivered = verdict;
+  const viewers = createScopedViewers({ read: reads });
+  const observations = new Set<(event: CacheObservation) => void>();
+  const pump = startDataEvents({
+    source: server,
+    tokens,
+    onInvalidated: (event) => {
+      // A successful write raises this topic; the policy the verdict obeys may
+      // have changed with it.
+      if (event.topic === "settings.changed") void verdict.refreshSetting();
+      // The token this event bumped is read from inside a render, so nothing
+      // would ask for one: the invalidation asks for its own frame.
+      options.redraw?.();
+    },
+    onQuotaNotification: (payload) => {
+      notifications.quota(payload);
+    },
+    onCacheObserver: (event) => {
+      verdict.observe(event);
+      for (const listener of [...observations]) {
+        try {
+          listener(event);
+        } catch {
+          // One observation listener never drops the others.
+        }
+      }
+    },
+  });
+  const lifecycle = startDataLifecycle({
+    connection: pump,
+    tokens,
+    notifications,
+    viewers,
+    epoch,
+    // A reconnect or a switch may have missed the settings event that carried a
+    // new policy, and after a switch it is another server's setting anyway.
+    onReread: () => {
+      void verdict.refreshSetting();
+    },
+    // Every token moved, so the frame that reads them has to be asked for once
+    // the re-read is over.
+    onRedraw: () => options.redraw?.(),
+    server: routedServer,
+  });
+
+  // One acquisition for the window: the viewers are window-level state, never
+  // acquired per mount or per event.
+  viewers.acquire();
+
+  return {
+    tokens,
+    epoch,
+    reads,
+    viewers,
+    sessions,
+    onCacheObserver(listener) {
+      observations.add(listener);
+      return () => {
+        observations.delete(listener);
+      };
+    },
+    retry: () => {
+      lifecycle.retry();
+    },
+    dispose: () => {
+      lifecycle.dispose();
+      pump.dispose();
+      viewers.stop();
+      notifications.stop();
+      verdict.dispose();
+      observations.clear();
+      const connection = focusConnection;
+      focusConnection = undefined;
+      try {
+        connection?.Disconnect();
+      } catch {
+        // Disconnecting a dead connection is not an error.
+      }
+    },
+  };
+}

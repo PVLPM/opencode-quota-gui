@@ -1,0 +1,318 @@
+import { describe, expect, it, vi } from "vitest";
+import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
+import { startDataLifecycle } from "../src/psychoscript/data/lifecycle.js";
+import { createDataTokens, DATA_READ_TOPICS } from "../src/psychoscript/data/tokens.js";
+import { createSignalHarness } from "./helpers/psychoscript-signals.js";
+
+/**
+ * What a reconnection and a server switch do to the window's data.
+ *
+ * `Server.Connected` cannot be read synchronously, so the state machine starts
+ * unknown: the first value is a baseline, and only a false-to-true transition
+ * re-reads. The exception is a scope that already failed before that baseline —
+ * the setup's acquisition lost while the server was starting — because no later
+ * edge would recover it. The edges here are handed to the lifecycle the way the
+ * pump hands them, one call at a time.
+ *
+ * A switch is read from the route, not from the event connection: the routed
+ * session's `serverId` is re-read on `Sessions.RoutedChanged` and
+ * `Sessions.Changed` (`opencode.d.ts:9826-9829`), and only a changed key acts.
+ * The `Servers` service is never asked for — its `Changed` fires on the list or
+ * a server's state (`opencode.d.ts:9907`), not on the route, and its capability
+ * (`opencode.d.ts:316`) is not declared — so a test that handed the layer one
+ * would be testing a detector the shipped window cannot install.
+ */
+
+function createRig(anyFailed: () => boolean = () => false) {
+  const tokens = createDataTokens();
+  const epoch = createServerEpoch();
+  const reset = vi.fn();
+  const reacquire = vi.fn();
+  const failed = vi.fn(anyFailed);
+  const onReread = vi.fn();
+  let emit: ((connected: boolean) => void) | undefined;
+
+  const lifecycle = startDataLifecycle({
+    connection: {
+      onConnected: (listener) => {
+        emit = listener;
+        return () => {
+          emit = undefined;
+        };
+      },
+    },
+    tokens,
+    notifications: { reset },
+    viewers: { reacquire, failed },
+    epoch,
+    onReread,
+  });
+
+  return {
+    tokens,
+    epoch,
+    reset,
+    reacquire,
+    failed,
+    onReread,
+    lifecycle,
+    connected: (value: boolean) => emit?.(value),
+    listening: () => emit !== undefined,
+    counts: () => DATA_READ_TOPICS.map((topic) => tokens.count(topic)),
+  };
+}
+
+/** The routed session's server, as the host's session signals report it. */
+function createRoute(start: string | null) {
+  const changed = createSignalHarness<[]>();
+  const routedChanged = createSignalHarness<[]>();
+  let server: string | null = start;
+  return {
+    changed,
+    routedChanged,
+    source: {
+      Current: () => server,
+      RoutedChanged: routedChanged.signal,
+      Changed: changed.signal,
+    },
+    /** The window now shows a session on another server. */
+    moveTo(next: string | null) {
+      server = next;
+    },
+    /** Nothing is routed any more: the reading carries no key to compare. */
+    listeners: () => changed.listeners() + routedChanged.listeners(),
+  };
+}
+
+describe("the data lifecycle", () => {
+  it("takes the first connection value as a baseline instead of a recovery", () => {
+    const rig = createRig();
+    rig.connected(true);
+    expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(rig.reset).not.toHaveBeenCalled();
+    expect(rig.reacquire).not.toHaveBeenCalled();
+  });
+
+  it("retries the viewers when a scope failed before the first connection value", () => {
+    const rig = createRig(() => true);
+    rig.connected(true);
+
+    // The setup's own acquisition lost while the server was starting. This
+    // first `true` is both the baseline and the only edge, so it re-reads
+    // instead of leaving both scopes failed for the window's whole life.
+    expect(rig.counts()).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(rig.reacquire).toHaveBeenCalledTimes(1);
+    expect(rig.failed).toHaveBeenCalled();
+    // The toast policy is re-read with it: it is the same server's, but the
+    // window may have missed the settings event that changed it.
+    expect(rig.onReread).toHaveBeenCalledTimes(1);
+
+    // It is a retry, not a reconnection: delivered identities stay known.
+    expect(rig.reset).not.toHaveBeenCalled();
+  });
+
+  it("acts on a false-to-true transition only", () => {
+    const rig = createRig();
+    rig.connected(false);
+    expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(rig.reacquire).not.toHaveBeenCalled();
+
+    rig.connected(true);
+    // Every token, once: events are live-only, so everything is re-read.
+    expect(rig.counts()).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(rig.reset).toHaveBeenCalledTimes(1);
+    expect(rig.reacquire).toHaveBeenCalledTimes(1);
+    expect(rig.onReread).toHaveBeenCalledTimes(1);
+
+    // A repeated true is not another recovery.
+    rig.connected(true);
+    expect(rig.counts()).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(rig.reset).toHaveBeenCalledTimes(1);
+
+    // The next gap is.
+    rig.connected(false);
+    rig.connected(true);
+    expect(rig.counts()).toEqual([2, 2, 2, 2, 2, 2]);
+    expect(rig.reset).toHaveBeenCalledTimes(2);
+    expect(rig.reacquire).toHaveBeenCalledTimes(2);
+    expect(rig.onReread).toHaveBeenCalledTimes(2);
+  });
+
+  it("bumps every token when the routed session moves to another server", () => {
+    const tokens = createDataTokens();
+    const epoch = createServerEpoch();
+    const reacquire = vi.fn();
+    const reset = vi.fn();
+    const onReread = vi.fn();
+    const route = createRoute("local");
+
+    const lifecycle = startDataLifecycle({
+      connection: { onConnected: () => () => undefined },
+      tokens,
+      notifications: { reset },
+      viewers: { reacquire, failed: () => false },
+      epoch,
+      onReread,
+      server: route.source,
+    });
+
+    // The window opened on a server: that reading is the baseline, not a move.
+    expect(route.listeners()).toBe(2);
+    expect(DATA_READ_TOPICS.map((topic) => tokens.count(topic))).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(epoch.current()).toBe(0);
+
+    // The route moves and the event connection never dropped, so no `Connected`
+    // edge reports it: the routed session's own key is the only witness.
+    route.moveTo("remote-a");
+    route.routedChanged.emit();
+    expect(DATA_READ_TOPICS.map((topic) => tokens.count(topic))).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(reacquire).toHaveBeenCalledTimes(1);
+    // The previous server's answers stop being drawable: the epoch moved.
+    expect(epoch.current()).toBe(1);
+    // The toast policy is another server's setting now, so it is re-read.
+    expect(onReread).toHaveBeenCalledTimes(1);
+    // Nothing was missed in the stream; it is simply another server's stream.
+    expect(reset).not.toHaveBeenCalled();
+
+    // A record change that leaves the key alone is not a switch; the other
+    // session edge is enough to ask.
+    route.changed.emit();
+    expect(reacquire).toHaveBeenCalledTimes(1);
+    expect(epoch.current()).toBe(1);
+
+    // Routing to no session at all says nothing about which server answers:
+    // the remembered key stands, and the next routed key is compared with it.
+    route.moveTo(null);
+    route.routedChanged.emit();
+    expect(reacquire).toHaveBeenCalledTimes(1);
+    route.moveTo("remote-a");
+    route.routedChanged.emit();
+    expect(reacquire).toHaveBeenCalledTimes(1);
+
+    // And the next real move is another switch.
+    route.moveTo("local");
+    route.changed.emit();
+    expect(reacquire).toHaveBeenCalledTimes(2);
+    expect(epoch.current()).toBe(2);
+    expect(onReread).toHaveBeenCalledTimes(2);
+
+    // Disposing disconnects the session edges with the connection's.
+    lifecycle.dispose();
+    expect(route.listeners()).toBe(0);
+    route.moveTo("remote-b");
+    route.routedChanged.emit();
+    expect(reacquire).toHaveBeenCalledTimes(2);
+
+    // A service the host withdrew answers nothing rather than a server: the
+    // remembered key stands, and the next edge reads it again.
+    const withdrawn = startDataLifecycle({
+      connection: { onConnected: () => () => undefined },
+      tokens,
+      notifications: { reset },
+      viewers: { reacquire, failed: () => false },
+      epoch,
+      server: {
+        Current: () => {
+          throw new Error("host withdrew the service");
+        },
+        RoutedChanged: route.routedChanged.signal,
+        Changed: route.changed.signal,
+      },
+    });
+    expect(route.listeners()).toBe(2);
+    route.moveTo("remote-c");
+    route.routedChanged.emit();
+    expect(reacquire).toHaveBeenCalledTimes(2);
+    withdrawn.dispose();
+    expect(route.listeners()).toBe(0);
+  });
+
+  it("re-reads on an explicit retry without forgetting notification identities", () => {
+    const rig = createRig();
+    rig.connected(true);
+    rig.connected(false);
+    rig.connected(true);
+    expect(rig.reacquire).toHaveBeenCalledTimes(1);
+
+    rig.lifecycle.retry();
+    expect(rig.counts()).toEqual([2, 2, 2, 2, 2, 2]);
+    expect(rig.reacquire).toHaveBeenCalledTimes(2);
+    // A retry is the same server's re-read, not a switch.
+    expect(rig.epoch.current()).toBe(0);
+    // A retry is a read, not a new connection: the delivered ids stay known.
+    expect(rig.reset).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops listening once it is disposed", () => {
+    const rig = createRig();
+    rig.connected(true);
+    rig.lifecycle.dispose();
+    expect(rig.listening()).toBe(false);
+
+    rig.connected(false);
+    rig.connected(true);
+    expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
+
+    // A late retry after disposal does nothing either.
+    rig.lifecycle.retry();
+    expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+
+  it("recovers even when a notification memory reset fails", () => {
+    const tokens = createDataTokens();
+    const reacquire = vi.fn();
+    let emit: ((connected: boolean) => void) | undefined;
+    startDataLifecycle({
+      connection: {
+        onConnected: (listener) => {
+          emit = listener;
+          return () => undefined;
+        },
+      },
+      tokens,
+      notifications: {
+        reset: () => {
+          throw new Error("host withdrew");
+        },
+      },
+      viewers: { reacquire, failed: () => false },
+      epoch: createServerEpoch(),
+    });
+
+    emit?.(false);
+    emit?.(true);
+    expect(DATA_READ_TOPICS.map((topic) => tokens.count(topic))).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(reacquire).toHaveBeenCalledTimes(1);
+  });
+
+  it("switches even when a step of the re-read fails", () => {
+    const epoch = createServerEpoch();
+    const onReread = vi.fn();
+    const route = createRoute("local");
+    startDataLifecycle({
+      connection: { onConnected: () => () => undefined },
+      tokens: {
+        bumpAll: () => {
+          throw new Error("the token store is gone");
+        },
+      },
+      notifications: { reset: () => undefined },
+      viewers: {
+        reacquire: () => {
+          throw new Error("the viewer layer is gone");
+        },
+        failed: () => false,
+      },
+      epoch,
+      onReread,
+      server: route.source,
+    });
+
+    route.moveTo("remote-a");
+    route.routedChanged.emit();
+    // The epoch and the policy still move: one failing step does not stop the
+    // rest of the switch, and the answers of the old server stop drawing.
+    expect(epoch.current()).toBe(1);
+    expect(onReread).toHaveBeenCalledTimes(1);
+  });
+});

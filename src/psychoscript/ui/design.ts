@@ -1,0 +1,179 @@
+/**
+ * The surface's design decisions, in one place.
+ *
+ * Every color here is a semantic token, so the window's theme decides the ink:
+ * light and dark, a custom theme and the app's own chrome scale all arrive for
+ * free, and nothing in the plugin has to know a value. Style objects are frozen
+ * because the host decodes a frozen prop object once and copies the node after
+ * that, which is what makes a row's style free on every frame after the first.
+ *
+ * Quota severity is the only colored ink: it uses the theme's status scale,
+ * never a literal green, amber or red.
+ */
+
+/** The bands a percent row falls into, from `quotaSeverity`. */
+export type Severity = "healthy" | "warning" | "critical";
+
+/** The ink a severity band uses. */
+export function severityColor(severity: Severity): Color {
+  if (severity === "critical") return "status-danger";
+  if (severity === "warning") return "status-warning";
+  return "status-success";
+}
+
+/* Session header ------------------------------------------------------------ */
+
+/** The strip: one row of marks at the end of the session header. */
+export const STRIP: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 2,
+  align: "center",
+  role: "group",
+});
+
+/** One token, the press target that reveals the dashboard panel. */
+export const TOKEN: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 4,
+  align: "center",
+  pad: 2,
+  radius: 6,
+  cursor: "pointer",
+  hover: "surface-hover",
+  press: "surface-press",
+});
+
+/** A token's percentage: figures, never a moving column of digits. */
+export const TOKEN_VALUE: UiTextProps = Object.freeze<UiTextProps>({
+  size: 11,
+  weight: "medium",
+  tabular: true,
+  noWrap: true,
+});
+
+/** The tooltip's detail line: label at the start, figure at the end. */
+export const TOOLTIP_ROW: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 12,
+  align: "center",
+  minW: 148,
+});
+
+/* Panel --------------------------------------------------------------------- */
+
+/** The panel body: it scrolls, and it is the one scrolling column in the pane. */
+export const PANEL_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 10,
+  pad: 10,
+  grow: 1,
+  scrollY: true,
+});
+
+/** The panel's masthead. */
+export const PANEL_HEAD: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 8,
+  align: "center",
+});
+
+/** A titled section inside the panel. */
+export const SECTION: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+});
+
+/** A section stack: the panel's own rhythm between two blocks. */
+export const STACK: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 12,
+});
+
+/** A card's own header row. */
+export const CARD_HEAD: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+  align: "center",
+  pad: 6,
+  radius: 6,
+  fill: "surface-1",
+});
+
+/** One row line: quota row, bucket or settings control. */
+export const LINE: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 8,
+  align: "center",
+  pad: 4,
+  radius: 5,
+  minH: 26,
+});
+
+/** The same line when it takes a press. */
+export const PRESSABLE: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 8,
+  align: "center",
+  pad: 4,
+  radius: 5,
+  minH: 26,
+  cursor: "pointer",
+  hover: "surface-hover",
+  press: "surface-press",
+});
+
+/** A row's secondary detail, indented under it. */
+export const DETAIL: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 4,
+  pl: 14,
+  pb: 2,
+});
+
+/** A message the panel shows instead of a blank body. */
+export const MESSAGE: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+  pad: 8,
+  radius: 6,
+  border: "border-weak",
+  fill: "surface-1",
+});
+
+/* Text ---------------------------------------------------------------------- */
+
+export const TITLE: UiTextProps = Object.freeze<UiTextProps>({
+  size: 13,
+  weight: "semibold",
+  color: "text-strong",
+});
+
+export const SUBTITLE: UiTextProps = Object.freeze<UiTextProps>({
+  size: 11,
+  color: "text-weak",
+});
+
+/** A row's label. */
+export const LABEL: UiTextProps = Object.freeze<UiTextProps>({
+  size: 12,
+  color: "text-base",
+  truncate: true,
+});
+
+/** A row's figure: tabular, so a column of numbers keeps its columns. */
+export const VALUE: UiTextProps = Object.freeze<UiTextProps>({
+  size: 12,
+  tabular: true,
+  color: "text-strong",
+  noWrap: true,
+});
+
+/** A row's figure beside its label: the same ink, tabular, and never wrapped. */
+export const VALUE_LINE: UiTextProps = Object.freeze<UiTextProps>({
+  size: 12,
+  tabular: true,
+  weight: "medium",
+  noWrap: true,
+});
+
+/** A row's countdown or unit. */
+export const HINT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 11,
+  color: "text-weaker",
+  noWrap: true,
+});
+
+/** The muted sentence a disabled state, an empty state or an error carries. */
+export const NOTE: UiTextProps = Object.freeze<UiTextProps>({
+  size: 11,
+  color: "text-weak",
+  wrap: true,
+});

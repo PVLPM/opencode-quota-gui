@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "Preserve",
+    "moduleResolution": "Bundler",
+    "lib": ["ES2022"],
+    "types": [],
+    "strict": false,
+    "noEmit": true
+  },
+  "files": ["./node_modules/@opencode/plugin/gui-experimental/opencode.d.ts"],
+  "include": ["src/psychoscript/**/*.ts"]
+}
