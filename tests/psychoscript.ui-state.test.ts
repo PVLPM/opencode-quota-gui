@@ -28,15 +28,21 @@ type Outcome = { ok: true; data: unknown } | { ok: false; error: unknown };
 /** The RPC seam, with every request held open until the test settles it. */
 function createReads() {
   const calls: { method: string; input: unknown }[] = [];
-  const held: { resolve(outcome: Outcome): void; promise: Promise<Outcome> }[] = [];
+  const held: {
+    resolve(outcome: Outcome): void;
+    reject(error: unknown): void;
+    promise: Promise<Outcome>;
+  }[] = [];
   const reads = {
     read(method: string, input?: unknown) {
       calls.push({ method, input });
       let resolve!: (outcome: Outcome) => void;
-      const promise = new Promise<Outcome>((settle) => {
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<Outcome>((settle, fail) => {
         resolve = settle;
+        reject = fail;
       });
-      held.push({ resolve, promise });
+      held.push({ resolve, reject, promise });
       return promise;
     },
     watch: () => Promise.resolve({ ok: true, data: { active: true } }),
@@ -67,6 +73,19 @@ function createReads() {
         entry.resolve({ ok: true, data });
       }
       for (const entry of open) await entry.promise;
+      await Promise.resolve();
+    },
+    /**
+     * Rejects the `index`th request ever made, and lets its continuation run.
+     *
+     * The read attaches its rejection handler when it starts, so the failure is
+     * observed there; the `catch` here is only so this helper can await the same
+     * promise without throwing itself.
+     */
+    async reject(index: number, error: unknown): Promise<void> {
+      const entry = held[index];
+      entry.reject(error);
+      await entry.promise.catch(() => undefined);
       await Promise.resolve();
     },
   };
@@ -196,6 +215,28 @@ describe("a read across a server switch", () => {
     expect(quota.data()).toBeUndefined();
     expect(quota.status()).toBe("idle");
     expect(rig.redraws()).toBe(redraws);
+  });
+
+  it("reports a load that never answered as unreachable, and clears it on a switch", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+
+    // The request rejects instead of answering: there is no quota to draw, and
+    // the tab has to say why rather than stay blank.
+    await rig.readHost.reject(0, new Error("The window is gone."));
+    expect(quota.status()).toBe("failed");
+    expect(quota.failure()).toMatchObject({ kind: "unreachable" });
+    expect(quota.data()).toBeUndefined();
+    // A settle always asks for a frame, and this one carries the sentence.
+    expect(rig.redraws()).toBe(1);
+
+    // The failure belongs to the server it happened on: after a switch the tab
+    // says it has nothing for this one instead of repeating the previous
+    // server's error.
+    rig.epoch.bump();
+    expect(quota.status()).toBe("idle");
+    expect(quota.failure()).toBeUndefined();
   });
 });
 

@@ -37,10 +37,10 @@ export interface TopicRead<Result> {
   /** The last attempt's failure, cleared by the next success. */
   failure(): ReadFailure | undefined;
   /**
-   * Starts a read when the covered topics moved since the last one, or always
-   * when `restart` is set. Cheap and synchronous: a render calls it every frame.
+   * Starts a read when the covered topics moved since the last one. Cheap and
+   * synchronous: a render calls it every frame.
    */
-  ensure(restart?: boolean): void;
+  ensure(): void;
   /** Forces the next `ensure` to read again. */
   restart(): void;
   /** A `view.Memo` version covering the read's topics and its own attempts. */
@@ -95,7 +95,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     data: () => (settled() ? data : undefined),
     failure: () => (settled() ? failure : undefined),
 
-    ensure(restart) {
+    ensure() {
       const epoch = options.epoch();
       // The epoch is part of what was asked for: a read started for another
       // server is not an answer to this one, whatever the tokens say.
@@ -103,7 +103,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
       // A request from another server is not in flight here: it can never land
       // for this one, so it does not hold the read back.
       if (inFlight && inFlightEpoch === epoch) return;
-      if (restart !== true && startedFor === covered) return;
+      if (startedFor === covered) return;
       startedFor = covered;
       inFlight = true;
       inFlightEpoch = epoch;

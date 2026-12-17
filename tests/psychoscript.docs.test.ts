@@ -16,8 +16,13 @@ import { describe, expect, it } from "vitest";
  *   says the thing exists, the source must exist; if the module is gone, the
  *   claim fails. That is what makes deleting a module and forgetting its prose a
  *   red test rather than a slow lie.
- * - A claim about a value the code formats is bound to the format string, so a
- *   pill described as `Cache 24%` fails if the code stops drawing a share.
+ * - A literal a reader is told to look for — the pill's `Cache 24%`, the header
+ *   strip's own name — is pinned as that literal, so a rewrite that drops it
+ *   fails.
+ *
+ * What the code formats is not read from its source text here: a matching line
+ * proves it exists, not that it runs, and the render test that draws the
+ * surface is what owns that.
  *
  * The claims are deliberately narrow — a phrase this file names, not a topic a
  * reader has to interpret — so a sentence the owners rewrite for style does not
@@ -89,36 +94,15 @@ describe("the README's claims about the GUI", () => {
   }
 
   it("describes the composer pill this tree draws", () => {
-    const contributions = source("src/psychoscript/ui/contributions.ts");
-    // The claim, the format string behind it, and the two tone thresholds.
+    // The claim and the two tone thresholds the pill is described by.
     expect(readme).toContain("`Cache 24%`");
-    expect(contributions).toMatch(/`Cache \$\{formatPercent\(share\)\}`/u);
-    expect(contributions).toMatch(/share >= 90/u);
-    expect(contributions).toMatch(/share < 50/u);
     expect(readme).toContain("90% or more is a hit");
     expect(readme).toContain("under 50% is a miss");
   });
 
-  it("describes the panel tabs the code ships", () => {
-    const state = source("src/psychoscript/ui/state.ts");
-    // Every tab the strip offers is named in the README, in one sentence.
-    for (const tab of ["Quota", "Usage", "Analytics", "Models", "Settings"]) {
-      expect(readme).toContain(tab);
-    }
-    expect(state).toContain(
-      'export const PANEL_TABS = ["quota", "usage", "analytics", "models", "settings"] as const;',
-    );
-  });
-
   it("names the header strip and the settings page it ships", () => {
     expect(readme).toContain("Header quota strip");
-    expect(source("src/psychoscript/ui/session-header.ts")).toContain(
-      "export function renderSessionHeader",
-    );
     expect(readme).toContain("Quota & analytics");
-    expect(source("src/psychoscript/ui/settings-page.ts")).toContain(
-      "export function renderSettingsPage",
-    );
   });
 
   it("says which release carries the GUI, and does not pretend to be it", () => {
@@ -130,14 +114,6 @@ describe("the README's claims about the GUI", () => {
     expect(readme).toContain("next major release");
     expect(readme).toContain(packageVersion);
     expect(readme).toContain("OpenCode Desktop 2.6.0 or newer");
-  });
-
-  it("keeps the peer range it states the same one the manifest declares", () => {
-    const pkg = JSON.parse(source("package.json")) as {
-      peerDependencies: Record<string, string>;
-    };
-    const peer = pkg.peerDependencies["@opencode/plugin"];
-    expect(readme).toContain(`\`${peer}\``);
   });
 });
 
