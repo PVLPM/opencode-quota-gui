@@ -402,6 +402,56 @@ describe("the window's data layer", () => {
     data.dispose();
   });
 
+  it("reports one gap and one reconnect to the cache observer per server drop", () => {
+    stubTaskHost();
+    // A routed session, because a gap is per watched session: the observer's
+    // interest is what a drop invalidates, and the layer keeps that interest on
+    // the session the window shows.
+    const window = createWindow({
+      sessions: routedSessions({ id: "s1", providerId: "openai", modelId: "gpt-5" }).source,
+    });
+    const data = createGuiData(window.ctx);
+    const gaps: string[] = [];
+    const releaseGaps = data.cacheObserver.runtime.subscribeGaps((sessionId) => {
+      gaps.push(sessionId);
+    });
+    // The runtime takes its reconnect seam as an option and exposes no
+    // subscription for it, so the report is counted where the layer makes it:
+    // `lifecycle.onReconnect` calls the adapter's `reconnected`, which is the
+    // one call that reaches the runtime's reconnect listeners. `spyOn` calls
+    // through, so the runtime still receives every report.
+    const reconnected = vi.spyOn(data.cacheObserver, "reconnected");
+
+    // A first `Connected` value is a baseline, not a gap.
+    window.connected.emit(true);
+    expect(gaps).toEqual([]);
+    expect(reconnected).not.toHaveBeenCalled();
+
+    // The drop: exactly one gap for the watched session, reported once.
+    window.connected.emit(false);
+    expect(gaps).toEqual(["s1"]);
+    expect(reconnected).not.toHaveBeenCalled();
+
+    // The host repeating the value is not another edge, so not another gap.
+    window.connected.emit(false);
+    expect(gaps).toEqual(["s1"]);
+
+    // Recovery is one reconnect for the one drop, and no further gap.
+    window.connected.emit(true);
+    expect(gaps).toEqual(["s1"]);
+    expect(reconnected).toHaveBeenCalledOnce();
+
+    // A second drop is its own gap and its own reconnect: the seam is per drop,
+    // not once per window.
+    window.connected.emit(false);
+    expect(gaps).toEqual(["s1", "s1"]);
+    window.connected.emit(true);
+    expect(reconnected).toHaveBeenCalledTimes(2);
+
+    releaseGaps();
+    data.dispose();
+  });
+
   it("starts nothing on a route the same server answers, and follows it to another one", () => {
     stubTaskHost();
     const sessions = routedSessions({ id: "s1" });
