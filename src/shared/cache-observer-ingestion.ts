@@ -1,4 +1,4 @@
-import type { DashboardRpcCacheObserverEvent } from "../rpc.js";
+import type { DashboardRpcCacheObserverEvent } from "../contracts/cache-observer.js";
 import {
   type CacheConfiguredTtlMs,
   type CacheEvidenceBasis,
@@ -433,10 +433,21 @@ export function isCompletedCacheObserverHistoryCompaction(message: unknown): boo
   return isRecord(message) && message.type === "compaction" && message.status === "completed";
 }
 
+/** Opaque handle for one scheduled recheck; only `clearTimer` reads it back. */
+export type CacheObserverTimerHandle = ReturnType<typeof setTimeout>;
+
 export function createCacheObserverIngestor(
-  options: { now?: () => number } = {},
+  options: {
+    now?: () => number;
+    /** Schedules a recheck; the host's `setTimeout` by default. */
+    setTimer?: (callback: () => void, delayMs: number) => CacheObserverTimerHandle;
+    /** Cancels a handle from `setTimer`; the host's `clearTimeout` by default. */
+    clearTimer?: (handle: CacheObserverTimerHandle) => void;
+  } = {},
 ): CacheObserverIngestor {
   const now = options.now ?? Date.now;
+  const setTimer = options.setTimer ?? setTimeout;
+  const clearTimer = options.clearTimer ?? clearTimeout;
   const states = new Map<string, CacheObserverState>();
   const listeners = new Map<string, Set<CacheObserverListener>>();
   const startedSteps = new Map<string, StartedStepEvidence>();
@@ -446,7 +457,7 @@ export function createCacheObserverIngestor(
   const latestLiveCompletedAt = new Map<string, number>();
   const latestLiveCompletion = new Map<string, LiveCompletionEvidence>();
   const latestUsableLiveCompletion = new Map<string, LiveCompletionEvidence>();
-  const recheckTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  const recheckTimers = new Map<string, CacheObserverTimerHandle>();
   let disposed = false;
 
   function query(sessionId: string): CacheObserverClassification | undefined {
@@ -489,7 +500,7 @@ export function createCacheObserverIngestor(
 
   function clearRecheckTimer(sessionId: string): void {
     const timer = recheckTimers.get(sessionId);
-    if (timer !== undefined) clearTimeout(timer);
+    if (timer !== undefined) clearTimer(timer);
     recheckTimers.delete(sessionId);
   }
 
@@ -504,7 +515,7 @@ export function createCacheObserverIngestor(
     const MAX_TIMEOUT_MS = 2_147_483_647;
     const delayMs = Math.min(Math.max(1, classification.recheckAtMs - now()), MAX_TIMEOUT_MS);
     const scheduledAtMs = classification.recheckAtMs;
-    const timer = setTimeout(() => {
+    const timer = setTimer(() => {
       recheckTimers.delete(sessionId);
       if (disposed || (listeners.get(sessionId)?.size ?? 0) === 0) return;
       const updated = query(sessionId);
@@ -985,7 +996,7 @@ export function createCacheObserverIngestor(
     latestLiveCompletedAt.clear();
     latestLiveCompletion.clear();
     latestUsableLiveCompletion.clear();
-    for (const timer of recheckTimers.values()) clearTimeout(timer);
+    for (const timer of recheckTimers.values()) clearTimer(timer);
     recheckTimers.clear();
   }
 

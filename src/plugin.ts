@@ -12,7 +12,6 @@ import { type DashboardLease, startDashboard } from "./gui/lifecycle.js";
 import { scrubLogReason } from "./gui/log.js";
 import { registerDashboardRpc } from "./gui/rpc.js";
 import { observeAnthropicApiResponse } from "./lib/anthropic-api-rate-limits.js";
-import { projectOpenCodeCacheObserverEvent } from "./lib/cache-observer-ingestion.js";
 import { readClaudeObservedTtl } from "./lib/claude-agent-transcript-ttl.js";
 import { createClaudeAgentTtlTracker } from "./lib/claude-agent-ttl-tracker.js";
 import { resolveOpenCodeLocationRoots } from "./lib/config-file-utils.js";
@@ -35,6 +34,7 @@ import {
   resolveQuotaResetRetryDelayMs,
 } from "./lib/quota-retry-wait.js";
 import type { QuotaSurfaceHost } from "./lib/quota-surface-data.js";
+import { projectOpenCodeCacheObserverEvent } from "./shared/cache-observer-ingestion.js";
 
 /** An error as one line that is safe to log: tokens redacted, at most 120 characters. */
 function logReason(error: unknown): string {

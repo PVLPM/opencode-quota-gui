@@ -1,13 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-
+import { isDashboardRpcCacheObserverEvent } from "../src/rpc.js";
 import {
   cacheObserverUpdateFromOpenCodeEvent,
   cacheObserverUpdateFromRawOpenCodeEvent,
   createCacheObserverIngestor,
   projectOpenCodeCacheObserverEvent,
   projectOpenCodeCacheObserverHistoryMessage,
-} from "../src/lib/cache-observer-ingestion.js";
-import { isDashboardRpcCacheObserverEvent } from "../src/rpc.js";
+} from "../src/shared/cache-observer-ingestion.js";
 
 function stepEndedEvent(
   sessionID: string,
@@ -479,6 +478,72 @@ describe("cache observer event ingestion", () => {
       ttlEstimate: { kind: "fallback", ttlMs: 300_000, deadlineAtMs: 301_000 },
     });
     ingestor.dispose();
+  });
+
+  it("schedules and cancels the TTL recheck only through the injected timers", () => {
+    vi.useFakeTimers();
+    try {
+      let now = 2_000;
+      const scheduled: { delayMs: number; handle: unknown }[] = [];
+      const cleared: unknown[] = [];
+      const ingestor = createCacheObserverIngestor({
+        now: () => now,
+        setTimer: (callback, delayMs) => {
+          const handle = setTimeout(callback, delayMs);
+          scheduled.push({ delayMs, handle });
+          return handle;
+        },
+        clearTimer: (handle) => {
+          cleared.push(handle);
+          clearTimeout(handle);
+        },
+      });
+      ingestor.ingest(
+        projectOpenCodeCacheObserverEvent(
+          stepStartedEvent(
+            "ses_timer",
+            "msg_timer",
+            { providerID: "moonshotai", id: "model-test" },
+            1_000,
+            1_050,
+          ),
+        ),
+      );
+      ingestor.ingest(
+        projectOpenCodeCacheObserverEvent(
+          stepEndedEvent(
+            "ses_timer",
+            "msg_timer",
+            { input: 10, cache: { read: 20, write: 0 } },
+            1_100,
+          ),
+        ),
+      );
+
+      now = 241_000;
+      const colors: string[] = [];
+      const unsubscribe = ingestor.subscribe("ses_timer", (classification) => {
+        colors.push(classification?.color ?? "none");
+      });
+      // An empty list here means the ingestor reached for the host's setTimeout instead.
+      expect(scheduled.map((entry) => entry.delayMs)).toEqual([60_000]);
+
+      unsubscribe();
+      expect(cleared).toEqual([scheduled[0]?.handle]);
+      vi.advanceTimersByTime(60_000);
+      expect(colors).toEqual([]);
+
+      ingestor.subscribe("ses_timer", (classification) => {
+        colors.push(classification?.color ?? "none");
+      });
+      expect(scheduled.map((entry) => entry.delayMs)).toEqual([60_000, 60_000]);
+      now = 301_000;
+      vi.advanceTimersByTime(60_000);
+      expect(colors).toEqual(["red"]);
+      ingestor.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not report ratios for an unmatched Ended event, then correlates it when Started arrives late", () => {
