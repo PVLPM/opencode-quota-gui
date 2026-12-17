@@ -401,7 +401,7 @@ export interface PreviewCardView {
   planLabel?: string;
   /** The account, only when it adds something the provider name does not say. */
   accountLabel?: string;
-  /** "Peak now", "Peak in 42m", or the phase the payload's own evaluation names. */
+  /** "Peak now" or "Peak in 42m"; nothing at all outside a Peak. */
   peakText?: string;
   rows: readonly PreviewRowView[];
 }
@@ -449,11 +449,12 @@ export function previewPeakText(
     if (soonest === undefined || atMs < soonest) soonest = atMs;
   }
   if (soonest !== undefined) return `Peak in ${formatTemporalCountdown(generatedAtMs, soonest)}`;
-  // The rest of the pair: the phase word the strip's own chip carries. An
-  // unresolved phase says nothing rather than guessing a price band.
-  return provider.phase === "offpeak" || provider.phase === "mixed"
-    ? temporalPhaseLabel(provider.phase)
-    : undefined;
+  // No off-peak commentary, ever: v1.4.0 printed this text only for a Peak the
+  // schedule was in or one within the hour
+  // (`74e8fcfd:src/native/session-header-model.ts:573-588`), so a provider that
+  // is off-peak, mixed or unresolved keeps no text here and says its phase in
+  // the strip's own chip instead.
+  return undefined;
 }
 
 /**

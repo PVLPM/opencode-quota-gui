@@ -476,13 +476,16 @@ describe("the session header's combined preview", () => {
     expect(previewPeakText(provider("offpeak", at + 42 * MINUTE_MS), at, undefined)).toBe(
       "Peak in 42m",
     );
-    // Exactly the hour is still worth naming; a minute past it is not.
+    // Exactly the hour is still worth naming; a minute past it is not, and an
+    // hour past it is no Peak at all: v1.4.0 said nothing about off-peak here.
     expect(previewPeakText(provider("offpeak", at + 60 * MINUTE_MS), at, undefined)).toBe(
       "Peak in 1h",
     );
-    expect(previewPeakText(provider("offpeak", at + 61 * MINUTE_MS), at, undefined)).toBe(
-      "Off-peak",
-    );
+    expect(
+      previewPeakText(provider("offpeak", at + 61 * MINUTE_MS), at, undefined),
+    ).toBeUndefined();
+    expect(previewPeakText(provider("offpeak"), at, undefined)).toBeUndefined();
+    expect(previewPeakText(provider("mixed"), at, undefined)).toBeUndefined();
     // An unresolved phase says nothing rather than guessing a price band, and a
     // provider the settings file switches off says nothing at all.
     expect(previewPeakText(provider("unknown"), at, undefined)).toBeUndefined();
