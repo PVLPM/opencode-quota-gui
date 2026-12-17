@@ -3,16 +3,9 @@ import solid from "vite-plugin-solid";
 import { configDefaults, defineConfig } from "vitest/config";
 
 const DOM_TESTS = [
-  "tests/gui.native-session-header-dom.test.ts",
-  "tests/gui.native-session-header-measure-dom.test.ts",
-  "tests/gui.native-session-header-mount-dom.test.ts",
-  "tests/gui.native-controls-dom.test.ts",
-  "tests/gui.runway-dom.test.ts",
   "tests/gui.runway-web-dom.test.ts",
   "tests/gui.usage-dom.test.ts",
   "tests/gui.usage-tabs.test.ts",
-  "tests/gui.native-compatibility-runtime.test.ts",
-  "tests/gui.native-cache-composer-pill.test.ts",
   "tests/gui.model-alias-tooltip-dom.test.ts",
   "tests/gui.model-alias-surfaces.test.ts",
   "tests/gui.settings-usage-import-dom.test.ts",
@@ -27,7 +20,6 @@ const DOM_TESTS = [
  * the modules directly and let this project compile them once.
  */
 const GUI_SSR_TESTS = [
-  "tests/gui.native-session-header.test.ts",
   "tests/gui.progress-loading.test.ts",
   "tests/gui.provider-presentation.test.ts",
   "tests/gui.reset-row-dom.test.ts",
@@ -48,19 +40,6 @@ const GUI_UNIVERSAL_TESTS = [
 ];
 
 /**
- * GUI tests that drive a Native controller. Solid's Node export is the inert
- * server build, so these controllers and the signals around them only run at
- * all on the client build; they render no markup and need no DOM.
- */
-const GUI_CLIENT_TESTS = [
-  "tests/gui.native-panel-state.test.ts",
-  "tests/gui.native-runtime.test.ts",
-  "tests/gui.native-session-header-source-temporal.test.ts",
-  "tests/gui.native-session-header-source.test.ts",
-  "tests/gui.native-settings-page-state.test.ts",
-];
-
-/**
  * The files that start a real headless Chromium and read its `--dump-dom`
  * output. Every one of them is a cold browser start against a fresh profile,
  * and the suite runs up to `availableParallelism - 1` test files at once.
@@ -74,9 +53,7 @@ const GUI_CLIENT_TESTS = [
  */
 const BROWSER_PROBE_TESTS = [
   "tests/gui.interactive-popover.test.ts",
-  "tests/gui.native-temporal-popover-layout.test.ts",
   "tests/gui.range-control-layout.test.ts",
-  "tests/gui.session-header-slot-anchor.test.ts",
   "tests/gui.session-model-strip.test.ts",
 ];
 
@@ -121,7 +98,6 @@ const solidAliases = [
 
 /** Sources the Solid DOM compiler has to transform. */
 const solidDomSources = [
-  /src\/native\/.*\.tsx$/,
   /src\/ui\/.*\.tsx$/,
   /node_modules\/.*@opencode\/ui\/.*\.tsx$/,
   /node_modules\/.*@kobalte\/.*\.jsx$/,
@@ -159,7 +135,6 @@ const solidDomTestOptions = () => ({
  */
 const solidSsrSources = [
   /src\/ui\//,
-  /src\/native\//,
   /@opencode\/ui\//,
   /@kobalte\/core\//,
   /@kitlangton\/solid-motion\//,
@@ -201,15 +176,6 @@ const solidUniversalAliases = [
   { find: /^solid-js\/store$/u, replacement: SOLID_STORE_CLIENT },
 ];
 
-const guiClientTestOptions = () => ({
-  environment: "node",
-  setupFiles: ["tests/setup.ts"],
-  testTimeout: 30_000,
-  // The alias only reaches a module that goes through this pipeline, so the
-  // reactive core has to be inlined to land on the client build.
-  server: { deps: { inline: [/solid-js/], external: [/solid-js/] } },
-});
-
 const guiUniversalTestOptions = () => ({
   environment: "node",
   setupFiles: ["tests/setup.ts"],
@@ -243,7 +209,6 @@ export default defineConfig({
             ...BROWSER_PROBE_SSR_TESTS,
             ...GUI_SSR_TESTS,
             ...GUI_UNIVERSAL_TESTS,
-            ...GUI_CLIENT_TESTS,
           ],
           setupFiles: ["tests/setup.ts"],
           // Tests that run git, build, or open SQLite take 7-11 s on the Windows CI runner and on a
@@ -298,16 +263,6 @@ export default defineConfig({
           name: "browser-probe-ssr",
           include: BROWSER_PROBE_SSR_TESTS,
           fileParallelism: false,
-        },
-      },
-      {
-        extends: true,
-        plugins: [solid({ include: [/src\/native\//], ssr: true })],
-        resolve: { alias: [{ find: /^solid-js$/u, replacement: SOLID_CLIENT }] },
-        test: {
-          ...guiClientTestOptions(),
-          name: "gui-client",
-          include: GUI_CLIENT_TESTS,
         },
       },
       {

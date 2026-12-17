@@ -3,9 +3,11 @@
   "entry": [
     "src/index.ts",
     "src/plugin.ts",
+    "src/psychoscript/init.ts",
     "src/bin/opencode-quota-gui.ts",
     "src/ui/index.html",
     "vite.ui.config.mjs",
+    "vite.psychoscript.config.mjs",
     "scripts/*.mjs",
     "tools/oxlint-anti-slop/index.ts",
     "tools/oxlint-anti-slop/effect/index.ts"

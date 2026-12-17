@@ -223,6 +223,7 @@ describe("build identity generation", () => {
     for (const file of [
       "scripts/clean-dist.mjs",
       "scripts/copy-data.mjs",
+      "scripts/copy-psychoscript-manifest.mjs",
       "node_modules/typescript/bin/tsc",
       "node_modules/vite/bin/vite.js",
     ]) {
@@ -241,8 +242,10 @@ describe("build identity generation", () => {
       "tsc",
       "copy-data.mjs",
       "vite.js",
-      // The browser UI and the Desktop GUI are two Vite builds in one artifact.
+      // The browser UI and the Psychoscript GUI are two Vite builds in one
+      // artifact, and the Psychoscript manifest is copied in beside them.
       "vite.js",
+      "copy-psychoscript-manifest.mjs",
     ]);
     for (const step of steps)
       expect(step.identity).toEqual({ version: "1.0.0", build: "abcdef012345" });

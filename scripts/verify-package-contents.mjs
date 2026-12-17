@@ -86,6 +86,10 @@ const requiredFiles = new Set([
   "dist/data/modelsdev-temporal.min.json",
   // The dashboard server serves this entry and the assets beside it (spec §5.3, §9).
   "dist/ui/index.html",
+  // The Psychoscript manifest is the `./gui-experimental` target; the host runs
+  // the `init.js` beside it, so both must ship.
+  "dist/gui-psychoscript/plugin.toml",
+  "dist/gui-psychoscript/init.js",
   "dist/provider-logos/UPSTREAM-MIT.txt",
   "dist/provider-logos/NOTICE.md",
 ]);

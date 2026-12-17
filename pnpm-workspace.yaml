@@ -5,5 +5,10 @@ allowBuilds:
   protobufjs: false
 blockExoticSubdeps: true
 minimumReleaseAge: 1440
+minimumReleaseAgeExclude:
+  # 2.6.0 is the first host that loads a plugin.toml GUI; added 2026-12-17.
+  # Pinned to that version: pnpm matches a `name@version` entry exactly, so any
+  # later @opencode/plugin release still waits the full minimumReleaseAge.
+  - "@opencode/plugin@2.6.0"
 minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true
