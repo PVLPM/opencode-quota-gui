@@ -33,6 +33,12 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     redraw: () => (surface === undefined ? signal.Fire() : surface.fire()),
   });
 
+  // Dates come from the payload's own zone offsets; this is the window's own
+  // offset, kept for a server that predates the field. `Console.Warn` is where
+  // that substitution is reported, once per window.
+  const system = ctx.GetService("System");
+  const log = ctx.GetService("Console");
+
   surface = createSurface({
     data,
     layout: ctx.GetService("Layout"),
@@ -41,7 +47,10 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     // absent or not: asking again here is how one of the two would end up with a
     // service the other was told does not exist.
     sessions: data.sessions,
-    text: ctx.GetService("I18n"),
+    windowOffset: (ms) => system.UtcOffset(ms),
+    warn: (message) => {
+      log.Warn(message);
+    },
     signal,
   });
 

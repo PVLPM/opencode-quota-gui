@@ -4,10 +4,13 @@
  * It owns the data layer's lifetime, the view state that outlives a mount, and
  * the two side effects a view asks for: a settings write and revealing the
  * panel. Renders receive it and stay pure — nothing in a render reads a service
- * or starts a read on its own.
+ * or starts a read on its own. The one service they reach through it is the
+ * window's zone offset, and only as the fallback for a payload that carries no
+ * offset table of its own.
  */
-import type { AnalyticsDimension } from "../../contracts/dashboard.js";
+import type { AnalyticsDimension, UtcOffsetSpan } from "../../contracts/dashboard.js";
 import type { RangeKey } from "../../contracts/ranges.js";
+import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
 import type { GuiData } from "../data/index.js";
 import {
@@ -25,6 +28,8 @@ export const PANEL_ID = "dashboard";
 export const SETTINGS_PAGE_ID = "opencode-quota-gui";
 
 const WRITE_FAILED = "The settings file did not accept the change.";
+const ZONE_MISSING =
+  "A dated payload carried no zone offsets, so its dates are drawn in this window's own zone. That server predates the field.";
 
 export interface Surface {
   readonly reads: SurfaceReads;
@@ -33,8 +38,16 @@ export interface Surface {
   readonly tabs: TabsService;
   /** The host's sessions, when it exposes them: `revealPanel` needs one to open. */
   readonly sessions: SessionsService | undefined;
-  /** The window's own words for numbers and dates. */
-  readonly text: I18nService;
+  /**
+   * The zone a payload's dates are written in.
+   *
+   * A payload's own `utcOffsets` is the host zone across every instant it dates,
+   * which is what v1.4.0 formatted in. A payload from a server older than that
+   * field carries none, so the window's own offset stands in — the one case where
+   * a date follows the window — and the substitution is reported once rather
+   * than silently per frame.
+   */
+  zoneOf(utcOffsets: readonly UtcOffsetSpan[] | undefined): ZoneOffset;
   /** Redraws every memo that reads from this surface. */
   readonly fire: () => void;
   /**
@@ -86,7 +99,10 @@ export interface SurfaceOptions {
   readonly tabs: TabsService;
   /** Absent on a host without the service; revealing a panel then has no target. */
   readonly sessions?: SessionsService;
-  readonly text: I18nService;
+  /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
+  readonly windowOffset: ZoneOffset;
+  /** The plugin console's warning line, where a payload without a table is named. */
+  readonly warn: (message: string) => void;
   readonly signal: RedrawSignal;
 }
 
@@ -118,6 +134,20 @@ export function createSurface(options: SurfaceOptions): Surface {
     fire();
   };
   const reads = createSurfaceReads(options.data, fire, () => state.range);
+  /** One report per window: a server that never sends a table is one fact. */
+  let reportedMissingZone = false;
+  const zoneOf: Surface["zoneOf"] = (utcOffsets) => {
+    if (utcOffsets !== undefined && utcOffsets.length > 0) return offsetFromSpans(utcOffsets);
+    if (!reportedMissingZone) {
+      reportedMissingZone = true;
+      try {
+        options.warn(ZONE_MISSING);
+      } catch {
+        // A console that cannot take the line is not a reason to drop a date.
+      }
+    }
+    return options.windowOffset;
+  };
 
   function settle(promise: Promise<{ readonly ok: boolean }>, onDone: (ok: boolean) => void): void {
     state.write = { status: "saving" };
@@ -160,7 +190,7 @@ export function createSurface(options: SurfaceOptions): Surface {
     layout: options.layout,
     tabs: options.tabs,
     sessions: options.sessions,
-    text: options.text,
+    zoneOf,
     fire,
 
     onFire(listener) {

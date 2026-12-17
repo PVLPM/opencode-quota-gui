@@ -14,8 +14,10 @@ import type {
   AnalyticsDimension,
   HomeSnapshot,
   SettingsSnapshot,
+  UtcOffsetSpan,
 } from "../../contracts/dashboard.js";
-import { pluralize } from "../../ui/format.js";
+import { formatBucketTick, formatTimestampMinutes } from "../../shared/date-format.js";
+import { pluralize } from "../../shared/number-format.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
 import { detailRow, displaySection, percentModeRow, visibilityList } from "./controls.js";
@@ -259,6 +261,24 @@ function quotaItemNode(surface: Surface, view: View, item: QuotaItem, narrow: bo
   return rowLine(surface, view, item.card, item.row);
 }
 
+/**
+ * The Quota footer, exactly as v1.4.0's quota section closed
+ * (`74e8fcfd:src/ui/views/home.tsx:105-111`): the poll time to the minute, then
+ * which providers the read covered.
+ */
+function quotaFooter(data: HomeSnapshot, offsetAt: (ms: number) => number): UiNode {
+  const enabled = data.providers.enabledProviders;
+  const covered =
+    enabled === "auto"
+      ? "automatic provider selection"
+      : pluralize(enabled.length, "enabled provider");
+  return ui.text(
+    `Polled ${formatTimestampMinutes(data.providers.polledAtMs, offsetAt)} · ${covered}`,
+    NOTE,
+    { key: "quota-polled" },
+  );
+}
+
 function quotaSection(
   surface: Surface,
   view: View,
@@ -267,36 +287,45 @@ function quotaSection(
   version: string,
 ): UiNode {
   const settings = surface.reads.settings.data();
+  const offsetAt = surface.zoneOf(data.usage.utcOffsets);
   const cards = quotaCards(
     data,
     preferencesOf(settings),
     settings?.visibility.hiddenCards ?? [],
     settings?.visibility.hiddenRows ?? [],
+    offsetAt,
   );
+  const footer = quotaFooter(data, offsetAt);
   if (cards.length === 0) {
-    return ui.col(MESSAGE, [
-      ui.text("No provider is reporting quota yet.", TITLE),
-      ui.text(
-        "A provider appears here once it answers a quota read. Settings lists the providers you enabled.",
-        NOTE,
-      ),
+    return ui.col(STACK, [
+      ui.col(MESSAGE, [
+        ui.text("No provider is reporting quota yet.", TITLE),
+        ui.text(
+          "A provider appears here once it answers a quota read. Settings lists the providers you enabled.",
+          NOTE,
+        ),
+      ]),
+      footer,
     ]);
   }
   const items = quotaItems(cards);
-  return ui.virtualList({
-    key: "quota-rows",
-    count: items.length,
-    estimatedRowHeight: 28,
-    version,
-    // Only the row whose detail opened rebuilds: its open state is the one
-    // thing that changes without the data changing.
-    rowVersions: items.map((item) =>
-      item.kind === "row" ? `${item.key}|${surface.state.expanded[item.key] === true}` : item.key,
-    ),
-    rowKey: (index) => items[index].key,
-    scrollY: false,
-    renderRow: (index) => quotaItemNode(surface, view, items[index], narrow),
-  });
+  return ui.col(STACK, [
+    ui.virtualList({
+      key: "quota-rows",
+      count: items.length,
+      estimatedRowHeight: 28,
+      version,
+      // Only the row whose detail opened rebuilds: its open state is the one
+      // thing that changes without the data changing.
+      rowVersions: items.map((item) =>
+        item.kind === "row" ? `${item.key}|${surface.state.expanded[item.key] === true}` : item.key,
+      ),
+      rowKey: (index) => items[index].key,
+      scrollY: false,
+      renderRow: (index) => quotaItemNode(surface, view, items[index], narrow),
+    }),
+    footer,
+  ]);
 }
 
 /* Usage -------------------------------------------------------------------- */
@@ -390,9 +419,18 @@ function panelSettingsSection(surface: Surface, view: View, settings: SettingsSn
 
 /* Grouped analytics and the drilldown ------------------------------------- */
 
-/** The window's own label for one bucket boundary, as every usage list dates it. */
-function dateLabelOf(surface: Surface): (ms: number, unit: "hour" | "day") => string {
-  return (ms, unit) => surface.text.Date(ms, unit === "hour" ? "time" : "monthDay");
+/**
+ * One bucket boundary, labelled exactly as v1.4.0's usage chart labelled it
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:440`): a clock time for an hourly
+ * bucket, `23 Nov` for a daily one, in the payload's host zone and never the
+ * window's.
+ */
+function dateLabelOf(
+  surface: Surface,
+  utcOffsets: readonly UtcOffsetSpan[] | undefined,
+): (ms: number, unit: "hour" | "day") => string {
+  const offsetAt = surface.zoneOf(utcOffsets);
+  return (ms, unit) => formatBucketTick(ms, unit, offsetAt);
 }
 
 /** A level's summary: one labelled figure per line. */
@@ -703,7 +741,12 @@ function projectSection(surface: Surface, view: View, version: string): UiNode {
     ]),
   );
   parts.push(totalLines(level.totals, "project-totals"));
-  parts.push(usageSection(usageView(snapshot.usage, dateLabelOf(surface)), version));
+  parts.push(
+    usageSection(
+      usageView(snapshot.usage, dateLabelOf(surface, snapshot.usage.utcOffsets)),
+      version,
+    ),
+  );
   parts.push(ui.text("Sessions", TITLE, { role: "heading" }));
   if (level.roots.length === 0) {
     parts.push(
@@ -1081,7 +1124,7 @@ function body(surface: Surface, view: View, narrow: boolean, version: string): U
   if (tab === "usage") {
     return ui.col(STACK, [
       status,
-      usageSection(usageView(data.usage, dateLabelOf(surface)), version),
+      usageSection(usageView(data.usage, dateLabelOf(surface, data.usage.utcOffsets)), version),
     ]);
   }
   return ui.col(STACK, [status, quotaSection(surface, view, narrow, data, version)]);

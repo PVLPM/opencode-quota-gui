@@ -28,13 +28,13 @@ import { orderRowsByPreference } from "../../contracts/row-order.js";
 import { effectiveHiddenRowIds } from "../../contracts/row-visibility.js";
 import type { TemporalStatusSnapshot } from "../../contracts/temporal.js";
 import type { UsageActivitySnapshot } from "../../contracts/usage.js";
+import { formatTimestamp, type ZoneOffset } from "../../shared/date-format.js";
+import { formatExactCount, pluralize } from "../../shared/number-format.js";
 import {
   formatApiEquivalentCostText,
-  formatExactCount,
   formatModelIdentity,
   formatPercent,
   formatTokenCount,
-  pluralize,
 } from "../../ui/format.js";
 import {
   type BreakdownSort,
@@ -207,7 +207,39 @@ function visibleRows(
   return orderRowsByPreference(shown, preferences.rowOrder?.[cardId]);
 }
 
-function rowView(card: ProviderCard, row: QuotaCardRow, preferences: DisplayPreferences): RowView {
+/**
+ * The expiry v1.4.0 printed for a banked reset's known expiry, as the detail
+ * lines a pressed row discloses.
+ *
+ * `Expires 23/11/2026, 23:05:04` is that dashboard's own wording
+ * (`74e8fcfd:src/ui/components/quota-card.tsx:103-108`), and it dates the credit
+ * in the payload's host zone like every other date. A credit with no expiry
+ * (`null`) or an unreadable one is not invented here: v1.4.0 said "No expiry" or
+ * "Expiry unknown", which is a state of the row, not a date.
+ */
+function expiryLines(
+  row: QuotaCardRow,
+  offsetAt: ZoneOffset,
+): { readonly label: string; readonly value: string }[] {
+  const credits = row.bankedResets?.credits ?? [];
+  const lines: { label: string; value: string }[] = [];
+  for (const credit of credits) {
+    if (typeof credit.expiresAtIso !== "string") continue;
+    const expiresAtMs = Date.parse(credit.expiresAtIso);
+    if (!Number.isFinite(expiresAtMs)) continue;
+    const title = credit.title?.trim();
+    const label = title !== undefined && title.length > 0 ? `${title} expires` : "Expires";
+    lines.push({ label, value: formatTimestamp(expiresAtMs, offsetAt) });
+  }
+  return lines;
+}
+
+function rowView(
+  card: ProviderCard,
+  row: QuotaCardRow,
+  preferences: DisplayPreferences,
+  offsetAt: ZoneOffset,
+): RowView {
   const percent = rowPercent(row, preferences);
   return {
     key: `${card.cardId}|${row.rowId}`,
@@ -218,16 +250,22 @@ function rowView(card: ProviderCard, row: QuotaCardRow, preferences: DisplayPref
     ...(percent === undefined ? {} : { percent }),
     severity: quotaSeverity(quotaUsedPercent(row)),
     ...(row.countdown === undefined ? {} : { countdown: row.countdown }),
-    detail: row.detailRows ?? [],
+    detail: [...(row.detailRows ?? []), ...expiryLines(row, offsetAt)],
   };
 }
 
-/** Every card the panel draws, with its rows already resolved. */
+/**
+ * Every card the panel draws, with its rows already resolved.
+ *
+ * `offsetAt` is the zone the payload dates are written in, for the one date a
+ * card carries: a banked reset's expiry.
+ */
 export function quotaCards(
   snapshot: QuotaCardsSource,
   preferences: DisplayPreferences,
   hiddenCards: readonly string[],
   hiddenRows: readonly string[],
+  offsetAt: ZoneOffset,
 ): CardView[] {
   return visibleCards(snapshot.providers.cards, hiddenCards, preferences).map((card) => {
     const accounts = accountsLine(card);
@@ -239,7 +277,7 @@ export function quotaCards(
       ...(accounts === undefined ? {} : { accounts }),
       stale: card.stale === true,
       rows: visibleRows(card.rows, hiddenRows, preferences, card.cardId).map((row) =>
-        rowView(card, row, preferences),
+        rowView(card, row, preferences, offsetAt),
       ),
       errors: card.errors.map((error) => `${error.label}: ${error.message}`),
     };

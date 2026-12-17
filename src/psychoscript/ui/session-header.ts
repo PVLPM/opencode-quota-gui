@@ -18,6 +18,7 @@
  * read as one muted alert mark, never as a blank space where quota used to be.
  */
 import type { SettingsSnapshot } from "../../contracts/dashboard.js";
+import { formatClock } from "../../shared/date-format.js";
 import { formatPercent } from "../../ui/format.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
@@ -245,9 +246,11 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
     // The peak/off-peak half of the same answer: the phase the server evaluated
     // at this poll, and each model's own state. A clock in a render would make
     // the frame depend on when it was drawn, so the payload's own evaluation is
-    // the state drawn and the next change is printed as the time it happens.
+    // the state drawn and the next change is printed as the time it happens — in
+    // the payload's host zone, never the window's.
+    const offsetAt = surface.zoneOf(snapshot.utcOffsets);
     const chips = temporalChips(snapshot.temporal, preferences.temporalProviderOverrides, (ms) =>
-      surface.text.Date(ms, "time"),
+      formatClock(ms, offsetAt),
     );
     if (tokens.length === 0 && chips.length === 0) return null;
     // The strip is an action row, so its members are a named group rather than a

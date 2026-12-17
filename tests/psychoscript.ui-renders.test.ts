@@ -429,6 +429,9 @@ function createHarness(
     readonly failing?: readonly string[];
     readonly routed?: string;
     readonly session?: Partial<SessionSnapshot>;
+    /** `System.UtcOffset`: the fallback a payload without a table falls back to. */
+    readonly windowOffset?: number;
+    readonly quota?: Partial<QuotaSnapshot>;
   } = {},
 ) {
   const tokens = createDataTokens();
@@ -437,6 +440,7 @@ function createHarness(
   const calls: { method: string; input: unknown }[] = [];
   const refused = new Set(options.failing ?? []);
   const panels: { panelId: string; sessionId?: string }[] = [];
+  const warnings: string[] = [];
   let redraws = 0;
 
   function answer(method: string, input: unknown): unknown {
@@ -446,7 +450,7 @@ function createHarness(
       case "settings":
         return { ...SETTINGS, ...settings };
       case "quota":
-        return QUOTA;
+        return { ...QUOTA, ...(options.quota ?? {}) };
       case "groups":
         return (input as { dimension?: string }).dimension === "model"
           ? GROUPS_MODEL
@@ -510,7 +514,12 @@ function createHarness(
       Open: () => [],
       Routed: () => (options.routed === undefined ? null : { id: options.routed }),
     },
-    text: { Date: (ms: number, unit: string) => `${unit}:${ms}` },
+    // The zone seam: a fixture that carries no offset table is formatted with the
+    // window's own offset, which is what `System.UtcOffset` supplies in production.
+    windowOffset: () => options.windowOffset ?? 0,
+    warn: (message: string) => {
+      warnings.push(message);
+    },
     signal: {
       Fire: () => {
         redraws += 1;
@@ -549,6 +558,10 @@ function createHarness(
     /** Every panel the surface opened, in order, with the session it named. */
     panels(): { panelId: string; sessionId?: string }[] {
       return [...panels];
+    },
+    /** Every line the surface asked the plugin console to record. */
+    warnings(): string[] {
+      return [...warnings];
     },
   };
 }
@@ -786,6 +799,146 @@ describe("the panel's memo version and what it covers", () => {
     const analytics = panelVersion(harness.surface, false);
     expect(analytics).toContain(harness.surface.reads.session("ses_root").version());
     expect(analytics).toContain(harness.surface.reads.usageActivity.version());
+  });
+});
+
+/* The dates the panel and the strip draw ------------------------------------ */
+
+/**
+ * One offset table for the fixtures: the host zone runs an hour ahead of UTC for
+ * the whole of their span, which is enough for a string to say which side of the
+ * seam it came from.
+ */
+const AHEAD_ONE_HOUR = [{ fromMs: 0, offsetSeconds: 3600 }];
+
+/** `1_700_000_000_000` is 2023-11-14T22:13:20Z. */
+const POLLED_AT_MS = 1_700_000_000_000;
+
+/** `usage` with a bucket, a window and the offset table the dates are read in. */
+function usageWithTable(): HomeSnapshot["usage"] {
+  return {
+    ...HOME.usage,
+    bucketUnit: "day",
+    buckets: [{ startMs: POLLED_AT_MS, endMs: POLLED_AT_MS + 86_400_000, tokens: tokens(0, 0) }],
+    utcOffsets: AHEAD_ONE_HOUR,
+  };
+}
+
+describe("the dates the panel draws", () => {
+  it("closes the quota tab with v1.4.0's polled footer, in the payload's zone", async () => {
+    const harness = createHarness({ usage: usageWithTable() });
+    harness.surface.selectTab("quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
+
+    // `home.tsx:105-111`: `Polled {formatTimestampMinutes(polledAtMs, timeZone)} · …`.
+    // 22:13:20Z reads 23:13 at the payload's +01:00.
+    expect(texts).toContain("Polled 14/11/2023, 23:13 · automatic provider selection");
+  });
+
+  it("names the providers the read covered, pluralized like v1.4.0", async () => {
+    const harness = createHarness({
+      usage: usageWithTable(),
+      providers: { ...HOME.providers, enabledProviders: ["openai", "github-copilot"] },
+    });
+    harness.surface.selectTab("quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
+
+    expect(texts).toContain("Polled 14/11/2023, 23:13 · 2 enabled providers");
+  });
+
+  it("labels a usage bucket as v1.4.0's chart did, in the payload's zone", async () => {
+    const harness = createHarness({ usage: usageWithTable() });
+    harness.surface.selectTab("usage");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
+
+    // A daily bucket is its start's local date: 22:13:20Z is 23:13 at +01:00,
+    // which is still 14 November.
+    expect(texts).toContain("14 Nov");
+    expect(texts).toContain("Buckets by day");
+  });
+
+  it("draws a banked reset's expiry in the row's detail, as v1.4.0's tooltip did", async () => {
+    const harness = createHarness({
+      usage: usageWithTable(),
+      providers: {
+        ...HOME.providers,
+        cards: [
+          {
+            cardId: "openai",
+            providerId: "openai",
+            providerLabel: "OpenAI",
+            labelSource: "provider",
+            rows: [
+              {
+                rowId: "openai:resets",
+                label: "Resets",
+                kind: "value",
+                resultType: "status",
+                value: "1 available",
+                bankedResets: {
+                  availableCount: 1,
+                  credits: [{ expiresAtIso: new Date(POLLED_AT_MS + 86_400_000).toISOString() }],
+                },
+              },
+            ],
+            errors: [],
+          },
+        ],
+      },
+    });
+    harness.surface.selectTab("quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+
+    // Press the row to open its detail, as the panel's own rows work.
+    const opened = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    press(opened, "Resets");
+    const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
+
+    // 2023-11-15T22:13:20Z at +01:00, in v1.4.0's `Expires <timestamp>` form
+    // (`quota-card.tsx:103-108`).
+    expect(texts).toContain("Expires");
+    expect(texts).toContain("15/11/2023, 23:13:20");
+  });
+
+  it("falls back to the window's own offset and says so once, not per frame", async () => {
+    // No `utcOffsets`: a server older than the field. The window runs two hours
+    // ahead, which is a date label neither UTC nor the payload's own zone gives.
+    const harness = createHarness(
+      { usage: { ...usageWithTable(), utcOffsets: undefined } },
+      {},
+      { windowOffset: 7200 },
+    );
+    harness.surface.selectTab("usage");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    // Three frames: one report, because a server that never sends a table is one fact.
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
+
+    // 22:13:20Z two hours ahead is 00:13 on 15 November.
+    expect(texts).toContain("15 Nov");
+    expect(harness.warnings()).toHaveLength(1);
+    expect(harness.warnings()[0]).toContain("no zone offsets");
+  });
+
+  it("dates the strip's phase change in the quota answer's own zone", async () => {
+    // The strip's chip prints a transition, and it carries no clock of its own.
+    const harness = createHarness({}, {}, { quota: { utcOffsets: AHEAD_ONE_HOUR } });
+    renderSessionHeader(harness.surface, harness.view, { sessionId: "ses_1" });
+    await harness.settleReads();
+    const texts = textsOf(
+      renderSessionHeader(harness.surface, harness.view, { sessionId: "ses_1" }),
+    );
+
+    // `nextChangeAtMs` is 2023-11-14T23:13:20Z; an hour ahead of it is 00:13.
+    expect(texts).toContain("gpt-5 changes at 00:13");
   });
 });
 
@@ -1183,9 +1336,11 @@ describe("the session header's peak/off-peak strip", () => {
 
     expect(texts).toContain("Peak");
     expect(texts).toContain("Off-peak");
-    // The tooltip carries the model and the time the payload names for its change.
+    // The tooltip carries the model and the clock time the payload names for its
+    // change: 2023-11-14T23:13:20Z at the window's own offset, which is the one
+    // these fixtures format with because they carry no offset table.
     expect(texts).toContain("gpt-5");
-    expect(texts).toContain("gpt-5 changes at time:1700003600000");
+    expect(texts).toContain("gpt-5 changes at 23:13");
     // It is the same quota answer the marks come from: no request of its own.
     expect(harness.countOf("quota")).toBe(1);
     expect(harness.countOf("usageActivity")).toBe(0);

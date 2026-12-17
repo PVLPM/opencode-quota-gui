@@ -181,7 +181,8 @@ function createWindow() {
       if (name === "Notifications") return notifications;
       if (name === "Layout") return { OpenPanel: vi.fn(), OpenSettings: vi.fn() };
       if (name === "Tabs") return { Open: vi.fn() };
-      if (name === "I18n") return {};
+      if (name === "System") return { UtcOffset: () => 3600 };
+      if (name === "Console") return { Warn: vi.fn() };
       throw new Error(`this window has no ${name} service`);
     },
     AddComposerPill: () => {

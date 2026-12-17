@@ -9,7 +9,7 @@
  * surfaces never carry one id between them.
  */
 import type { JsonValue, SettingsSnapshot } from "../../contracts/dashboard.js";
-import { pluralize } from "../../ui/format.js";
+import { pluralize } from "../../shared/number-format.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
 import type { ReadFailure } from "../data/rpc.js";
 import { NOTE, SECTION, SUBTITLE, TITLE } from "./design.js";
@@ -188,7 +188,13 @@ export function visibilityList(
   const cards =
     snapshot === undefined
       ? []
-      : quotaCards(snapshot, displayPreferencesFromValues(settings.values), [], []);
+      : quotaCards(
+          snapshot,
+          displayPreferencesFromValues(settings.values),
+          [],
+          [],
+          surface.zoneOf(snapshot.usage.utcOffsets),
+        );
   const shown = cards.filter(
     (card) => !settings.visibility.hiddenCards.includes(card.cardId),
   ).length;
