@@ -580,20 +580,41 @@ export function createCachePill(
   }
 
   /**
+   * The earliest instant one of the pill's drawn deadlines changes its whole
+   * second at.
+   *
+   * 1.4.0 derived it from every deadline it displayed — the selected session
+   * and the children the popover lists — and kept one timer for all of them
+   * (`74e8fcfd:src/native/cache-composer-pill.tsx:627-640`): a child that
+   * outlives its parent still ticks the menu drawn above it.
+   */
+  function countdownBoundary(sessionId: string, nowMs: number): number | undefined {
+    if (!selected(sessionId)) return undefined;
+    const ids = [sessionId, ...(children?.children ?? []).map((child) => child.sessionId)];
+    let next: number | undefined;
+    for (const id of new Set(ids)) {
+      const deadline = countdownDeadline(observer.query(id));
+      if (deadline === undefined) continue;
+      const boundary = nextCountdownBoundary(deadline, nowMs);
+      if (next === undefined || boundary < next) next = boundary;
+    }
+    return next;
+  }
+
+  /**
    * Arms the one countdown timer, for the instant the displayed whole second
    * changes at.
    *
-   * 1.4.0 derived that instant from every displayed deadline and kept exactly
-   * one timer for the whole pill (`…:627-655`); a session with no estimate arms
-   * nothing, so the timer exists exactly while a deadline does. The fire only
-   * asks for a frame — `show` is what draws, and what arms the next second.
+   * The boundary is the earliest of every deadline the pill draws
+   * (`…:627-655`); with none there is nothing to arm, so the timer exists
+   * exactly while a deadline does. The fire only asks for a frame — `show` is
+   * what draws, and what arms the next second.
    */
-  function armCountdown(deadlineMs: number | undefined, now: number): void {
-    if (disposed || deadlineMs === undefined) {
+  function armCountdown(boundary: number | undefined, now: number): void {
+    if (disposed || boundary === undefined) {
       stopCountdown();
       return;
     }
-    const boundary = nextCountdownBoundary(deadlineMs, now);
     if (timerHandle !== undefined && timerAt === boundary) return;
     stopCountdown();
     timerAt = boundary;
@@ -770,12 +791,14 @@ export function createCachePill(
       watch(sessionId);
       attach();
       syncHistory(sessionId);
+      // One instant and one reading for the whole frame: the clock is read once
+      // (`…:609,:612`), and a second `query` could see an observation the label
+      // did not.
+      const nowMs = currentNow();
       const isSelected = selected(sessionId);
-      // One reading, shared by the label and the countdown: a second `query`
-      // could see an observation the label did not.
       const observed = isSelected ? observer.query(sessionId) : undefined;
-      const result = readingOf(observed, sessionId, currentNow());
-      armCountdown(countdownDeadline(observed), currentNow());
+      const result = readingOf(observed, sessionId, nowMs);
+      armCountdown(countdownBoundary(sessionId, nowMs), nowMs);
       const mismatched = isSelected && mismatch(sessionId).status === "mismatched";
       const loading = isSelected && historyStatus === "loading" && result.percent === undefined;
       const hasError = isSelected && historyStatus === "error";

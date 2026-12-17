@@ -152,10 +152,14 @@ function createPill(
 function createManualClock(start: number) {
   let at = start;
   let next = 1;
+  let reads = 0;
   const timers = new Map<number, { when: number; run: () => void }>();
   const delays: number[] = [];
   const clock: CachePillClock = {
-    now: () => at,
+    now: () => {
+      reads += 1;
+      return at;
+    },
     setTimer: (callback, delayMs) => {
       const handle = next;
       next += 1;
@@ -170,6 +174,8 @@ function createManualClock(start: number) {
   return {
     clock,
     delays,
+    /** How many times the pill read the clock. */
+    reads: () => reads,
     pending: () => timers.size,
     /** Moves the clock and runs every timer that is now due, in order. */
     advance(ms: number) {
@@ -308,6 +314,22 @@ describe("the cache pill's countdown", () => {
     expect(pill.show(PROPS).label).toBe("TTL ~0:04 · Cache 98.70% · Hit");
     expect(manual.delays).toEqual([500, 1_000]);
     expect(manual.pending()).toBe(1);
+  });
+
+  it("reads the clock once per frame, whatever it draws from it", () => {
+    const start = NOW + 500;
+    const manual = createManualClock(start);
+    const state = { observed: withDeadline(start + 4_500) };
+    const { observer } = createObserver(state);
+    const { host } = createHost();
+    const pill = createCachePill(host, observer, manual.clock);
+
+    // The label, the countdown and the reading are one frame drawn at one
+    // instant (`74e8fcfd:src/native/cache-composer-pill.tsx:609,:612`).
+    pill.show(PROPS);
+    expect(manual.reads()).toBe(1);
+    pill.show(PROPS);
+    expect(manual.reads()).toBe(2);
   });
 
   it("carries the pill's id and its order, which the contribution registers", () => {

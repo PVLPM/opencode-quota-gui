@@ -98,6 +98,19 @@ function textsOf(node: unknown): string[] {
     .map((rendered) => String(rendered.args[0]));
 }
 
+/** The content of the `text` node whose style or props carry `key`. */
+function textOfKey(node: unknown, key: string): string | undefined {
+  for (const rendered of nodesOf(node)) {
+    if (rendered.kind !== "text") continue;
+    const named = rendered.args.some(
+      (arg) =>
+        arg !== null && typeof arg === "object" && (arg as Record<string, unknown>).key === key,
+    );
+    if (named) return String(rendered.args[0]);
+  }
+  return undefined;
+}
+
 /** The props of the first node whose props carry `field` (and `value`, if given). */
 function nodeWith(
   node: unknown,
@@ -163,7 +176,11 @@ function observation(
 
 interface Fixture {
   observed: CacheObserverClassification | undefined;
+  /** Per-session readings, for a child that answers differently from its parent. */
+  observations: Record<string, CacheObserverClassification | undefined>;
   status: "busy" | "idle" | "unknown";
+  /** Per-session statuses, for a child that is busy while its parent is idle. */
+  statusById: Record<string, "busy" | "idle" | "unknown">;
   mismatch: CacheObserverModelMismatch;
   transport: CacheObserverTransport;
   metadata: Record<string, CacheObserverSessionMeta>;
@@ -175,7 +192,9 @@ interface Fixture {
 function baseFixture(overrides: Partial<Fixture> = {}): Fixture {
   return {
     observed: observation(),
+    observations: {},
     status: "idle",
+    statusById: {},
     mismatch: { status: "unknown" },
     transport: { rpc: "live", hostEvents: "observed" },
     history: "pending",
@@ -199,14 +218,14 @@ function createPill(fixture: Fixture = baseFixture(), routed = "ses_main") {
   const opened: string[] = [];
   const fires: number[] = [];
   const observer: CachePillObserver = {
-    query: () => fixture.observed,
+    query: (sessionId: string) => fixture.observations[sessionId] ?? fixture.observed,
     subscribe: (_sessionId: string, listener: () => void) => {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
       };
     },
-    status: () => fixture.status,
+    status: (sessionId: string) => fixture.statusById[sessionId] ?? fixture.status,
     metadata: (sessionId: string) => fixture.metadata[sessionId],
     modelMismatch: () => fixture.mismatch,
     transport: () => fixture.transport,
@@ -496,6 +515,31 @@ describe("the cache pill's popover", () => {
     render();
     expect(view.buildCount("cache-pill-menu")).toBe(4);
     expect(textsOf(render())).toContain("Worker");
+  });
+
+  it("ticks for a child's deadline while the session above it has none", () => {
+    const { pill, render, view, fixture } = createPill(
+      baseFixture({
+        // The selected session answers nothing about its lifetime; the child it
+        // lists carries the only deadline on screen (`…:627-640`).
+        observed: observation({ ttlEstimate: undefined }),
+        observations: { ses_child: observation() },
+        metadata: { ses_main: { title: "Main session" }, ses_child: { title: "Worker" } },
+        children: { status: "ready", children: [{ sessionId: "ses_child", label: "Worker" }] },
+      }),
+    );
+    fixture.observed = observation({ ttlEstimate: undefined });
+
+    expect(textOfKey(render(), "ttl-ses_child")).toBe("~4:00");
+    expect(textOfKey(render(), "ttl-ses_main")).toBe("unknown");
+    // The capsule is what arms the countdown, and it arms it for the child.
+    pill.show(PROPS);
+    const version = view.versionOf("cache-pill-menu");
+
+    vi.advanceTimersByTime(1_000);
+    expect(view.versionOf("cache-pill-menu")).toBe(version);
+    expect(textOfKey(render(), "ttl-ses_child")).toBe("~3:59");
+    expect(view.versionOf("cache-pill-menu")).not.toBe(version);
   });
 
   it("draws the pill's own session once, even when the child list names it", () => {
