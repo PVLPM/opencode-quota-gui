@@ -198,24 +198,40 @@ export function visibleCards(
   return orderCardsByPreference(filtered, preferences.cardOrder, preferences.providerOrder);
 }
 
-/** One card's rows: hidden ones removed, then in the saved order. */
+/**
+ * One card's rows: hidden ones removed, then in the saved order.
+ *
+ * The card's own `visibilityRows` are the controls both halves read. A provider
+ * that renders one field in two shapes emits two ids for it, and the saved hide
+ * or saved order names whichever shape it was saved under: without the alias set
+ * the other shape survives the hide and stays where the provider put it
+ * (`row-visibility`, `row-order`; v1.4.0 passed them to both halves too,
+ * `74e8fcfd:src/native/session-header-model.ts:233-245`).
+ */
 function visibleRows(
-  rows: readonly QuotaCardRow[],
+  card: ProviderCard,
   hiddenRows: readonly string[],
   preferences: DisplayPreferences,
-  cardId: string,
 ): QuotaCardRow[] {
+  const rows = card.rows;
+  const controls = card.visibilityRows ?? [];
   const hidden =
     hiddenRows.length === 0
       ? new Set<string>()
       : effectiveHiddenRowIds(
           rows.map((row) => row.rowId),
           hiddenRows,
+          controls,
         );
   const shown = hidden.size === 0 ? [...rows] : rows.filter((row) => !hidden.has(row.rowId));
   // The saved order is sparse per card: a card it does not name keeps the
   // order the provider emitted.
-  return orderRowsByPreference(shown, preferences.rowOrder?.[cardId]);
+  return orderRowsByPreference(
+    shown,
+    preferences.rowOrder?.[card.cardId],
+    (row) => row.rowId,
+    controls,
+  );
 }
 
 /**
@@ -287,7 +303,7 @@ export function quotaCards(
       logoKey: logoFor(card.providerId),
       ...(accounts === undefined ? {} : { accounts }),
       stale: card.stale === true,
-      rows: visibleRows(card.rows, hiddenRows, preferences, card.cardId).map((row) =>
+      rows: visibleRows(card, hiddenRows, preferences).map((row) =>
         rowView(card, row, preferences, offsetAt),
       ),
       errors: card.errors.map((error) => `${error.label}: ${error.message}`),
@@ -312,7 +328,7 @@ export function headerTokens(
 ): TokenView[] {
   const tokens: TokenView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
-    const rows = visibleRows(card.rows, hiddenRows, preferences, card.cardId);
+    const rows = visibleRows(card, hiddenRows, preferences);
     const details: DetailView[] = rows.map((row) => ({
       rowId: row.rowId,
       label: row.label,
@@ -477,7 +493,7 @@ function previewPercentRows(
   hiddenRows: readonly string[],
 ): PreviewRowView[] {
   const rows: PreviewRowView[] = [];
-  for (const row of visibleRows(card.rows, hiddenRows, preferences, card.cardId)) {
+  for (const row of visibleRows(card, hiddenRows, preferences)) {
     if (row.kind !== "percent") continue;
     const percent = rowPercent(row, preferences);
     if (percent === undefined) continue;

@@ -206,6 +206,7 @@ const HOST_LIBRARY = "@opencode/ui";
 
 let restoreHostLibrary: () => void;
 let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
+let headerTokens: typeof import("../src/psychoscript/ui/model.js").headerTokens;
 let previewCards: typeof import("../src/psychoscript/ui/model.js").previewCards;
 let previewPeakText: typeof import("../src/psychoscript/ui/model.js").previewPeakText;
 
@@ -222,7 +223,9 @@ beforeAll(async () => {
     loader._load = load;
   };
   ({ renderSessionHeader } = await import("../src/psychoscript/ui/session-header.js"));
-  ({ previewCards, previewPeakText } = await import("../src/psychoscript/ui/model.js"));
+  ({ headerTokens, previewCards, previewPeakText } = await import(
+    "../src/psychoscript/ui/model.js"
+  ));
 });
 
 afterAll(() => {
@@ -462,6 +465,45 @@ describe("the session header's combined preview", () => {
     expect(previewCards({ stale: true, providers }, preferences, [], [], QUOTA.temporal)).toEqual(
       [],
     );
+  });
+
+  it("hides and orders a row saved under one of its other shapes", () => {
+    // One field, emitted under another id: the saved hide and the saved order
+    // name the shape they were saved under, and the card's own control owns
+    // both (`row-visibility`, `row-order`).
+    const aliased = card({
+      cardId: "aliased",
+      providerId: "aliased",
+      providerLabel: "Aliased",
+      visibilityRows: [
+        { rowId: "window:main", label: "5h", aliases: ["window:primary"] },
+        { rowId: "window:weekly", label: "Weekly", aliases: ["window:seven-day"] },
+      ],
+      rows: [
+        percentRow("5h", 40, { rowId: "window:main" }),
+        percentRow("Weekly", 10, { rowId: "window:weekly" }),
+      ],
+    });
+    const snapshot = { providers: { cards: [aliased] } };
+    const preferences = { percentMode: "used" as const, detailed: true };
+
+    // The hide was saved as "window:primary", which this card no longer emits
+    // under that id: it still hides the row it owns.
+    const cards = previewCards(snapshot, preferences, [], ["window:primary"]);
+    expect(cards[0]?.rows.map((row) => row.rowId)).toEqual(["window:weekly"]);
+    const tokens = headerTokens(snapshot, preferences, [], ["window:primary"]);
+    expect(tokens.flatMap((token) => token.details.map((detail) => detail.rowId))).toEqual([
+      "window:weekly",
+    ]);
+
+    // The same alias moves the row a saved order names.
+    const ordered = previewCards(
+      snapshot,
+      { ...preferences, rowOrder: { aliased: ["window:seven-day"] } },
+      [],
+      [],
+    );
+    expect(ordered[0]?.rows.map((row) => row.rowId)).toEqual(["window:weekly", "window:main"]);
   });
 
   it("reads the peak text off the payload's evaluation, not off a clock", () => {
