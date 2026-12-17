@@ -35,7 +35,7 @@ import {
   formatModelIdentity,
   formatPercent,
   formatTokenCount,
-} from "../../ui/format.js";
+} from "../../ui/format-no-intl.js";
 import {
   type BreakdownSort,
   disambiguatedIdentityLabel,

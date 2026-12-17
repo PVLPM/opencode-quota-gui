@@ -39,7 +39,7 @@ import {
   axisRangeCaption,
   formatApiEquivalentCostTick,
   formatTokenCount,
-} from "../../../ui/format.js";
+} from "../../../ui/format-no-intl.js";
 import {
   combineEstimates,
   disambiguatedIdentityLabel,

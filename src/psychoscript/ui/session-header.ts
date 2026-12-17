@@ -24,7 +24,7 @@
  */
 import type { SettingsSnapshot } from "../../contracts/dashboard.js";
 import { formatClock } from "../../shared/date-format.js";
-import { formatPercent } from "../../ui/format.js";
+import { formatPercent } from "../../ui/format-no-intl.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
 import {

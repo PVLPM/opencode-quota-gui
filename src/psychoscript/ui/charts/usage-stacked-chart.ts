@@ -40,7 +40,7 @@ import {
   formatPercentTick,
   formatTokenCount,
   usageChartTitle,
-} from "../../../ui/format.js";
+} from "../../../ui/format-no-intl.js";
 import { formatCostText } from "../../../ui/model-analytics.js";
 import { SECTION } from "../design.js";
 import {

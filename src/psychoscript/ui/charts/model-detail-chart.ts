@@ -22,7 +22,7 @@ import type {
 import type { ZoneOffset } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
 import { cacheHitRate } from "../../../ui/chart-geometry.js";
-import { formatPercentExact } from "../../../ui/format.js";
+import { formatPercentExact } from "../../../ui/format-no-intl.js";
 import {
   costValueTitle,
   formatCostText,

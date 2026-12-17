@@ -38,7 +38,7 @@ import {
   formatModelIdentity,
   formatPercentExact,
   formatTokenCount,
-} from "../../../ui/format.js";
+} from "../../../ui/format-no-intl.js";
 import {
   formatCacheReuse,
   SESSION_GAP_LABELS,
