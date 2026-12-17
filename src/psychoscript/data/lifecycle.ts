@@ -122,6 +122,14 @@ export interface DataLifecycleOptions {
 export interface DataLifecycle {
   /** Re-reads everything and re-acquires the viewers once, on the user's behalf. */
   retry(): void;
+  /**
+   * Reports each event-connection transition once: the first value the window
+   * sees, then every change. A repeated value is not an edge, so a gap is
+   * announced exactly once and a recovery exactly once per drop.
+   */
+  onConnection(listener: (connected: boolean) => void): () => void;
+  /** Reports a false-to-true edge: one per drop that recovered. */
+  onReconnect(listener: () => void): () => void;
   dispose(): void;
 }
 
@@ -129,6 +137,8 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
   let previous: boolean | undefined;
   /** The remembered routed server; `undefined` until a reading has landed. */
   let routedServer: string | undefined;
+  const connectionListeners = new Set<(connected: boolean) => void>();
+  const reconnectListeners = new Set<() => void>();
   let disposed = false;
 
   function reread(): void {
@@ -226,6 +236,29 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
     if (disposed) return;
     const before = previous;
     previous = connected;
+    // One notification per edge, for every consumer that follows the connection
+    // itself. A host that repeats a value is not a new gap, and the first value
+    // is a baseline the window reports like any other edge — the consumers that
+    // cannot act on a baseline say so themselves (`cache-observer.ts` only acts
+    // on a `live` after a drop, exactly like the re-read below).
+    if (before === undefined || before !== connected) {
+      for (const listener of [...connectionListeners]) {
+        try {
+          listener(connected);
+        } catch {
+          // A connection consumer cannot stop the recovery steps.
+        }
+      }
+      if (connected && before === false) {
+        for (const listener of [...reconnectListeners]) {
+          try {
+            listener();
+          } catch {
+            // A reconnection consumer cannot stop the re-read below.
+          }
+        }
+      }
+    }
     if (connected !== true) return;
     if (before === undefined) {
       // A baseline, unless the setup's own acquisition already lost while the
@@ -248,9 +281,29 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
       reread();
     },
 
+    onConnection(listener) {
+      if (disposed) return () => undefined;
+      connectionListeners.add(listener);
+      // Not replayed: the first value the host sends is the window's baseline,
+      // and a consumer that joins before it asks again for the same reason.
+      return () => {
+        connectionListeners.delete(listener);
+      };
+    },
+
+    onReconnect(listener) {
+      if (disposed) return () => undefined;
+      reconnectListeners.add(listener);
+      return () => {
+        reconnectListeners.delete(listener);
+      };
+    },
+
     dispose() {
       if (disposed) return;
       disposed = true;
+      connectionListeners.clear();
+      reconnectListeners.clear();
       try {
         release();
       } catch {

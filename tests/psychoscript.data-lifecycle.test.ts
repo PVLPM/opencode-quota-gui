@@ -138,6 +138,51 @@ describe("the data lifecycle", () => {
     expect(rig.onReread).toHaveBeenCalledTimes(2);
   });
 
+  it("reports exactly one gap and one recovery per drop, and no edge for a repeat", () => {
+    const rig = createRig();
+    const edges: boolean[] = [];
+    const reconnects = vi.fn();
+    rig.lifecycle.onConnection((connected) => edges.push(connected));
+    rig.lifecycle.onReconnect(reconnects);
+
+    // The first value is the window's baseline: it is an edge like any other,
+    // and not a reconnection.
+    rig.connected(true);
+    expect(edges).toEqual([true]);
+    expect(reconnects).not.toHaveBeenCalled();
+
+    // A drop is one edge even when the host repeats the value, and the recovery
+    // is one edge plus one reconnection.
+    rig.connected(false);
+    rig.connected(false);
+    rig.connected(true);
+    expect(edges).toEqual([true, false, true]);
+    expect(reconnects).toHaveBeenCalledTimes(1);
+
+    // A second drop recovers on its own: nothing is carried over.
+    rig.connected(false);
+    rig.connected(true);
+    expect(edges).toEqual([true, false, true, false, true]);
+    expect(reconnects).toHaveBeenCalledTimes(2);
+
+    // A listener that joined late asks again; the layer never replays a value.
+    const late = vi.fn();
+    rig.lifecycle.onConnection(late);
+    expect(late).not.toHaveBeenCalled();
+  });
+
+  it("stops reporting connection edges once it is disposed", () => {
+    const rig = createRig();
+    const edges = vi.fn();
+    rig.lifecycle.onConnection(edges);
+    rig.connected(false);
+    expect(edges).toHaveBeenCalledTimes(1);
+
+    rig.lifecycle.dispose();
+    rig.connected(true);
+    expect(edges).toHaveBeenCalledTimes(1);
+  });
+
   it("bumps every token when the routed session moves to another server", () => {
     const tokens = createDataTokens();
     const epoch = createServerEpoch();

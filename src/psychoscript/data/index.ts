@@ -41,6 +41,7 @@
  * own consequence, and a memo the tokens did not move costs no read.
  */
 import type { NotificationHost } from "../../shared/quota-notification-presenter.js";
+import { createWindowCacheObserver, type WindowCacheObserver } from "./cache-observer.js";
 import { createServerEpoch, type ServerEpoch } from "./epoch.js";
 import { type CacheObservation, startDataEvents } from "./events.js";
 import { type RoutedServerSource, startDataLifecycle } from "./lifecycle.js";
@@ -108,6 +109,16 @@ export interface GuiData {
    * that expects one.
    */
   readonly sessions: SessionsService | undefined;
+  /**
+   * The cache observer the window runs: the shared 1.4.0 runtime, bound to the
+   * host's events, sessions, clock, timers and history read.
+   *
+   * It is the layer's one answer to "what does the window know about this
+   * session's cache": the estimate, the execution status, the identity and the
+   * model-mismatch transitions all come from here, so a consumer subscribes to
+   * one runtime rather than joining the sources itself.
+   */
+  readonly cacheObserver: WindowCacheObserver;
   /**
    * Subscribes to the cache observations the server sends, one per event: the
    * seam for a view that wants the observation itself rather than the verdict it
@@ -193,6 +204,14 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
   );
   const verdict = createSessionVerdict({ sessions, reads, notifications });
   delivered = verdict;
+  // The window's cache observer. Its clock is the host's (`System.Now`), its
+  // timers are the host's, and its history read goes through the one read seam
+  // above, so nothing in the runtime reaches a global.
+  const cacheObserver = createWindowCacheObserver({
+    reads,
+    sessions,
+    system: ctx.GetService("System"),
+  });
   const viewers = createScopedViewers({ read: reads });
   const observations = new Set<(event: CacheObservation) => void>();
   const pump = startDataEvents({
@@ -210,6 +229,9 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       notifications.quota(payload);
     },
     onCacheObserver: (event) => {
+      // One delivery into the runtime, then to whoever else asked for the raw
+      // observation: the runtime is the pump's only cache-event consumer.
+      cacheObserver.deliver(event.event);
       verdict.observe(event);
       for (const listener of [...observations]) {
         try {
@@ -236,6 +258,10 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     onRedraw: () => options.redraw?.(),
     server: routedServer,
   });
+  // The runtime follows the same connection edges `lifecycle` acts on: one gap
+  // per drop, one recovery, and a reconnect that re-seeds its model baselines.
+  lifecycle.onConnection((connected) => cacheObserver.connectionChanged(connected));
+  lifecycle.onReconnect(() => cacheObserver.reconnected());
 
   // One acquisition for the window: the viewers are window-level state, never
   // acquired per mount or per event.
@@ -247,6 +273,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     reads,
     viewers,
     sessions,
+    cacheObserver,
     onCacheObserver(listener) {
       observations.add(listener);
       return () => {
@@ -258,6 +285,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     },
     dispose: () => {
       lifecycle.dispose();
+      cacheObserver.dispose();
       pump.dispose();
       viewers.stop();
       notifications.stop();

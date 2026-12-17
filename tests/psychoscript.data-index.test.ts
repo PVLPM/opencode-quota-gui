@@ -119,6 +119,9 @@ function createWindow(
   };
 
   const sessions = options.sessions;
+  // The host's clock: `System.Now` is the cache observer runtime's only clock,
+  // and a fixed value keeps an estimate's deadlines out of the test's way.
+  const system = { Now: () => 1_700_000_000_000 };
   const ctx = {
     FocusChanged: focus.signal,
     GetService(name: string): unknown {
@@ -127,6 +130,7 @@ function createWindow(
       if (name === "Toast") return toast;
       if (name === "Notifications") return notifications;
       if (name === "Sessions" && sessions !== undefined) return sessions;
+      if (name === "System") return system;
       throw new Error(`this window has no ${name} service`);
     },
   } as unknown as GuiContext;

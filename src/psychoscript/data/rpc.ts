@@ -39,7 +39,12 @@ export type DataReadMethod =
   | "importApply"
   | "openSettingsFile"
   | "deleteImportedHistory"
-  | "watch";
+  | "watch"
+  /**
+   * One session's newest eligible cache-observer invocation. The server walks
+   * `message.list` for it, so no window ever pages.
+   */
+  | "cacheObserverHistory";
 
 /** The scopes the server polls for while a window holds a viewer. */
 export type ViewScope = "quota" | "analytics";

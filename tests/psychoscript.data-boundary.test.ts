@@ -137,13 +137,20 @@ describe("the Psychoscript data layer boundary", () => {
         "src/psychoscript/data/session.ts",
         "src/psychoscript/data/tokens.ts",
         "src/psychoscript/data/watch.ts",
+        // The shared 1.4.0 runtime and everything it reads: the window runs the
+        // same cache-observer lifecycle the server-side GUI does.
+        "src/psychoscript/data/cache-observer.ts",
+        "src/shared/cache-observer-ingestion.ts",
+        "src/shared/cache-observer-runtime.ts",
+        "src/shared/cache-observer.ts",
+        "src/shared/connection-state.ts",
         "src/shared/model-mismatch-notifications.ts",
         "src/shared/notification-id-gate.ts",
         "src/shared/quota-notification-delivery.ts",
         "src/shared/quota-notification-presenter.ts",
       ]),
     );
-    expect(everyImport.length).toBeGreaterThanOrEqual(16);
+    expect(everyImport.length).toBeGreaterThanOrEqual(22);
   });
 
   it("resolves every relative import it makes", () => {
