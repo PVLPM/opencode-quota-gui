@@ -17,6 +17,13 @@
  * normalized position inside the fitted image (`opencode.d.ts:1883-1914`), so no
  * measurement is taken and no geometry is rebuilt.
  *
+ * The image is fitted, never stretched: v1.4.0's figure kept its own aspect ratio
+ * as the layout narrowed (`74e8fcfd:src/ui/styles.css:1269-1271`: `width: 100%;
+ * height: auto`), so `contain` is what a surface has to apply. Up to the plot's own
+ * width that fills the surface exactly, which is what the crosshair's share
+ * assumes; a caller that draws at its layout's width (`UsageStepChartInput.size`)
+ * keeps it exact at every width.
+ *
  * Keys are the ones the dashboard's slider answered
  * (`74e8fcfd:src/ui/chart-inspection.ts:55-71`): left and right, up and down, walk
  * the steps and clamp at both ends, Home and End take the ends, and a key that
@@ -301,7 +308,11 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
         ...(image === null ? {} : { image }),
         w: "full",
         h: chart.size.height,
-        fit: "fill",
+        // 1.4.0's figure kept its own aspect ratio as the layout narrowed
+        // (`styles.css:1269-1271`: `width: 100%; height: auto`), so the curve,
+        // the dots and the axis figures scaled together. `fill` would stretch
+        // all three; `contain` is the proportional fit a surface offers.
+        fit: "contain",
         focusable: true,
         label: valueText,
         onPointerMove: (event: SurfacePointerEvent) => pointerAt(chart, event),

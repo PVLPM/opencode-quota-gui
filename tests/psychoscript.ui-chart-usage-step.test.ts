@@ -1183,7 +1183,7 @@ describe("the usage step chart surface", () => {
     const keys = driver(view, input);
     const idle = surfaceProps(view.render(input));
     expect(idle.focusable).toBe(true);
-    expect(idle.fit).toBe("fill");
+    expect(idle.fit).toBe("contain");
     expect(idle.h).toBe(USAGE_STEP_CHART_SIZE.height);
     expect(idle.w).toBe("full");
     expect(idle.image).toEqual({ id: 1 });
@@ -1191,6 +1191,26 @@ describe("the usage step chart surface", () => {
     keys.goTo(1);
     const named = surfaceProps(view.render(input));
     expect(String(named.label)).toContain("Remaining 90.00%");
+    view.dispose();
+  });
+
+  it("scales the figure proportionally instead of stretching it", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const props = surfaceProps(view.render(input));
+    // v1.4.0's figure kept its own aspect ratio as the layout narrowed
+    // (`74e8fcfd:src/ui/styles.css:1269-1271`: `width: 100%; height: auto`),
+    // so a 900-unit plot drew at 900:132 and at 450:66, never at 450:132.
+    // `fill` is the fit that stretches: it squashed the whole figure — the
+    // curve, the dots and the axis figures — into whatever width it got.
+    // `contain` is the proportional fit the surface offers.
+    expect(props.fit).toBe("contain");
+    expect(props.fit).not.toBe("fill");
+    // The box still reserves the figure's own height, so an image that lands
+    // late does not reflow the tab under it.
+    expect(props.h).toBe(USAGE_STEP_CHART_SIZE.height);
+    expect(props.w).toBe("full");
     view.dispose();
   });
 
