@@ -18,7 +18,7 @@ Use a full OpenCode process restart when changing package versions. A cross-vers
 
 **Deprecated.** This surface is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
 
-Browser access now follows the OpenCode host version. Below 2.2.1 it stays on by default, including on 2.2.0 and after an upgrade from `1.2.0` or earlier where no `dashboard.enabled` value exists, because the full Native panel requires 2.2.1 or newer. At 2.2.1 and newer it is off by default. A valid explicit `dashboard.enabled` value always wins; a missing or unparseable host version fails closed only when the setting is absent. A malformed canonical file or invalid setting also fails closed. The plugin, retry handling, credentials, and shared dashboard runtime still load; only the HTTP/SSE/static web transport follows this setting.
+Browser access is off by default on every supported host, which is OpenCode Desktop 2.6.0 and newer. A valid explicit `dashboard.enabled` value always wins; a missing or unparseable host version fails closed only when the setting is absent. A malformed canonical file or invalid setting also fails closed. The plugin, retry handling, credentials, and shared dashboard runtime still load; only the HTTP/SSE/static web transport follows this setting.
 
 To override the default by editing canonical JSONC manually:
 
@@ -75,7 +75,7 @@ The server does not fall back to another port if the configured one is busy.
 
 ## OpenCode 1
 
-This package requires OpenCode `>= 2.0.16 < 2.5.0`. It does not install, update, or load on OpenCode 1. Use the upstream `@slkiser/opencode-quota` project for that historical line.
+This package requires OpenCode `>=2.6.0 <3`. The Psychoscript GUI folder ships in **2.x**, the next major release, and the owner's bump is the precondition for it: this tree is 1.4.0 and installs the server plugin without the GUI. That release needs OpenCode Desktop 2.6.0 or newer, the first host that loads such a folder; hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
 
 ## Rolling back
 
