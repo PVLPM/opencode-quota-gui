@@ -21,7 +21,10 @@ import { DashboardRpc } from "../src/rpc.js";
  * 1.4.0's rule is the subject: at most one invocation per session, taken from
  * the newest eligible assistant message, and nothing older than the first
  * completed compaction. The read is also the one place a concurrent call can
- * load the host's context twice, so the one-in-flight read is covered here.
+ * load the host's context twice, so the one-in-flight read is covered here,
+ * including after a rejection. A reply that is not a message array is a host
+ * fault and must not read as an empty history, and a message whose identity the
+ * output contract cannot carry is skipped rather than answered.
  */
 
 type RpcMethodName = keyof typeof DashboardRpc.methods;
@@ -112,6 +115,13 @@ const GOLDEN: DashboardRpcCacheObserverHistoryOutput = {
 
 function staticSource(messages: readonly unknown[]): CacheObserverHistorySource {
   return { context: vi.fn(async (_input: { sessionID: string }) => messages) };
+}
+
+/** A source answering a reply the context route never returns. */
+function malformedSource(reply: unknown): CacheObserverHistorySource {
+  return {
+    context: vi.fn(async (_input: { sessionID: string }) => reply as readonly unknown[]),
+  };
 }
 
 function createRegistrar() {
@@ -211,6 +221,39 @@ describe("dashboard cache observer history RPC", () => {
     await expect(read(ineligible)).resolves.toEqual({});
   });
 
+  it("skips a message whose identity the output contract cannot carry", async () => {
+    // The projection copies the message id into the answer; the contract bounds
+    // it, so an id of 257 characters is not something a window may receive and
+    // the walk reads the older eligible message instead.
+    const longMessageId = await setup(
+      staticSource([
+        assistantMessage({ id: "msg_fallback", created: 900, completed: 950 }),
+        assistantMessage({ id: "m".repeat(257), created: 1_000, completed: 1_100 }),
+      ]),
+    );
+    const output = await read(longMessageId);
+    expect(invocationOf(output).messageId).toBe("msg_fallback");
+    expect(invocationOf(output).completedAtMs).toBe(950);
+    expect(isDashboardRpcCacheObserverHistoryOutput(output)).toBe(true);
+
+    // Nothing eligible remains once the only candidate is skipped.
+    const onlyLong = await setup(staticSource([assistantMessage({ id: "m".repeat(257) })]));
+    await expect(read(onlyLong)).resolves.toEqual({});
+
+    // The route identity is copied too, so a message whose provider id the
+    // contract cannot carry is skipped the same way.
+    const longProviderId = await setup(
+      staticSource([
+        assistantMessage(),
+        assistantMessage({
+          id: "msg_bad_route",
+          model: { providerID: "p".repeat(257), id: "claude-test" },
+        }),
+      ]),
+    );
+    await expect(read(longProviderId)).resolves.toEqual(GOLDEN);
+  });
+
   it("shares one host read between concurrent calls and reads again after it settles", async () => {
     const resolvers: Array<(messages: readonly unknown[]) => void> = [];
     const context = vi.fn(
@@ -244,6 +287,27 @@ describe("dashboard cache observer history RPC", () => {
     resolvers[3]?.([assistantMessage()]);
     expect(invocationOf(await other).sessionId).toBe("ses_other");
     expect(invocationOf(await mine).sessionId).toBe("ses_history");
+  });
+
+  it("reads the host again after a rejected read", async () => {
+    let attempts = 0;
+    const context = vi.fn(async (_input: { sessionID: string }) => {
+      attempts += 1;
+      if (attempts === 1) throw new Error("host read failed: SECRET");
+      return [assistantMessage()];
+    });
+    const captured = await setup({ context });
+
+    await expect(read(captured)).resolves.toEqual({
+      type: "internal",
+      message: "Internal dashboard error",
+      data: {},
+    });
+    // The failed read settled, so it is not joined by the next call: a rejection
+    // must not leave a rejected entry behind for a later window to inherit.
+    const recovered = await read(captured);
+    expect(recovered).toEqual(GOLDEN);
+    expect(context).toHaveBeenCalledTimes(2);
   });
 
   it("rejects a response carrying extra or invalid fields", async () => {
@@ -291,6 +355,19 @@ describe("dashboard cache observer history RPC", () => {
       "providerId",
     ]);
     expect(JSON.stringify(output)).not.toContain("SECRET");
+  });
+
+  it("answers a controlled failure for a reply that is not a message array", async () => {
+    // An envelope or a string is a host fault, not "no eligible request": the
+    // answer must not read as an empty history.
+    for (const reply of [{ data: [assistantMessage()] }, "no history", null]) {
+      const captured = await setup(malformedSource(reply));
+      await expect(read(captured)).resolves.toEqual({
+        type: "internal",
+        message: "Internal dashboard error",
+        data: {},
+      });
+    }
   });
 
   it("answers a controlled failure instead of an empty observation", async () => {
