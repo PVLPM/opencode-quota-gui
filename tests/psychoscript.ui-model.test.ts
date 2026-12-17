@@ -39,6 +39,8 @@ function card(spec: {
   readonly providerLabel: string;
   readonly rows: readonly QuotaCardRow[];
   readonly primaryQuotaWindows?: readonly PrimaryQuotaWindowRef[];
+  readonly stale?: true;
+  readonly errors?: ProviderCard["errors"];
 }): ProviderCard {
   return {
     cardId: spec.cardId as CardId,
@@ -46,7 +48,8 @@ function card(spec: {
     providerLabel: spec.providerLabel,
     labelSource: "provider",
     rows: [...spec.rows],
-    errors: [],
+    errors: spec.errors === undefined ? [] : [...spec.errors],
+    ...(spec.stale === true ? { stale: true as const } : {}),
     ...(spec.primaryQuotaWindows === undefined
       ? {}
       : { primaryQuotaWindows: [...spec.primaryQuotaWindows] }),
@@ -121,5 +124,39 @@ describe("the session header's marks", () => {
     // Nothing to name and nothing to ring: the mark still says what it opens.
     expect(bare.rings).toEqual([]);
     expect(bare.ariaLabel).toBe("Anthropic: open quota");
+  });
+
+  it("draws no mark from a stale answer, a stale card or a failing one", () => {
+    const fresh = card({
+      cardId: "github-copilot",
+      providerLabel: "GitHub Copilot",
+      rows: [percentRow("monthly", "Monthly", 20)],
+    });
+    // A card whose rows are last-known rather than this poll's answer.
+    const staleCard = card({
+      cardId: "openai",
+      providerLabel: "OpenAI",
+      rows: [percentRow("daily", "Daily", 30)],
+      stale: true,
+    });
+    // A card that reports its own failure: its percentage is no answer either.
+    const failing = card({
+      cardId: "google",
+      providerLabel: "Google",
+      rows: [percentRow("daily", "Daily", 40)],
+      errors: [{ label: "Quota", message: "The plan read timed out." }],
+    });
+    const cards = [fresh, staleCard, failing];
+
+    // A stale answer draws no marks at all: v1.4.0 built no header card from
+    // last-known values (`74e8fcfd:src/native/session-header-model.ts:534-539`).
+    expect(headerTokens({ stale: true, providers: { cards } }, PREFERENCES, [], [])).toEqual([]);
+
+    // One card's own staleness or failure drops that card and nothing else
+    // (`74e8fcfd:src/native/session-header-model.ts:554`), so the strip never
+    // rings a figure the panel calls stale or failed.
+    expect(
+      headerTokens({ providers: { cards } }, PREFERENCES, [], []).map((token) => token.key),
+    ).toEqual(["github-copilot"]);
   });
 });

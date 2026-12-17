@@ -319,6 +319,12 @@ export function quotaCards(
  * a plan window. A card with no such row keeps its mark and reveals the panel
  * like any other: an absent ring is "no defensible primary window", never an
  * empty quota.
+ *
+ * The eligibility is v1.4.0's, the same one `previewCards` applies
+ * (`74e8fcfd:src/native/session-header-model.ts:534-539`, `:554`): a stale
+ * answer draws no mark at all — last-known values are never dressed as this
+ * poll's figures — and neither does a card whose own answer is stale or failing.
+ * The panel still lists both, with their staleness and their errors.
  */
 export function headerTokens(
   snapshot: QuotaCardsSource,
@@ -326,8 +332,10 @@ export function headerTokens(
   hiddenCards: readonly string[],
   hiddenRows: readonly string[],
 ): TokenView[] {
+  if (snapshot.stale === true) return [];
   const tokens: TokenView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
+    if (card.stale === true || card.errors.length > 0) continue;
     const rows = visibleRows(card, hiddenRows, preferences);
     const details: DetailView[] = rows.map((row) => ({
       rowId: row.rowId,
