@@ -56,6 +56,71 @@ export const TOOLTIP_ROW: UiBoxProps = Object.freeze<UiBoxProps>({
   minW: 148,
 });
 
+/**
+ * The combined preview's column: one section per card, then one per row.
+ *
+ * v1.4.0's panel was a 380 px fixed popover (`74e8fcfd:src/native/session-header.css:168-180`);
+ * a tooltip surface sizes itself, so the width is capped rather than fixed and
+ * the rows keep their own rhythm.
+ */
+export const PREVIEW: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 8,
+  maxW: 320,
+});
+
+/** One card in that column: its head, then its rows. */
+export const PREVIEW_CARD: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 4,
+});
+
+/** The card's head: mark, name, plan and account, with the peak text at the end. */
+export const PREVIEW_HEAD: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+  align: "center",
+  minW: 0,
+});
+
+/** One row: its meta line, then its bar. Never a press target: display only. */
+export const PREVIEW_ROW: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 3,
+});
+
+/** A row's meta line: label, figure, reset context. */
+export const PREVIEW_META: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 8,
+  align: "center",
+  minW: 0,
+});
+
+/**
+ * A row's bar: the track the figure sits in.
+ *
+ * v1.4.0 drew a fill and a remaining half inside one 8 px row
+ * (`74e8fcfd:src/ui/styles.css:1043-1068`); here the track is the remaining
+ * half and the fill is its own share of it, so one box reads as the same bar
+ * without a gap to keep even.
+ */
+export const PREVIEW_TRACK: UiBoxProps = Object.freeze<UiBoxProps>({
+  h: 5,
+  radius: 3,
+  fill: "surface-4",
+  w: "full",
+});
+
+/** The fill inside that track: its width is the row's frame, its tone its severity. */
+export const PREVIEW_FILL: UiBoxProps = Object.freeze<UiBoxProps>({
+  h: "full",
+  radius: 3,
+});
+
+/** A card's plan and account, behind its name. */
+export const PREVIEW_META_TEXT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 11,
+  color: "text-weak",
+  truncate: true,
+  noWrap: true,
+});
+
 /* Panel --------------------------------------------------------------------- */
 
 /** The panel body: it scrolls, and it is the one scrolling column in the pane. */

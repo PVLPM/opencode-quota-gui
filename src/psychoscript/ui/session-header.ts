@@ -4,8 +4,13 @@
  * It sits at `session.header`, after the title and before the host's own usage
  * figures, and it is the compact face of the same cards the panel draws: one
  * mark per provider, the plan window's ring and its number. Pressing a mark
- * reveals the dashboard panel for this session; hovering it names every window
- * the mark stands for.
+ * reveals the dashboard panel for this session. Hovering the marks opens the
+ * combined preview, which is their one tooltip: every card the quota
+ * answer lists, with its mark, name, plan, account, peak text and every
+ * percentage row it reports — the rings' windows and the auxiliary allowances
+ * beside them. That is v1.4.0's popover in the host's own nodes
+ * (`74e8fcfd:src/native/session-header.tsx:43-124`): one surface for the strip,
+ * kept open while the pointer crosses into it.
  *
  * After the marks comes the range's peak/off-peak state: one chip per provider
  * the quota read found, carrying the phase the server evaluated when it
@@ -26,6 +31,14 @@ import {
   HINT,
   LABEL,
   NOTE,
+  PREVIEW,
+  PREVIEW_CARD,
+  PREVIEW_FILL,
+  PREVIEW_HEAD,
+  PREVIEW_META,
+  PREVIEW_META_TEXT,
+  PREVIEW_ROW,
+  PREVIEW_TRACK,
   STRIP,
   severityColor,
   TITLE,
@@ -34,9 +47,12 @@ import {
   TOOLTIP_ROW,
   VALUE,
 } from "./design.js";
+import { type PreviewDisclosure, type PreviewPart, previewDisclosure } from "./header-preview.js";
 import {
-  type DetailView,
   headerTokens,
+  type PreviewCardView,
+  type PreviewRowView,
+  previewCards,
   type TemporalChipView,
   type TokenView,
   temporalChips,
@@ -49,8 +65,17 @@ const ui: UiLibrary = require("@opencode/ui");
 /** The provider mark: theme ink, so it reads in every scheme. */
 const MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-base" });
 
-/** The tooltip's own column. */
+/** The tooltip's own column, for the one-line surfaces that keep their own. */
 const TOOLTIP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, maxW: 260 });
+
+/** The marks themselves: the combined preview's trigger. */
+const MARKS: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 2,
+  align: "center",
+});
+
+/** The marks row's key, so a press can tell its own from a mark's. */
+const MARKS_KEY = "quota-marks";
 
 /** The failure mark keeps the strip's height without claiming a percentage. */
 const FAILED: UiBoxProps = Object.freeze<UiBoxProps>({
@@ -81,28 +106,6 @@ function preferencesOf(settings: SettingsSnapshot | undefined): DisplayPreferenc
   return displayPreferencesFromValues(settings?.values ?? {});
 }
 
-/** What the tooltip's row says for one line. */
-function detailLine(detail: DetailView): UiNode {
-  return ui.row(TOOLTIP_ROW, { key: `line-${detail.rowId}` }, [
-    ui.text(detail.label, LABEL, { grow: 1, truncate: true }),
-    ui.text(detail.valueText, VALUE, { color: severityColor(detail.severity) }),
-  ]);
-}
-
-/** The whole mark's story: every window, its figure, and when it resets. */
-function tooltipBody(token: TokenView): UiNode {
-  const children: (UiNode | null)[] = [ui.text(token.providerLabel, TITLE)];
-  for (const detail of token.details) children.push(detailLine(detail));
-  for (const detail of token.details) {
-    if (detail.countdown === undefined) continue;
-    children.push(ui.text(`${detail.label} resets in ${detail.countdown}`, HINT));
-  }
-  if (token.details.length === 0) {
-    children.push(ui.text("This provider reports no rows yet.", NOTE));
-  }
-  return ui.col(TOOLTIP, children);
-}
-
 /**
  * The mark's figure: the plan window's percentage when the server packed one,
  * else the first row the provider reports — a credit balance, for a provider
@@ -120,21 +123,39 @@ function tokenValue(token: TokenView): UiNode | null {
   return ui.text(first.valueText, TOKEN_VALUE, { color: "text-weak" });
 }
 
+/**
+ * One hover report, as the part of the disclosure it belongs to.
+ *
+ * `event.entered` says which half of the trip this is (`api.md:1973-1974`); anything
+ * else counts as the pointer leaving, so a host that drops the flag closes the
+ * preview rather than pinning it open.
+ */
+function hoverHandler(view: View, part: PreviewPart, disclosure: PreviewDisclosure): UiHandler {
+  return view.Handler((event: UiEvent) => {
+    if (event.entered === true) disclosure.enter(part);
+    else disclosure.leave(part);
+  });
+}
+
 function tokenNode(
   surface: Surface,
   view: View,
   token: TokenView,
   sessionId: string | undefined,
   compact: boolean,
+  disclosure: PreviewDisclosure,
 ): UiNode {
   const primary = token.rings[0];
-  const trigger = ui.row(
+  return ui.row(
     TOKEN,
     {
       key: token.key,
       role: "button",
       label: token.ariaLabel,
       onPress: view.Handler(() => {
+        // The panel takes over from the preview: v1.4.0 closed the disclosure on
+        // the way to `onOpenPanel` (`74e8fcfd:src/native/session-header.tsx:286-289`).
+        disclosure.close();
         surface.revealPanel(sessionId);
       }),
     },
@@ -152,7 +173,6 @@ function tokenNode(
       compact ? null : tokenValue(token),
     ],
   );
-  return ui.tooltip({ key: `tip-${token.key}`, side: "bottom" }, [trigger, tooltipBody(token)]);
 }
 
 function failureNode(
@@ -187,7 +207,9 @@ function failureNode(
  *
  * The chip is not a press target — it has nothing to open — so it is a labelled
  * group whose tooltip names the provider, whose accessible name carries the
- * phase and whose lines are the payload's own states.
+ * phase and whose lines are the payload's own states. It keeps that tooltip
+ * rather than joining the marks' combined preview: its lines are per model, not
+ * per quota card, and a provider can have one without the other.
  */
 function temporalChipNode(chip: TemporalChipView): UiNode {
   const lines: (UiNode | null)[] = [ui.text(chip.label, TITLE)];
@@ -213,6 +235,89 @@ function temporalChipNode(chip: TemporalChipView): UiNode {
   ]);
 }
 
+/**
+ * One row of the preview: its label, figure and reset, then its bar.
+ *
+ * v1.4.0's row drew the same four things in one list item
+ * (`74e8fcfd:src/native/session-header.tsx:99-121`), the bar through the shared
+ * `QuotaBar` at the row's displayed percentage (`quota-card.tsx:62-90`). Nothing
+ * here takes a press: the preview is display only.
+ */
+function previewRowNode(row: PreviewRowView): UiNode {
+  const meta: (UiNode | null)[] = [
+    ui.text(row.label, LABEL, { key: `label-${row.rowId}`, grow: 1, truncate: true }),
+    ui.text(row.valueText, VALUE, {
+      key: `value-${row.rowId}`,
+      color: severityColor(row.severity),
+    }),
+  ];
+  if (row.countdown !== undefined) {
+    meta.push(ui.text(`Resets in ${row.countdown}`, HINT, { key: `reset-${row.rowId}` }));
+  }
+  return ui.col(PREVIEW_ROW, { key: `row-${row.rowId}` }, [
+    ui.row(PREVIEW_META, meta),
+    // The track is the remaining half and the fill the row's own share of it, so
+    // one box reads as the two-part bar v1.4.0 painted.
+    ui.box(PREVIEW_TRACK, { key: `bar-${row.rowId}` }, [
+      ui.box({
+        ...PREVIEW_FILL,
+        w: `${clampRingPercent(row.percent)}%`,
+        fill: severityColor(row.severity),
+      }),
+    ]),
+  ]);
+}
+
+/** One card of the preview: its head, then every row it stands for. */
+function previewCardNode(card: PreviewCardView): UiNode {
+  const head: (UiNode | null)[] = [
+    ui.icon(card.logoKey, MARK, { key: `mark-${card.key}` }),
+    ui.text(card.providerLabel, TITLE, { key: `name-${card.key}`, noWrap: true }),
+  ];
+  if (card.planLabel !== undefined) {
+    head.push(ui.text(card.planLabel, PREVIEW_META_TEXT, { key: `plan-${card.key}` }));
+  }
+  if (card.accountLabel !== undefined) {
+    head.push(ui.text(card.accountLabel, PREVIEW_META_TEXT, { key: `account-${card.key}` }));
+  }
+  if (card.peakText !== undefined) {
+    head.push(ui.spacer({ key: `space-${card.key}` }));
+    head.push(ui.text(card.peakText, HINT, { key: `peak-${card.key}` }));
+  }
+  return ui.col(PREVIEW_CARD, { key: `card-${card.key}` }, [
+    ui.row(PREVIEW_HEAD, head),
+    ...card.rows.map((row) => previewRowNode(row)),
+  ]);
+}
+
+/**
+ * The whole preview: every eligible card, in the strip's own order.
+ *
+ * Its own hover is reported so the pointer can leave the marks for the content
+ * and back without the surface flickering; a host that never reports hover
+ * inside the tooltip body simply closes after the delay instead.
+ */
+function previewBody(
+  cards: readonly PreviewCardView[],
+  view: View,
+  disclosure: PreviewDisclosure,
+): UiNode {
+  const children: (UiNode | null)[] = [];
+  cards.forEach((card, index) => {
+    // v1.4.0 separated two cards with a hairline (`session-header.css:181-185`).
+    if (index > 0) children.push(ui.divider({ key: `divider-${card.key}` }));
+    children.push(previewCardNode(card));
+  });
+  return ui.col(
+    PREVIEW,
+    {
+      key: "quota-preview",
+      onHover: hoverHandler(view, "preview", disclosure),
+    },
+    children,
+  );
+}
+
 export function renderSessionHeader(surface: Surface, view: View, props: SlotProps): UiNode | null {
   const quota = surface.reads.quota;
   const settings = surface.reads.settings;
@@ -221,28 +326,32 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
   quota.ensure();
   settings.ensure();
 
+  // The preview's own answer is part of the frame: the host keeps the subtree
+  // its version names, so an open preview has to move that version.
+  const disclosure = previewDisclosure(surface, props.sessionId ?? "routed", surface.fire);
+
   // The marks are built once and pressed later, and their handlers close over
   // the session this render was given, so routing another session with the same
   // data has to rebuild them or a mark opens the previous session.
   const version = `${quota.version()}|${settings.version()}|${props.sessionId}|${
     props.compact === true ? "compact" : "full"
-  }|${props.active === false ? "idle" : "live"}`;
+  }|${props.active === false ? "idle" : "live"}|${disclosure.version()}`;
 
   return view.Memo("session-header-quota", version, () => {
     const snapshot = quota.data();
     if (snapshot === undefined) {
       const failure = quota.failure();
+      // No answer, no card: whatever a previous frame opened has nothing to say.
+      disclosure.reset();
       return failure === undefined
         ? null
         : failureNode(surface, view, failure.message, props.sessionId);
     }
     const preferences = preferencesOf(settings.data());
-    const tokens = headerTokens(
-      snapshot,
-      preferences,
-      settings.data()?.visibility.hiddenCards ?? [],
-      settings.data()?.visibility.hiddenRows ?? [],
-    );
+    const hiddenCards = settings.data()?.visibility.hiddenCards ?? [];
+    const hiddenRows = settings.data()?.visibility.hiddenRows ?? [];
+    const tokens = headerTokens(snapshot, preferences, hiddenCards, hiddenRows);
+    const cards = previewCards(snapshot, preferences, hiddenCards, hiddenRows, snapshot.temporal);
     // The peak/off-peak half of the same answer: the phase the server evaluated
     // at this poll, and each model's own state. A clock in a render would make
     // the frame depend on when it was drawn, so the payload's own evaluation is
@@ -252,7 +361,13 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
     const chips = temporalChips(snapshot.temporal, preferences.temporalProviderOverrides, (ms) =>
       formatClock(ms, offsetAt),
     );
-    if (tokens.length === 0 && chips.length === 0) return null;
+    if (tokens.length === 0 && chips.length === 0) {
+      disclosure.reset();
+      return null;
+    }
+    // v1.4.0 closed the preview when its timeline went inactive and when the
+    // strip had no card left to list (`session-header-preview.ts:44-56`).
+    if (cards.length === 0 || props.active === false) disclosure.reset();
     // The strip is an action row, so its members are a named group rather than a
     // list: a screen reader announces the set before the marks inside it.
     const spoken: string[] = [];
@@ -273,8 +388,65 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
         opacity: props.active === false ? 0.6 : 1,
       },
       [
-        ...tokens.map((token) =>
-          tokenNode(surface, view, token, props.sessionId, props.compact === true),
+        // One tooltip for the marks, as v1.4.0 had one preview for the strip:
+        // the plugin owns `open` (`api.md:2683`) and `disabled` turns the host's
+        // own hover opening off (`api.md:2684`), because the host closes at once
+        // and cannot wait the 120 ms the pointer needs to reach the content. The
+        // peak/off-peak chips stay outside this trigger: their lines are per
+        // model, not per quota card, and each keeps the tooltip it already had.
+        ui.tooltip(
+          {
+            key: "tip-quota-preview",
+            side: "bottom",
+            align: "start",
+            disabled: true,
+            open: disclosure.open(),
+          },
+          [
+            // Escape is a frame's business: `keys` reaches `onKey` while focus is
+            // on the frame or inside it (`api.md:2193-2194`), which is the one
+            // place this strip can hear it.
+            ui.frame(
+              {
+                key: "quota-marks-frame",
+                keys: ["Escape"],
+                onKey: view.Handler(() => {
+                  disclosure.close();
+                }),
+              },
+              [
+                ui.row(
+                  MARKS,
+                  {
+                    key: MARKS_KEY,
+                    onHover: hoverHandler(view, "strip", disclosure),
+                    // A press opens the preview: with no focus event to open on,
+                    // this is the keyboard's path to the same surface
+                    // (`api.md:1470-1490` lists every event kind; none is focus).
+                    onPress: view.Handler((event: UiEvent) => {
+                      // A press that came from a mark is that mark's own — it opens
+                      // the panel — so it must not open the preview a second time
+                      // on the way through (`opencode.d.ts:439-441`: `key` is the
+                      // element the event came from).
+                      if (event.key !== undefined && event.key !== MARKS_KEY) return;
+                      disclosure.press();
+                    }),
+                  },
+                  tokens.map((token) =>
+                    tokenNode(
+                      surface,
+                      view,
+                      token,
+                      props.sessionId,
+                      props.compact === true,
+                      disclosure,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            previewBody(cards, view, disclosure),
+          ],
         ),
         ...chips.map((chip) => temporalChipNode(chip)),
       ],

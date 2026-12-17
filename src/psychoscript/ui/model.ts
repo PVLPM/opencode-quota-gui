@@ -26,7 +26,7 @@ import type {
 } from "../../contracts/dashboard.js";
 import { orderRowsByPreference } from "../../contracts/row-order.js";
 import { effectiveHiddenRowIds } from "../../contracts/row-visibility.js";
-import type { TemporalStatusSnapshot } from "../../contracts/temporal.js";
+import type { TemporalProviderStatus, TemporalStatusSnapshot } from "../../contracts/temporal.js";
 import type { UsageActivitySnapshot } from "../../contracts/usage.js";
 import { formatTimestamp, type ZoneOffset } from "../../shared/date-format.js";
 import { formatExactCount, pluralize } from "../../shared/number-format.js";
@@ -49,13 +49,19 @@ import { resolveProviderPresentation } from "../../ui/provider-catalog.js";
 import {
   accountLabelDisambiguates,
   type DisplayPreferences,
+  inlineAccountLabel,
   quotaSeverity,
   quotaUsedPercent,
   rowPercent,
   rowValueText,
 } from "../../ui/quota-semantics.js";
-import { temporalModelPhaseLabel, temporalPhaseLabel } from "../../ui/temporal-format.js";
+import {
+  formatTemporalCountdown,
+  temporalModelPhaseLabel,
+  temporalPhaseLabel,
+} from "../../ui/temporal-format.js";
 import type { Severity } from "./design.js";
+import { clampRingPercent } from "./percent.js";
 
 /** One reported row, as a line. */
 export interface RowView {
@@ -359,6 +365,182 @@ function worstSeverity(lines: readonly { readonly severity: Severity }[]): Sever
   if (lines.some((line) => line.severity === "critical")) return "critical";
   if (lines.some((line) => line.severity === "warning")) return "warning";
   return "healthy";
+}
+
+/* The combined preview ------------------------------------------------------ */
+
+/**
+ * One row of the combined preview: a percentage row a card reports, including
+ * the auxiliary allowances the rings have no track for.
+ *
+ * `percent` is what the row's bar draws — clamped into the 0–100 a track takes,
+ * like the ring's — while `valueText` stays the shared row text, so a row that
+ * reports outside the range still says its own figure.
+ */
+export interface PreviewRowView {
+  rowId: string;
+  label: string;
+  valueText: string;
+  percent: number;
+  severity: Severity;
+  /** The reset context the shared card projection already formatted. */
+  countdown?: string;
+}
+
+/**
+ * One card of the combined preview: the head v1.4.0 gave it — mark, name, plan,
+ * account and its peak text — then every percentage row it stands for.
+ */
+export interface PreviewCardView {
+  /** Unique within the preview: the card's own id. */
+  key: string;
+  providerId: string;
+  providerLabel: string;
+  /** The plugin icon file this provider's mark draws. */
+  logoKey: string;
+  planLabel?: string;
+  /** The account, only when it adds something the provider name does not say. */
+  accountLabel?: string;
+  /** "Peak now", "Peak in 42m", or the phase the payload's own evaluation names. */
+  peakText?: string;
+  rows: readonly PreviewRowView[];
+}
+
+/** How far ahead a transition into Peak is still worth naming in the preview. */
+export const PEAK_SOON_WINDOW_MS = 60 * 60 * 1000;
+
+/** One provider's temporal status out of the answer, when it names one. */
+export function temporalProvider(
+  status: TemporalStatusSnapshot | undefined,
+  providerId: string,
+): TemporalProviderStatus | undefined {
+  return status?.providers.find((provider) => provider.providerId === providerId);
+}
+
+/**
+ * The peak text beside a card's name, from the same temporal answer the strip's
+ * chips read — never from a clock this module re-evaluates.
+ *
+ * v1.4.0 derived this text itself: "Peak now" when any relevant model was in
+ * Peak, and "Peak in Nm" when the earliest transition into Peak was within the
+ * hour (`74e8fcfd:src/native/session-header-model.ts:286-301`, `574-588`), with
+ * no off-peak commentary. The window's VM has no schedule evaluator and the
+ * payload already carries the server's own evaluation of the pinned schedule, so
+ * the two facts are read instead of re-derived: the phase the server evaluated
+ * at `generatedAtMs` says "Peak now", and the transitions it names supply the
+ * countdown, measured from that same instant rather than from whenever this
+ * frame was drawn. A provider the settings file overrides off keeps no text,
+ * exactly as v1.4.0 dropped its peak on the same switch.
+ */
+export function previewPeakText(
+  provider: TemporalProviderStatus | undefined,
+  generatedAtMs: number,
+  overrides: Readonly<Record<string, boolean>> | undefined,
+): string | undefined {
+  if (provider === undefined) return undefined;
+  if (overrides?.[provider.providerId] === false) return undefined;
+  if (provider.phase === "peak") return "Peak now";
+  let soonest: number | undefined;
+  for (const model of provider.models) {
+    const atMs = model.nextChangeAtMs;
+    if (model.nextState !== "peak" || atMs === undefined) continue;
+    const delta = atMs - generatedAtMs;
+    if (delta <= 0 || delta > PEAK_SOON_WINDOW_MS) continue;
+    if (soonest === undefined || atMs < soonest) soonest = atMs;
+  }
+  if (soonest !== undefined) return `Peak in ${formatTemporalCountdown(generatedAtMs, soonest)}`;
+  // The rest of the pair: the phase word the strip's own chip carries. An
+  // unresolved phase says nothing rather than guessing a price band.
+  return provider.phase === "offpeak" || provider.phase === "mixed"
+    ? temporalPhaseLabel(provider.phase)
+    : undefined;
+}
+
+/**
+ * Every meaningful percentage row of one card, in draw order.
+ *
+ * This is v1.4.0's `previewPercentRows` (`74e8fcfd:src/native/session-header-model.ts:233-245`):
+ * the rows the card draws after the hidden ones are removed and the saved order
+ * is applied, filtered to entries whose own percent the reader's mode can show.
+ * A row without a ring is included — a secondary allowance, a budget or a
+ * monthly credit belongs in the preview even when no track draws it.
+ */
+function previewPercentRows(
+  card: ProviderCard,
+  preferences: DisplayPreferences,
+  hiddenRows: readonly string[],
+): PreviewRowView[] {
+  const rows: PreviewRowView[] = [];
+  for (const row of visibleRows(card.rows, hiddenRows, preferences, card.cardId)) {
+    if (row.kind !== "percent") continue;
+    const percent = rowPercent(row, preferences);
+    if (percent === undefined) continue;
+    rows.push({
+      rowId: row.rowId,
+      label: row.label,
+      valueText: rowValueText(row, preferences),
+      percent: clampRingPercent(percent),
+      severity: quotaSeverity(quotaUsedPercent(row)),
+      ...(row.countdown === undefined ? {} : { countdown: row.countdown }),
+    });
+  }
+  return rows;
+}
+
+/**
+ * The cards the combined preview lists, in the strip's own card order.
+ *
+ * The eligibility is v1.4.0's, ported rather than re-decided
+ * (`74e8fcfd:src/native/session-header-model.ts:495-529`, `:551`): a hidden card is not
+ * listed, neither is one whose own answer is stale or failing, and neither is a
+ * card that reports no meaningful percentage row — that one belongs in the full
+ * panel only. A card with no classified primary window keeps its section with
+ * zero rings, which is why nothing here reads `primaryQuotaWindows`.
+ */
+export function previewCards(
+  snapshot: QuotaCardsSource,
+  preferences: DisplayPreferences,
+  hiddenCards: readonly string[],
+  hiddenRows: readonly string[],
+  temporal?: TemporalStatusSnapshot,
+): PreviewCardView[] {
+  const cards: PreviewCardView[] = [];
+  for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
+    if (card.stale === true || card.errors.length > 0) continue;
+    const rows = previewPercentRows(card, preferences, hiddenRows);
+    if (rows.length === 0) continue;
+    const providerLabel = displayName(card);
+    const view: PreviewCardView = {
+      key: card.cardId,
+      providerId: card.providerId,
+      providerLabel,
+      logoKey: logoFor(card.providerId),
+      rows,
+    };
+    const plan = card.planLabel?.trim();
+    if (plan !== undefined && plan.length > 0) view.planLabel = plan;
+    const account = card.accountLabel?.trim();
+    // One stored login is named after its provider, so printing both would say
+    // the same words twice (`quota-semantics`: display only, never identity).
+    if (
+      account !== undefined &&
+      account.length > 0 &&
+      accountLabelDisambiguates(providerLabel, account)
+    ) {
+      view.accountLabel = inlineAccountLabel(providerLabel, account);
+    }
+    const peakText =
+      temporal === undefined
+        ? undefined
+        : previewPeakText(
+            temporalProvider(temporal, card.providerId),
+            temporal.generatedAtMs,
+            preferences.temporalProviderOverrides,
+          );
+    if (peakText !== undefined) view.peakText = peakText;
+    cards.push(view);
+  }
+  return cards;
 }
 
 /** The range's usage as the panel's Usage tab draws it. */

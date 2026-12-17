@@ -35,6 +35,10 @@ const element =
 
 export const col = element("col");
 export const row = element("row");
+export const box = element("box");
+export const frame = element("frame");
+export const spacer = element("spacer");
+export const divider = element("divider");
 export const text = element("text");
 export const icon = element("icon");
 export const pill = element("pill");
