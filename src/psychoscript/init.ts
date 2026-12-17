@@ -1,0 +1,55 @@
+/**
+ * The Psychoscript window entry.
+ *
+ * The host loads this folder directly: `plugin.toml` names it, and the schema's
+ * default `entry` — `init.js`, the file the build writes — is what the host runs
+ * in its own VM. One setup runs per window, so the data layer is created once,
+ * held for the window's whole life, and disposed with it: the panel, the strip
+ * and the settings page are views onto that one layer, and the quota alerts it
+ * raises keep arriving while all three are closed.
+ *
+ * The redraw signal comes first, before either half that draws: the data layer
+ * owns when a frame is owed — a server event invalidated a read, or a re-read
+ * moved every token — and the surface owns how it is asked for, since the same
+ * redraw re-calls the contributions the host re-calls only on request. So the
+ * layer takes a callback, the setup hands it the surface's `fire` once the
+ * surface exists, and until then the signal itself is asked: a frame is a
+ * redraw, and a memo the tokens did not move costs no script call.
+ */
+import { createGuiData } from "./data/index.js";
+import { registerContributions } from "./ui/contributions.js";
+import { createSurface, type Surface } from "./ui/surface.js";
+
+const plugin: PluginLibrary = require("@opencode/plugin");
+
+module.exports = plugin.defineWindow((ctx: WindowContext) => {
+  const signal = ctx.CreateSignal();
+  // Late-bound on purpose: the surface renders from the data layer, so it is
+  // created after it, and the layer must not hold a surface that does not exist
+  // yet. A data-layer invalidation reaches this the first time an event or a
+  // re-read asks for a frame, which is a later turn than the setup.
+  let surface: Surface | undefined;
+  const data = createGuiData(ctx, {
+    redraw: () => (surface === undefined ? signal.Fire() : surface.fire()),
+  });
+
+  surface = createSurface({
+    data,
+    layout: ctx.GetService("Layout"),
+    tabs: ctx.GetService("Tabs"),
+    // The data layer already asked the host for its sessions and kept the answer,
+    // absent or not: asking again here is how one of the two would end up with a
+    // service the other was told does not exist.
+    sessions: data.sessions,
+    text: ctx.GetService("I18n"),
+    signal,
+  });
+
+  registerContributions(ctx, surface);
+
+  // The window's half is going away; the event stream, the held viewers and the
+  // notification policy stop with it rather than outliving the interface.
+  ctx.Disposing.Connect(() => {
+    data.dispose();
+  });
+});

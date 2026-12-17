@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  type NotificationHost,
   presentQuotaNotification,
-  type QuotaNotificationHost,
   type QuotaNotificationPayload,
-} from "../src/native/quota-notification-presenter";
+} from "../src/shared/quota-notification-presenter";
 
 /**
  * Native quota notification presentation.
@@ -26,7 +26,7 @@ function createHost(notification = true) {
   const attention = {
     notify: vi.fn(async () => ({ notification, sound: false })),
   };
-  const host: QuotaNotificationHost = { toast, attention };
+  const host: NotificationHost = { toast, attention };
   return { host, toast, attention };
 }
 

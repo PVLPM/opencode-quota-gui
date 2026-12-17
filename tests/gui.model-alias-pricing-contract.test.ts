@@ -259,7 +259,6 @@ describe("alias pricing UI boundary", () => {
     const uiFiles = [
       "src/ui/components/model-identity.tsx",
       "src/ui/components/model-alias-pricing.tsx",
-      "src/native/model-identity.tsx",
     ];
     for (const file of uiFiles) {
       const source = read(file);
@@ -279,11 +278,7 @@ describe("alias pricing UI boundary", () => {
       }
     }
 
-    // The web label owns the only interactive alias disclosure. The Desktop
-    // cache pill supplies no provenance and must not nest a focusable trigger
-    // inside its identity button.
+    // The web label owns the only interactive alias disclosure.
     expect(read("src/ui/components/model-identity.tsx")).toContain('from "../opencode-ui"');
-    expect(read("src/native/model-identity.tsx")).not.toContain('from "./ui"');
-    expect(read("src/native/model-identity.tsx")).not.toContain("ModelAliasPricingDetails");
   });
 });

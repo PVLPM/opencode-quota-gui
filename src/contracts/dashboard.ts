@@ -30,6 +30,16 @@ export interface DashboardHealth {
 /** Contract revision advertised by `DashboardDataSource.health()`. */
 export const DASHBOARD_CONTRACT_VERSION = 2;
 
+/**
+ * The RPC definition id both halves agree on.
+ *
+ * It lives with the contract, not next to the server's definition: a window
+ * half calls it and derives its event-`type` prefixes from it, and this module
+ * is reachable from the GUI window's VM, where the full RPC module (zod schemas
+ * and Node-side command specs) is not.
+ */
+export const DASHBOARD_RPC_ID = "opencode-quota-gui.dashboard";
+
 /** Closed outcome kinds for the host's analytics worker. */
 export const ANALYTICS_WORKER_STATES = ["ready", "failed", "disabled", "unknown"] as const;
 export type AnalyticsWorkerState = (typeof ANALYTICS_WORKER_STATES)[number];

@@ -1,0 +1,440 @@
+/**
+ * The window's view state and its reads.
+ *
+ * Two rules shape this module. Reads are invalidation-driven, never polled: a
+ * read starts when the topics it covers moved since the last one, its per-key
+ * cache keeps everything a frame asked for (so a frame can never make the next
+ * one ask again), and a settle asks the window to draw again instead of a timer
+ * asking the server again. And the state a view keeps — the selected tab, the
+ * range, the dimension, which rows are open, how far down the drilldown walked —
+ * lives here, in the setup closure that outlives every mount, so closing and
+ * reopening the panel shows the same view instead of a fresh one.
+ */
+import type {
+  AnalyticsDimension,
+  AnalyticsGroupSnapshot,
+  HomeSnapshot,
+  JsonValue,
+  ProjectSnapshot,
+  QuotaSnapshot,
+  SessionSnapshot,
+  SettingsSnapshot,
+} from "../../contracts/dashboard.js";
+import type { RangeKey } from "../../contracts/ranges.js";
+import type { UsageActivitySnapshot } from "../../contracts/usage.js";
+import type { BreakdownSort } from "../../ui/model-analytics.js";
+import type { GuiData } from "../data/index.js";
+import type { ReadFailure, ReadOutcome } from "../data/rpc.js";
+import type { DataReadTopic, DataTokens } from "../data/tokens.js";
+
+/** How far a read has come. `ready` with data is the only presentable state. */
+export type ReadStatus = "idle" | "loading" | "ready" | "failed";
+
+export interface TopicRead<Result> {
+  status(): ReadStatus;
+  /** The last successful answer; kept while a newer attempt is in flight. */
+  data(): Result | undefined;
+  /** The last attempt's failure, cleared by the next success. */
+  failure(): ReadFailure | undefined;
+  /**
+   * Starts a read when the covered topics moved since the last one, or always
+   * when `restart` is set. Cheap and synchronous: a render calls it every frame.
+   */
+  ensure(restart?: boolean): void;
+  /** Forces the next `ensure` to read again. */
+  restart(): void;
+  /** A `view.Memo` version covering the read's topics and its own attempts. */
+  version(): string;
+}
+
+interface TopicReadOptions<Result> {
+  readonly tokens: DataTokens;
+  /** The topics that invalidate this read. */
+  readonly topics: readonly DataReadTopic[];
+  /**
+   * The server generation this read belongs to. An answer from another one is
+   * not this window's to draw: another server produced it, and the request that
+   * carried it outlived the switch.
+   */
+  readonly epoch: () => number;
+  readonly load: () => Promise<ReadOutcome<Result>>;
+  /** Asks the window to draw again once the read settles. */
+  readonly fire: () => void;
+}
+
+export function createTopicRead<Result>(options: TopicReadOptions<Result>): TopicRead<Result> {
+  let status: ReadStatus = "idle";
+  let data: Result | undefined;
+  let failure: ReadFailure | undefined;
+  /** Bumped by every settle and every forced restart, so a memo rebuilds. */
+  let attempts = 0;
+  let inFlight = false;
+  /** The epoch the request in flight was started under. */
+  let inFlightEpoch: number | undefined;
+  /** The epoch the last accepted settle landed under. */
+  let settledEpoch: number | undefined;
+  /** Identifies the newest request, so a replaced one's settle is not read. */
+  let request = 0;
+  let startedFor: string | undefined;
+
+  /** Whether what the read holds came from the server answering now. */
+  function settled(): boolean {
+    return settledEpoch !== undefined && settledEpoch === options.epoch();
+  }
+
+  /** Whether a request for the server answering now is in flight. */
+  function requesting(): boolean {
+    return inFlight && inFlightEpoch === options.epoch();
+  }
+
+  return {
+    // What a read holds is only drawable while it belongs to the current
+    // server: after a switch the previous answer is another server's, and the
+    // tab says it is reading rather than showing it.
+    status: () => (settled() ? status : requesting() ? "loading" : "idle"),
+    data: () => (settled() ? data : undefined),
+    failure: () => (settled() ? failure : undefined),
+
+    ensure(restart) {
+      const epoch = options.epoch();
+      // The epoch is part of what was asked for: a read started for another
+      // server is not an answer to this one, whatever the tokens say.
+      const covered = `${epoch}#${options.tokens.version(options.topics)}`;
+      // A request from another server is not in flight here: it can never land
+      // for this one, so it does not hold the read back.
+      if (inFlight && inFlightEpoch === epoch) return;
+      if (restart !== true && startedFor === covered) return;
+      startedFor = covered;
+      inFlight = true;
+      inFlightEpoch = epoch;
+      request += 1;
+      const mine = request;
+      if (!settled()) status = "loading";
+      void options.load().then(
+        (outcome) => {
+          // A settle from another server, or from a request a newer one
+          // replaced, describes a window that no longer exists.
+          if (mine !== request || epoch !== options.epoch()) return;
+          inFlight = false;
+          inFlightEpoch = undefined;
+          settledEpoch = epoch;
+          attempts += 1;
+          // `=== false`, not `!outcome.ok`: the Psychoscript project is not
+          // strict, and only an explicit comparison narrows the union.
+          if (outcome.ok === false) {
+            failure = outcome.error;
+            status = "failed";
+          } else {
+            data = outcome.data;
+            failure = undefined;
+            status = "ready";
+          }
+          try {
+            options.fire();
+          } catch {
+            // A redraw the window has gone away from is not this read's error,
+            // and a throw here would be an unobserved rejection.
+          }
+        },
+        () => {
+          if (mine !== request || epoch !== options.epoch()) return;
+          inFlight = false;
+          inFlightEpoch = undefined;
+          settledEpoch = epoch;
+          attempts += 1;
+          failure = {
+            kind: "unreachable",
+            status: 0,
+            message: "The read failed before it answered.",
+          };
+          status = "failed";
+          try {
+            options.fire();
+          } catch {
+            // As above: one late redraw never outlives the window.
+          }
+        },
+      );
+    },
+
+    restart() {
+      attempts += 1;
+      startedFor = undefined;
+    },
+
+    version() {
+      return `${options.tokens.version(options.topics)}#${attempts}`;
+    },
+  };
+}
+
+/** The panel's tabs, in strip order. */
+export const PANEL_TABS = ["quota", "usage", "analytics", "models", "settings"] as const;
+export type PanelTab = (typeof PANEL_TABS)[number];
+
+/**
+ * The dimensions a grouped analytics answer splits the same steps by, in the
+ * control's order. They are the contract's own two values: a provider groups
+ * the models billed to it and a model groups the providers that billed it.
+ */
+export const ANALYTICS_DIMENSIONS = [
+  "provider",
+  "model",
+] as const satisfies readonly AnalyticsDimension[];
+export const DIMENSION_TITLES: Readonly<Record<AnalyticsDimension, string>> = Object.freeze({
+  provider: "Provider",
+  model: "Model",
+});
+/** The dimension the panel opens on: the old dashboard's own default route. */
+export const DEFAULT_DIMENSION: AnalyticsDimension = "provider";
+
+/** How a ranking orders one level. Cost is the old dashboard's own default. */
+export const BREAKDOWN_SORTS: readonly BreakdownSort[] = ["cost", "tokens"];
+export const SORT_TITLES: Readonly<Record<BreakdownSort, string>> = Object.freeze({
+  cost: "Cost",
+  tokens: "Tokens",
+});
+
+/** The drilldown's levels, in the order a press walks them. */
+export type DrilldownLevel = "projects" | "project" | "session";
+
+/**
+ * Where the Analytics tab's drilldown stands. It is the one part of this state
+ * that is a place rather than a control: the project list, one project, or one
+ * session inside it, with the ids a render needs and nothing derived.
+ */
+export interface DrilldownState {
+  level: DrilldownLevel;
+  /** The open project, at the project level and below. */
+  projectId?: string;
+  /** The open session, at the session level. */
+  sessionId?: string;
+}
+
+/** The dashboard's ranges. The keys are the contract's; the list is local. */
+export const DASHBOARD_RANGES = [
+  "24h",
+  "7d",
+  "30d",
+  "lifetime",
+] as const satisfies readonly RangeKey[];
+export const RANGE_TITLES: Readonly<Record<RangeKey, string>> = Object.freeze({
+  "24h": "24 hours",
+  "7d": "7 days",
+  "30d": "30 days",
+  lifetime: "Lifetime",
+});
+export const DEFAULT_RANGE: RangeKey = "7d";
+
+/** The outcome of the last settings or visibility write. */
+export interface WriteState {
+  status: "idle" | "saving" | "failed";
+  message?: string;
+}
+
+/** Everything a view keeps between two mounts, for the window's lifetime. */
+export interface ViewState {
+  tab: PanelTab;
+  range: RangeKey;
+  /** The dimension the Analytics tab groups the same steps by. */
+  dimension: AnalyticsDimension;
+  /** How the Analytics and Models rankings order one level. */
+  sort: BreakdownSort;
+  /** Where the Analytics tab's drilldown stands. */
+  drilldown: DrilldownState;
+  /** Row keys whose detail lines are open. */
+  expanded: Record<string, true>;
+  write: WriteState;
+  /**
+   * Bumped by every change to this state. A memo rebuilds only when its version
+   * string changes, and a read's version says nothing about a row opening or a
+   * write failing twice with a different message, so this is the one part of a
+   * version that covers what the view itself changed.
+   */
+  revision: number;
+}
+
+export function createViewState(): ViewState {
+  return {
+    tab: "quota",
+    range: DEFAULT_RANGE,
+    dimension: DEFAULT_DIMENSION,
+    sort: "cost",
+    drilldown: { level: "projects" },
+    expanded: {},
+    write: { status: "idle" },
+    revision: 0,
+  };
+}
+
+/** The window's reads, one per unit a view draws. */
+export interface SurfaceReads {
+  /** The session header's mark strip: providers and their peak/off-peak state. */
+  readonly quota: TopicRead<QuotaSnapshot>;
+  /** The panel's body: quota cards, the range's usage and its projects. */
+  readonly home: TopicRead<HomeSnapshot>;
+  /** Display settings and the visibility lists a toggle writes back. */
+  readonly settings: TopicRead<SettingsSnapshot>;
+  /** The Analytics and Models rankings: one grouped query per dimension. */
+  groups(dimension: AnalyticsDimension): TopicRead<AnalyticsGroupSnapshot>;
+  /** One project's roots and its usage, when the drilldown opens it. */
+  project(projectId: string): TopicRead<ProjectSnapshot>;
+  /** One session's own token totals, for the composer pill and the drilldown. */
+  session(sessionId: string): TopicRead<SessionSnapshot>;
+  /** The drilldown's recorded activity, for the whole range. */
+  readonly usageActivity: TopicRead<UsageActivitySnapshot>;
+  /**
+   * Re-reads every answer scoped to the range: the panel's, both grouped
+   * dimensions, the drilldown's project and its activity.
+   */
+  restartRange(): void;
+}
+/**
+ * The read for one key: created on first use, then reused, so switching back and
+ * forth between two dimensions, projects or sessions re-reads neither.
+ *
+ * Nothing is evicted. A cap here was a request loop rather than a bound: every
+ * composer pill and the panel's own drilldown ask for their session in every
+ * frame, so with three distinct ids a two-entry cache dropped one per frame and
+ * recreated it in the next — a fresh read is idle, its `ensure` requests again,
+ * and the settle draws again, which is a poll the owner's rule forbids. The map
+ * is cleared when the server changes instead, which is the only event that makes
+ * a cached read useless, and otherwise grows with what the window actually
+ * looked at.
+ */
+function cachedRead<Result>(
+  cache: Map<string, TopicRead<Result>>,
+  key: string,
+  create: () => TopicRead<Result>,
+): TopicRead<Result> {
+  const existing = cache.get(key);
+  if (existing !== undefined) return existing;
+  const created = create();
+  cache.set(key, created);
+  return created;
+}
+
+/**
+ * The reads a window shares. They are created once and reused by every render,
+ * so a strip frame and a panel frame that need quota ask for it once. `range`
+ * is read when the request is made, so a range switch re-reads the same seam.
+ *
+ * Every read carries the window's server epoch, so an answer that a switch
+ * overtook is dropped instead of drawn (see `epoch.ts`). The per-key caches are
+ * emptied when the epoch moves: the answers they hold are the previous server's,
+ * and the reads themselves start from nothing rather than from another server's
+ * totals.
+ */
+export function createSurfaceReads(
+  data: GuiData,
+  fire: () => void,
+  range: () => RangeKey,
+): SurfaceReads {
+  const epoch = () => data.epoch.current();
+  const sessions = new Map<string, TopicRead<SessionSnapshot>>();
+  const groups = new Map<string, TopicRead<AnalyticsGroupSnapshot>>();
+  const projects = new Map<string, TopicRead<ProjectSnapshot>>();
+  /** The epoch the caches above were filled under. */
+  let cachedEpoch = epoch();
+  /** Empties the per-key caches when the window answers from another server. */
+  function sweep(): void {
+    const current = epoch();
+    if (current === cachedEpoch) return;
+    cachedEpoch = current;
+    groups.clear();
+    projects.clear();
+    sessions.clear();
+  }
+  const home = createTopicRead<HomeSnapshot>({
+    tokens: data.tokens,
+    epoch,
+    // No `analytics`: activity events bump that topic, and nothing on the
+    // panel draws the answer's analytics half, so subscribing it made every
+    // session activity event re-read the whole home range. The range's usage
+    // still follows `usage`, which `quota.changed` and `settings.changed`
+    // bump; the one view whose own totals are activity data — the composer
+    // pill — keeps `analytics` on its session read below.
+    topics: ["quota", "usage", "settings"],
+    fire,
+    load: () => data.reads.read<HomeSnapshot>("home", { range: range() }),
+  });
+  const usageActivity = createTopicRead<UsageActivitySnapshot>({
+    tokens: data.tokens,
+    epoch,
+    // Recorded activity is session activity, never quota: `drilldown` moves
+    // with every event that bumps `analytics`, and the drilldown is the one
+    // view that draws this answer.
+    topics: ["drilldown"],
+    fire,
+    load: () => data.reads.read<UsageActivitySnapshot>("usageActivity", { range: range() }),
+  });
+
+  return {
+    quota: createTopicRead<QuotaSnapshot>({
+      tokens: data.tokens,
+      epoch,
+      topics: ["quota"],
+      fire,
+      load: () => data.reads.read<QuotaSnapshot>("quota"),
+    }),
+    home,
+    settings: createTopicRead<SettingsSnapshot>({
+      tokens: data.tokens,
+      epoch,
+      topics: ["settings"],
+      fire,
+      load: () => data.reads.read<SettingsSnapshot>("settings"),
+    }),
+    groups: (dimension) => {
+      sweep();
+      return cachedRead(groups, dimension, () =>
+        createTopicRead<AnalyticsGroupSnapshot>({
+          tokens: data.tokens,
+          epoch,
+          // A grouped answer is session activity, never quota.
+          topics: ["analytics"],
+          fire,
+          load: () =>
+            data.reads.read<AnalyticsGroupSnapshot>("groups", { range: range(), dimension }),
+        }),
+      );
+    },
+    project: (projectId) => {
+      sweep();
+      return cachedRead(projects, projectId, () =>
+        createTopicRead<ProjectSnapshot>({
+          tokens: data.tokens,
+          epoch,
+          topics: ["drilldown"],
+          fire,
+          load: () => data.reads.read<ProjectSnapshot>("project", { projectId, range: range() }),
+        }),
+      );
+    },
+    session: (sessionId) => {
+      sweep();
+      return cachedRead(sessions, sessionId, () =>
+        createTopicRead<SessionSnapshot>({
+          tokens: data.tokens,
+          epoch,
+          topics: ["usage", "analytics", "drilldown"],
+          fire,
+          load: () => data.reads.read<SessionSnapshot>("session", { sessionId }),
+        }),
+      );
+    },
+    usageActivity,
+    restartRange() {
+      // The range is read inside every request, so a new range has to ask
+      // again: the cached reads are restarted in place, never discarded.
+      home.restart();
+      for (const read of [groups, projects]) {
+        for (const entry of read.values()) entry.restart();
+      }
+      usageActivity.restart();
+    },
+  };
+}
+
+/** One settings patch, as the RPC takes it. */
+export type SettingsPatch = Record<string, JsonValue>;

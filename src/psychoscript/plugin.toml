@@ -1,0 +1,6 @@
+id = "opencode-quota-gui"
+name = "Quota & Usage"
+version = "1.4.0"
+contract = "1.21"
+description = "Quota, token usage, and provider limits inside OpenCode Desktop."
+capabilities = ["server-write"]

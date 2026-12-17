@@ -47,7 +47,6 @@ import {
   DEFAULT_NATIVE_QUOTA_NOTIFICATION_POLICY,
   type QuotaToastConfig,
 } from "../src/lib/types.js";
-import { buildSessionHeaderView } from "../src/native/session-header-model.js";
 import { visibleCards } from "../src/ui/view-model.js";
 
 const NOW = Date.UTC(2026, 9, 18, 12, 0, 0); // 2026-10-18T12:00:00Z
@@ -290,21 +289,7 @@ describe("gui provider cards — account mapping", () => {
     ]);
     const hiddenCards = [panelCards[0]!.cardId];
     const panel = visibleCards(panelCards, hiddenCards);
-    const view = buildSessionHeaderView({
-      snapshot: {
-        generatedAtMs: NOW,
-        stale: false,
-        timeZone: "UTC",
-        providers: { cards: panelCards, enabledProviders: "auto", polledAtMs: NOW },
-      },
-      hiddenCards,
-      hiddenRows: [],
-      preferences: { percentMode: "used", detailed: false, providerOrder: ["openai", "deepseek"] },
-      nowMs: NOW,
-    });
     expect(panel.map((card) => card.accountLabel)).toEqual(["A", "B"]);
-    expect(view.cards.map((card) => card.cardId)).toEqual([panel[0]!.cardId]);
-    expect(view.cards[0]?.rings).toEqual([]);
   });
   it("maps a sanitized plan separately without changing account, card, or row identity", () => {
     const mapped = (label: string, planLabel?: string) =>

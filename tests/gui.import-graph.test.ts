@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
@@ -69,6 +69,7 @@ describe("contract layer import rules", () => {
       "src/contracts/analytics-entity.ts",
       "src/contracts/analytics-temporal.ts",
       "src/contracts/build-identity.ts",
+      "src/contracts/cache-observer.ts",
       "src/contracts/card-order.ts",
       "src/contracts/card-visibility.ts",
       "src/contracts/collision-safe-key.ts",
@@ -185,8 +186,10 @@ interface TsConfig {
     types?: string[];
     noEmit?: boolean;
     skipLibCheck?: boolean;
+    strict?: boolean;
   };
   include?: string[];
+  files?: string[];
   exclude?: string[];
 }
 
@@ -196,30 +199,47 @@ function readTsConfig(file: string): TsConfig {
   return JSON.parse(readFileSync(path.join(repoRoot, file), "utf8")) as TsConfig;
 }
 
-describe("the three TypeScript projects stay separate", () => {
+/**
+ * Whether a `tsconfig` `include` entry covers a file. Only `**` and `*` are
+ * expanded, which is what the projects use and all this test needs.
+ */
+function covers(pattern: string, file: string): boolean {
+  const escaped = pattern.replace(/[.+^${}()|[\]\\]/gu, "\\$&");
+  const source = escaped.replace(/\*\*\//gu, "(?:.*/)?").replace(/\*/gu, "[^/]*");
+  return new RegExp(`^${source}$`, "u").test(file);
+}
+
+/**
+ * The files the Psychoscript project must compile: the entry the build takes
+ * (`vite.psychoscript.config.mjs`), and the two modules it reaches first.
+ */
+const PSYCHOSCRIPT_SOURCES = [
+  "src/psychoscript/init.ts",
+  "src/psychoscript/data/index.ts",
+  "src/psychoscript/ui/surface.ts",
+];
+
+describe("the TypeScript projects stay separate", () => {
   const backend = readTsConfig("tsconfig.json");
   const browser = readTsConfig("tsconfig.ui.json");
-  const desktop = readTsConfig("tsconfig.native.json");
+  const shared = readTsConfig("tsconfig.shared.json");
+  const psychoscript = readTsConfig("tsconfig.psychoscript.json");
 
-  it("keeps the browser and Desktop GUI sources out of the backend project, changing nothing else", () => {
-    expect(backend.exclude).toEqual(["node_modules", "dist", "src/ui", "src/native"]);
+  it("keeps the browser, shared and Psychoscript sources out of the backend project, changing nothing else", () => {
+    expect(backend.exclude).toEqual([
+      "node_modules",
+      "dist",
+      "src/ui",
+      "src/shared",
+      "src/psychoscript",
+    ]);
     expect(backend.include).toEqual(["src/**/*"]);
     // The backend uses no TUI-specific JSX runtime and keeps the Node types.
     expect(backend.compilerOptions?.jsxImportSource).toBeUndefined();
     expect(backend.compilerOptions?.types).toEqual(["node"]);
-  });
-
-  it("type-checks the Desktop GUI against DOM types and the Solid JSX runtime only", () => {
-    expect(desktop.include).toEqual([
-      "src/native/**/*",
-      "src/bun-sqlite.d.ts",
-      "src/node-sqlite.d.ts",
-    ]);
-    expect(desktop.compilerOptions?.jsxImportSource).toBe("solid-js");
-    expect(desktop.compilerOptions?.jsx).toBe("preserve");
-    expect(desktop.compilerOptions?.lib).toEqual(["ES2022", "DOM", "DOM.Iterable"]);
-    expect(desktop.compilerOptions?.types).toEqual(["node", "vite/client"]);
-    expect(desktop.compilerOptions?.noEmit).toBe(true);
+    // Strict, like the browser and shared projects. The Psychoscript project
+    // sets its own flags and is asserted on what it compiles, not on this one.
+    expect(backend.compilerOptions?.strict).toBe(true);
   });
 
   it("type-checks the browser UI against DOM types and the Solid JSX runtime only", () => {
@@ -230,5 +250,43 @@ describe("the three TypeScript projects stay separate", () => {
     expect(browser.compilerOptions?.types).toEqual([]);
     expect(browser.compilerOptions?.noEmit).toBe(true);
     expect(browser.compilerOptions?.skipLibCheck).toBe(true);
+    expect(browser.compilerOptions?.strict).toBe(true);
+  });
+
+  it("type-checks the framework-free shared GUI logic against the Node and DOM types its imports need", () => {
+    expect(shared.include).toEqual([
+      "src/shared/**/*",
+      "src/bun-sqlite.d.ts",
+      "src/node-sqlite.d.ts",
+    ]);
+    expect(shared.compilerOptions?.jsxImportSource).toBeUndefined();
+    expect(shared.compilerOptions?.lib).toEqual(["ES2022", "DOM", "DOM.Iterable"]);
+    expect(shared.compilerOptions?.types).toEqual(["node"]);
+    expect(shared.compilerOptions?.noEmit).toBe(true);
+    expect(shared.compilerOptions?.strict).toBe(true);
+  });
+
+  it("type-checks the Psychoscript entry against the host contract's ambient declarations", () => {
+    expect(psychoscript.include).toEqual(["src/psychoscript/**/*.ts"]);
+    expect(psychoscript.files).toEqual([
+      "./node_modules/@opencode/plugin/gui-experimental/opencode.d.ts",
+    ]);
+    expect(psychoscript.compilerOptions?.lib).toEqual(["ES2022"]);
+    expect(psychoscript.compilerOptions?.types).toEqual([]);
+    expect(psychoscript.compilerOptions?.noEmit).toBe(true);
+
+    // What the project has to do, rather than a compiler flag it happens to set:
+    // the entry the build names exists, every source it reaches is inside the
+    // project's own include, and the one declaration file it loads is the host's
+    // contract. `strict` is left unasserted in both directions — the flag is a
+    // decision for whoever owns the project, and a test that pinned it off would
+    // fail the day the project was made strict.
+    for (const file of PSYCHOSCRIPT_SOURCES) {
+      expect(existsSync(path.join(repoRoot, file))).toBe(true);
+      expect((psychoscript.include ?? []).some((pattern) => covers(pattern, file))).toBe(true);
+    }
+    for (const file of psychoscript.files ?? []) {
+      expect(existsSync(path.join(repoRoot, file))).toBe(true);
+    }
   });
 });

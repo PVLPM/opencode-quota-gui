@@ -18,11 +18,14 @@ describe("local OpenCode plugin entry", () => {
 
     // A named package with an `exports` map resolves like the published
     // package, so a local directory load finds the built server and the
-    // prebuilt GUI bundle rather than the root `server.ts` shim.
+    // Psychoscript GUI folder rather than the root `server.ts` shim.
     expect(entrypoints.server).toBe(pathToFileURL(distEntry).href);
-    expect(entrypoints.gui).toBe(
-      pathToFileURL(join(repoRoot, "dist", "gui-experimental.cjs")).href,
-    );
+    // The host classifies the resolved file name: `plugin.toml` is the
+    // Psychoscript GUI, a `.cjs`/`.js` file would be the dropped legacy bundle.
+    expect(entrypoints.gui).toEqual({
+      format: "psychoscript",
+      manifest: pathToFileURL(join(repoRoot, "dist", "gui-psychoscript", "plugin.toml")).href,
+    });
     // No terminal entrypoint is advertised by the GUI-only package.
     expect(entrypoints.tui).toBeUndefined();
     expect(entrypoints.rpc).toBeUndefined();

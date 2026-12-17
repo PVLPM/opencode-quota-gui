@@ -42,7 +42,6 @@ import {
   readAuthFile,
   readAuthFileCached,
 } from "../src/lib/opencode-auth.js";
-import { createNativeCacheObserverRuntime } from "../src/native/cache-observer-runtime.js";
 import plugin from "../src/plugin.js";
 import { createFakeIntegration } from "./helpers/fake-integration.js";
 
@@ -787,16 +786,6 @@ describe("V2 server plugin credential lifecycle", () => {
         content: "private event content must not cross RPC",
       },
     };
-    let receiveNativeEvent: ((event: never) => void) | undefined;
-    const nativeObserver = createNativeCacheObserverRuntime({
-      subscribeEvents: (listener) => {
-        receiveNativeEvent = listener;
-        return vi.fn();
-      },
-      rpcConnection: () => "live",
-      listChildren: async () => [],
-    });
-    const releaseNativeObserver = nativeObserver.subscribe("ses_pre_registration", vi.fn());
     let resolveRegistration!: (registration: {
       events: { emit: typeof cacheEventEmit };
       dispose: () => Promise<void>;
@@ -814,11 +803,6 @@ describe("V2 server plugin credential lifecycle", () => {
     vi.mocked(registerDashboardRpc).mockClear();
     vi.mocked(registerDashboardRpc).mockImplementationOnce(async () => registration as never);
     cacheEventEmit.mockClear();
-    cacheEventEmit.mockImplementation(async (_name, eventData) => {
-      if (eventData.topic === "cache.observer") {
-        receiveNativeEvent?.(eventData.cacheObserverEvent as never);
-      }
-    });
 
     const setup = setupPlugin({ ...ctx, rpc: {} as never, event: { subscribe } });
     await vi.waitFor(() => expect(subscribe).toHaveBeenCalledOnce());
@@ -870,13 +854,8 @@ describe("V2 server plugin credential lifecycle", () => {
       },
     });
     expect(JSON.stringify(cacheEventEmit.mock.calls)).not.toContain("private event content");
-    expect(nativeObserver.query("ses_pre_registration")).toMatchObject({
-      primaryCacheReadRatio: { value: 1 / 3, messageId: "msg_pre_registration" },
-    });
 
     await cleanup?.();
-    releaseNativeObserver();
-    nativeObserver.dispose();
   });
 
   it("replays buffered cache events before publishing a host stream failure to Native", async () => {
@@ -910,16 +889,6 @@ describe("V2 server plugin credential lifecycle", () => {
         if (!signal.aborted) throw new Error("host stream ended");
       },
     }));
-    let receiveNativeEvent: ((event: never) => void) | undefined;
-    const nativeObserver = createNativeCacheObserverRuntime({
-      subscribeEvents: (listener) => {
-        receiveNativeEvent = listener;
-        return vi.fn();
-      },
-      rpcConnection: () => "live",
-      listChildren: async () => [],
-    });
-    const releaseNativeObserver = nativeObserver.subscribe(sessionId, vi.fn());
     let resolveRegistration!: (registration: {
       events: { emit: typeof cacheEventEmit };
       dispose: () => Promise<void>;
@@ -930,19 +899,7 @@ describe("V2 server plugin credential lifecycle", () => {
     }>((resolve) => {
       resolveRegistration = resolve;
     });
-    const emit = vi.fn(
-      async (
-        _name: string,
-        eventData: {
-          topic?: string;
-          cacheObserverEvent?: { type: string };
-        },
-      ) => {
-        if (eventData.topic === "cache.observer") {
-          receiveNativeEvent?.(eventData.cacheObserverEvent as never);
-        }
-      },
-    );
+    const emit = vi.fn(async () => {});
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     vi.mocked(startDashboard).mockResolvedValueOnce({
       runtime: {} as never,
@@ -984,20 +941,12 @@ describe("V2 server plugin credential lifecycle", () => {
         data: { state: "unavailable" },
       });
       expect(JSON.stringify(emit.mock.calls)).not.toContain("private event content");
-      expect(nativeObserver.transport().hostEvents).toBe("unavailable");
-      // The replayed successful step is ingested before the stream failure; the failure
-      // marks host events unavailable but keeps the last observed primary estimate.
-      expect(nativeObserver.query(sessionId)).toMatchObject({
-        primaryCacheReadRatio: { value: 1 / 3, messageId },
-      });
     } finally {
       if (!resolveRegistrationCalled) {
         resolveRegistration({ events: { emit }, dispose: async () => {} });
       }
       cleanup ??= await setup;
       await cleanup?.();
-      releaseNativeObserver();
-      nativeObserver.dispose();
       warn.mockRestore();
     }
   });

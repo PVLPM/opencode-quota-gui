@@ -18,6 +18,7 @@ import type {
   AnalyticsEntityIdentity,
   AnalyticsGroupQuery,
 } from "./dashboard.js";
+import { hasExactKeys } from "./guards.js";
 import { isRangeKey } from "./ranges.js";
 
 /** The only token that means "this identity is missing". */
@@ -88,11 +89,6 @@ export function decodeAnalyticsEntityToken(token: string): AnalyticsEntityIdenti
   }
   const identity: AnalyticsEntityIdentity = { kind: "known", id };
   return encodeAnalyticsEntityToken(identity) === token ? identity : undefined;
-}
-
-function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(record);
-  return actual.length === keys.length && actual.every((key) => keys.includes(key));
 }
 
 /**

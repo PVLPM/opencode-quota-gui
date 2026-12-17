@@ -4,6 +4,14 @@ This log records material implementation decisions against the owner-approved
 `docs/research/native-gui-migration-architecture.md` baseline. The research
 report is intentionally ignored and remains unchanged.
 
+The Electron GUI these entries describe was dropped after v1.4.0: `src/native`,
+`vite.native.config.mjs`, `build:gui` and `dist/gui-experimental.cjs` no longer
+exist. The Desktop GUI now ships as the Psychoscript plugin folder
+`dist/gui-psychoscript` (`plugin.toml`, `init.js` and its bundled icons), built
+by `vite.psychoscript.config.mjs` and reached through the same
+`./gui-experimental` export. D07, D14 and D17 below remain as the record of the
+decisions that led there, not as a description of the current tree.
+
 ## D17 — Drop the Web surface in v1.5.0
 
 Stage: 1.5.0 release

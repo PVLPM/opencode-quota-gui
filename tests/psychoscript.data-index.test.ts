@@ -1,0 +1,507 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SettingsSnapshot } from "../src/contracts/dashboard.js";
+import {
+  INVALIDATED_EVENT_TYPE,
+  QUOTA_NOTIFICATION_EVENT_TYPE,
+} from "../src/psychoscript/data/events.js";
+import { createGuiData } from "../src/psychoscript/data/index.js";
+import type { SessionRecord, SessionSource } from "../src/psychoscript/data/session.js";
+import { DATA_READ_TOPICS } from "../src/psychoscript/data/tokens.js";
+import { createSignalHarness, serverEvent } from "./helpers/psychoscript-signals.js";
+
+/**
+ * The window's data layer against a fake host window.
+ *
+ * This is the one module that binds the layer to host services, so it is the
+ * one place where the host's own field names matter: a toast is `Toast.Show`'s
+ * `title`/`description`/`variant`, and a system notification is
+ * `Notifications.Notify`'s `id`/`title`/`body`. The fake records both, so the
+ * mapping and the focus choice are asserted through the real presenter rule
+ * instead of a restated one.
+ *
+ * The host schedules the layer's holds and drains on `task`; the stub below runs
+ * a hold at once and records its cancellation, which is what the window's
+ * disposal has to reach.
+ *
+ * The fake host has no `Servers` service, and it records every lookup it was
+ * asked for. That is the shipped window's own situation: `Servers` is behind the
+ * `servers` capability (`opencode.d.ts:316`), which this manifest does not
+ * declare, so a layer that needed it would detect nothing on the host it ships
+ * on. A switch is the routed session's `serverId` changing
+ * (`opencode.d.ts:6049-6050`), reported on `Sessions.RoutedChanged`
+ * (`opencode.d.ts:9828-9829`).
+ *
+ * The layer takes one callback that production supplies elsewhere: the redraw it
+ * asks for when a token moves. A view's `ensure` only runs inside a render, so
+ * the layer has to ask for the frame; the surface supplies the callback in
+ * `init.ts`, and this file passes a spy so the requests are counted.
+ *
+ * `WindowContext` belongs to the host's own contract, which this project's test
+ * project does not load, so the fake is described by the members the layer
+ * reads and asserted through the real entry point.
+ */
+
+type GuiContext = Parameters<typeof createGuiData>[0];
+
+interface TaskHost {
+  readonly spawned: number;
+  readonly cancelled: number[];
+}
+
+/** Runs `task.spawn`ed work at once, so a cancellation is observable. */
+function stubTaskHost(): TaskHost {
+  let spawned = 0;
+  const cancelled: number[] = [];
+  vi.stubGlobal("task", {
+    spawn(callback: () => Promise<void>) {
+      spawned += 1;
+      const id = spawned;
+      void callback();
+      return {
+        id,
+        cancel() {
+          cancelled.push(id);
+        },
+      };
+    },
+    // The documented abort: `task.cancel(handle)` ends the pending request
+    // (`opencode.d.ts:11645-11646`), which the handle's own `cancel` does not.
+    cancel(handle: { readonly id: number }) {
+      cancelled.push(handle.id);
+    },
+    defer(callback: () => void) {
+      callback();
+    },
+  });
+  return {
+    get spawned() {
+      return spawned;
+    },
+    cancelled,
+  };
+}
+
+/**
+ * The window's own host, with the services a mismatch verdict reads.
+ *
+ * `settings` answers the layer's settings read — as a function, because a
+ * switch is tested by another server answering differently — `sessions` stands
+ * in for the host's `Sessions` service, and a window built without it is one
+ * whose host exposes none, which is the case both the verdict and the switch
+ * detector have to survive.
+ */
+function createWindow(
+  options: { readonly settings?: () => SettingsSnapshot; readonly sessions?: SessionSource } = {},
+) {
+  const invalidated = createSignalHarness<[ServerEvent]>();
+  const quota = createSignalHarness<[ServerEvent]>();
+  const connected = createSignalHarness<[boolean]>();
+  const focus = createSignalHarness<[boolean]>();
+  const toast = { Show: vi.fn(() => ({ Dismiss: () => undefined })) };
+  const notifications = { Notify: vi.fn() };
+  const readMethods: string[] = [];
+  const lookups: string[] = [];
+
+  const server = {
+    // A held viewer answers only when the request ends, so this one stays
+    // pending until the window disposes of it.
+    RpcAsync: vi.fn((rpcId: string, method: string) => {
+      readMethods.push(`${rpcId}/${method}`);
+      if (method === "watch") return new Promise(() => undefined);
+      if (method === "settings" && options.settings !== undefined) {
+        return Promise.resolve({ ok: true, status: 200, json: options.settings() });
+      }
+      return Promise.resolve({ ok: false, status: 0, error: "this test reads nothing" });
+    }),
+    OnEvent: (prefix: string) =>
+      prefix === QUOTA_NOTIFICATION_EVENT_TYPE ? quota.signal : invalidated.signal,
+    Connected: connected.signal,
+  };
+
+  const sessions = options.sessions;
+  const ctx = {
+    FocusChanged: focus.signal,
+    GetService(name: string): unknown {
+      lookups.push(name);
+      if (name === "Server") return server;
+      if (name === "Toast") return toast;
+      if (name === "Notifications") return notifications;
+      if (name === "Sessions" && sessions !== undefined) return sessions;
+      throw new Error(`this window has no ${name} service`);
+    },
+  } as unknown as GuiContext;
+
+  return {
+    ctx,
+    invalidated,
+    quota,
+    connected,
+    focus,
+    toast,
+    notifications,
+    readMethods,
+    lookups,
+    server,
+  };
+}
+
+function quotaEvent(id: string, kind: string, title: string, description?: string) {
+  return serverEvent(QUOTA_NOTIFICATION_EVENT_TYPE, { id, kind, title, description });
+}
+
+function observation(at: number) {
+  return serverEvent(INVALIDATED_EVENT_TYPE, {
+    topic: "cache.observer",
+    at,
+    cacheObserverEvent: {
+      type: "session.status",
+      created: at,
+      data: { sessionID: "s1", state: "busy" },
+    },
+  });
+}
+
+/** A started step: the route the server observed for that session. */
+function routeObservation(sessionId: string, providerID: string, id: string, at: number) {
+  return serverEvent(INVALIDATED_EVENT_TYPE, {
+    topic: "cache.observer",
+    at,
+    cacheObserverEvent: {
+      type: "session.step.started",
+      created: at,
+      data: {
+        sessionID: sessionId,
+        assistantMessageID: `msg-${at}`,
+        model: { providerID, id },
+      },
+    },
+  });
+}
+
+function settingsSnapshot(modelChangeToastEnabled: boolean): SettingsSnapshot {
+  return {
+    revision: "r1",
+    pathLabel: "/workspace/quota-gui.json",
+    values: { nativeQuotaNotifications: { modelChangeToastEnabled } },
+    sources: {},
+    writable: [],
+    dashboard: { port: 0, url: "" },
+    visibility: { hiddenCards: [], hiddenRows: [] },
+  } as unknown as SettingsSnapshot;
+}
+
+/**
+ * The host's `Sessions` service, routed at one session.
+ *
+ * `moveTo` is a route move the way the host makes it: the window now shows a
+ * session another server owns, and the route signal fires. Nothing about the
+ * event connection changes, which is the case a `Server.Connected` observer
+ * cannot see.
+ */
+function routedSessions(session: {
+  readonly id: string;
+  readonly providerId?: string;
+  readonly modelId?: string;
+}) {
+  let record: SessionRecord | null = { serverId: "local", ...session };
+  const changed = createSignalHarness<[SessionRecord]>();
+  const routedChanged = createSignalHarness<[SessionRecord | undefined]>();
+  return {
+    source: {
+      Routed: () => record,
+      Open: () => (record === null ? [] : [record]),
+      Changed: changed.signal,
+      RoutedChanged: routedChanged.signal,
+    } as SessionSource,
+    /** The routed session now belongs to another server; the route fires. */
+    moveTo(serverId: string) {
+      // The same session, owned by another server: its own model selection
+      // travels with it, or the verdict would compare against nothing.
+      record = { ...session, serverId };
+      routedChanged.emit(record);
+    },
+    /** Nothing is routed any more: the window is on a draft. */
+    routeAway() {
+      record = null;
+      routedChanged.emit(undefined);
+    },
+  };
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe("the window's data layer", () => {
+  it("presents a quota event on the surface the window's focus state chooses", () => {
+    stubTaskHost();
+    const window = createWindow();
+    const data = createGuiData(window.ctx);
+
+    // No focus edge yet, so the window counts as background and the host's own
+    // notification takes the event under the host's field names.
+    window.quota.emit(quotaEvent("e1", "provider-error", "Quota e1", "Remaining 4%"));
+    expect(window.notifications.Notify).toHaveBeenCalledExactlyOnceWith({
+      id: "e1",
+      title: "Quota e1",
+      body: "Remaining 4%",
+      variant: "error",
+    });
+    expect(window.toast.Show).not.toHaveBeenCalled();
+
+    // The window comes to the front: the same rule picks the toast instead.
+    window.focus.emit(true);
+    window.quota.emit(quotaEvent("e2", "low", "Quota e2", "Remaining 40%"));
+    expect(window.toast.Show).toHaveBeenCalledExactlyOnceWith({
+      title: "Quota e2",
+      description: "Remaining 40%",
+      variant: "default",
+    });
+    expect(window.notifications.Notify).toHaveBeenCalledTimes(1);
+
+    // One presentation per id, whichever surface it landed on.
+    window.quota.emit(quotaEvent("e2", "low", "Quota e2", "Remaining 40%"));
+    expect(window.toast.Show).toHaveBeenCalledTimes(1);
+
+    // Back in the background, the next id is a notification again.
+    window.focus.emit(false);
+    window.quota.emit(quotaEvent("e3", "reset", "Quota e3"));
+    expect(window.notifications.Notify).toHaveBeenCalledTimes(2);
+    expect(window.notifications.Notify).toHaveBeenLastCalledWith({
+      id: "e3",
+      title: "Quota e3",
+      body: undefined,
+      variant: "default",
+    });
+
+    data.dispose();
+  });
+
+  it("ends the holds, the signals and the focus source on dispose", () => {
+    const task = stubTaskHost();
+    const window = createWindow();
+    const data = createGuiData(window.ctx);
+
+    // One acquisition for the window, one held viewer per scope.
+    expect(data.viewers.state("quota")).toBe("held");
+    expect(data.viewers.state("analytics")).toBe("held");
+    expect(task.spawned).toBe(2);
+    expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(2);
+
+    data.dispose();
+
+    // The requests are ended, not abandoned: no viewer outlives the window.
+    expect(task.cancelled).toHaveLength(2);
+    expect(data.viewers.state("quota")).toBe("released");
+    expect(window.invalidated.listeners()).toBe(0);
+    expect(window.quota.listeners()).toBe(0);
+    expect(window.connected.listeners()).toBe(0);
+    expect(window.focus.listeners()).toBe(0);
+
+    // A half that fires into a disposed layer presents nothing.
+    window.quota.emit(quotaEvent("e9", "low", "Quota e9"));
+    expect(window.toast.Show).not.toHaveBeenCalled();
+    expect(window.notifications.Notify).not.toHaveBeenCalled();
+
+    // Disposing twice is not an error.
+    data.dispose();
+  });
+
+  it("bumps every token when the routed session moves to another server", () => {
+    stubTaskHost();
+    const sessions = routedSessions({ id: "s1" });
+    const window = createWindow({ sessions: sessions.source });
+    const data = createGuiData(window.ctx);
+    expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(data.epoch.current()).toBe(0);
+
+    // The event connection never dropped, so no `Connected` edge reports this:
+    // the routed session's own server is what says the window now answers from
+    // another server, and without it every read would stay the previous
+    // server's indefinitely.
+    sessions.moveTo("remote-1");
+    expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([1, 1, 1, 1, 1, 1]);
+    // The previous server's answers stop being drawable from here on.
+    expect(data.epoch.current()).toBe(1);
+    // The holds in flight were replaced, not left polling the server it left.
+    expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(4);
+
+    // The route is what was read, and the service behind the `servers`
+    // capability this manifest does not declare was never asked for: a lookup
+    // the host may refuse is not a detector.
+    expect(window.lookups).toContain("Sessions");
+    expect(window.lookups).not.toContain("Servers");
+
+    data.dispose();
+  });
+
+  it("asks for one frame when an event invalidates a read, and one after a reconnect", () => {
+    stubTaskHost();
+    const window = createWindow();
+    const redraw = vi.fn();
+    const data = createGuiData(window.ctx, { redraw });
+
+    // A settled window: the setup acquired its viewers and asked for no frame.
+    expect(redraw).not.toHaveBeenCalled();
+
+    // `quota.changed` bumps the tokens a view reads them from, and a token is
+    // read from inside a render. Without this request the strip and the panel
+    // keep the numbers they had at first paint until something else draws.
+    window.invalidated.emit(serverEvent(INVALIDATED_EVENT_TYPE, { topic: "quota.changed", at: 7 }));
+    expect(redraw).toHaveBeenCalledTimes(1);
+
+    // A first `Connected` value is a baseline, not a recovery: the setup's own
+    // acquisition already covers it, so nothing is re-read and nothing draws.
+    window.connected.emit(true);
+    expect(redraw).toHaveBeenCalledTimes(1);
+
+    // A false-to-true transition re-reads every token, so it asks for exactly
+    // one frame, and only once the re-read is over.
+    window.connected.emit(false);
+    window.connected.emit(true);
+    expect(redraw).toHaveBeenCalledTimes(2);
+
+    data.dispose();
+  });
+
+  it("starts nothing on a route the same server answers, and follows it to another one", () => {
+    stubTaskHost();
+    const sessions = routedSessions({ id: "s1" });
+    const window = createWindow({ sessions: sessions.source });
+    const data = createGuiData(window.ctx);
+
+    // A route that lands on the server the window already answers from is not
+    // a switch.
+    sessions.moveTo("local");
+    expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([0, 0, 0, 0, 0, 0]);
+    expect(data.epoch.current()).toBe(0);
+
+    // Routing away says nothing about which server answers, so the remembered
+    // one stands; coming back to it is not a switch either.
+    sessions.routeAway();
+    expect(data.epoch.current()).toBe(0);
+    sessions.moveTo("local");
+    expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([0, 0, 0, 0, 0, 0]);
+
+    // Routing away and then to another server is: the keys still differ.
+    sessions.routeAway();
+    sessions.moveTo("remote-1");
+    expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(data.epoch.current()).toBe(1);
+
+    data.dispose();
+  });
+
+  it("hands a cache observation to the window and drops the ones the contract rejects", () => {
+    stubTaskHost();
+    const window = createWindow();
+    const data = createGuiData(window.ctx);
+    const received: string[] = [];
+    const release = data.onCacheObserver((event) => {
+      received.push(event.type);
+    });
+
+    window.invalidated.emit(observation(1));
+    // No payload, and a payload the RPC guard rejects: neither is guessed at.
+    window.invalidated.emit(
+      serverEvent(INVALIDATED_EVENT_TYPE, { topic: "cache.observer", at: 2 }),
+    );
+    expect(received).toEqual(["session.status"]);
+
+    release();
+    window.invalidated.emit(observation(3));
+    expect(received).toEqual(["session.status"]);
+
+    data.dispose();
+  });
+
+  it("raises a model-mismatch notice from a routed session, once, and never with the toast policy off", async () => {
+    stubTaskHost();
+    const window = createWindow({
+      settings: () => settingsSnapshot(true),
+      sessions: routedSessions({ id: "s1", providerId: "openai", modelId: "gpt-5" }).source,
+    });
+    const data = createGuiData(window.ctx);
+    // The window's own settings read answers the toast policy; waiting on the
+    // same seam is what orders this test after it, not a tick count.
+    await data.reads.read("settings");
+
+    window.focus.emit(true);
+    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    expect(window.toast.Show).toHaveBeenCalledTimes(1);
+    expect(window.notifications.Notify).not.toHaveBeenCalled();
+
+    // The same pair of models is the same transition, so a second step is silent.
+    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 6));
+    expect(window.toast.Show).toHaveBeenCalledTimes(1);
+
+    data.dispose();
+
+    // The same observation in a window whose policy is off raises nothing.
+    const quiet = createWindow({
+      settings: () => settingsSnapshot(false),
+      sessions: routedSessions({ id: "s1", providerId: "openai", modelId: "gpt-5" }).source,
+    });
+    const quietData = createGuiData(quiet.ctx);
+    await quietData.reads.read("settings");
+    quiet.focus.emit(true);
+    quiet.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    expect(quiet.toast.Show).not.toHaveBeenCalled();
+    expect(quiet.notifications.Notify).not.toHaveBeenCalled();
+
+    quietData.dispose();
+  });
+
+  it("re-reads the toast policy of the server that answers after a switch", async () => {
+    stubTaskHost();
+    // The window opens routed at a session another server owns, whose settings
+    // have the model-change toast off.
+    let policy = false;
+    const sessions = routedSessions({ id: "s1", providerId: "openai", modelId: "gpt-5" });
+    sessions.moveTo("remote-0");
+    const window = createWindow({
+      settings: () => settingsSnapshot(policy),
+      sessions: sessions.source,
+    });
+    const data = createGuiData(window.ctx);
+    await data.reads.read("settings");
+    const settingsReads = () =>
+      window.readMethods.filter((method) => method.endsWith("/settings")).length;
+    const before = settingsReads();
+
+    window.focus.emit(true);
+    // The session's own model is the one the server dispatched: no mismatch,
+    // so this first observation settles the verdict on `matched`.
+    window.invalidated.emit(routeObservation("s1", "openai", "gpt-5", 4));
+    expect(window.toast.Show).not.toHaveBeenCalled();
+
+    // The user routes back to the app's own server, where the policy is on.
+    // Only the switch tells the verdict to read it again: the value the other
+    // server's settings gave would otherwise silence this session's toast.
+    policy = true;
+    sessions.moveTo("local");
+    expect(settingsReads()).toBe(before + 1);
+    // Waiting on the same seam orders this test after the policy the switch
+    // applied, rather than guessing at a tick count.
+    await data.reads.read("settings");
+
+    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    expect(window.toast.Show).toHaveBeenCalledTimes(1);
+
+    data.dispose();
+  });
+
+  it("keeps a mismatch verdict out of the way of a window whose host has no sessions", () => {
+    stubTaskHost();
+    const window = createWindow();
+    const data = createGuiData(window.ctx);
+
+    window.focus.emit(true);
+    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+
+    expect(window.toast.Show).not.toHaveBeenCalled();
+    expect(window.notifications.Notify).not.toHaveBeenCalled();
+
+    data.dispose();
+  });
+});

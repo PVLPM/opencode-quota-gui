@@ -47,7 +47,7 @@ npx opencode-quota-gui init
 
 `init` is not required for the normal install. It previews the plugin entry, the global canonical GUI settings, and the OpenCode config location before writing. Choosing a project install selects only the project OpenCode plugin entry; behavior settings remain in the global `opencode-quota-gui/config.jsonc`. The preview states this, and an existing sibling GUI `config.json` is preserved unchanged, not converted or imported implicitly.
 
-On OpenCode Desktop 2.2.1+, open **Quota & Usage** in the panel; web access is off by default there. On supported OpenCode hosts below 2.2.1, including 2.2.0, the full Native panel is unavailable and web access is on by default. An explicit `dashboard.enabled` value always wins: add `"dashboard": { "enabled": true }` to the canonical file above, restart OpenCode, then open <http://localhost:4144/quota>. There is no separate TUI entry to add. See [Web dashboard](configuration.md#web-dashboard) for the recovery edit and fixed-port behavior.
+On OpenCode Desktop 2.6.0 and newer, open **Quota & Usage** in the panel; web access is off by default there. An explicit `dashboard.enabled` value always wins: add `"dashboard": { "enabled": true }` to the canonical file above, restart OpenCode, then open <http://localhost:4144/quota>. There is no separate TUI entry to add. See [Web dashboard](configuration.md#web-dashboard) for the recovery edit and fixed-port behavior.
 
 ## First settings
 
@@ -57,11 +57,11 @@ The dashboard reads its canonical settings from:
 ~/.config/opencode/opencode-quota-gui/config.jsonc
 ```
 
-A fresh setup works with defaults. The browser dashboard follows the OpenCode host version: on by default below 2.2.1 (including 2.2.0), off by default at 2.2.1 and newer. A missing or unparseable host version fails closed when the setting is absent; a valid explicit `dashboard.enabled` value still overrides host detection. A malformed canonical file or invalid setting fails closed. Set `dashboard.enabled` in that file to override either version default; changes apply after an OpenCode restart. Open the [Configuration](configuration.md) guide to set provider selection, display mode, accounting detail, web access, or a custom provider. Settings changes write only this canonical file; see [Settings and privacy](../../README.md#settings-and-privacy). Behavior settings are always global, even when the plugin entry is project-local.
+A fresh setup works with defaults. The browser dashboard is off by default on every supported host, which is OpenCode Desktop 2.6.0 and newer. A missing or unparseable host version fails closed when the setting is absent; a valid explicit `dashboard.enabled` value still overrides host detection. A malformed canonical file or invalid setting fails closed. Set `dashboard.enabled` in that file to override either version default; changes apply after an OpenCode restart. Open the [Configuration](configuration.md) guide to set provider selection, display mode, accounting detail, web access, or a custom provider. Settings changes write only this canonical file; see [Settings and privacy](../../README.md#settings-and-privacy). Behavior settings are always global, even when the plugin entry is project-local.
 
 ## Requirements
 
-- OpenCode `>= 2.0.16 < 2.5.0`. The full Native Desktop integration ships from v1.3.0 and requires OpenCode Desktop 2.2.1+; supported older hosts use the browser dashboard fallback. This package does not support OpenCode 1.
+- OpenCode `>=2.6.0 <3`, which is what this tree declares. The Psychoscript GUI folder ships in **2.x**, the next major release: the owner's version bump is the precondition, so an install of 1.4.0 loads the server plugin and not the GUI. That release needs OpenCode Desktop 2.6.0 or newer, the first host that loads such a folder; hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. This package does not support OpenCode 1.
 - Node.js `22.13+` (or `23.4+` on Node 23), whether you run the package with `npx` or from a local checkout.
 
 ## Local checkout (development)

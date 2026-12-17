@@ -108,6 +108,12 @@ const publishWorkflow = parse(
   await readFile(new URL("../.github/workflows/publish-npm.yml", import.meta.url), "utf8"),
 ) as Workflow;
 const readme = await readFile(new URL("../README.md", import.meta.url), "utf8");
+/** The prose places that state the OpenCode version support. */
+const versionSupportDocs = await Promise.all(
+  ["../README.md", "../docs/readme/manual-install.md", "../docs/readme/updating.md"].map((path) =>
+    readFile(new URL(path, import.meta.url), "utf8"),
+  ),
+);
 const packedSmoke = await readFile(
   new URL("../scripts/smoke-packed-package.mjs", import.meta.url),
   "utf8",
@@ -118,7 +124,7 @@ const packedRealOtelFixture = await readFile(
 );
 
 const VERIFY_COMMAND =
-  "pnpm run check && pnpm run dup:check && pnpm run verify:typescript-version && pnpm run verify:v4-history && pnpm run typecheck && pnpm run build && pnpm run verify:native-gui-bundle && pnpm test && pnpm run test:four-surfaces && pnpm run verify:package-contents";
+  "pnpm run check && pnpm run dup:check && pnpm run verify:typescript-version && pnpm run verify:v4-history && pnpm run typecheck && pnpm run build && pnpm run verify:psychoscript-bundle && pnpm test && pnpm run test:four-surfaces && pnpm run verify:package-contents";
 const NPM_PUBLISH_GUARD = "${{ vars.NPM_PUBLISH_ENABLED == 'true' && inputs.publish == true }}";
 const TAG_REF = "refs/tags/${{ inputs.tag }}";
 // Use Git Bash on Windows, not the WSL launcher that can reinterpret native paths.
@@ -138,7 +144,7 @@ const VERIFY_COMPONENT_COMMANDS = [
   "pnpm run verify:v4-history",
   "pnpm run typecheck",
   "pnpm run build",
-  "pnpm run verify:native-gui-bundle",
+  "pnpm run verify:psychoscript-bundle",
   "pnpm test",
   "pnpm run test:four-surfaces",
   "pnpm run verify:package-contents",
@@ -205,9 +211,9 @@ describe("package manifest compatibility", () => {
     expect(pkg.devDependencies?.yaml).toBe("^2.8.3");
   });
 
-  it("keeps the Desktop SDK pinned and bounds the server peer to tested hosts", () => {
-    expect(pkg.peerDependencies?.["@opencode/plugin"]).toBe(">=2.0.16 <2.5.0");
-    expect(pkg.devDependencies?.["@opencode/plugin"]).toBe("2.4.1");
+  it("keeps the Psychoscript SDK pinned and bounds the server peer to tested hosts", () => {
+    expect(pkg.peerDependencies?.["@opencode/plugin"]).toBe(">=2.6.0 <3");
+    expect(pkg.devDependencies?.["@opencode/plugin"]).toBe("2.6.0");
     for (const dependencies of [
       pkg.dependencies,
       pkg.devDependencies,
@@ -218,7 +224,10 @@ describe("package manifest compatibility", () => {
       expect(dependencies ?? {}).not.toHaveProperty("@opentui/solid");
     }
     expect(readme).toContain("Node.js `22.13+` or `23.4+`");
-    expect(readme).toContain("OpenCode `>= 2.0.16 < 2.5.0`");
+    // The same peer range, ceiling included, in every document that states it.
+    for (const document of versionSupportDocs) {
+      expect(document).toContain("`>=2.6.0 <3`");
+    }
     expect(readme).not.toContain("OpenCode `>= 1.4.3`");
     expect(pkg.engines).not.toHaveProperty("opencode");
   });
@@ -226,10 +235,8 @@ describe("package manifest compatibility", () => {
   it("keeps the TypeScript 7 toolchain explicit without peer suppressions", () => {
     expect(tsconfig.compilerOptions?.types).toEqual(["node"]);
     expect(typescriptValidator).toContain('const EXPECTED_TYPESCRIPT_VERSION = "7.0.2";');
-    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_SDK_VERSION = "2.4.1";');
-    expect(typescriptValidator).toContain(
-      'const EXPECTED_PLUGIN_PEER_VERSION = ">=2.0.16 <2.5.0";',
-    );
+    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_SDK_VERSION = "2.6.0";');
+    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_PEER_VERSION = ">=2.6.0 <3";');
     expect(typescriptValidator).not.toMatch(/@opentui|bun-ffi-structs|Known unmet peer/);
     expect(typescriptValidator).not.toMatch(/TypeScript v4 freeze|\^5\.9/);
     expect(pkg.pnpm?.peerDependencyRules).toBeUndefined();
@@ -356,7 +363,7 @@ describe("package manifest compatibility", () => {
     }
   });
 
-  it("appends the browser and Desktop GUI builds and covers all TypeScript projects", async () => {
+  it("appends the browser and Psychoscript GUI builds and covers all TypeScript projects", async () => {
     // Identity is captured once; the runner retains the backend order and appends Vite.
     // gui.build-identity.test.ts additionally executes this order with synthetic tools.
     expect(pkg.scripts?.build).toBe("node scripts/build-identity.mjs");
@@ -371,7 +378,8 @@ describe("package manifest compatibility", () => {
       "writeBuildIdentity(root, identity)",
       'run("scripts/copy-data.mjs")',
       'run("node_modules/vite/bin/vite.js", "build", "--config", "vite.ui.config.mjs")',
-      'run("node_modules/vite/bin/vite.js", "build", "--config", "vite.native.config.mjs")',
+      'run("node_modules/vite/bin/vite.js", "build", "--config", "vite.psychoscript.config.mjs")',
+      'run("scripts/copy-psychoscript-manifest.mjs")',
     ];
     let previous = -1;
     for (const step of steps) {
@@ -380,11 +388,18 @@ describe("package manifest compatibility", () => {
       previous = position;
     }
     expect(pkg.scripts?.["build:ui"]).toBe("vite build --config vite.ui.config.mjs");
-    expect(pkg.scripts?.["build:gui"]).toBe("vite build --config vite.native.config.mjs");
+    expect(pkg.scripts?.["build:psychoscript"]).toBe(
+      "vite build --config vite.psychoscript.config.mjs",
+    );
+    expect(pkg.scripts).not.toHaveProperty("build:gui");
+    expect(pkg.scripts).not.toHaveProperty("verify:native-gui-bundle");
     expect(pkg.scripts?.["verify:ui-bundle"]).toBe("node scripts/verify-ui-bundle.mjs");
+    expect(pkg.scripts?.["verify:psychoscript-bundle"]).toBe(
+      "node scripts/verify-psychoscript-bundle.mjs",
+    );
     // Typecheck runs the backend, browser UI and Desktop GUI projects.
     expect(pkg.scripts?.typecheck).toBe(
-      "tsc --noEmit && tsc -p tsconfig.ui.json && tsc -p tsconfig.native.json",
+      "tsc --noEmit && tsc -p tsconfig.ui.json && tsc -p tsconfig.shared.json && tsc -p tsconfig.psychoscript.json",
     );
   });
 
