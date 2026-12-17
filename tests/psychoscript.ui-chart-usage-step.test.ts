@@ -17,7 +17,8 @@
  * crosshair is deliberately absent, because the overlay draws it from the geometry
  * without a second image.
  */
-import { describe, expect, it } from "vitest";
+import Module from "node:module";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { AccountingMetric } from "../src/contracts/dashboard.js";
 import type { RowId } from "../src/contracts/identity.js";
 import type {
@@ -42,6 +43,7 @@ import { buildUsageStepGeometry as buildDashboardGeometry } from "../src/ui/usag
 import { buildUsageStepGeometry, type UsageStepGeometry } from "../src/ui/usage-step-geometry.js";
 import { buildUsageChartGrid as buildDashboardGrid } from "../src/ui/usage-step-grid.js";
 import { chooseUsageTimeStepMs } from "../src/ui/usage-time-step-ladder.js";
+import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -820,5 +822,430 @@ describe("the figure", () => {
     expect(chart.geometry.unavailable).toEqual([
       { startMs: payload.axis.startMs, endMs: payload.axis.endMs },
     ]);
+  });
+});
+
+/* The surface ----------------------------------------------------------------- */
+
+/**
+ * The figure as the host can draw it: one image, one surface, one node over it.
+ *
+ * v1.4.0's chart was live DOM, so its crosshair was a stroke inside the `<svg>`
+ * and a pointer move re-rendered the whole figure. The host has no path or circle
+ * node, so the figure is `Images.FromSvg` and the crosshair is a box over the
+ * surface. These tests hold the view to what that costs: a decode per payload and
+ * not per pointer move, the release of an image only after its replacement exists,
+ * the crosshair taken from the geometry rather than from a second build, and the
+ * readout the dashboard printed on hover.
+ *
+ * The host library is the shared render fixture, plus `surface`: the fixture
+ * records `box`, `row` and `text`, and a surface carries the handlers this file
+ * drives.
+ */
+
+/** One node the fake library handed back: its kind and the arguments it took. */
+type RenderedNode = ReturnType<typeof hostUi.box>;
+
+/** `ui.surface`: the props whole, so a test can call the handlers it was given. */
+function surface(props: Record<string, unknown>): RenderedNode {
+  return { kind: "surface", args: [props] };
+}
+
+const HOST_LIBRARY = { ...hostUi, surface };
+
+function installHostLibrary(): () => void {
+  const loader = Module as unknown as {
+    _load(request: string, parent: unknown, isMain: boolean): unknown;
+  };
+  const load = loader._load;
+  loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
+    if (request === "@opencode/ui") return HOST_LIBRARY;
+    return load.call(this, request, parent, isMain);
+  };
+  return () => {
+    loader._load = load;
+  };
+}
+
+let restoreHostLibrary: () => void;
+let viewModule: typeof import("../src/psychoscript/ui/charts/usage-step-chart-view.js");
+
+beforeAll(async () => {
+  restoreHostLibrary = installHostLibrary();
+  viewModule = await import("../src/psychoscript/ui/charts/usage-step-chart-view.js");
+});
+
+afterAll(() => {
+  restoreHostLibrary();
+});
+
+/** The children a node drew: the last argument, when it is a list. */
+function childrenOf(node: unknown): unknown[] {
+  if (node === null || typeof node !== "object") return [];
+  const args = (node as RenderedNode).args;
+  const last = args[args.length - 1];
+  return Array.isArray(last) ? last : [];
+}
+
+/** Every node under one, itself included, in draw order. */
+function descendants(node: unknown): RenderedNode[] {
+  const found: RenderedNode[] = [];
+  const visit = (current: unknown): void => {
+    if (current === null || typeof current !== "object") return;
+    const rendered = current as RenderedNode;
+    if (typeof rendered.kind !== "string") return;
+    found.push(rendered);
+    for (const child of childrenOf(rendered)) visit(child);
+  };
+  visit(node);
+  return found;
+}
+
+function allOf(node: unknown, kind: string): RenderedNode[] {
+  return descendants(node).filter((rendered) => rendered.kind === kind);
+}
+
+/** Every string a node draws, in draw order. */
+function texts(node: unknown): string[] {
+  return allOf(node, "text").map((rendered) => String(rendered.args[0]));
+}
+
+/** The one surface in a tree, as the props it was given. */
+function surfaceProps(node: unknown): Record<string, unknown> {
+  const drawn = allOf(node, "surface");
+  expect(drawn).toHaveLength(1);
+  return (drawn[0]?.args[0] ?? {}) as Record<string, unknown>;
+}
+
+/** The readout row: the only row in the tree laid out with a gap. */
+function readoutTexts(node: unknown): string[] {
+  const row = allOf(node, "row").find((rendered) => {
+    const props = rendered.args[0] as { gap?: number } | undefined;
+    return props?.gap === 12;
+  });
+  return row === undefined ? [] : texts(row);
+}
+
+interface FakeImages {
+  /** Every SVG handed to `FromSvg`, in decode order. */
+  readonly created: string[];
+  /** Every image handed to `Release`, in release order. */
+  readonly released: unknown[];
+  /** The calls themselves, so their order can be read: `FromSvg` before `Release`. */
+  readonly order: string[];
+  readonly service: { FromSvg(svg: string): unknown; Release(image: unknown): void };
+}
+
+/** The host's image cache: it hands out ids and records what the view did with them. */
+function fakeImages(): FakeImages {
+  let next = 0;
+  const created: string[] = [];
+  const released: unknown[] = [];
+  const order: string[] = [];
+  const service = {
+    FromSvg(svg: string): unknown {
+      next += 1;
+      created.push(svg);
+      order.push("FromSvg");
+      return { id: next };
+    },
+    Release(image: unknown): void {
+      released.push(image);
+      order.push("Release");
+    },
+  };
+  return { created, released, order, service };
+}
+
+type ViewInput = Parameters<typeof buildUsageStepChart>[0] & { version?: string };
+type View = ReturnType<typeof viewModule.createUsageStepChartView>;
+
+function viewFor(images: FakeImages): { view: View; fires: number[] } {
+  const fires: number[] = [];
+  const view = viewModule.createUsageStepChartView({
+    images: images.service as unknown as Parameters<
+      typeof viewModule.createUsageStepChartView
+    >[0]["images"],
+    fire: () => {
+      fires.push(fires.length);
+    },
+  });
+  return { view, fires };
+}
+
+/** The payload every case here draws: the five-hour window, read as remaining. */
+function chartInput(overrides: Partial<ViewInput> = {}): ViewInput {
+  return {
+    window: fiveHourWindow(),
+    accountLabel: "Copilot",
+    mode: "remaining",
+    range: "current",
+    nowMs: DST_DAY + 5 * HOUR,
+    offsetAt: zoneOffset("Europe/London"),
+    palette: PALETTE,
+    ...overrides,
+  };
+}
+
+/** The keys a focused surface receives, and the step they land on. */
+function driver(view: View, input: ViewInput) {
+  const key = (value: string): void => {
+    const props = surfaceProps(view.render(input));
+    (props.onKeyDown as (event: { key: string }) => void)({ key: value });
+  };
+  return {
+    key,
+    /** Home, then forward: the step at an index, whatever the last one was. */
+    goTo(index: number): void {
+      key("Home");
+      for (let step = 0; step < index; step += 1) key("ArrowRight");
+      expect(view.inspected()).toBe(index);
+    },
+    readout(): string[] {
+      return readoutTexts(view.render(input));
+    },
+  };
+}
+
+describe("the usage step chart surface", () => {
+  it("decodes one image per payload, not one per frame", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const input = chartInput();
+    view.render(input);
+    view.render(input);
+    view.render({ ...input, nowMs: input.nowMs });
+    expect(images.created).toHaveLength(1);
+    expect(images.order).toEqual(["FromSvg"]);
+    // Nothing moved, so nothing asked the host to draw again either.
+    expect(fires).toHaveLength(0);
+    view.dispose();
+  });
+
+  it("decodes the next figure before releasing the one on screen", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    view.render(input);
+    view.render({ ...input, nowMs: input.nowMs + MINUTE });
+    // The frame that draws the new image is the first that no longer draws the
+    // old one, so the release follows the decode and never precedes it.
+    expect(images.order).toEqual(["FromSvg", "FromSvg", "Release"]);
+    expect(images.released).toEqual([{ id: 1 }]);
+    view.dispose();
+  });
+
+  it("rebuilds when the reading, the mode or the caller's version moves", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    view.render(input);
+    view.render(input);
+    expect(images.created).toHaveLength(1);
+    view.render({ ...input, mode: "used" });
+    expect(images.created).toHaveLength(2);
+    view.render({ ...input, mode: "used", version: "dark" });
+    expect(images.created).toHaveLength(3);
+    const replaced = {
+      ...input.window,
+      points: input.window.points.map((point, index) =>
+        index === 0 ? { ...point, remainingPercent: 40 } : point,
+      ),
+    };
+    // A replaced reading moves the line: a version that only counted the points
+    // would leave the old figure on screen.
+    view.render({ ...input, mode: "used", version: "dark", window: replaced });
+    expect(images.created).toHaveLength(4);
+    view.dispose();
+  });
+
+  it("moves the crosshair from the pointer without redrawing the figure", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const input = chartInput();
+    const chart = buildUsageStepChart(input);
+    view.render(input);
+    const props = surfaceProps(view.render(input));
+    const move = props.onPointerMove as (event: {
+      inside: boolean;
+      nx: number;
+      ny: number;
+    }) => void;
+    move({ inside: true, nx: 0.5, ny: 0.5 });
+    expect(fires).toHaveLength(1);
+    expect(view.inspected()).toBe(chart.geometry.stepAtX(0.5 * chart.size.width));
+    // The pointer cost a node, not a decode.
+    expect(images.created).toHaveLength(1);
+    const index = view.inspected();
+    expect(index).toBeTypeOf("number");
+    const step = chart.geometry.timeSteps[index as number];
+    const share = (chart.geometry.xForMs(step?.anchorMs ?? 0) / chart.size.width) * 100;
+    const drawn = view.render(input);
+    const spacer = allOf(drawn, "box").find((rendered) => {
+      const own = rendered.args[0] as { w?: string } | undefined;
+      return own?.w === `${share}%`;
+    });
+    expect(spacer).toBeDefined();
+    // The surface still draws the image it already had.
+    expect(surfaceProps(drawn).image).toEqual({ id: 1 });
+    view.dispose();
+  });
+
+  it("walks the steps with the keys the dashboard's slider answered", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const input = chartInput();
+    const chart = buildUsageStepChart(input);
+    const count = chart.geometry.timeSteps.length;
+    expect(count).toBeGreaterThan(3);
+    const keys = driver(view, input);
+    keys.key("End");
+    expect(view.inspected()).toBe(count - 1);
+    keys.key("Home");
+    expect(view.inspected()).toBe(0);
+    keys.key("ArrowRight");
+    expect(view.inspected()).toBe(1);
+    keys.key("ArrowDown");
+    expect(view.inspected()).toBe(2);
+    keys.key("ArrowLeft");
+    expect(view.inspected()).toBe(1);
+    keys.key("ArrowUp");
+    expect(view.inspected()).toBe(0);
+    // The ends hold: a key past them is the end it is already on.
+    keys.key("ArrowLeft");
+    expect(view.inspected()).toBe(0);
+    keys.key("End");
+    keys.key("ArrowRight");
+    expect(view.inspected()).toBe(count - 1);
+    // Seven moves of nine presses: the ends hold, so the two past them do not.
+    expect(fires).toHaveLength(7);
+    expect(images.created).toHaveLength(1);
+    view.dispose();
+  });
+
+  it("reads the inspected step the way the dashboard's tooltip did", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const chart = buildUsageStepChart(input);
+    const keys = driver(view, input);
+    keys.goTo(0);
+    const first = keys.readout();
+    expect(first[0]).toBe("29 Mar 00:00–00:30");
+    expect(first).toContain("Remaining 100.00%");
+    // One burn later: the step's own drop, signed as the remaining plot reads it.
+    keys.goTo(1);
+    const second = keys.readout();
+    expect(second).toContain("Remaining 90.00%");
+    expect(second).toContain("−10%");
+    // A step that is not simply observed says what it is
+    // (`74e8fcfd:src/ui/components/usage-window-chart.tsx:81-97`).
+    const boundary = chart.geometry.timeSteps.findIndex((step) => step.kind !== "observed");
+    expect(boundary).toBeGreaterThan(-1);
+    keys.goTo(boundary);
+    // The fixture's reset link carries no instant, and the dashboard said so in
+    // words rather than drawing an empty boundary
+    // (`74e8fcfd:src/ui/components/usage-window-chart.tsx:81-97`).
+    expect(keys.readout()).toContain("Reset time unknown");
+    const linked = fiveHourWindow();
+    const placed: ViewInput = {
+      ...input,
+      window: {
+        ...linked,
+        links: linked.links.map((link, index) =>
+          index === 2
+            ? ({
+                kind: "boundary",
+                boundary: "reset",
+                atMs: linked.points[3]?.startMs,
+              } as UsageLink)
+            : link,
+        ),
+      },
+    };
+    const placedChart = buildUsageStepChart(placed);
+    const placedBoundary = placedChart.geometry.timeSteps.findIndex(
+      (step) => step.boundary === "reset" && step.boundaryAtMs !== undefined,
+    );
+    expect(placedBoundary).toBeGreaterThan(-1);
+    const placedView = viewFor(images);
+    const placedKeys = driver(placedView.view, placed);
+    placedKeys.goTo(placedBoundary);
+    expect(placedKeys.readout()).toContain("Reset");
+    placedView.view.dispose();
+    view.dispose();
+  });
+
+  it("hands the host a filled, focusable surface named after the step", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const keys = driver(view, input);
+    const idle = surfaceProps(view.render(input));
+    expect(idle.focusable).toBe(true);
+    expect(idle.fit).toBe("fill");
+    expect(idle.h).toBe(USAGE_STEP_CHART_SIZE.height);
+    expect(idle.w).toBe("full");
+    expect(idle.image).toEqual({ id: 1 });
+    expect(String(idle.label).length).toBeGreaterThan(0);
+    keys.goTo(1);
+    const named = surfaceProps(view.render(input));
+    expect(String(named.label)).toContain("Remaining 90.00%");
+    view.dispose();
+  });
+
+  it("draws an empty stage, and says so, when the window has no reading", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const empty = buildWindow({
+      label: "5h",
+      rowKey: "five_hour",
+      metric: { kind: "window", window: "five_hour" },
+      axis: { startMs: DST_DAY, endMs: DST_DAY + 5 * HOUR },
+      points: [],
+      links: [],
+    });
+    const drawn = view.render(chartInput({ window: empty }));
+    expect(images.order).toEqual([]);
+    expect(texts(drawn)).toContain("No history in this range.");
+    expect(surfaceProps(drawn).image).toBeUndefined();
+    expect(texts(drawn)).not.toContain("Remaining 100.00%");
+    view.dispose();
+  });
+
+  it("releases the figure when a range with no reading replaces it", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const empty = buildWindow({
+      label: "5h",
+      rowKey: "five_hour",
+      metric: { kind: "window", window: "five_hour" },
+      axis: { startMs: DST_DAY, endMs: DST_DAY + 5 * HOUR },
+      points: [],
+      links: [],
+    });
+    view.render(input);
+    const drawn = view.render({ ...input, window: empty });
+    expect(images.order).toEqual(["FromSvg", "Release"]);
+    // The surface draws nothing rather than an id the cache already freed.
+    expect(surfaceProps(drawn).image).toBeUndefined();
+    view.dispose();
+    expect(images.released).toHaveLength(1);
+  });
+
+  it("frees its image once, when the view goes away", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const image = surfaceProps(view.render(input)).image;
+    view.render(input);
+    view.dispose();
+    expect(images.released).toEqual([image]);
+    expect(view.inspected()).toBeUndefined();
+    view.dispose();
+    expect(images.released).toHaveLength(1);
+    view.render(input);
+    expect(surfaceProps(view.render(input)).image).toEqual({ id: 2 });
   });
 });
