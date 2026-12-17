@@ -38,6 +38,11 @@ import type { UsageActivitySnapshot } from "../src/contracts/usage.js";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
 import { createDataTokens } from "../src/psychoscript/data/tokens.js";
 import { createSurface } from "../src/psychoscript/ui/surface.js";
+import type { CacheObserverClassification } from "../src/shared/cache-observer.js";
+import type {
+  CacheObserverModelMismatch,
+  CacheObserverRuntime,
+} from "../src/shared/cache-observer-runtime.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 /* The fake view ------------------------------------------------------------- */
@@ -1112,24 +1117,80 @@ describe("the dates the panel draws", () => {
 /* The composer pill --------------------------------------------------------- */
 
 /**
+ * The window's cache observer, as the pill reads it.
+ *
+ * The pill is the one contribution that reads a runtime rather than a surface
+ * read, so the test hands `registerContributions` this: one value the test sets,
+ * the two subscriptions the pill takes, and the seams it asks for. Its readings
+ * are the ones v1.4.0's pill drew from (`74e8fcfd:src/native/cache-pill*`).
+ */
+function createCacheObserverStub(
+  state: {
+    observed?: CacheObserverClassification;
+    status?: "busy" | "idle" | "unknown";
+    mismatch?: CacheObserverModelMismatch;
+  } = {},
+): CacheObserverRuntime {
+  return {
+    query: () => state.observed,
+    subscribe: () => () => {},
+    status: () => state.status ?? "idle",
+    metadata: () => undefined,
+    modelMismatch: () => state.mismatch ?? { status: "unknown" },
+    transport: () => ({ rpc: "live", hostEvents: "observed" }),
+    subscribeChildren: () => () => {},
+    // A resolved history read with nothing in it: the pill says unknown.
+    bootstrapHistory: () => Promise.resolve(),
+  } as unknown as CacheObserverRuntime;
+}
+
+/** One completed call, as the observer classifies it, at `now`. */
+function observedCall(now: number, ratio: number): CacheObserverClassification {
+  return {
+    color: "green",
+    reason: "estimated-reuse-within-ttl",
+    primaryCacheReadTelemetry: "available",
+    primaryCacheReadRatio: { value: ratio, observedAtMs: now - 30_000 },
+    ttlEstimate: {
+      kind: "configured",
+      ttlMs: 300_000,
+      source: "Current host settings snapshot",
+      reference: "test",
+      assumption: "configured window",
+      dispatchAtMs: now - 30_000,
+      deadlineAtMs: now + 270_000,
+    },
+  };
+}
+
+/**
  * The window a contribution registers on.
  *
  * Every `Add*` returns the handle the host hands back, and the pill's records
  * what was asked of it: `Refresh` is the only way the host is told to call
- * `show` again for a contribution of this kind (`opencode.d.ts:402-403`).
+ * `show` again for a contribution of this kind (`opencode.d.ts:402-403`), and
+ * the popover's own body comes back through `renderMenu`.
  */
 function createContributionHost() {
   const pills: {
     id: string;
     show: (props: { sessionId: string; directory: string }) => unknown;
-    run?: (props: { sessionId: string; directory: string }) => void;
+    renderMenu?: (view: unknown, props: { sessionId: string; directory: string }) => unknown;
   }[] = [];
   const refreshes: string[] = [];
+  const disposals: (() => void)[] = [];
   const handle = (kind: string) => ({
     Withdraw: () => undefined,
     Refresh: () => refreshes.push(kind),
   });
   const ctx = {
+    /** The window's disposal edge, which the pill releases its interest on. */
+    Disposing: {
+      Connect(callback: () => void) {
+        disposals.push(callback);
+        return { Connected: true, Disconnect: () => undefined };
+      },
+    },
     AddComposerPill(spec: (typeof pills)[number]) {
       pills.push(spec);
       return handle("pill");
@@ -1140,76 +1201,100 @@ function createContributionHost() {
     AddCommand: () => handle("command"),
     AddMenuItem: () => handle("menu-item"),
   };
-  return { ctx, pills, refreshes };
+  return { ctx, pills, refreshes, disposals };
 }
 
 describe("the composer pill", () => {
-  async function pillFor(harness: ReturnType<typeof createHarness>, sessionId = "ses_root") {
-    const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface);
-    harness.surface.reads.session(sessionId).ensure();
-    await harness.settleReads();
-    const spec = host.pills[0];
-    return { host, spec, props: { sessionId, directory: "/workspace" } };
-  }
+  const pillProps = (sessionId = "ses_root") => ({ sessionId, directory: "/workspace" });
 
-  it("draws the share the session's answer carries, and nothing before it", () => {
+  it("draws v1.4.0's unknown state before any observation, never a placeholder number", async () => {
     const harness = createHarness();
     const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface);
+    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
 
-    // Nothing has answered: the row shows no placeholder it cannot keep.
-    expect(host.pills[0].show({ sessionId: "ses_root", directory: "/w" })).toBeNull();
+    // Nothing has answered: the one history read is in flight, as v1.4.0 showed
+    // it, and the pill is drawn the whole time (it has no hidden state).
+    expect(host.pills[0].show(pillProps())).toEqual({
+      label: "TTL — · Cache · Loading…",
+      icon: "archive",
+      title: "TTL — · Cache · Loading…",
+    });
+    await harness.settleReads();
+    expect(host.pills[0].show(pillProps())).toEqual({
+      label: "TTL — · Cache unknown",
+      icon: "archive",
+      title: "TTL — · Cache unknown",
+    });
   });
 
-  it("labels the share as a cache percentage, toned by the two thresholds", async () => {
-    // The fixture reads 0 cache tokens of 600 prompt tokens.
-    const empty = await pillFor(createHarness());
-    expect(empty.spec.show(empty.props)).toEqual({
-      label: "Cache 0%",
+  it("draws the observer's share, its reuse word and its tone", () => {
+    const now = Date.now();
+    const harness = createHarness();
+    const host = createContributionHost();
+    registerContributions(
+      host.ctx as never,
+      harness.surface,
+      createCacheObserverStub({ observed: observedCall(now, 0.987) }),
+    );
+
+    expect(host.pills[0].show(pillProps())).toEqual({
+      label: "TTL ~4:30 · Cache 98.70% · Hit",
       icon: "archive",
-      tone: "warning",
-      title: "Cache 0% of this session's prompt tokens came from cache",
+      tone: "success",
+      title: "TTL ~4:30 · Cache 98.70% · Hit",
     });
+    host.pills[0]?.show?.(pillProps());
+  });
 
-    // 90% or more is a hit, below 50% a miss, and between them the pill is
-    // neutral: the bounds are the pill's own, and they are what it draws.
-    const hit = await pillFor(
-      createHarness({}, {}, { session: { ownSummary: { ...tokens(1200, 0), cacheRead: 5400 } } }),
+  it("carries the model-mismatch tone and sentence from the runtime", () => {
+    const now = Date.now();
+    const harness = createHarness();
+    const host = createContributionHost();
+    registerContributions(
+      host.ctx as never,
+      harness.surface,
+      createCacheObserverStub({
+        observed: observedCall(now, 0.8),
+        mismatch: {
+          status: "mismatched",
+          selectedModel: { providerID: "openai", id: "gpt-5" },
+          cacheRoute: { providerID: "anthropic", id: "claude-sonnet" },
+        },
+      }),
     );
-    expect(hit.spec.show(hit.props)).toMatchObject({ tone: "success" });
-    expect((hit.spec.show(hit.props) as { label: string }).label).toBe("Cache 90%");
 
-    const partial = await pillFor(
-      createHarness({}, {}, { session: { ownSummary: { ...tokens(1200, 0), cacheRead: 1400 } } }),
-    );
-    expect(partial.spec.show(partial.props)).toEqual({
-      label: "Cache 70%",
-      icon: "archive",
-      title: "Cache 70% of this session's prompt tokens came from cache",
+    expect(host.pills[0].show(pillProps())).toMatchObject({
+      tone: "danger",
+      title: "Selected model differs from the last observed route.",
     });
   });
 
   it("asks the host to call it again when the surface redraws", async () => {
     const harness = createHarness();
     const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface);
+    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
     expect(host.refreshes).toEqual([]);
 
-    // The share arrives with the session answer's settle, and the redraw it
-    // asks for is the one signal the pill can give the host: without
-    // `Contribution.Refresh` the capsule keeps the `null` it first drew.
+    // A settle asks for a frame, and the redraw is the one signal the pill can
+    // give the host: without `Contribution.Refresh` the capsule keeps what it
+    // first drew.
     harness.surface.reads.session("ses_root").ensure();
     await harness.settleReads();
     expect(host.refreshes).toEqual(["pill"]);
   });
 
-  it("opens the session it was pressed on, in the panel", async () => {
+  it("opens the session a popover row is pressed on, in the panel", () => {
     const harness = createHarness();
     const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface);
+    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
 
-    host.pills[0].run?.({ sessionId: "ses_other", directory: "/workspace" });
+    const menu = host.pills[0].renderMenu?.(harness.view, pillProps("ses_other"));
+    const row = pressablesOf(menu).find(
+      (node) => (node.args[1] as { key?: string }).key === "body-ses_other",
+    );
+    if (row === undefined) throw new Error("no session row in the popover");
+    (row.args[1] as { onPress: () => void }).onPress();
+
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
   });
 });

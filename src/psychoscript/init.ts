@@ -54,7 +54,10 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     signal,
   });
 
-  registerContributions(ctx, surface);
+  // The cache observer is the layer's own runtime, so the contributions take it
+  // as an argument: no host service answers the same question, and the pill
+  // that draws it must read the one runtime the events were delivered to.
+  registerContributions(ctx, surface, data.cacheObserver.runtime);
 
   // The window's half is going away; the event stream, the held viewers and the
   // notification policy stop with it rather than outliving the interface.

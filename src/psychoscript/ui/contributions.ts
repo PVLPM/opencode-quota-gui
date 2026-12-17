@@ -4,11 +4,16 @@
  * Their placements are the ones the dashboard has always had, so a window
  * upgraded from the old bundle finds the strip where it was, the panel on the
  * same menu row and the cache pill above the same composer. Nothing here holds
- * state: each contribution renders from the surface, which the setup closure
- * owns for the window's lifetime.
+ * view state: each contribution renders from the surface, and the one object
+ * that does hold state — the cache pill — keeps it for the window's lifetime
+ * and releases it with the window.
+ *
+ * The cache observer is an argument rather than a service: it is the window's
+ * own runtime (`GuiData.cacheObserver`), created by the setup that creates the
+ * surface, and no host service answers the same question.
  */
-import { formatPercent } from "../../ui/format.js";
-import { cacheShare } from "./model.js";
+import type { CacheObserverRuntime } from "../../shared/cache-observer-runtime.js";
+import { CACHE_PILL_ID, CACHE_PILL_ORDER, createCachePill } from "./cache-pill.js";
 import { renderPanel } from "./panel.js";
 import { renderSessionHeader } from "./session-header.js";
 import { renderSettingsPage, SETTINGS_ENTRIES } from "./settings-page.js";
@@ -17,56 +22,49 @@ import { PANEL_ID, SETTINGS_PAGE_ID, type Surface } from "./surface.js";
 /** The palette category both the command and its menu row live under. */
 const COMMAND_ID = "open-dashboard";
 const SLOT_ID = "session-quota";
-const PILL_ID = "cache";
 
-/** The tone a cache share takes: a hit is not a warning, a miss is. */
-function cacheTone(share: number): Tone | undefined {
-  if (share >= 90) return "success";
-  if (share < 50) return "warning";
-  return undefined;
-}
-
-/**
- * The pill above the composer: how much of this session's prompt came from
- * cache. It draws nothing until the session's own totals have arrived, so the
- * row never shows a placeholder it cannot keep.
- */
-function cachePill(surface: Surface, props: ComposerPillProps): ComposerPillView | null {
-  const read = surface.reads.session(props.sessionId);
-  read.ensure();
-  const share = cacheShare(read.data()?.ownSummary);
-  if (share === undefined) return null;
-  const label = `Cache ${formatPercent(share)}`;
-  const tone = cacheTone(share);
-  return {
-    label,
-    icon: "archive",
-    ...(tone === undefined ? {} : { tone }),
-    title: `${label} of this session's prompt tokens came from cache`,
-  };
-}
-
-export function registerContributions(ctx: WindowContext, surface: Surface): void {
-  // 6. The composer pill: pressing it opens the session and reveals the panel.
-  const pill = ctx.AddComposerPill({
-    id: PILL_ID,
-    order: 10,
-    show: (props) => cachePill(surface, props),
-    run: (props) => {
-      surface.openSessionPanel(props.sessionId);
+export function registerContributions(
+  ctx: WindowContext,
+  surface: Surface,
+  cacheObserver: CacheObserverRuntime,
+): void {
+  // 6. The composer pill: v1.4.0's cache observation, read from the window's own
+  // runtime (`src/psychoscript/ui/cache-pill.ts`). Its rows open sessions, so
+  // the pill needs no `run`: the host ignores one beside a `renderMenu`
+  // (`opencode.d.ts:7766-7768`) and a press opens the popover instead.
+  const cache = createCachePill(
+    {
+      // The routed session is the host's own record; a host without `Sessions`
+      // routes nothing, and the pill then reads the session it is asked about.
+      routed: () => surface.sessions?.Routed()?.id,
+      // Wall-clock times follow the window's zone, as v1.4.0's did: the pill has
+      // no payload to carry an offset table (`src/psychoscript/ui/surface.ts:139-151`).
+      zoneOffset: () => surface.zoneOf(undefined),
+      fire: surface.fire,
+      openSession: (sessionId) => surface.openSessionPanel(sessionId),
     },
+    cacheObserver,
+  );
+  const pill = ctx.AddComposerPill({
+    id: CACHE_PILL_ID,
+    order: CACHE_PILL_ORDER,
+    show: (props) => cache.show(props),
+    renderMenu: (view, props) => cache.renderMenu(view, props),
   });
   // The host calls a contribution's `show` again when its `Refresh` asks
   // (`opencode.d.ts:402-403`); the promise that a plugin's own signal re-calls
   // it is made for `ui.titlebarItem` only (`opencode.d.ts:7713`). So the pill
-  // asks for its own redraw, or a share that arrives after the first frame —
-  // or never answers at all — leaves the capsule empty for good.
+  // asks for its own redraw on every frame the surface draws, which is how an
+  // observation, a status change and the countdown's tick reach the capsule.
   surface.onFire(() => {
     try {
       pill.Refresh();
     } catch {
       // A contribution the host already withdrew asks for nothing.
     }
+  });
+  ctx.Disposing.Connect(() => {
+    cache.dispose();
   });
 
   // 1. The session header strip, at the end of the header the host documents.
