@@ -37,6 +37,7 @@ import {
   type CachePillPresentation,
   countdownDeadline,
   MISMATCH_DETAIL,
+  nextCountdownBoundary,
   presentation,
   WARMING_SEGMENT,
 } from "./cache-pill-model.js";
@@ -74,6 +75,28 @@ export interface CachePillHost {
   openSession(sessionId: string): void;
 }
 
+/**
+ * The clock the countdown runs on.
+ *
+ * The window's VM schedules frames with its own `setTimeout`/`clearTimeout` and
+ * reads the wall clock with `Date`; both are handed in rather than reached for,
+ * so a test drives the countdown with `vi.useFakeTimers` — or with a clock of
+ * its own — and no test ever waits on a real second.
+ */
+export interface CachePillClock {
+  now(): number;
+  /** Schedules `callback` after `delayMs`; the handle is opaque to the pill. */
+  setTimer(callback: () => void, delayMs: number): unknown;
+  clearTimer(handle: unknown): void;
+}
+
+/** The VM's own clock, read at call time so a faked timer table is honoured. */
+export const SYSTEM_CLOCK: CachePillClock = {
+  now: () => Date.now(),
+  setTimer: (callback, delayMs) => setTimeout(callback, delayMs),
+  clearTimer: (handle) => clearTimeout(handle as number),
+};
+
 export interface CachePill {
   /** What the capsule shows above one session's composer. */
   show(props: ComposerPillProps): ComposerPillView;
@@ -96,7 +119,11 @@ const ICON_FAILED = "circle-exclamation";
 /** What the label shows in place of the share while the history read runs. */
 const LOADING_LABEL = "Cache · Loading…";
 
-export function createCachePill(host: CachePillHost, observer: CachePillObserver): CachePill {
+export function createCachePill(
+  host: CachePillHost,
+  observer: CachePillObserver,
+  clock: CachePillClock = SYSTEM_CLOCK,
+): CachePill {
   /** The session whose observation the pill holds interest in. */
   let watched: string | undefined;
   let release: (() => void) | undefined;
@@ -106,6 +133,18 @@ export function createCachePill(host: CachePillHost, observer: CachePillObserver
   let historyController: AbortController | undefined;
   /** The window's zone, asked for once: the seam is a function of the instant. */
   let windowZone: ZoneOffset | undefined;
+  /** The one pending countdown timer and the boundary it was armed for. */
+  let timerHandle: unknown;
+  let timerAt: number | undefined;
+  /**
+   * The instant the last tick drew, when it is ahead of the clock.
+   *
+   * 1.4.0 re-seated its clock on the boundary it had just drawn, never on the
+   * reading it happened to take (`74e8fcfd:src/native/cache-composer-pill.tsx:640-655`):
+   * a frame timer that fires a millisecond early would otherwise compute the
+   * same whole second, arm a zero-delay timer, and spin.
+   */
+  let floorMs: number | undefined;
   let disposed = false;
 
   /**
@@ -192,8 +231,11 @@ export function createCachePill(host: CachePillHost, observer: CachePillObserver
    * flight, and a live event connection. Host-event coverage gates only that
    * state; it never downgrades a green estimate or hides its countdown.
    */
-  function view(sessionId: string, nowMs: number): CachePillPresentation {
-    const observed: CacheObserverClassification | undefined = observer.query(sessionId);
+  function view(
+    observed: CacheObserverClassification | undefined,
+    sessionId: string,
+    nowMs: number,
+  ): CachePillPresentation {
     const source: CacheObserverTransport = observer.transport();
     const status: CacheObserverSessionStatus = observer.status(sessionId);
     const ratio = observed?.primaryCacheReadRatio;
@@ -230,12 +272,59 @@ export function createCachePill(host: CachePillHost, observer: CachePillObserver
     return observer.modelMismatch(sessionId);
   }
 
+  /** The instant this frame draws, never behind the last boundary it drew. */
+  function currentNow(): number {
+    const value = clock.now();
+    return floorMs === undefined ? value : Math.max(value, floorMs);
+  }
+
+  /** Cancels the pending tick, if there is one. */
+  function stopCountdown(): void {
+    if (timerHandle === undefined) return;
+    clock.clearTimer(timerHandle);
+    timerHandle = undefined;
+    timerAt = undefined;
+  }
+
+  /**
+   * Arms the one countdown timer, for the instant the displayed whole second
+   * changes at.
+   *
+   * 1.4.0 derived that instant from every displayed deadline and kept exactly
+   * one timer for the whole pill (`…:627-655`); a session with no estimate arms
+   * nothing, so the timer exists exactly while a deadline does. The fire only
+   * asks for a frame — `show` is what draws, and what arms the next second.
+   */
+  function armCountdown(deadlineMs: number | undefined, now: number): void {
+    if (disposed || deadlineMs === undefined) {
+      stopCountdown();
+      return;
+    }
+    const boundary = nextCountdownBoundary(deadlineMs, now);
+    if (timerHandle !== undefined && timerAt === boundary) return;
+    stopCountdown();
+    timerAt = boundary;
+    timerHandle = clock.setTimer(
+      () => {
+        timerHandle = undefined;
+        timerAt = undefined;
+        floorMs = boundary;
+        host.fire();
+      },
+      Math.max(0, boundary - now),
+    );
+  }
+
   return {
     show(props: ComposerPillProps): ComposerPillView {
       const sessionId = props.sessionId;
       watch(sessionId);
       const isSelected = selected(sessionId);
-      const result = isSelected ? view(sessionId, Date.now()) : presentation(undefined);
+      // One reading, shared by the label and the countdown: a second `query`
+      // could see an observation the label did not.
+      const observed = isSelected ? observer.query(sessionId) : undefined;
+      const result = view(observed, sessionId, currentNow());
+      armCountdown(countdownDeadline(observed), currentNow());
       const mismatched = isSelected && mismatch(sessionId).status === "mismatched";
       const loading = isSelected && historyStatus === "loading" && result.percent === undefined;
       const hasError = isSelected && historyStatus === "error";
@@ -257,6 +346,7 @@ export function createCachePill(host: CachePillHost, observer: CachePillObserver
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      stopCountdown();
       historyController?.abort();
       historyController = undefined;
       release?.();
