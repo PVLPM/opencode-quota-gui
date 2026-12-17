@@ -126,7 +126,6 @@ describe("the Psychoscript data layer boundary", () => {
     expect(files).toEqual(
       expect.arrayContaining([
         "src/contracts/cache-observer.ts",
-        "src/contracts/collision-safe-key.ts",
         "src/contracts/dashboard.ts",
         "src/contracts/guards.ts",
         "src/psychoscript/data/events.ts",

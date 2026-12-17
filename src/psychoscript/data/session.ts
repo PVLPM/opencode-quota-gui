@@ -1,94 +1,56 @@
 /**
- * The model-mismatch verdict, and the sources it reads.
+ * The session this window shows, the interest the observer holds in it, and the
+ * focused-toast preference.
  *
- * The rule is narrow: the model the routed session is set to differs from the
- * route of the last cache observation the server sent for that session. Two of
- * those facts are the server's — the route arrives inside a cache observation —
- * and one is the window's: which session it routes, and the model that session
- * is set to. This module joins exactly those, and infers nothing they do not
- * carry.
+ * Two things live here and nothing else. The first is which session the window
+ * routes — the host's own record, read the way `lifecycle` reads it, with the
+ * same fallback to the first open tab ("`Routed` is the session this window
+ * shows", `api.md:151`). The second is the policy a focused-window toast obeys,
+ * read through the layer's one read seam.
  *
- * The selection is the host's own session record, not a selection event, so a
- * switch is a re-evaluation rather than a stale verdict: the routing signal
- * re-runs the comparison, and a change to the routed session's record re-runs
- * it too, which is what dates a notice when the user picks another model
- * without sending a request.
+ * What is *not* here is any comparison. 1.4.0's mismatch rule lived in the
+ * runtime (`src/shared/cache-observer-runtime.ts`): it owns the selected
+ * model, the observed route, the waiting → baselining → armed lifecycle and
+ * the transition identity. A window that recomputed a verdict from its own
+ * events could disagree with it — two answers to one question — so this module
+ * only says which session the window shows and whether a toast is wanted, and
+ * `notifications.ts` presents what the runtime reports.
  *
- * Only the newest route evidence is remembered, and only as one record. A table
- * of per-session routes would need a bound this layer has no source for, so a
- * switch to a session whose evidence was replaced compares nothing rather than
- * guessing at it.
- *
- * The window raises a notice only when the toast policy is on and a routed
- * session exists. The notification layer's transition memory then decides
- * whether that identity has already been presented.
+ * The routed session is kept watched for the window's whole life. The
+ * notification rule needs live transitions for exactly that session, and the
+ * window must keep raising them while every panel and page is closed; a panel
+ * that opens later reuses the same interest instead of re-establishing a
+ * baseline. A route change releases the old interest and takes the new one —
+ * which is also what re-baselines the comparison for the session now shown.
  */
-import type { DashboardRpcCacheObserverEvent } from "../../contracts/cache-observer.js";
-import { encodeIdentityKey } from "../../contracts/collision-safe-key.js";
 import type { SettingsSnapshot } from "../../contracts/dashboard.js";
-import {
-  type ModelMismatchTransitionNotice,
-  modelChangeToastPolicy,
-} from "../../shared/model-mismatch-notifications.js";
-import type { CacheObservation } from "./events.js";
+import type { CacheObserverRuntime } from "../../shared/cache-observer-runtime.js";
+import { modelChangeToastPolicy } from "../../shared/model-mismatch-notifications.js";
 import type { NotificationSession } from "./notifications.js";
 import type { DashboardReads } from "./rpc.js";
 
-/** The verdict every notice reports. */
-type MismatchStatus = "unknown" | "matched" | "mismatched";
-
-/** One model identity: a provider, a model and the effort it runs with. */
-interface ModelRef {
-  readonly providerId: string;
-  readonly modelId: string;
-  readonly variant?: string;
-}
-
 /**
- * The routed-session facts the verdict reads. The host's own record is wider;
- * naming only these keeps the comparison off display text, cost and messages.
+ * The routed-session facts this module reads. The host's own record is wider;
+ * naming only these keeps the reading off display text, cost and messages.
  */
 export interface SessionRecord {
   readonly id: string;
   /** The key of the server that owns it: `local` for the app's own server. */
   readonly serverId: string;
-  /** The provider of the model the session runs with, when the host reports it. */
-  readonly providerId?: string;
-  /** The model the session runs with, when the host reports it. */
-  readonly modelId?: string;
-  /** Its variant; `null | undefined` for the model's default. */
-  readonly variant?: string;
 }
 
 /**
- * The part of the host's `Sessions` service the verdict reads.
+ * The part of the host's `Sessions` service this module reads.
  *
- * `Routed` is the session this window shows and falls back to the first open
- * tab, which is what the legacy rule did before a session was routed. Both
- * signals re-evaluate: a routing change and a change to the record itself.
+ * `Routed` falls back to the first open tab, which is what the legacy rule did
+ * before a session was routed; both signals re-read the route, and neither is
+ * read as an event about a model.
  */
 export interface SessionSource {
   Routed(): SessionRecord | null;
   Open(): SessionRecord[];
   readonly Changed: Signal<[SessionRecord]>;
   readonly RoutedChanged: Signal<[SessionRecord | undefined]>;
-}
-
-/** The route the server observed, and the observation that carried it. */
-interface RouteEvidence {
-  readonly sessionId: string;
-  readonly route: ModelRef;
-  /** The envelope's `at`, which dates the comparison. */
-  readonly at: number;
-}
-
-/** One comparison of the routed session's selection with that route. */
-interface Comparison {
-  readonly sessionId: string;
-  readonly status: MismatchStatus;
-  /** Composite identity keys; one is absent when its side is unknown. */
-  readonly selected: string | undefined;
-  readonly route: string | undefined;
 }
 
 /**
@@ -170,119 +132,29 @@ function startModelChangeToastSetting(
   };
 }
 
-export interface SessionVerdictOptions {
+export interface WindowSessionOptions {
   /** The host's sessions, when it exposes the service. */
   readonly sessions: SessionSource | undefined;
   readonly reads: Pick<DashboardReads, "read">;
-  /** Where one detected mismatch transition goes. */
-  readonly notifications: { modelMismatch(transition: ModelMismatchTransitionNotice): void };
+  /** The observer that watches the routed session. */
+  readonly observer: Pick<CacheObserverRuntime, "subscribe">;
 }
 
-export interface SessionVerdict {
+export interface WindowSession {
   /** The routed session as the notification rule reads it, or nothing. */
   currentSession(): NotificationSession | undefined;
   /** Whether the toast policy allows a notice right now. */
   toastEnabled(): boolean;
-  /** One live cache observation. */
-  observe(observation: CacheObservation): void;
   /** Re-reads the toast policy: the settings changed, or the window reconnected. */
   refreshSetting(): Promise<void>;
   dispose(): void;
 }
 
-/**
- * The route a cache observation proves, when it carries one.
- *
- * A started step carries the model it dispatched, and a warming observation
- * carries the route it was inferred from; both are route evidence and neither is
- * the session's selection. Every other observation — status, metadata, ended
- * steps, identity changes — says nothing about a route and is not read as one.
- */
-function observedRoute(
-  event: DashboardRpcCacheObserverEvent,
-): { readonly sessionId: string; readonly route: ModelRef } | undefined {
-  if (event.type === "session.step.started") {
-    return { sessionId: event.data.sessionID, route: identityOf(event.data.model) };
-  }
-  if (event.type === "session.cache.warming" && event.data.route !== undefined) {
-    return { sessionId: event.data.sessionID, route: identityOf(event.data.route) };
-  }
-  return undefined;
-}
-
-/** The relayed model identity, under the verdict's own field names. */
-function identityOf(model: {
-  readonly providerID: string;
-  readonly id: string;
-  readonly variant?: string;
-}): ModelRef {
-  return {
-    providerId: model.providerID,
-    modelId: model.id,
-    ...(model.variant === undefined ? {} : { variant: model.variant }),
-  };
-}
-
-/**
- * One side of the comparison, as the contract layer's collision-safe key.
- *
- * Length-prefixed parts are what keep a raw id containing a separator from
- * forging a pair, and `default` is OpenCode's spelling of "no variant" — its
- * resolver omits the variant — so a record that spells it out is compared as the
- * default model rather than as a different one. The relayed route is already
- * normalized that way by the server's projection; the host's record is read
- * under the same rule.
- */
-function identityKey(
-  providerId: string | undefined,
-  modelId: string | undefined,
-  variant: string | undefined,
-): string | undefined {
-  if (providerId === undefined || modelId === undefined) return undefined;
-  return encodeIdentityKey([providerId, modelId, variant === "default" ? undefined : variant]);
-}
-
-/**
- * Compares one selection with one route.
- *
- * Either side missing leaves the verdict `unknown`: an absent model is not
- * evidence of a mismatch.
- */
-function compare(session: SessionRecord, evidence: RouteEvidence | undefined): Comparison {
-  const selected = identityKey(session.providerId, session.modelId, session.variant);
-  const route =
-    evidence === undefined
-      ? undefined
-      : identityKey(evidence.route.providerId, evidence.route.modelId, evidence.route.variant);
-  const status: MismatchStatus =
-    selected === undefined || route === undefined
-      ? "unknown"
-      : selected === route
-        ? "matched"
-        : "mismatched";
-  return { sessionId: session.id, status, selected, route };
-}
-
-/**
- * Stable across windows, compact, and free of displayable session or model text:
- * the identity the legacy native rule derived from the session, the observation
- * the comparison rests on and the selected model.
- */
-function transitionId(sessionId: string, atMs: number, selected: string | undefined): string {
-  const input = `${sessionId}\0${atMs}\0${selected ?? ""}`;
-  let hash = 2_166_136_261;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 16_777_619);
-  }
-  return `model-mismatch:${atMs.toString(36)}:${(hash >>> 0).toString(36)}`;
-}
-
-export function createSessionVerdict(options: SessionVerdictOptions): SessionVerdict {
+export function createWindowSession(options: WindowSessionOptions): WindowSession {
   const setting = startModelChangeToastSetting(options.reads);
   const connections: Connection[] = [];
-  let evidence: RouteEvidence | undefined;
-  let last: Comparison | undefined;
+  let releaseInterest: (() => void) | undefined;
+  let watched: string | undefined;
   let disposed = false;
 
   /** The routed session, then a tab the user already has open. */
@@ -299,31 +171,26 @@ export function createSessionVerdict(options: SessionVerdictOptions): SessionVer
     }
   }
 
-  function evaluate(): void {
+  /**
+   * Keeps the observer's interest on exactly the routed session.
+   *
+   * A no-op listener is enough: the runtime notifies its consumers on a status
+   * or identity change, and the mismatch rule listens to the transition seam
+   * instead, so this interest exists to make the session watched at all.
+   */
+  function retarget(): void {
     if (disposed) return;
     const session = routed();
-    if (session === undefined) return;
-    const held = evidence !== undefined && evidence.sessionId === session.id ? evidence : undefined;
-    const comparison = compare(session, held);
-    const changed =
-      last === undefined ||
-      last.sessionId !== comparison.sessionId ||
-      last.status !== comparison.status ||
-      last.selected !== comparison.selected ||
-      last.route !== comparison.route;
-    // The transition is remembered whether or not it is raised: enabling the
-    // policy later must not resurrect a change the window already passed.
-    last = comparison;
-    if (comparison.status !== "mismatched" || held === undefined || !changed) return;
-    if (!setting.enabled()) return;
+    if (session?.id === watched) return;
+    releaseInterest?.();
+    releaseInterest = undefined;
+    watched = session?.id;
+    if (watched === undefined) return;
     try {
-      options.notifications.modelMismatch({
-        id: transitionId(comparison.sessionId, held.at, comparison.selected),
-        sessionId: comparison.sessionId,
-        current: { status: "mismatched" },
-      });
+      releaseInterest = options.observer.subscribe(watched, () => {});
     } catch {
-      // One host failure never breaks the observation stream.
+      // A session the observer refuses leaves the next route change to retry.
+      releaseInterest = undefined;
     }
   }
 
@@ -331,15 +198,16 @@ export function createSessionVerdict(options: SessionVerdictOptions): SessionVer
     try {
       connections.push(attach());
     } catch {
-      // A withdrawn signal leaves the verdict to the observations that arrive.
+      // A withdrawn signal leaves the route to the readings that do happen.
     }
   };
 
   const sessions = options.sessions;
   if (sessions !== undefined) {
-    follow(() => sessions.RoutedChanged.Connect(() => evaluate()));
-    follow(() => sessions.Changed.Connect(() => evaluate()));
+    follow(() => sessions.RoutedChanged.Connect(() => retarget()));
+    follow(() => sessions.Changed.Connect(() => retarget()));
   }
+  retarget();
 
   return {
     currentSession() {
@@ -353,15 +221,6 @@ export function createSessionVerdict(options: SessionVerdictOptions): SessionVer
 
     toastEnabled: () => !disposed && setting.enabled(),
 
-    observe(observation) {
-      if (disposed) return;
-      const observed = observedRoute(observation.event);
-      if (observed !== undefined) {
-        evidence = { sessionId: observed.sessionId, route: observed.route, at: observation.at };
-      }
-      evaluate();
-    },
-
     refreshSetting() {
       if (disposed) return Promise.resolve();
       return setting.refresh();
@@ -371,6 +230,9 @@ export function createSessionVerdict(options: SessionVerdictOptions): SessionVer
       if (disposed) return;
       disposed = true;
       setting.stop();
+      releaseInterest?.();
+      releaseInterest = undefined;
+      watched = undefined;
       for (const connection of connections) {
         try {
           connection.Disconnect();
@@ -379,8 +241,6 @@ export function createSessionVerdict(options: SessionVerdictOptions): SessionVer
         }
       }
       connections.length = 0;
-      evidence = undefined;
-      last = undefined;
     },
   };
 }

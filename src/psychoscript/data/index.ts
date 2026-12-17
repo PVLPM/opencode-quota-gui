@@ -13,16 +13,16 @@
  * what the host's notification service already assumes before the window
  * reports otherwise.
  *
- * Three host services are more than signals. `Sessions` is the selection the
- * model-mismatch verdict compares against the route the server observed, and
+ * Three host services are more than signals. `Sessions` is the routed session
+ * the window shows, `System` is the clock the cache observer runs on, and
  * `Toast` and `Notifications` are the two surfaces a notification lands on. The
- * settings read is the layer's own, so the toast policy the verdict obeys comes
+ * settings read is the layer's own, so the toast policy a notice obeys comes
  * from the same seam every other read uses.
  *
- * `Sessions` is looked up as "the host may not expose this one": the verdict
- * compares nothing without it, and the surface asks for the same answer rather
- * than reaching for the service a second time, so the two cannot disagree about
- * whether the window has one. It also carries the only report of a server
+ * `Sessions` is looked up as "the host may not expose this one": the routed
+ * session is unknown without it, and the surface asks for the same answer
+ * rather than reaching for the service a second time, so the two cannot disagree
+ * about whether the window has one. It also carries the only report of a server
  * switch — the routed session's `serverId` — so `lifecycle` reads it from here
  * rather than from `Servers`, whose capability this manifest does not declare
  * (see `lifecycle.ts`).
@@ -47,7 +47,7 @@ import { type CacheObservation, startDataEvents } from "./events.js";
 import { type RoutedServerSource, startDataLifecycle } from "./lifecycle.js";
 import { createNotificationLayer } from "./notifications.js";
 import { createDashboardReads, type DashboardReads } from "./rpc.js";
-import { createSessionVerdict, type SessionVerdict } from "./session.js";
+import { createWindowSession } from "./session.js";
 import { createDataTokens, type DataTokens } from "./tokens.js";
 import { createScopedViewers, type ScopedViewers } from "./watch.js";
 
@@ -104,9 +104,9 @@ export interface GuiData {
   /**
    * The host's sessions, when it exposes the service.
    *
-   * The verdict reads it, and so does the surface: one guarded lookup answers
-   * both, so a window whose host has no `Sessions` cannot end up with a verdict
-   * that expects one.
+   * The routed-session module reads it, and so does the surface: one guarded
+   * lookup answers both, so a window whose host has no `Sessions` cannot end up
+   * with a layer that expects one.
    */
   readonly sessions: SessionsService | undefined;
   /**
@@ -121,8 +121,8 @@ export interface GuiData {
   readonly cacheObserver: WindowCacheObserver;
   /**
    * Subscribes to the cache observations the server sends, one per event: the
-   * seam for a view that wants the observation itself rather than the verdict it
-   * feeds.
+   * seam for a view that wants the observation itself rather than the estimate
+   * the runtime derives from it.
    */
   onCacheObserver(listener: (event: CacheObservation) => void): () => void;
   /** Re-reads everything once, on the user's behalf; no timer is involved. */
@@ -146,9 +146,9 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
   const tokens = createDataTokens();
   const epoch = createServerEpoch();
 
-  // The verdict's selection source, and the surface's own session reads. A host
-  // that does not expose it leaves the window with no routed session, which is
-  // what the verdict needs to compare at all; nothing is inferred in its place.
+  // The routed session, for the window and for the observer. A host that does
+  // not expose `Sessions` leaves the window with no routed session; nothing is
+  // inferred in its place.
   let sessions: SessionsService | undefined;
   try {
     sessions = ctx.GetService("Sessions");
@@ -189,21 +189,9 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     // which is what the host's own notification service assumes.
   }
 
-  // The layer presents what the verdict detects, and asks the verdict which
-  // session and which toast policy apply, so one late binding breaks the cycle:
-  // the layer is only asked while it is already delivering a transition.
-  let delivered: SessionVerdict | undefined;
-  const notifications = createNotificationLayer({
-    host: windowNotificationHost(ctx.GetService("Toast"), ctx.GetService("Notifications")),
-    focused: () => focused,
-    currentSession: () => delivered?.currentSession(),
-    modelChangeToastEnabled: () => delivered?.toastEnabled() === true,
-  });
   const reads = createDashboardReads((rpcId, method, input, options) =>
     server.RpcAsync(rpcId, method, input, options),
   );
-  const verdict = createSessionVerdict({ sessions, reads, notifications });
-  delivered = verdict;
   // The window's cache observer. Its clock is the host's (`System.Now`), its
   // timers are the host's, and its history read goes through the one read seam
   // above, so nothing in the runtime reaches a global.
@@ -212,15 +200,28 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     sessions,
     system: ctx.GetService("System"),
   });
+  // The routed session, and the interest that keeps the observer watching it:
+  // the window must raise a mismatch while every panel and page is closed.
+  const session = createWindowSession({ sessions, reads, observer: cacheObserver.runtime });
+  // The layer presents what the runtime raises, and asks the session module
+  // which session and which toast policy apply. Neither answers by comparing
+  // anything: the runtime is the only place a mismatch is decided.
+  const notifications = createNotificationLayer({
+    host: windowNotificationHost(ctx.GetService("Toast"), ctx.GetService("Notifications")),
+    focused: () => focused,
+    currentSession: () => session.currentSession(),
+    modelChangeToastEnabled: () => session.toastEnabled(),
+    source: cacheObserver.runtime,
+  });
   const viewers = createScopedViewers({ read: reads });
   const observations = new Set<(event: CacheObservation) => void>();
   const pump = startDataEvents({
     source: server,
     tokens,
     onInvalidated: (event) => {
-      // A successful write raises this topic; the policy the verdict obeys may
+      // A successful write raises this topic; the policy a toast obeys may
       // have changed with it.
-      if (event.topic === "settings.changed") void verdict.refreshSetting();
+      if (event.topic === "settings.changed") void session.refreshSetting();
       // The token this event bumped is read from inside a render, so nothing
       // would ask for one: the invalidation asks for its own frame.
       options.redraw?.();
@@ -232,7 +233,6 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       // One delivery into the runtime, then to whoever else asked for the raw
       // observation: the runtime is the pump's only cache-event consumer.
       cacheObserver.deliver(event.event);
-      verdict.observe(event);
       for (const listener of [...observations]) {
         try {
           listener(event);
@@ -251,7 +251,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     // A reconnect or a switch may have missed the settings event that carried a
     // new policy, and after a switch it is another server's setting anyway.
     onReread: () => {
-      void verdict.refreshSetting();
+      void session.refreshSetting();
     },
     // Every token moved, so the frame that reads them has to be asked for once
     // the re-read is over.
@@ -289,7 +289,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       pump.dispose();
       viewers.stop();
       notifications.stop();
-      verdict.dispose();
+      session.dispose();
       observations.clear();
       const connection = focusConnection;
       focusConnection = undefined;

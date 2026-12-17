@@ -165,6 +165,38 @@ function observation(at: number) {
   });
 }
 
+/** Its completion: the route a comparison reads is the retained invocation's. */
+function endedObservation(sessionId: string, at: number) {
+  return serverEvent(INVALIDATED_EVENT_TYPE, {
+    topic: "cache.observer",
+    at,
+    cacheObserverEvent: {
+      type: "session.step.ended",
+      created: at + 100,
+      // The projected DTO carries no finish: the server gates on it before it
+      // publishes, so the contract's shape is exactly these three fields.
+      data: {
+        sessionID: sessionId,
+        assistantMessageID: `msg-${at}`,
+        tokens: { input: 10, cache: { read: 30, write: 0 } },
+      },
+    },
+  });
+}
+
+/** A live model-selection change, as the relay forwards it. */
+function selectionObservation(sessionId: string, providerID: string, id: string, at: number) {
+  return serverEvent(INVALIDATED_EVENT_TYPE, {
+    topic: "cache.observer",
+    at,
+    cacheObserverEvent: {
+      type: "session.metadata",
+      created: at,
+      data: { sessionID: sessionId, model: { providerID, id } },
+    },
+  });
+}
+
 /** A started step: the route the server observed for that session. */
 function routeObservation(sessionId: string, providerID: string, id: string, at: number) {
   return serverEvent(INVALIDATED_EVENT_TYPE, {
@@ -177,6 +209,7 @@ function routeObservation(sessionId: string, providerID: string, id: string, at:
         sessionID: sessionId,
         assistantMessageID: `msg-${at}`,
         model: { providerID, id },
+        started: at,
       },
     },
   });
@@ -214,6 +247,7 @@ function routedSessions(session: {
     source: {
       Routed: () => record,
       Open: () => (record === null ? [] : [record]),
+      Get: (sessionId: string) => (record?.id === sessionId ? record : null),
       Changed: changed.signal,
       RoutedChanged: routedChanged.signal,
     } as SessionSource,
@@ -419,38 +453,57 @@ describe("the window's data layer", () => {
     data.dispose();
   });
 
-  it("raises a model-mismatch notice from a routed session, once, and never with the toast policy off", async () => {
+  it("raises one notice for a model change in the routed session, and none while the policy is off", async () => {
     stubTaskHost();
     const window = createWindow({
       settings: () => settingsSnapshot(true),
       sessions: routedSessions({ id: "s1", providerId: "openai", modelId: "gpt-5" }).source,
     });
     const data = createGuiData(window.ctx);
+    // The routed session is watched by the layer's observer, and its baseline
+    // read lands before anything is compared.
+    await vi.waitFor(() =>
+      expect(data.cacheObserver.runtime.metadata("s1")?.model?.id).toBe("gpt-5"),
+    );
     // The window's own settings read answers the toast policy; waiting on the
     // same seam is what orders this test after it, not a tick count.
     await data.reads.read("settings");
 
     window.focus.emit(true);
+    // The route the server observed, and its completion: the comparison reads
+    // the retained invocation's route.
     window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
-    expect(window.toast.Show).toHaveBeenCalledTimes(1);
-    expect(window.notifications.Notify).not.toHaveBeenCalled();
+    window.invalidated.emit(endedObservation("s1", 5));
+    // A route observation alone is not a change — only the session's own model
+    // selection is, which is the 1.4.0 rule.
+    expect(window.toast.Show).not.toHaveBeenCalled();
 
-    // The same pair of models is the same transition, so a second step is silent.
-    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 6));
+    window.invalidated.emit(selectionObservation("s1", "openai", "gpt-5-mini", 6));
+    expect(window.toast.Show).toHaveBeenCalledTimes(1);
+
+    // The same selection again is not another change.
+    window.invalidated.emit(selectionObservation("s1", "openai", "gpt-5-mini", 7));
     expect(window.toast.Show).toHaveBeenCalledTimes(1);
 
     data.dispose();
 
-    // The same observation in a window whose policy is off raises nothing.
+    // The same change in a window whose policy is off raises no toast.
     const quiet = createWindow({
       settings: () => settingsSnapshot(false),
       sessions: routedSessions({ id: "s1", providerId: "openai", modelId: "gpt-5" }).source,
     });
     const quietData = createGuiData(quiet.ctx);
+    await vi.waitFor(() =>
+      expect(quietData.cacheObserver.runtime.metadata("s1")?.model?.id).toBe("gpt-5"),
+    );
     await quietData.reads.read("settings");
     quiet.focus.emit(true);
     quiet.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    quiet.invalidated.emit(endedObservation("s1", 5));
+    quiet.invalidated.emit(selectionObservation("s1", "openai", "gpt-5-mini", 6));
     expect(quiet.toast.Show).not.toHaveBeenCalled();
+    // A focused window with the preference off stays quiet; the host's
+    // notification service is for a window that is not in front.
     expect(quiet.notifications.Notify).not.toHaveBeenCalled();
 
     quietData.dispose();
@@ -468,19 +521,22 @@ describe("the window's data layer", () => {
       sessions: sessions.source,
     });
     const data = createGuiData(window.ctx);
+    await vi.waitFor(() =>
+      expect(data.cacheObserver.runtime.metadata("s1")?.model?.id).toBe("gpt-5"),
+    );
     await data.reads.read("settings");
     const settingsReads = () =>
       window.readMethods.filter((method) => method.endsWith("/settings")).length;
     const before = settingsReads();
 
     window.focus.emit(true);
-    // The session's own model is the one the server dispatched: no mismatch,
-    // so this first observation settles the verdict on `matched`.
-    window.invalidated.emit(routeObservation("s1", "openai", "gpt-5", 4));
+    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    window.invalidated.emit(endedObservation("s1", 5));
+    window.invalidated.emit(selectionObservation("s1", "openai", "gpt-5-mini", 6));
     expect(window.toast.Show).not.toHaveBeenCalled();
 
     // The user routes back to the app's own server, where the policy is on.
-    // Only the switch tells the verdict to read it again: the value the other
+    // Only the switch tells the layer to read it again: the value the other
     // server's settings gave would otherwise silence this session's toast.
     policy = true;
     sessions.moveTo("local");
@@ -489,19 +545,21 @@ describe("the window's data layer", () => {
     // applied, rather than guessing at a tick count.
     await data.reads.read("settings");
 
-    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    window.invalidated.emit(selectionObservation("s1", "openai", "gpt-5-nano", 8));
     expect(window.toast.Show).toHaveBeenCalledTimes(1);
 
     data.dispose();
   });
 
-  it("keeps a mismatch verdict out of the way of a window whose host has no sessions", () => {
+  it("raises no notice from a window whose host has no sessions", () => {
     stubTaskHost();
     const window = createWindow();
     const data = createGuiData(window.ctx);
 
     window.focus.emit(true);
-    window.invalidated.emit(routeObservation("s1", "anthropic", "claude-cache", 5));
+    // Nothing is routed, so nothing is watched: a selection change for any
+    // session is not this window's.
+    window.invalidated.emit(selectionObservation("s1", "openai", "gpt-5-mini", 6));
 
     expect(window.toast.Show).not.toHaveBeenCalled();
     expect(window.notifications.Notify).not.toHaveBeenCalled();
