@@ -2559,6 +2559,46 @@ describe("cache observer runtime", () => {
     runtime.dispose();
   });
 
+  it("keeps reconciling after the host refuses one deferral", async () => {
+    let onReconnect: (() => void) | undefined;
+    let deferrals = 0;
+    const listActiveSessions = vi.fn(async () => ["ses_defer_throw"]);
+    const runtime = createTestRuntime({
+      subscribeEvents: () => () => {},
+      subscribeReconnect: (listener) => {
+        onReconnect = listener;
+        return () => {};
+      },
+      rpcConnection: () => "live",
+      listChildren: async () => [],
+      listActiveSessions,
+      // The host's deferral seam, refusing once: `task.defer` in the window is
+      // a host call, and a host that raises must not cost the runtime every
+      // reconcile it would have run afterwards.
+      defer: (callback) => {
+        deferrals += 1;
+        if (deferrals === 1) throw new Error("the host refused the deferral");
+        setTimeout(callback, 0);
+      },
+    });
+    const release = runtime.subscribe("ses_defer_throw", () => {});
+    // Subscribing queued the reconcile, the host refused it, and the refusal
+    // was swallowed: the observer answers without confirmed state, and the
+    // snapshot was never read.
+    expect(deferrals).toBe(1);
+    expect(runtime.status("ses_defer_throw")).toBe("unknown");
+    expect(listActiveSessions).not.toHaveBeenCalled();
+
+    // A later transition queues again: the flag the throw interrupted is not
+    // still set, so the coalescing seam works and the snapshot confirms state.
+    onReconnect?.();
+    await vi.waitFor(() => expect(runtime.status("ses_defer_throw")).toBe("busy"));
+    expect(deferrals).toBe(2);
+    expect(listActiveSessions).toHaveBeenCalledOnce();
+    release();
+    runtime.dispose();
+  });
+
   it("advances child activity recency from status and started-step events", async () => {
     let emit: ((event: unknown) => void) | undefined;
     const records: Array<Record<string, unknown>> = [

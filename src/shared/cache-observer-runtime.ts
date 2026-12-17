@@ -924,10 +924,13 @@ export function createCacheObserverRuntime(options: {
    *   moved while the read was in flight. A later start captures a *newer*
    *   clock, so at worst it reconciles against evidence it already has instead
    *   of evidence from a moment ago — a stale answer can never win.
-   * - A gap invalidates rather than mutates: `markActiveObservationGaps` bumps
-   *   `reconcileVersion`, so a reconcile queued before the gap and run after it
-   *   finds a different version on arrival and drops itself; one that runs
-   *   before the gap is discarded by the gap's own bump. Either order loses.
+   * - A gap is a version bump, and a queued callback holds no version of its
+   *   own: `reconcileActive` assigns `version = ++reconcileVersion` when it
+   *   starts. So a callback queued before `markActiveObservationGaps` bumped
+   *   the version and run after it starts on the post-gap version and
+   *   reconciles against post-gap evidence. Only a read already in flight at
+   *   the bump is dropped, at its own `version !== reconcileVersion` check: the
+   *   snapshot it would have applied predates the gap.
    *
    * The generation path is untouched: `modelMismatchLifecycles` moves only
    * through `beginModelMismatchBaseline`/`settleModelMismatchBaseline`, both
@@ -939,10 +942,17 @@ export function createCacheObserverRuntime(options: {
   function queueReconcile(): void {
     if (reconcileQueued || disposed || options.listActiveSessions === undefined) return;
     reconcileQueued = true;
-    options.defer(() => {
+    try {
+      options.defer(() => {
+        reconcileQueued = false;
+        void reconcileActive();
+      });
+    } catch {
+      // A host that refuses the deferral must not wedge reconciliation: clear
+      // the flag so the next transition queues again, and swallow the fault —
+      // a scheduling failure is not evidence about any session's status.
       reconcileQueued = false;
-      void reconcileActive();
-    });
+    }
   }
 
   async function reconcileActive(): Promise<void> {
