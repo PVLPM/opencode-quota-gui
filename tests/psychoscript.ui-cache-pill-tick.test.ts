@@ -10,15 +10,48 @@
  * second: `vi.useFakeTimers` drives the VM path, and an explicit clock drives
  * the boundary arithmetic.
  */
-import { describe, expect, it, vi } from "vitest";
-import {
-  CACHE_PILL_ID,
-  CACHE_PILL_ORDER,
-  type CachePillClock,
-  type CachePillHost,
-  type CachePillObserver,
-  createCachePill,
+import Module from "node:module";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type {
+  CachePillClock,
+  CachePillHost,
+  CachePillObserver,
 } from "../src/psychoscript/ui/cache-pill.js";
+import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
+
+/** The one bare `require` the module makes, resolved through Node's loader. */
+const HOST_LIBRARY = "@opencode/ui";
+
+function installHostLibrary(): () => void {
+  const loader = Module as unknown as {
+    _load(request: string, parent: unknown, isMain: boolean): unknown;
+  };
+  const load = loader._load;
+  loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
+    if (request === HOST_LIBRARY) return hostUi;
+    return load.call(this, request, parent, isMain);
+  };
+  return () => {
+    loader._load = load;
+  };
+}
+
+let restoreHostLibrary: () => void;
+let createCachePill: typeof import("../src/psychoscript/ui/cache-pill.js").createCachePill;
+let CACHE_PILL_ID: typeof import("../src/psychoscript/ui/cache-pill.js").CACHE_PILL_ID;
+let CACHE_PILL_ORDER: typeof import("../src/psychoscript/ui/cache-pill.js").CACHE_PILL_ORDER;
+
+beforeAll(async () => {
+  restoreHostLibrary = installHostLibrary();
+  ({ createCachePill, CACHE_PILL_ID, CACHE_PILL_ORDER } = await import(
+    "../src/psychoscript/ui/cache-pill.js"
+  ));
+});
+
+afterAll(() => {
+  restoreHostLibrary();
+});
+
 import type { CacheObserverClassification } from "../src/shared/cache-observer.js";
 import type {
   CacheObserverChildrenSnapshot,

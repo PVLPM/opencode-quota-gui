@@ -12,12 +12,45 @@
  * The observer and the host are plain functions: the reading is a value the
  * test sets, and nothing here mounts, measures or waits on a clock.
  */
-import { describe, expect, it, vi } from "vitest";
-import {
-  type CachePillHost,
-  type CachePillObserver,
-  createCachePill,
-} from "../src/psychoscript/ui/cache-pill.js";
+import Module from "node:module";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { CachePillHost, CachePillObserver } from "../src/psychoscript/ui/cache-pill.js";
+import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
+
+/**
+ * The pill takes `@opencode/ui` through one bare `require`, which Node cannot
+ * resolve: the host's VM injects the library into the entry it runs. So the
+ * fixture stands in for it through Node's own loader, as the render tests do,
+ * and the module is imported after that seam is in place.
+ */
+const HOST_LIBRARY = "@opencode/ui";
+
+function installHostLibrary(): () => void {
+  const loader = Module as unknown as {
+    _load(request: string, parent: unknown, isMain: boolean): unknown;
+  };
+  const load = loader._load;
+  loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
+    if (request === HOST_LIBRARY) return hostUi;
+    return load.call(this, request, parent, isMain);
+  };
+  return () => {
+    loader._load = load;
+  };
+}
+
+let restoreHostLibrary: () => void;
+let createCachePill: typeof import("../src/psychoscript/ui/cache-pill.js").createCachePill;
+
+beforeAll(async () => {
+  restoreHostLibrary = installHostLibrary();
+  ({ createCachePill } = await import("../src/psychoscript/ui/cache-pill.js"));
+});
+
+afterAll(() => {
+  restoreHostLibrary();
+});
+
 import {
   classifyCacheReuse,
   countdownDeadline,
