@@ -442,9 +442,10 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
     // strip had no card left to list (`session-header-preview.ts:44-56`).
     if (cards.length === 0 || props.active === false) disclosure.reset();
     // The strip is an action row, so its members are a named group rather than a
-    // list: a screen reader announces the set before the marks inside it. The
-    // marks' own group is named with the same words, so Tab's one stop says what
-    // the controls inside it are the set of.
+    // list: a screen reader announces the set before the marks inside it. This
+    // is the strip's one name — v1.4.0 labelled its strip root once and nothing
+    // inside it (`74e8fcfd:src/native/session-header-strip.tsx:44-46`) — and it
+    // names both halves here, because the chips are the strip's other set.
     const marksLabel = `quota usage, ${tokens.length} ${
       tokens.length === 1 ? "provider" : "providers"
     }`;
@@ -503,14 +504,11 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
                   MARKS,
                   {
                     key: MARKS_KEY,
-                    // The set the marks belong to, named for the screen reader
-                    // ahead of the controls inside it: v1.4.0's strip was the
-                    // same labelled group over its mark buttons
-                    // (`74e8fcfd:src/native/session-header-strip.tsx:44-46`,
-                    // `:67-92`). The row itself is no focus stop — the frame is
-                    // — so pressing it stays a pointer path to the preview.
-                    role: "group",
-                    label: marksLabel,
+                    // No name of its own: the strip's row above already says what
+                    // this set is, and a second group carrying the same words had
+                    // a screen reader announce them twice on the way in. The row
+                    // is no focus stop either — the frame is — so pressing it
+                    // stays a pointer path to the preview.
                     onHover: hoverHandler(view, "strip", disclosure),
                     // A press opens the preview: with no focus event to open on,
                     // this is the pointer's path to the same surface

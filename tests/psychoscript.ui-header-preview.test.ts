@@ -399,6 +399,11 @@ function marksOf(tree: unknown): FakeNode[] {
   );
 }
 
+/** Every row whose accessible name mentions `needle`, in draw order. */
+function rowsNamed(tree: unknown, needle: string): FakeNode[] {
+  return nodesOf(tree, "row").filter((node) => String(propsOf(node).label ?? "").includes(needle));
+}
+
 /** Fire one handler the render attached, as the host would. */
 function fire(node: FakeNode, name: string, event: Record<string, unknown>): void {
   const handler = propsOf(node)[name];
@@ -721,16 +726,43 @@ describe("the session header preview's disclosure", () => {
     expect(propsOf(mark).role).toBe("button");
     expect(propsOf(mark).label).toBe("Claude: 5h 80%, Weekly 25%");
 
-    // The row the controls live in is a named group, not a stop of its own: a
-    // screen reader announces the set before the marks inside it.
-    expect(propsOf(marks).role).toBe("group");
-    expect(propsOf(marks).label).toBe("quota usage, 3 providers");
+    // The row the controls live in is no stop and no name of its own: the
+    // strip's own name is above it, so the set is announced once.
+    expect(propsOf(marks).role).toBeUndefined();
+    expect(propsOf(marks).label).toBeUndefined();
 
     // Pressing a focused mark is the panel action: the host's Space on a focused
     // control is that control's own press, and it still opens the panel once.
     fire(mark, "onPress", { kind: "press", key: CLAUDE.cardId });
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_1" }]);
     expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
+  });
+
+  it("names the strip once, as 1.4.0's one group did", () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const tree = harness.draw();
+
+    // v1.4.0's strip was one labelled group around its mark buttons
+    // (`74e8fcfd:src/native/session-header-strip.tsx:44-46`), so a screen reader
+    // said the set once. A group inside a row that already carried the same
+    // words said "quota usage, N providers" a second time, on the way in.
+    expect(rowsNamed(tree, "quota usage").map((node) => propsOf(node).label)).toEqual([
+      "quota usage, 3 providers; peak and off-peak pricing, 2 providers",
+    ]);
+
+    // The one name belongs to the row that holds both halves of the strip, and
+    // the marks keep their own names under it — the set is announced before the
+    // controls inside it, never instead of them.
+    const marks = marksOf(tree);
+    expect(marks).toHaveLength(3);
+    expect(marks.map((node) => propsOf(node).label)).toContain("Claude: 5h 80%, Weekly 25%");
+
+    // Still the stops inside the frame that carries Escape, so one Tab reaches
+    // them and the keyboard can close what it opened.
+    const frame = keyed(tree, "frame", "quota-marks-frame");
+    expect(propsOf(frame).focusGroup).toBe(true);
+    expect(nodesOf(frame, "row")).toContain(marksRow(tree));
   });
 
   it("keeps Escape working for a keyboard that is inside the frame", () => {
