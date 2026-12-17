@@ -65,6 +65,7 @@ import type { CacheObserverClassification } from "../src/shared/cache-observer.j
 import type {
   CacheObserverChildrenSnapshot,
   CacheObserverModelMismatch,
+  CacheObserverModelMismatchTransition,
   CacheObserverSessionMeta,
   CacheObserverTransport,
 } from "../src/shared/cache-observer-runtime.js";
@@ -78,6 +79,8 @@ interface ObserverFixture {
   observed: CacheObserverClassification | undefined;
   status: "busy" | "idle" | "unknown";
   mismatch: CacheObserverModelMismatch;
+  /** Per-session comparisons, for a transition that belongs to another pill. */
+  mismatches: Record<string, CacheObserverModelMismatch>;
   transport: CacheObserverTransport;
   metadata: Record<string, CacheObserverSessionMeta>;
   children: CacheObserverChildrenSnapshot | undefined;
@@ -89,6 +92,7 @@ function createObserver(fixture: ObserverFixture) {
   const transportListeners = new Set<(transport: CacheObserverTransport) => void>();
   const gapListeners = new Set<(sessionId: string) => void>();
   const eligibilityListeners = new Set<(sessionId: string) => void>();
+  const mismatchListeners = new Set<(transition: CacheObserverModelMismatchTransition) => void>();
   let settleHistory: (() => void) | undefined;
   let failHistory: (() => void) | undefined;
   const observer: CachePillObserver = {
@@ -101,7 +105,7 @@ function createObserver(fixture: ObserverFixture) {
     }),
     status: vi.fn(() => fixture.status),
     metadata: vi.fn((sessionId: string) => fixture.metadata[sessionId]),
-    modelMismatch: vi.fn(() => fixture.mismatch),
+    modelMismatch: vi.fn((sessionId: string) => fixture.mismatches[sessionId] ?? fixture.mismatch),
     transport: vi.fn(() => fixture.transport),
     subscribeTransport: vi.fn((listener: (transport: CacheObserverTransport) => void) => {
       transportListeners.add(listener);
@@ -121,6 +125,14 @@ function createObserver(fixture: ObserverFixture) {
         eligibilityListeners.delete(listener);
       };
     }),
+    subscribeModelMismatchTransitions: vi.fn(
+      (listener: (transition: CacheObserverModelMismatchTransition) => void) => {
+        mismatchListeners.add(listener);
+        return () => {
+          mismatchListeners.delete(listener);
+        };
+      },
+    ),
     subscribeChildren: vi.fn(() => () => {}),
     bootstrapHistory: vi.fn(
       () =>
@@ -150,6 +162,22 @@ function createObserver(fixture: ObserverFixture) {
     eligible(sessionId: string) {
       for (const listener of [...eligibilityListeners]) listener(sessionId);
     },
+    /**
+     * Reports a live model-selection transition, the way the runtime does after
+     * a `session.updated` event moved the comparison.
+     */
+    selectionChanged(sessionId: string, current: CacheObserverModelMismatch) {
+      const previous = fixture.mismatches[sessionId] ?? fixture.mismatch;
+      fixture.mismatches[sessionId] = current;
+      const transition: CacheObserverModelMismatchTransition = {
+        id: "evt_1",
+        sessionId,
+        atMs: NOW,
+        previous,
+        current,
+      };
+      for (const listener of [...mismatchListeners]) listener(transition);
+    },
     async completeHistory() {
       settleHistory?.();
       await flush();
@@ -169,6 +197,7 @@ async function flush(turns = 4): Promise<void> {
 interface HostFixture {
   routed?: string;
   offsetSeconds?: number;
+  reducedMotion?: boolean;
 }
 
 function createHost(fixture: HostFixture = {}) {
@@ -177,6 +206,7 @@ function createHost(fixture: HostFixture = {}) {
   const host: CachePillHost = {
     routed: () => fixture.routed,
     zoneOffset: () => () => fixture.offsetSeconds ?? 0,
+    reducedMotion: () => fixture.reducedMotion === true,
     fire: () => {
       fires.push(fires.length + 1);
     },
@@ -192,6 +222,7 @@ function baseFixture(overrides: Partial<ObserverFixture> = {}): ObserverFixture 
     observed: undefined,
     status: "idle",
     mismatch: { status: "unknown" },
+    mismatches: {},
     transport: { rpc: "live", hostEvents: "observed" },
     metadata: {},
     children: undefined,
@@ -612,6 +643,79 @@ describe("the cache pill's label", () => {
     eligible("ses_main");
     expect(pill.show(PROPS).label).toBe("TTL ~4:30 · Cache 80.00% · Partial reuse");
     expect(observer.bootstrapHistory).not.toHaveBeenCalled();
+  });
+
+  it("flashes the capsule for 180 ms when the selected model leaves the route", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const fixture = baseFixture({ observed: observation({ ratio: 0.9 }) });
+    const { pill, selectionChanged } = createPill(fixture);
+
+    expect(pill.show(PROPS).tone).toBe("success");
+    // The route the cache was filled for and the model now selected differ.
+    selectionChanged("ses_main", {
+      status: "mismatched",
+      selectedModel: { providerID: "openai", id: "gpt-5" },
+      cacheRoute: { providerID: "anthropic", id: "sonnet" },
+    });
+    expect(pill.show(PROPS).tone).toBe("danger");
+
+    // 1.4.0 turned the tone `warning` after 100 ms and back after 180 ms
+    // (`74e8fcfd:src/native/cache-composer-pill.tsx:355-378,712-719`).
+    vi.advanceTimersByTime(99);
+    expect(pill.show(PROPS).tone).toBe("danger");
+    vi.advanceTimersByTime(1);
+    expect(pill.show(PROPS).tone).toBe("warning");
+    vi.advanceTimersByTime(179);
+    expect(pill.show(PROPS).tone).toBe("warning");
+    vi.advanceTimersByTime(1);
+    expect(pill.show(PROPS).tone).toBe("danger");
+  });
+
+  it("flashes nothing for a session the pill is not drawing, or a match", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const { pill, selectionChanged } = createPill(baseFixture({ observed: observation() }));
+
+    // A transition for another session's route belongs to another pill.
+    selectionChanged("ses_other", {
+      status: "mismatched",
+      selectedModel: { providerID: "openai", id: "gpt-5" },
+      cacheRoute: { providerID: "anthropic", id: "sonnet" },
+    });
+    expect(pill.show(PROPS).tone).toBe("success");
+    vi.advanceTimersByTime(2_000);
+    expect(pill.show(PROPS).tone).toBe("success");
+
+    // A selection that returns to the observed route clears any flash in flight
+    // and draws no new one (`…:365-371`).
+    selectionChanged("ses_main", {
+      status: "matched",
+      selectedModel: { providerID: "openai", id: "gpt-5" },
+      cacheRoute: { providerID: "openai", id: "gpt-5" },
+    });
+    expect(pill.show(PROPS).tone).toBe("success");
+    vi.advanceTimersByTime(2_000);
+    expect(pill.show(PROPS).tone).toBe("success");
+  });
+
+  it("keeps the steady mismatch tone when the window asks for reduced motion", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(NOW));
+    const fixture = baseFixture({ observed: observation({ ratio: 0.9 }) });
+    const { pill, selectionChanged } = createPill(fixture, { reducedMotion: true });
+
+    selectionChanged("ses_main", {
+      status: "mismatched",
+      selectedModel: { providerID: "openai", id: "gpt-5" },
+      cacheRoute: { providerID: "anthropic", id: "sonnet" },
+    });
+    // The tone never moves: an attention beat is motion, and the window said no
+    // (`74e8fcfd:src/native/cache-composer-pill.tsx:363-371`).
+    for (const elapsed of [0, 99, 1, 180, 1_000]) {
+      vi.advanceTimersByTime(elapsed);
+      expect(pill.show(PROPS).tone).toBe("danger");
+    }
   });
 
   it("releases its interest on disposal", () => {

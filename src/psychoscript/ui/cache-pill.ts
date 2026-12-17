@@ -38,6 +38,7 @@ import type { CacheObserverClassification } from "../../shared/cache-observer.js
 import type {
   CacheObserverChildrenSnapshot,
   CacheObserverModelMismatch,
+  CacheObserverModelMismatchTransition,
   CacheObserverRuntime,
   CacheObserverSessionStatus,
   CacheObserverTransport,
@@ -74,6 +75,7 @@ export type CachePillObserver = Pick<
   | "transport"
   | "subscribeTransport"
   | "subscribeGaps"
+  | "subscribeModelMismatchTransitions"
   | "subscribeHistoryEligibility"
   | "subscribeChildren"
   | "bootstrapHistory"
@@ -93,6 +95,16 @@ export interface CachePillHost {
    * the pill's wall-clock times in (`System.UtcOffset`).
    */
   zoneOffset(): ZoneOffset;
+  /**
+   * The window's effective reduced-motion preference, read at the instant a
+   * mismatch arrives: `App.ReducedMotion()` follows the system preference, the
+   * app setting and the command-line flag
+   * (`node_modules/@opencode/plugin/gui-experimental/opencode.d.ts:10191-10194`).
+   * The capsule's own `show` receives no `View` — only a render callback does
+   * (`opencode.d.ts:426-429`) — so the preference comes through this seam
+   * instead. `contributions.ts` reads it from the app service.
+   */
+  reducedMotion(): boolean;
   /** Asks the window to draw again, which re-calls `show`. */
   fire(): void;
   /** Opens a session and reveals the dashboard panel: a row's press. */
@@ -141,6 +153,15 @@ export const CACHE_PILL_ORDER = 10;
  */
 const ICON = "archive";
 const ICON_FAILED = "circle-exclamation";
+
+/**
+ * v1.4.0's attention flash on a model mismatch: the capsule's tone turns
+ * `warning` for 180 ms (`74e8fcfd:src/native/cache-composer-pill.tsx:25,367-375`)
+ * after a beat, so the change reads as new rather than as a state that was
+ * always there.
+ */
+const MISMATCH_FLASH_DELAY_MS = 100;
+const MISMATCH_FLASH_MS = 180;
 
 /** What the label shows in place of the share while the history read runs. */
 const LOADING_LABEL = "Cache · Loading…";
@@ -244,6 +265,9 @@ export function createCachePill(
    * same whole second, arm a zero-delay timer, and spin.
    */
   let floorMs: number | undefined;
+  /** The session whose capsule is drawing the mismatch flash, and its timer. */
+  let flashKey: string | undefined;
+  let flashTimer: unknown;
   /** Whether the heading's `(i)` legend is open. */
   let legendOpen = false;
   /**
@@ -278,6 +302,7 @@ export function createCachePill(
     if (disposed || watched === sessionId) return;
     release?.();
     release = undefined;
+    clearFlash();
     watched = sessionId;
     historyStatus = "idle";
     historyTriggered = true;
@@ -326,6 +351,40 @@ export function createCachePill(
     }
   }
 
+  /** Drops the flash and its timer, if either is live. */
+  function clearFlash(): void {
+    if (flashTimer !== undefined) clock.clearTimer(flashTimer);
+    flashTimer = undefined;
+    flashKey = undefined;
+  }
+
+  /**
+   * Draws v1.4.0's 180 ms attention flash on a live model mismatch.
+   *
+   * Its `subscribeModelMismatchTransitions` listener took the transition for the
+   * selected session alone, cleared any flash in flight, and — for a mismatch
+   * the user can act on — turned the tone `warning` after 100 ms and back to
+   * `danger` 180 ms later (`74e8fcfd:src/native/cache-composer-pill.tsx:355-378,712-719`).
+   * A window that asks for reduced motion gets the steady `danger` tone and no
+   * flash at all.
+   */
+  function flashOnMismatch(transition: CacheObserverModelMismatchTransition): void {
+    if (disposed || transition.sessionId !== watched) return;
+    clearFlash();
+    if (transition.current.status !== "mismatched" || host.reducedMotion()) return;
+    const sessionId = transition.sessionId;
+    flashTimer = clock.setTimer(() => {
+      flashKey = sessionId;
+      revision += 1;
+      host.fire();
+      flashTimer = clock.setTimer(() => {
+        clearFlash();
+        revision += 1;
+        host.fire();
+      }, MISMATCH_FLASH_MS);
+    }, MISMATCH_FLASH_DELAY_MS);
+  }
+
   /**
    * The observer notifications the coordinator reads, subscribed once.
    *
@@ -355,6 +414,12 @@ export function createCachePill(
     } catch {
       // An observer without transport edges leaves the read to the frames its
       // own notifications ask for.
+    }
+    try {
+      attached.push(observer.subscribeModelMismatchTransitions(flashOnMismatch));
+    } catch {
+      // No transition source: a mismatch still draws its danger tone, without
+      // the beat that marks the change.
     }
     try {
       attached.push(
@@ -807,7 +872,9 @@ export function createCachePill(
         loading ? LOADING_LABEL : result.cache.label
       }${result.warming ? WARMING_SEGMENT : ""}`;
       const tone = mismatched
-        ? ("danger" as const)
+        ? flashKey === sessionId
+          ? ("warning" as const)
+          : ("danger" as const)
         : (result.tone ?? (hasError ? ("warning" as const) : undefined));
       return {
         label,
@@ -831,6 +898,7 @@ export function createCachePill(
       if (disposed) return;
       disposed = true;
       stopCountdown();
+      clearFlash();
       for (const release of releases ?? []) release();
       releases = undefined;
       historyController?.abort();

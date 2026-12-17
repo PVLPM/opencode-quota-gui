@@ -234,6 +234,7 @@ function createPill(fixture: Fixture = baseFixture(), routed = "ses_main") {
     subscribeTransport: () => () => {},
     subscribeGaps: () => () => {},
     subscribeHistoryEligibility: () => () => {},
+    subscribeModelMismatchTransitions: () => () => {},
     subscribeChildren: (
       _sessionId: string,
       listener: (snapshot: CacheObserverChildrenSnapshot) => void,

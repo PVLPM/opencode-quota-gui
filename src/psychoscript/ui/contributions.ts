@@ -32,6 +32,14 @@ export function registerContributions(
   // runtime (`src/psychoscript/ui/cache-pill.ts`). Its rows open sessions, so
   // the pill needs no `run`: the host ignores one beside a `renderMenu`
   // (`opencode.d.ts:7766-7768`) and a press opens the popover instead.
+  //
+  // The reduced-motion preference comes from the app service, because the
+  // capsule's `show` receives no `View`: 1.4.0 asked `matchMedia` in its
+  // mismatch listener (`74e8fcfd:src/native/cache-composer-pill.tsx:363-371`),
+  // and `App.ReducedMotion()` is this host's answer to the same question —
+  // system preference, app setting and `--reduced-motion`
+  // (`opencode.d.ts:10191-10194`, `opencode.d.ts:11034-11035`).
+  const app = ctx.GetService("App");
   const cache = createCachePill(
     {
       // The routed session is the host's own record; a host without `Sessions`
@@ -40,6 +48,7 @@ export function registerContributions(
       // Wall-clock times follow the window's zone, as v1.4.0's did: the pill has
       // no payload to carry an offset table (`src/psychoscript/ui/surface.ts:139-151`).
       zoneOffset: () => surface.zoneOf(undefined),
+      reducedMotion: () => app.ReducedMotion(),
       fire: surface.fire,
       openSession: (sessionId) => surface.openSessionPanel(sessionId),
     },

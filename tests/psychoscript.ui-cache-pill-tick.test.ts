@@ -110,6 +110,7 @@ function createObserver(state: { observed: CacheObserverClassification | undefin
     subscribeTransport: () => () => {},
     subscribeGaps: () => () => {},
     subscribeHistoryEligibility: () => () => {},
+    subscribeModelMismatchTransitions: () => () => {},
     subscribeChildren:
       (_sessionId: string, _listener: (snapshot: CacheObserverChildrenSnapshot) => void) =>
       () => {},
@@ -124,6 +125,7 @@ function createHost() {
   const host: CachePillHost = {
     routed: () => "ses_main",
     zoneOffset: () => () => 0,
+    reducedMotion: () => false,
     fire: () => {
       fires.push(fires.length + 1);
     },
