@@ -7,14 +7,14 @@
  * The gate fails the folder over a single occurrence
  * (`scripts/verify-psychoscript-bundle.mjs:96-107`), and the geometry reaches it
  * too, which is why the geometry's own core now lives in
- * `src/shared/usage-step-geometry.ts` and takes a prebuilt grid.
+ * `src/ui/usage-step-geometry.ts` and takes a prebuilt grid.
  *
  * So this module is the grid builder the window hands that core: the same
  * decisions, with the zone as the offset function `src/shared/date-format.ts`
  * takes (`startOfZonedUnit`, `nextZonedUnitStart`), reading the payload's own
  * `utcOffsets`. The clock ladder, its width rule and its wording are not repeated
- * here — `src/shared/usage-time-step.ts` owns them, moved out of the dashboard for
- * exactly this caller — and the step kinds are the dashboard's own types, so a
+ * here — `src/ui/usage-time-step-ladder.ts` owns them, moved out of the dashboard
+ * for exactly this caller — and the step kinds are the dashboard's own types, so a
  * change there is a compile error here.
  *
  * The rules are unchanged: a window of a day or less is read per stored reading, a
@@ -86,7 +86,7 @@ export interface UsageStepAxis {
 export type UsageStepSource = Pick<UsageWindowSeries, "points" | "links">;
 
 // What a row is, and how its plot is stepped, is the dashboard's own decision and
-// has no zone in it: `src/shared/usage-window-kind.ts` holds it for both callers.
+// has no zone in it: `src/ui/usage-window-kind.ts` holds it for both callers.
 export { usageWindowKind, usageWindowStepRule };
 export type { UsageWindowKind, UsageWindowStepRule } from "../../../ui/usage-window-kind.js";
 

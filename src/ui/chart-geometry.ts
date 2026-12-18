@@ -4,8 +4,9 @@ import { toLinePath, toMonotoneLinePath } from "./monotone-line-path";
 import { plotRect } from "./plot-rect";
 import { stepCacheReuse } from "./session-gaps";
 
-// The path writer lives in `src/shared` so the Psychoscript window can draw the
-// same curves without reaching this module's token palette; the name stays here.
+// The path writer lives in `src/ui/monotone-line-path.ts`, which the Psychoscript
+// window may import directly, so it draws the same curves without reaching this
+// module's token palette; the name stays here.
 export { toMonotoneLinePath } from "./monotone-line-path";
 
 /**

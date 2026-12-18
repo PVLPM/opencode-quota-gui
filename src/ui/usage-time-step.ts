@@ -2,7 +2,7 @@
  * Adaptive clock steps for a usage plot's axis, placed in the payload's zone.
  *
  * The ladder itself — which step a span and a width deserve, and how a step's
- * length is named — lives in `src/shared/usage-time-step.ts`, because the
+ * length is named — lives in `src/ui/usage-time-step-ladder.ts`, because the
  * Psychoscript window needs it and this module also asks
  * `src/contracts/time-zone.ts` for a local day's start, which is `Intl` at
  * runtime. Everything below is that half's other side: where the boundaries fall.

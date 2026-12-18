@@ -98,6 +98,21 @@ export interface UsageStepChartView {
   inspected(): number | undefined;
 }
 
+/**
+ * `29 Mar 22:00–30 Mar 03:00`: the end day is printed only when it differs from
+ * the start's, exactly as v1.4.0's `usageClockSpanText` printed it
+ * (`src/ui/usage-step-grid.ts:356-363`). A reading that ends where it starts is
+ * not a bucket of time, so it prints its instant alone.
+ */
+function clockSpanText(step: UsageTimeStep, offsetAt: ZoneOffset): string {
+  const startDay = formatDay(step.startMs, offsetAt);
+  const start = `${startDay} ${formatClock(step.startMs, offsetAt)}`;
+  if (step.endMs <= step.startMs) return start;
+  const endDay = formatDay(step.endMs, offsetAt);
+  const prefix = startDay === endDay ? "" : `${endDay} `;
+  return `${start}–${prefix}${formatClock(step.endMs, offsetAt)}`;
+}
+
 /** One step's own line: `5h session · 29 Mar 00:00–05:00`, `Week · 29 Mar–4 Apr`. */
 function stepTimeText(
   step: UsageTimeStep,
@@ -107,12 +122,9 @@ function stepTimeText(
 ): string {
   const separator = style === "long" ? ", " : " · ";
   const start = `${formatDay(step.startMs, offsetAt)} ${formatClock(step.startMs, offsetAt)}`;
-  if (geometry.stepKind === "reading") {
-    if (step.endMs <= step.startMs) return start;
-    return `${start}–${formatClock(step.endMs, offsetAt)}`;
-  }
+  if (geometry.stepKind === "reading") return clockSpanText(step, offsetAt);
   if (geometry.stepKind === "session") {
-    return `${usageStepNoun("session", geometry.timeStepMs)}${separator}${start}–${formatClock(step.endMs, offsetAt)}`;
+    return `${usageStepNoun("session", geometry.timeStepMs)}${separator}${clockSpanText(step, offsetAt)}`;
   }
   if (geometry.stepKind === "week") return `Week${separator}${weekDaysText(step, offsetAt)}`;
   if (geometry.stepKind === "month") return `Month${separator}${monthText(step.startMs, offsetAt)}`;
@@ -144,13 +156,17 @@ function percentText(remainingPercent: number, mode: UsageDisplayMode): string {
 
 /**
  * `−16%` of the allowance, or `+16%` when the plot is read as used: the direction
- * follows the display mode, because one burn raises Used and lowers Remaining.
+ * follows the display mode, because one burn raises Used and lowers Remaining. A
+ * tenth survives and a trailing zero does not, which is `observedChangeText`
+ * (`src/ui/usage-model.ts:44-56`) spelled out here rather than imported, because
+ * that module reaches `format.ts` and through it `Intl`.
  */
 function changeText(burnPercentPoints: number | null, mode: UsageDisplayMode): string | undefined {
   if (burnPercentPoints === null || !Number.isFinite(burnPercentPoints)) return undefined;
-  const tenths = Math.round(burnPercentPoints * 10) / 10;
-  if (tenths === 0) return "0%";
-  return mode === "used" ? `+${tenths}%` : `−${tenths}%`;
+  const rounded = Number(burnPercentPoints.toFixed(1));
+  const magnitude = `${rounded === 0 ? 0 : rounded}`;
+  if (magnitude === "0") return "0%";
+  return mode === "used" ? `+${magnitude}%` : `−${magnitude}%`;
 }
 
 /** The step's own state, when it is not simply observed (`usage-window-chart.tsx:81-97`). */
@@ -170,13 +186,66 @@ function stateText(step: UsageTimeStep): string | undefined {
 }
 
 /**
+ * What the surface answers for the step on screen: v1.4.0's `aria-valuetext`
+ * (`74e8fcfd:src/ui/components/usage-window-chart.tsx:372-390`), sentence for
+ * sentence.
+ *
+ * The window's own label leads, because a tab of eight plots is read without the
+ * card's heading; the step follows read out long, where `·` would not be
+ * punctuation a reader hears; then the figure the step reports, the observed
+ * change of the allowance when one was measured — a zero or an incomparable step
+ * has none — and the step's state, `Observed` when it is simply observed. With
+ * nothing inspected the name says that, rather than naming a figure nobody asked
+ * about.
+ */
+function ariaValueText(
+  step: UsageTimeStep | undefined,
+  geometry: UsageStepGeometry,
+  windowLabel: string,
+  offsetAt: ZoneOffset,
+  mode: UsageDisplayMode,
+): string {
+  if (step === undefined) return "No usage measurements in this range";
+  const parts = [
+    windowLabel,
+    stepTimeText(step, geometry, offsetAt, "long"),
+    percentText(step.remainingPercent, mode),
+  ];
+  const burn = step.burnPercentPoints;
+  const change = changeText(burn, mode);
+  if (burn !== null && burn > 0 && change !== undefined) {
+    parts.push(`observed change ${change} of the allowance`);
+  }
+  parts.push(stateText(step) ?? "Observed");
+  return parts.join(", ");
+}
+
+/**
+ * The zone's own fingerprint, because `offsetAt` is a function and not a value: a
+ * caller builds one per payload, so two zones are two closures with no identity to
+ * compare and an identity test would rebuild the figure on every frame.
+ *
+ * What the figure asks a zone is which offset is in force at the instants it
+ * dates — the ticks it writes, the local midnights its grid steps on — so the
+ * answer across the axis is what a rebuild turns on. Five samples catch a DST
+ * change inside the axis and every change that moves a tick.
+ */
+function zoneKey(offsetAt: ZoneOffset, axis: { startMs: number; endMs: number }): string {
+  const span = axis.endMs - axis.startMs;
+  return [0, 0.25, 0.5, 0.75, 1].map((share) => offsetAt(axis.startMs + span * share)).join("/");
+}
+
+/**
  * A digest of everything the figure is drawn from, so a frame that changes nothing
  * keeps the image it has.
  *
  * The points are folded in by value, not by count: a replaced reading moves the
  * line, and a version that only counted them would leave a stale figure on screen.
- * A caller may add its own `version` for what this cannot see — the theme the
- * palette was resolved from, or a zone table the payload replaced.
+ * The zone and the window's typed metric belong here for the same reason — the
+ * zone dates every tick and every grid boundary, and the metric decides how the
+ * plot is stepped (`usageWindowStepRule`) — and neither is visible in the payload's
+ * row id or label. A caller may add its own `version` for what this cannot see: the
+ * theme the palette was resolved from.
  */
 export function chartVersion(input: UsageStepChartInput & { version?: string }): string {
   const window = input.window;
@@ -192,6 +261,8 @@ export function chartVersion(input: UsageStepChartInput & { version?: string }):
     window.label,
     window.axis.startMs,
     window.axis.endMs,
+    zoneKey(input.offsetAt, window.axis),
+    window.metric === undefined ? "" : JSON.stringify(window.metric),
     window.points.length,
     window.links.length,
     window.intervals.length,
@@ -220,7 +291,12 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
 
   const chartOf = (input: UsageStepChartInput): UsageStepChart => {
     const version = chartVersion(input);
-    if (built?.version === version) return built.chart;
+    // A frame keeps the figure it has only once that figure can be drawn: an empty
+    // window needs no image at all, and a decoded one is on screen. A refused
+    // decode — `Images.FromSvg` answers `null` (`opencode.d.ts:10687`) — is
+    // neither, and caching its version would leave the plot blank for as long as
+    // the payload lived, so the next frame asks the cache again.
+    if (built?.version === version && (built.chart.empty || image !== null)) return built.chart;
     const chart = buildUsageStepChart(input);
     const previous = image;
     // The figure is only decoded once it is known to be drawable: a window with no
@@ -296,13 +372,6 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
       const chart = chartOf(input);
       const steps = chart.geometry.timeSteps;
       const step = active === undefined ? undefined : steps[active];
-      const valueText =
-        step === undefined
-          ? chart.label
-          : `${stepTimeText(step, chart.geometry, input.offsetAt, "long")}, ${percentText(
-              step.remainingPercent,
-              input.mode,
-            )}`;
       const surface = ui.surface({
         key: "usage-step-chart",
         ...(image === null ? {} : { image }),
@@ -314,7 +383,7 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
         // all three; `contain` is the proportional fit a surface offers.
         fit: "contain",
         focusable: true,
-        label: valueText,
+        label: ariaValueText(step, chart.geometry, input.window.label, input.offsetAt, input.mode),
         onPointerMove: (event: SurfacePointerEvent) => pointerAt(chart, event),
         onKeyDown: (event: SurfaceKeyEvent) => keyAt(chart, event),
       });

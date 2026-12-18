@@ -66,9 +66,21 @@ const AXIS_FRACTIONS = [0, 0.5, 1] as const;
 /** A span this short labels its ticks with a clock rather than a date. */
 const TIME_ONLY_SPAN_MS = 36 * 60 * 60 * 1_000;
 
-/** The axis figures' own size and stack, as 1.4.0's stylesheet set them. */
+/**
+ * The axis figures' own size and stack, as 1.4.0's stylesheet set them: 10 px
+ * (`styles.css:1288-1292`) in the app's sans stack — what `--font-family-sans`
+ * resolved to when the app did not set it (`74e8fcfd:src/ui/base.css:28`).
+ */
 const AXIS_FONT_SIZE = 10;
-const AXIS_FONT_FAMILY = "system-ui, -apple-system, Segoe UI, Roboto, sans-serif";
+const AXIS_FONT_FAMILY = "ui-sans-serif, system-ui, sans-serif";
+/**
+ * `font-variant-numeric: tabular-nums`, which 1.4.0's `.qg-chart__axis-label`
+ * set (`styles.css:1290`), so a percentage that changes keeps its width and the
+ * axis figures do not jitter under a redraw. A raster asks CSS, not the SVG 1.1
+ * presentation attributes — `font-variant-numeric` is not one of them — so it
+ * travels in a `style` declaration.
+ */
+const AXIS_TEXT_STYLE = "font-variant-numeric: tabular-nums";
 
 /**
  * The inks the figure draws with, one per token 1.4.0's stylesheet named, resolved
@@ -236,6 +248,7 @@ export function renderUsageStepChartSvg(input: {
           ["text-anchor", "end"],
           ["font-size", AXIS_FONT_SIZE],
           ["font-family", AXIS_FONT_FAMILY],
+          ["style", AXIS_TEXT_STYLE],
           ["fill", palette.axisText],
         ],
         `${tick.value}%`,
@@ -254,6 +267,7 @@ export function renderUsageStepChartSvg(input: {
           ["text-anchor", "middle"],
           ["font-size", AXIS_FONT_SIZE],
           ["font-family", AXIS_FONT_FAMILY],
+          ["style", AXIS_TEXT_STYLE],
           ["fill", palette.axisText],
         ],
         escapeXml(tick.label),

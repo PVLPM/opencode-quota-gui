@@ -709,6 +709,30 @@ describe("the figure", () => {
     expect(chart.svg).toContain(`fill="${PALETTE.boundary}" opacity="0.7"`);
   });
 
+  it("sets the axis figures in the app's sans stack, with tabular figures", () => {
+    const payload = fiveHourWindow();
+    const chart = buildUsageStepChart({
+      window: payload,
+      accountLabel: "Copilot",
+      mode: "remaining",
+      range: "current",
+      nowMs: payload.axis.endMs,
+      offsetAt,
+      palette: PALETTE,
+    });
+    // v1.4.0's `.qg-chart__axis-label` was the app's sans stack — the fallback
+    // `--font-family-sans` resolved to (`74e8fcfd:src/ui/base.css:28`) — with
+    // `font-variant-numeric: tabular-nums`, so a figure that changes keeps its
+    // width and the axis does not jitter (`74e8fcfd:src/ui/styles.css:1288-1292`).
+    const axisTexts = chart.svg.match(/<text data-part="axis"[^>]*>/gu) ?? [];
+    expect(axisTexts).toHaveLength(6);
+    for (const tag of axisTexts) {
+      expect(tag).toContain('font-family="ui-sans-serif, system-ui, sans-serif"');
+      expect(tag).toContain('font-size="10"');
+      expect(tag).toContain("font-variant-numeric: tabular-nums");
+    }
+  });
+
   it("names the figure the way 1.4.0 named it", () => {
     const payload = fiveHourWindow();
     const chart = buildUsageStepChart({
@@ -986,6 +1010,35 @@ function fakeImages(): FakeImages {
   return { created, released, order, service };
 }
 
+/**
+ * The same cache as it behaves when it will not decode: `FromSvg` answers `null`
+ * (`opencode.d.ts:10687`) for the first `refusals` documents and ids after that.
+ */
+function refusingImages(refusals: number): FakeImages {
+  let left = refusals;
+  let next = 0;
+  const created: string[] = [];
+  const released: unknown[] = [];
+  const order: string[] = [];
+  const service = {
+    FromSvg(svg: string): unknown {
+      created.push(svg);
+      order.push("FromSvg");
+      if (left > 0) {
+        left -= 1;
+        return null;
+      }
+      next += 1;
+      return { id: next };
+    },
+    Release(image: unknown): void {
+      released.push(image);
+      order.push("Release");
+    },
+  };
+  return { created, released, order, service };
+}
+
 type ViewInput = Parameters<typeof buildUsageStepChart>[0] & { version?: string };
 type View = ReturnType<typeof viewModule.createUsageStepChartView>;
 
@@ -1088,6 +1141,49 @@ describe("the usage step chart surface", () => {
     view.dispose();
   });
 
+  it("rebuilds when the zone or the window's own metric moves", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    view.render(input);
+    expect(images.created).toHaveLength(1);
+    // The same payload read in another zone dates every tick differently, and
+    // the zone is a function, so the memo has to look at what it answers.
+    view.render({ ...input, offsetAt: zoneOffset("Asia/Tokyo") });
+    expect(images.created).toHaveLength(2);
+    // The typed metric decides how the plot is stepped (`usageWindowStepRule`),
+    // so a payload that replaces it draws a different figure over the same rows.
+    const restated = {
+      ...input.window,
+      metric: { kind: "window" as const, window: "week" as const },
+    };
+    view.render({ ...input, offsetAt: zoneOffset("Asia/Tokyo"), window: restated });
+    expect(images.created).toHaveLength(3);
+    // And nothing else moved, so a frame of the same payload still rebuilds none.
+    view.render({ ...input, offsetAt: zoneOffset("Asia/Tokyo"), window: restated });
+    expect(images.created).toHaveLength(3);
+    view.dispose();
+  });
+
+  it("retries a figure the image cache refused instead of caching the refusal", () => {
+    const images = refusingImages(1);
+    const { view } = viewFor(images);
+    const input = chartInput();
+    // `Images.FromSvg` answers `null` when it will not decode the document
+    // (`opencode.d.ts:10687`). That is not a settled figure: caching the version
+    // would leave the plot empty for as long as the payload lived.
+    const first = view.render(input);
+    expect(images.order).toEqual(["FromSvg"]);
+    expect(surfaceProps(first).image).toBeUndefined();
+    const second = view.render(input);
+    expect(images.order).toEqual(["FromSvg", "FromSvg"]);
+    expect(surfaceProps(second).image).toEqual({ id: 1 });
+    // Once it decodes, the figure is kept as usual.
+    view.render(input);
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
   it("moves the crosshair from the pointer without redrawing the figure", () => {
     const images = fakeImages();
     const { view, fires } = viewFor(images);
@@ -1124,7 +1220,6 @@ describe("the usage step chart surface", () => {
     const images = fakeImages();
     const { view, fires } = viewFor(images);
     const input = chartInput();
-    const chart = buildUsageStepChart(input);
     view.render(input);
     const move = surfaceProps(view.render(input)).onPointerMove as (event: {
       inside: boolean;
@@ -1275,6 +1370,130 @@ describe("the usage step chart surface", () => {
     expect(props.h).toBe(USAGE_STEP_CHART_SIZE.height);
     expect(props.w).toBe("full");
     view.dispose();
+  });
+
+  it("prints the end day when a row's own span crosses midnight", () => {
+    const images = fakeImages();
+    const offsetAt = zoneOffset("UTC");
+    const startsAt = Date.UTC(2026, 2, 29, 22);
+    const endsAt = Date.UTC(2026, 2, 30, 3);
+    // One stored reading whose plateau runs from 22:00 to 03:00: a reading is
+    // its own step, so its span is the five hours it held.
+    const window = buildWindow({
+      label: "5h",
+      rowKey: "five_hour",
+      metric: { kind: "window", window: "five_hour" },
+      axis: { startMs: startsAt, endMs: endsAt },
+      points: [{ at: startsAt, width: 5 * HOUR, remaining: 64 }],
+      links: [],
+    });
+    const input = chartInput({ window, offsetAt, nowMs: endsAt });
+    const { view } = viewFor(images);
+    const keys = driver(view, input);
+    keys.goTo(0);
+    // v1.4.0's `usageClockSpanText` prints the end day only when it differs
+    // (`src/ui/usage-step-grid.ts:356-363`), so a plateau that crosses midnight
+    // names both days and one that does not names one.
+    expect(keys.readout()[0]).toBe("29 Mar 22:00–30 Mar 03:00");
+    const nearMidnight = buildWindow({
+      label: "5h",
+      rowKey: "five_hour",
+      metric: { kind: "window", window: "five_hour" },
+      axis: { startMs: startsAt, endMs: endsAt },
+      points: [{ at: startsAt, width: 90 * MINUTE, remaining: 64 }],
+      links: [],
+    });
+    const sameDay = viewFor(images);
+    const sameDayKeys = driver(sameDay.view, chartInput({ window: nearMidnight, offsetAt }));
+    sameDayKeys.goTo(0);
+    expect(sameDayKeys.readout()[0]).toBe("29 Mar 22:00–23:30");
+    // A five-hour session cut from the card's own window crosses midnight the
+    // same way, and keeps its own wording in front of the span.
+    const weekly = buildWindow({
+      label: "Week",
+      rowKey: "weekly",
+      metric: { kind: "window", window: "week" },
+      axis: { startMs: Date.UTC(2026, 2, 29), endMs: Date.UTC(2026, 2, 31) },
+      points: [
+        { at: startsAt, width: HOUR, remaining: 70 },
+        { at: startsAt + 3 * HOUR, width: HOUR, remaining: 55 },
+      ],
+      links: [{ kind: "observed" }],
+    });
+    const sessions = {
+      points: [{ ...(weekly.points[0] as UsagePoint) }],
+      links: [],
+    };
+    const sessionView = viewFor(images);
+    const sessionKeys = driver(
+      sessionView.view,
+      chartInput({ window: weekly, sessions, offsetAt, nowMs: endsAt }),
+    );
+    sessionKeys.goTo(0);
+    expect(sessionKeys.readout()[0]).toBe("5h session · 29 Mar 22:00–30 Mar 03:00");
+    view.dispose();
+    sameDay.view.dispose();
+    sessionView.view.dispose();
+  });
+
+  it("names the surface the way 1.4.0's aria-valuetext did", () => {
+    const images = fakeImages();
+    const offsetAt = zoneOffset("UTC");
+    const startsAt = Date.UTC(2026, 2, 29, 9);
+    const window = buildWindow({
+      label: "5h",
+      rowKey: "five_hour",
+      metric: { kind: "window", window: "five_hour" },
+      axis: { startMs: startsAt, endMs: startsAt + 2 * HOUR },
+      points: [
+        { at: startsAt, width: 30 * MINUTE, remaining: 100 },
+        { at: startsAt + 30 * MINUTE, width: 30 * MINUTE, remaining: 90 },
+        { at: startsAt + HOUR, width: 30 * MINUTE, remaining: 74 },
+      ],
+      links: [{ kind: "observed" }, { kind: "observed" }],
+    });
+    const input = chartInput({ window, offsetAt, nowMs: startsAt + 2 * HOUR });
+    const { view } = viewFor(images);
+    // Nothing inspected: 1.4.0's `ariaText` said exactly this
+    // (`74e8fcfd:src/ui/components/usage-window-chart.tsx:372-390`).
+    expect(surfaceProps(view.render(input)).label).toBe("No usage measurements in this range");
+    const keys = driver(view, input);
+    keys.goTo(0);
+    expect(surfaceProps(view.render(input)).label).toBe(
+      "5h, 29 Mar 09:00–09:30, Remaining 100.00%, Observed",
+    );
+    keys.goTo(1);
+    // A measured change of the allowance is the one thing the sentence adds,
+    // and only when there is one to report.
+    expect(surfaceProps(view.render(input)).label).toBe(
+      "5h, 29 Mar 09:30–10:00, Remaining 90.00%, observed change −10% of the allowance, Observed",
+    );
+    expect(surfaceProps(view.render({ ...input, mode: "used" })).label).toBe(
+      "5h, 29 Mar 09:30–10:00, Used 10.00%, observed change +10% of the allowance, Observed",
+    );
+    // A step that is not simply observed says so in place of `Observed`.
+    const reset = buildWindow({
+      label: "5h",
+      rowKey: "five_hour",
+      metric: { kind: "window", window: "five_hour" },
+      axis: { startMs: startsAt, endMs: startsAt + 2 * HOUR },
+      points: [
+        { at: startsAt, width: 30 * MINUTE, remaining: 40 },
+        { at: startsAt + 30 * MINUTE, width: 30 * MINUTE, remaining: 100 },
+      ],
+      links: [{ kind: "boundary", boundary: "reset" }],
+    });
+    const resetView = viewFor(images);
+    const resetKeys = driver(
+      resetView.view,
+      chartInput({ window: reset, offsetAt, nowMs: startsAt + 2 * HOUR }),
+    );
+    resetKeys.goTo(1);
+    expect(surfaceProps(resetView.view.render(chartInput({ window: reset, offsetAt }))).label).toBe(
+      "5h, 29 Mar 09:30–10:00, Remaining 100.00%, Reset time unknown",
+    );
+    view.dispose();
+    resetView.view.dispose();
   });
 
   it("draws an empty stage, and says so, when the window has no reading", () => {
