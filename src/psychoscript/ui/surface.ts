@@ -7,12 +7,18 @@
  * or starts a read on its own. The one service they reach through it is the
  * window's zone offset, and only as the fallback for a payload that carries no
  * offset table of its own.
+ *
+ * It owns the charts' side of the same question too: `Theme` resolves every ink
+ * once per theme change and `Images` decodes the figures
+ * (`./charts/chart-palette.ts`), so a chart view is handed colours and an image
+ * cache and never a service of its own.
  */
 import type { AnalyticsDimension, UtcOffsetSpan } from "../../contracts/dashboard.js";
 import type { RangeKey } from "../../contracts/ranges.js";
 import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
 import type { GuiData } from "../data/index.js";
+import { type ChartPalettes, createChartPalette } from "./charts/chart-palette.js";
 import {
   createSurfaceReads,
   createViewState,
@@ -31,6 +37,29 @@ const WRITE_FAILED = "The settings file did not accept the change.";
 const ZONE_MISSING =
   "A dated payload carried no zone offsets, so its dates are drawn in this window's own zone. That server predates the field.";
 
+/**
+ * The window's chart inputs: the image cache, the redraw, and the theme's inks.
+ *
+ * It is everything a chart view takes when it is created — `{ images, fire }`
+ * (`./charts/usage-step-chart-view.ts:86-91`) — plus the palette every frame hands
+ * it, so a panel builds its views from one object and no view reaches a service
+ * itself. The views' own lifetime is `createChartHost`'s
+ * (`./charts/chart-host.ts`): which placements exist is the frame's answer, never
+ * the window's, so the panel owns that registry and this surface owns the inks.
+ */
+export interface ChartWorkspace {
+  /** The host's image cache: every figure is one `Images.FromSvg` (`opencode.d.ts:10687`). */
+  readonly images: ImagesService;
+  /** Asks the host to draw again: the surface's own redraw. */
+  readonly fire: () => void;
+  /** The chart inks of the theme in force, resolved once per theme change. */
+  palette(): ChartPalettes;
+  /** That snapshot's digest, which a view's version key carries. */
+  version(): string;
+  /** Stops following the theme. */
+  dispose(): void;
+}
+
 export interface Surface {
   readonly reads: SurfaceReads;
   readonly state: ViewState;
@@ -38,6 +67,16 @@ export interface Surface {
   readonly tabs: TabsService;
   /** The host's sessions, when it exposes them: `revealPanel` needs one to open. */
   readonly sessions: SessionsService | undefined;
+  /**
+   * What a panel that draws charts needs from the window, or nothing on a host
+   * that exposes no `Theme` or no `Images`.
+   *
+   * Both are required and neither is stood in for: a figure is an image decoded
+   * from inks the theme resolved (`./charts/chart-palette.ts`), so a window that
+   * has one service and not the other draws no chart rather than a chart in
+   * colours no theme chose.
+   */
+  readonly charts: ChartWorkspace | undefined;
   /**
    * The zone a payload's dates are written in.
    *
@@ -93,6 +132,11 @@ export interface Surface {
   openSettings(): void;
   /** Opens a session and reveals the panel in it — the composer pill's action. */
   openSessionPanel(sessionId: string): void;
+  /**
+   * Releases what this surface owns beyond the data layer: the charts' theme
+   * subscriber, so a window that is going away leaves nothing connected.
+   */
+  dispose(): void;
 }
 
 /**
@@ -109,6 +153,21 @@ export interface SurfaceOptions {
   readonly tabs: TabsService;
   /** Absent on a host without the service; revealing a panel then has no target. */
   readonly sessions?: SessionsService;
+  /**
+   * The theme, from `ctx.GetService("Theme")`.
+   *
+   * Absent on a host without it. Every chart ink is resolved through this one
+   * service (`./charts/chart-palette.ts`), so no colour here was written by the
+   * plugin: the theme answers each one, and the snapshot follows the theme.
+   */
+  readonly theme?: ThemeService;
+  /**
+   * The image cache, from `ctx.GetService("Images")`.
+   *
+   * Absent on a host without it: a chart figure is an `Images.FromSvg` image
+   * (`opencode.d.ts:10687`), and there is no second way to draw one.
+   */
+  readonly images?: ImagesService;
   /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
   readonly windowOffset: ZoneOffset;
   /** The plugin console's warning line, where a payload without a table is named. */
@@ -143,6 +202,13 @@ export function createSurface(options: SurfaceOptions): Surface {
     state.revision += 1;
     fire();
   };
+  // The charts' inks and the cache that decodes their figures. A host that
+  // exposes one of the two services and not the other draws no chart: the inks
+  // and the image are the same figure, and neither has a stand-in.
+  const charts: ChartWorkspace | undefined =
+    options.theme === undefined || options.images === undefined
+      ? undefined
+      : createChartWorkspace(options.theme, options.images, fire);
   const reads = createSurfaceReads(options.data, fire, () => state.range);
   /** One report per window: a server that never sends a table is one fact. */
   let reportedMissingZone = false;
@@ -200,6 +266,7 @@ export function createSurface(options: SurfaceOptions): Surface {
     layout: options.layout,
     tabs: options.tabs,
     sessions: options.sessions,
+    charts,
     zoneOf,
     windowOffset: options.windowOffset,
     fire,
@@ -324,6 +391,12 @@ export function createSurface(options: SurfaceOptions): Surface {
       options.tabs.Open({ sessionId, focus: true });
       options.layout.OpenPanel(PANEL_ID, { sessionId });
     },
+
+    dispose() {
+      // The window's half is going away: the theme subscriber stops with it
+      // rather than outliving the interface that read its snapshot.
+      charts?.dispose();
+    },
   };
 
   /** The visibility write both hide paths share; the row list it is not changing travels with it. */
@@ -343,4 +416,27 @@ export function createSurface(options: SurfaceOptions): Surface {
   }
 
   return surface;
+}
+
+/**
+ * The chart inputs over one palette service, which the window keeps for its own
+ * lifetime.
+ *
+ * `charts.dispose` is what releases that service, so the subscriber's lifetime is
+ * the surface's: the surface is created once per window and disposed once with it
+ * (`../init.ts`).
+ */
+function createChartWorkspace(
+  theme: ThemeService,
+  images: ImagesService,
+  fire: () => void,
+): ChartWorkspace {
+  const palettes = createChartPalette({ theme, fire });
+  return {
+    images,
+    fire,
+    palette: () => palettes.current(),
+    version: () => palettes.digest(),
+    dispose: () => palettes.dispose(),
+  };
 }

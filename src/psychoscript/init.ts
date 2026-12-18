@@ -22,6 +22,22 @@ import { createSurface, type Surface } from "./ui/surface.js";
 
 const plugin: PluginLibrary = require("@opencode/plugin");
 
+/**
+ * A host service the window can do without.
+ *
+ * The window half's services are looked up one by one, and a host older than one
+ * of them answers with an error instead of a service — the same reading the data
+ * layer takes of `Sessions` (`./data/index.ts:151-157`). A lookup that fails here
+ * leaves the caller with nothing, never with a stand-in.
+ */
+function absent<T>(lookup: () => T): T | undefined {
+  try {
+    return lookup();
+  } catch {
+    return undefined;
+  }
+}
+
 module.exports = plugin.defineWindow((ctx: WindowContext) => {
   const signal = ctx.CreateSignal();
   // Late-bound on purpose: the surface renders from the data layer, so it is
@@ -47,6 +63,12 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     // absent or not: asking again here is how one of the two would end up with a
     // service the other was told does not exist.
     sessions: data.sessions,
+    // The charts' two services, asked for the same way and absent for the same
+    // reason: a host that exposes one and not the other draws no chart, and
+    // nothing here invents a palette or an image for it (`ChartWorkspace`,
+    // `./ui/surface.ts`).
+    theme: absent(() => ctx.GetService("Theme")),
+    images: absent(() => ctx.GetService("Images")),
     windowOffset: (ms) => system.UtcOffset(ms),
     warn: (message) => {
       log.Warn(message);
@@ -63,5 +85,6 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   // notification policy stop with it rather than outliving the interface.
   ctx.Disposing.Connect(() => {
     data.dispose();
+    surface?.dispose();
   });
 });
