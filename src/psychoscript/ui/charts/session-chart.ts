@@ -200,11 +200,13 @@ export interface SessionChartModel {
   key: string;
   /**
    * What a rebuild turns on: the payload, the variant, the size, the resolved inks
-   * and the device scale.
+   * and the traffic the tree line misses.
    *
    * The zone is deliberately absent. No tick in this figure is dated — the axis is
    * the step number — so a zone that changes moves the tooltip's text and the
-   * accessible names, which are nodes over the image, and not the drawing.
+   * accessible names, which are nodes over the image, and not the drawing. Nothing
+   * reads a raster density: the figure is drawn in chart units and the surface
+   * scales it (`chartFigureBox`), so a density is not a reason to draw again.
    */
   version: string;
   title: string;
@@ -254,14 +256,6 @@ export interface SessionChartInput {
   size?: ChartSize;
   /** The model's identity in the tree; a page can name its own. */
   key?: string;
-  /**
-   * The raster density the host will draw the figure at, when a caller knows it.
-   *
-   * Contract 1.21 exposes no device scale, so the figure is drawn in chart units
-   * and the surface scales it; a caller whose raster density differs keys its own
-   * rebuild through this rather than through a second chart.
-   */
-  deviceScale?: number;
 }
 
 /** `1.2M` for an axis, but a small value keeps its own digits. */
@@ -673,10 +667,12 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
       size.padding.bottom,
       size.padding.left,
       Object.values(input.palette).join(","),
-      input.deviceScale ?? 1,
       variant,
       chartSnapshot.focusSessionId,
       chartSnapshot.steps.length,
+      // The name and the note are inside the drawn string, so the total they name is
+      // part of the drawing: `figureDigest` folds the plotted values, not this tail.
+      trailingTree,
       figureDigest(geometry, readings, transitions, inputs),
     ].join("|"),
     title,

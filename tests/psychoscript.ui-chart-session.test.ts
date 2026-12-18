@@ -751,6 +751,18 @@ describe("the session chart's model", () => {
       index === 1 ? { ...step, contextTokens: step.contextTokens + 1 } : step,
     );
     expect(modelOf(snapshotOf({ steps: [...moved, ...CHILD_STEPS] })).version).not.toBe(base);
+    // The figure's own `aria-label` names the traffic the tree line misses, and it is
+    // inside the decoded string (`Images.FromSvg`, `opencode.d.ts:10687`): a payload
+    // whose only move is that total still has to be drawn again, or the name stays
+    // as stale as the note beside it.
+    const grown = snapshotOf();
+    const trailing = modelOf(
+      snapshotOf({
+        treeTotals: { ...grown.treeTotals, total: grown.treeTotals.total + 500 },
+      }),
+    );
+    expect(trailing.note).not.toBeUndefined();
+    expect(trailing.version).not.toBe(base);
   });
 });
 
