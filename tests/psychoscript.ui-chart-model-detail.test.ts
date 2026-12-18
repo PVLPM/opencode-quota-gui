@@ -475,11 +475,16 @@ describe("the model detail chart's render", () => {
     expect(propsOf(analytics!).label).toBe("Analytics");
     expect(propsOf(models!).label).toBe("Models");
     // The links are one focus group on the trail's frame — the only node that takes
-    // one (`opencode.d.ts:1307-1311`): one Tab stop for the trail, the arrow keys
-    // between the links, Space or Return following the focused one.
+    // one (`opencode.d.ts:1307-1311`): one Tab stop for the trail, every arrow key
+    // between the links, and Space following the focused one. The role is `group`
+    // because the trail is a row: `opencode.d.ts:1308` moves a `list` group on Up and
+    // Down only and adds Left and Right "otherwise", while Return is the key only a
+    // `list` adds — no role gives both, so Left and Right are kept and Return is what
+    // this costs. 1.4.0's `<nav aria-label="Breadcrumb">` of `<a>`s
+    // (`74e8fcfd:src/ui/views/model.tsx:76-91`) has no `nav` here (`:154`).
     const trail = trailOf(tree);
     expect(trail.kind).toBe("frame");
-    expect(propsOf(trail).role).toBe("list");
+    expect(propsOf(trail).role).toBe("group");
     expect(propsOf(trail).focusGroup).toBe(true);
     // A press hands the page the target the step names — the page and the range, never a
     // URL: a host link's href is reported back to the plugin, not to the page

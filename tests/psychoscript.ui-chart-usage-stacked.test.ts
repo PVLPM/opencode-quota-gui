@@ -791,7 +791,10 @@ describe("the Analytics range chart's surface", () => {
     // the boxes above were reachable and no key pressed them.
     const group = descendants(tree).find((node) => propsOf(node).key === `${model.key}-hits`)!;
     expect(group.kind).toBe("frame");
-    expect(propsOf(group).role).toBe("list");
+    // The buckets are a row of buttons, so the set is a `group`: a `list` focus group
+    // moves on Up and Down only (`opencode.d.ts:1308`), which would leave Left and
+    // Right dead on the row a reader walks. Return is the key that costs.
+    expect(propsOf(group).role).toBe("group");
     expect(propsOf(group).focusGroup).toBe(true);
     // The figure is one image, fitted proportionally, named like its `<svg>` was.
     const figure = surfaceProps(tree);
@@ -1074,7 +1077,9 @@ describe("the Analytics range chart's surface", () => {
       (node) => propsOf(node).key === `${model.key}-figures`,
     )!;
     expect(strip.kind).toBe("frame");
-    expect(propsOf(strip).role).toBe("list");
+    // As the hit columns: a row of controls takes `group`, the role whose arrows work
+    // across a row (`opencode.d.ts:1308`).
+    expect(propsOf(strip).role).toBe("group");
     expect(propsOf(strip).focusGroup).toBe(true);
 
     // A press opens it, and the same press closes it again.
@@ -1427,7 +1432,9 @@ describe("the Analytics range chart's emphasis", () => {
     // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-304`).
     const legend = descendants(tree).find((node) => propsOf(node).key === `${model.key}-legend`)!;
     expect(legend.kind).toBe("frame");
-    expect(propsOf(legend).role).toBe("list");
+    // And as the two strips: `group`, so Left and Right move between the badges of a row
+    // (`opencode.d.ts:1308`); a `list` would move on Up and Down only.
+    expect(propsOf(legend).role).toBe("group");
     expect(propsOf(legend).focusGroup).toBe(true);
     view.dispose();
   });

@@ -287,9 +287,16 @@ function stepNode(
  *
  * A trail with links is a frame with `focusGroup`, because pressing a focused control
  * is the host's `focusGroup` and only a frame sets it (`opencode.d.ts:1307-1311`):
- * one Tab stop for the whole trail, the arrow keys moving between the links, and
- * Space — or Return, the list's second key — following the focused step. A trail the
- * page draws as text has nothing to press, so it stays a plain row.
+ * one Tab stop for the whole trail, the arrow keys moving between the links, and Space
+ * following the focused step. The role is `group`, so Left and Right move as well;
+ * that is the trade `opencode.d.ts:1308` states — a `list` moves on Up and Down only
+ * and adds Return, "Left and Right as well otherwise" loses it — and this trail is a
+ * row read left to right, so Left and Right are kept and Return is the key this costs.
+ * It is 1.4.0's own key for an `<a>` (`74e8fcfd:src/ui/views/model.tsx:76-91`), and no
+ * role the host offers gives both (see the note in `chart-frame.ts`). 1.4.0's trail
+ * was a `<nav aria-label="Breadcrumb">`; the role list has no `nav`
+ * (`opencode.d.ts:154`), so `group` is the name the host can carry. A trail the page
+ * draws as text has nothing to press, so it stays a plain row.
  */
 function trailNode(
   crumbs: readonly DetailCrumb[],
@@ -307,7 +314,7 @@ function trailNode(
   return linked
     ? ui.frame(
         { ...TRAIL_ROW, direction: "row" },
-        { ...naming, role: "list", focusGroup: true },
+        { ...naming, role: "group", focusGroup: true },
         items,
       )
     : ui.row(TRAIL_ROW, { ...naming, role: "group" }, items);

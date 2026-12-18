@@ -23,6 +23,24 @@
  * A chart's percentages are shares of `PLOT_HEIGHT`, not device pixels: the host
  * lays a box out, so a bar that is a third of the plot stays a third of the plot
  * at every width the panel takes.
+ *
+ * ## The keyboard of a set of controls
+ *
+ * The figures, the legend and the hit columns are each one `focusGroup`
+ * (`opencode.d.ts:1307-1311`): one Tab stop for the set, the arrow keys between its
+ * controls, and Space pressing the focused one. The role each set wears is `group`,
+ * and that is a choice the host's own sentence forces: "Up and Down with role `list`,
+ * `listbox`, `menu` or `tree`, Left and Right as well otherwise. … Space presses the
+ * focused control, and in a list Return does too" (`opencode.d.ts:1308`). `Role` has
+ * no other list-like member (`:154`), so a set is either a list — Up and Down, Space
+ * and Return, no Left and Right — or a group: every arrow key and Space, no Return.
+ * Each of these sets is a row read left to right, where Left and Right are the first
+ * keys a reader reaches for, so the group is the role every one of them takes; Return
+ * is the key this costs, and no role the host offers gives both. 1.4.0 answered Return
+ * because its controls were separate Tab stops: `<button>`s answered Space and Enter
+ * (`74e8fcfd:src/ui/components/estimate.tsx:30-46`) and its links answered Enter. A
+ * static legend, which takes no keys at all, keeps 1.4.0's `<ul>`/`<li>` pair instead,
+ * with each entry a `listitem` inside its `list`.
  */
 import { HINT, LABEL, NOTE, PREVIEW_CARD, TITLE, TOOLTIP_ROW, VALUE } from "../design.js";
 
@@ -460,8 +478,10 @@ function figureNode(figure: ChartFigure, controls: ChartFigureControls | undefin
  * A strip with an explained figure is one focus group (`opencode.d.ts:1307-1311`),
  * because a press on the figure's stop is the only key-driven way to open its
  * explanation: one Tab stop for the strip, the arrow keys between its cells, and Space
- * or Return opening the focused explanation. A strip with nothing to press is a plain
- * row, since a group of one non-control has nothing to move between.
+ * opening the focused explanation. The role is `group`, so Left and Right move as well
+ * — see the module's keyboard note, and Return is the key that choice costs. A strip
+ * with nothing to press is a plain row, since a group of one non-control has nothing
+ * to move between.
  */
 export function figuresNode(
   key: string,
@@ -483,7 +503,7 @@ export function figuresNode(
     { ...FIGURES, direction: "row" },
     {
       key,
-      role: "list",
+      role: "group",
       focusGroup: true,
       keys: ["Escape"],
       onKey: () => controls.close(),
@@ -505,16 +525,17 @@ export function figuresNode(
  * questions, and a by-provider aggregate that has no mark keeps the empty gutter so
  * the labels stay in one column.
  */
-function legendEntry(item: ChartLegendItem): UiNode {
-  const control = item.onPress !== undefined || item.onHover !== undefined;
+function legendEntry(item: ChartLegendItem, control: boolean): UiNode {
   const interaction: UiBoxProps = {
     // 1.4.0's badge was a `<button aria-pressed>`
     // (`74e8fcfd:src/ui/styles.css:1838-1851`): an entry that answers the pointer is
     // a control, so it says it is one and takes focus. Neither follows from its
     // handlers — a role is declared (`opencode.d.ts:154`, `:698`) and focus is opt-in
     // (`opencode.d.ts:929-930`) — and without them a badge with a press, a name and a
-    // pin was read as a plain row and skipped by Tab.
-    ...(control ? { role: "button" as Role, focusable: true } : {}),
+    // pin was read as a plain row and skipped by Tab. A badge in a legend that takes no
+    // keys is 1.4.0's `<li>` instead: an item of the list beside it
+    // (`model-usage-chart.tsx:256-304`).
+    ...(control ? { role: "button" as Role, focusable: true } : { role: "listitem" as Role }),
     ...(item.onPress === undefined ? {} : { onPress: item.onPress }),
     ...(item.onHover === undefined ? {} : { onHover: item.onHover }),
     ...(item.ariaLabel === undefined ? {} : { label: item.ariaLabel }),
@@ -547,20 +568,21 @@ function legendEntry(item: ChartLegendItem): UiNode {
  *
  * 1.4.0's legend was a `<ul class="qg-legend">` of `<li>`s, each holding a
  * `<button aria-pressed>` (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-304`),
- * so the list role is 1.4.0's own. What it does not answer there is the keyboard:
- * a role and a `focusable` flag name a control and make it reachable, but pressing
- * a focused control is the host's `focusGroup`, which only a frame sets
- * (`opencode.d.ts:1307-1311`). A legend with controls is therefore that frame, and
- * its keyboard model is the one `focusGroup` documents: one Tab stop for the whole
- * legend, the arrow keys moving between the badges, Space pressing the focused one
- * and — because the role is `list` — Return pressing it too.
+ * and both halves of that are kept, each where the host can hold it. A legend with no
+ * control stays the list 1.4.0 drew, with every entry a `listitem` in it, which is the
+ * one shape a `list` role may have (`opencode.d.ts:154`). A legend with controls has
+ * to be a focus group — a role and a `focusable` flag name a control and make it
+ * reachable, but pressing a focused control is the host's `focusGroup`
+ * (`opencode.d.ts:1307-1311`) — and a focus group wearing `list` would ignore Left and
+ * Right on a row, so it wears `group` and each entry is the button it was (see the
+ * module's keyboard note for the Return that costs).
  */
 export function legendNode(key: string, items: readonly ChartLegendItem[]): UiNode | null {
   if (items.length === 0) return null;
-  const entries = items.map((item) => legendEntry(item));
   const control = items.some((item) => item.onPress !== undefined || item.onHover !== undefined);
+  const entries = items.map((item) => legendEntry(item, control));
   return control
-    ? ui.frame({ ...LEGEND, direction: "row" }, { key, role: "list", focusGroup: true }, entries)
+    ? ui.frame({ ...LEGEND, direction: "row" }, { key, role: "group", focusGroup: true }, entries)
     : ui.row(LEGEND, { key, role: "list" }, entries);
 }
 

@@ -1318,7 +1318,11 @@ describe("the Models page's chart surface", () => {
     // the buckets, Space or Return inspecting the focused one.
     const group = descendants(tree).find((node) => propsOf(node).key === `${model.key}-hits`)!;
     expect(group.kind).toBe("frame");
-    expect(propsOf(group).role).toBe("list");
+    // `group`, not `list`: the buckets are a row, and `opencode.d.ts:1308` moves a
+    // `list` group on Up and Down only, adding Left and Right "otherwise" — so the role
+    // that answers the arrows a reader presses on a row is the group, and Return is the
+    // key it costs (see `chart-frame.ts`'s note).
+    expect(propsOf(group).role).toBe("group");
     expect(propsOf(group).focusGroup).toBe(true);
     expect(propsOf(group).label).toBe(`${model.title} buckets`);
     // The figure is one image, fitted proportionally and named like its `<svg>` was.
@@ -1407,6 +1411,14 @@ describe("the Models page's chart surface", () => {
         ),
       )!;
     const tree = view.render(model);
+
+    // The badges are one focus group, and it wears `group`: `opencode.d.ts:1308` moves a
+    // `list` group on Up and Down only and adds Left and Right "otherwise", so a row of
+    // badges takes the group and pays with Return (see `chart-frame.ts`'s note).
+    const legend = descendants(tree).find((node) => propsOf(node).key === `${model.key}-legend`)!;
+    expect(legend.kind).toBe("frame");
+    expect(propsOf(legend).role).toBe("group");
+    expect(propsOf(legend).focusGroup).toBe(true);
 
     // 1.4.0 drew both marks, the swatch first (`model-usage-chart.tsx:290-302`): the
     // swatch is the series' own ink and the mark says which provider it is.

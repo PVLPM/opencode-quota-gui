@@ -392,11 +392,16 @@ export function createModelUsageChartView(
    *
    * The columns are one focus group, because pressing a focused control is the host's
    * `focusGroup` and only a frame sets it (`opencode.d.ts:1307-1311`). 1.4.0's
-   * container was already a list — `<ul class="qg-chart__hits" aria-label="${title}
-   * buckets">` of `<li tabIndex={0}>`s
-   * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:591-614`) — so the role and the
-   * name are 1.4.0's own, and the group adds one Tab stop for the row, the arrow keys
-   * between the buckets, and Space or Return pressing the focused one.
+   * container carried a whole-bucket name — `<ul class="qg-chart__hits"
+   * aria-label="${title} buckets">` of `<li tabIndex={0}>`s
+   * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:591-614`) — which is kept, as is
+   * the one Tab stop for the row. The role is `group` and not the `<ul>`'s `list`,
+   * because these buckets are a row: `opencode.d.ts:1308` moves a `list` group on Up
+   * and Down only, and adds Left and Right "otherwise", while Space presses the focused
+   * control and "in a list Return does too" — no role the host offers gives both, so
+   * Left and Right win and Return is the key this costs (see the note in
+   * `chart-frame.ts`). A `<li>` is not an item of a group, so the buckets are the
+   * buttons `hitSlot` draws rather than list items.
    */
   const hitColumns = (model: ModelUsageChartModel): UiNode => {
     const plot = model.geometry.plot;
@@ -406,7 +411,12 @@ export function createModelUsageChartView(
       // The one list the buckets live in, named as v1.4.0 named it
       // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:592-596`): it is what a reader
       // lands in, and it says which chart's buckets they are.
-      { key: `${model.key}-hits`, role: "list", focusGroup: true, label: `${model.title} buckets` },
+      {
+        key: `${model.key}-hits`,
+        role: "group",
+        focusGroup: true,
+        label: `${model.title} buckets`,
+      },
       [
         ui.col({ key: `${model.key}-insets`, w: "full", h: "full", align: "stretch" }, [
           ui.box({ key: "above-plot", grow: plot.top }),

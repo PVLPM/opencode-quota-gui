@@ -251,12 +251,14 @@ export function createUsageStackedChartView(
       // The buckets are one focus group, because pressing a focused control is the
       // host's `focusGroup` and only a frame sets it (`opencode.d.ts:1307-1311`).
       // 1.4.0's `<div class="qg-chart__hits">` held one `<button>` per bucket, each its
-      // own Tab stop (`74e8fcfd:src/ui/components/usage-chart.tsx:455-490`); the host
-      // has no role for a row of buttons, and `list` is the role that makes Return press
-      // a stop as well as Space (`opencode.d.ts:1308-1311`), so this is a list of
-      // bucket controls: one Tab stop for the plot, the arrow keys between buckets,
-      // Space or Return inspecting the focused one.
-      { key: `${model.key}-hits`, role: "list", focusGroup: true },
+      // own Tab stop (`74e8fcfd:src/ui/components/usage-chart.tsx:455-490`), and the host
+      // has no role for a row of buttons: `group` is the one that leaves the arrows
+      // working across a row, because a `list` group moves on Up and Down only and adds
+      // Return "otherwise" (`opencode.d.ts:1308`) — the same trade every set of controls
+      // in a chart makes (see the note in `chart-frame.ts`). So this is one Tab stop for
+      // the plot, every arrow key between buckets, and Space inspecting the focused one;
+      // Return is the key that costs.
+      { key: `${model.key}-hits`, role: "group", focusGroup: true },
       [
         ui.col({ key: `${model.key}-insets`, w: "full", h: "full" }, [
           ui.box({ key: "above-plot", w: "full", h: percent(shares.top) }),
