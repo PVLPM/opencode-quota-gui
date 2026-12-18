@@ -795,6 +795,10 @@ describe("the Analytics range chart's surface", () => {
       // Tab, labelled with the whole bucket.
       expect(props.label).toBe(reading.ariaLabel);
       expect(props.focusable).toBe(true);
+      // It answers a press, so it says it is a control (`opencode.d.ts:154`, `:698`,
+      // `:929-930`): a focusable box with a name and no role was reached by Tab and
+      // read as nothing.
+      expect(props.role).toBe("button");
     });
     // The buckets are one focus group on a frame, which is the only node that takes
     // one (`opencode.d.ts:1307-1311`): one Tab stop for the plot, the arrow keys

@@ -221,6 +221,12 @@ export function createUsageStackedChartView(
           {
             key: `${reading.key}-hit`,
             label: reading.ariaLabel,
+            // It takes a press, so it says what it is: a role is declared
+            // (`opencode.d.ts:154`, `:698`) and focus is opt-in (`opencode.d.ts:929-930`),
+            // so a focusable box with a name and no role was reached by Tab and read as
+            // nothing. 1.4.0's were one `<button class="qg-chart__hit">` per bucket
+            // (`74e8fcfd:src/ui/components/usage-chart.tsx:465-491`).
+            role: "button",
             // The pointer's arrival inspects the bucket and its departure clears it,
             // which is 1.4.0's `onPointerEnter` on a button and `onPointerLeave` on
             // their container; only the departure of the inspected one clears, so
