@@ -18,13 +18,13 @@
  * the point it names at every width. Nothing is measured, and nothing is re-decoded.
  *
  * The plot's own keyboard contract is 1.4.0's: the pointer selects the nearest step,
- * leaving the plot clears that selection, and the arrow keys, Home and End walk it
- * (`74e8fcfd:src/ui/chart-inspection.ts:56-71`). A host has no `slider` role (`Role`,
- * `opencode.d.ts:154`), so the plot is one focusable frame that declares those six
- * keys (`keys`/`onKey`, `opencode.d.ts:1316`, `:1321`) and wears the inspected step's
- * whole `aria-valuetext` as its name. One tab stop, as 1.4.0's slider was: the step
- * bands over the plot answer the pointer and nothing else, so a session of two
- * hundred steps is not two hundred tab stops.
+ * the arrow keys, Home and End walk it, and leaving the plot clears the pointer's step
+ * and not the keyboard's (`74e8fcfd:src/ui/chart-inspection.ts:4-8`, `:23-27`). A host
+ * has no `slider` role (`Role`, `opencode.d.ts:154`), so the plot is one focusable
+ * frame that declares those six keys (`keys`/`onKey`, `opencode.d.ts:1316`, `:1321`)
+ * and wears the inspected step's whole `aria-valuetext` as its name. One tab stop, as
+ * 1.4.0's slider was: the step bands over the plot answer the pointer and nothing
+ * else, so a session of two hundred steps is not two hundred tab stops.
  *
  * Two of 1.4.0's handlers have no counterpart here, and both are stated rather than
  * imitated. `onFocus` inspected the current step as the slider took focus
@@ -150,9 +150,9 @@ export interface SessionChartViewOptions {
 export interface SessionChartView {
   /** Draws the figure, its hit slots, its totals, its legend and the reading. */
   render(input: SessionChartInput): UiNode;
-  /** Inspects one step, or clears the inspection. */
+  /** Names one step as the reading, from the keyboard or a caller, or clears it. */
   inspect(index: number | undefined): void;
-  /** The step the pointer or the keyboard is inspecting, for a test. */
+  /** The step on screen: the pointer's, else the keyboard's, for a test. */
   inspected(): number | undefined;
   /** Frees the image the view holds. */
   dispose(): void;
@@ -184,13 +184,26 @@ function legendMark(entry: SessionLegendEntry): UiNode {
 
 /**
  * One chart's lifetime: the figure it holds, the image it was decoded into, and the
- * step the pointer or the keyboard is inspecting.
+ * step the pointer and the step the keyboard are inspecting — two indexes, as 1.4.0
+ * kept them (`src/ui/chart-inspection.ts:4-8`).
  */
 export function createSessionChartView(options: SessionChartViewOptions): SessionChartView {
   const images = createSvgChartImages(options.images);
   let built: { version: string; model: SessionChartModel } | undefined;
   let shown: ImageId | null = null;
-  let active: number | undefined;
+  /**
+   * The step under the pointer, and the step the keyboard walked to.
+   *
+   * They are kept apart because they end differently: the pointer's index goes when
+   * the pointer leaves the plot, and the keyboard's stays until another key moves it,
+   * so a reading does not vanish under a reader who never touched the plot. The
+   * reading on screen is the pointer's when there is one, and the keyboard's
+   * otherwise — 1.4.0's `active = pointerIndex ?? focusIndex`
+   * (`src/ui/chart-inspection.ts:23-27`).
+   */
+  let pointerIndex: number | undefined;
+  let focusIndex: number | undefined;
+  const activeOf = (): number | undefined => pointerIndex ?? focusIndex;
 
   /**
    * The model for this frame, rebuilt only when the figure it draws moved.
@@ -215,21 +228,50 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
     // old one, so the old one is freed here and not before (`opencode.d.ts:10699`).
     images.retain([model.version]);
     built = { version: model.version, model };
-    if (model.readings.length === 0) active = undefined;
-    else if (active !== undefined) active = Math.min(active, model.readings.length - 1);
+    if (model.readings.length === 0) {
+      pointerIndex = undefined;
+      focusIndex = undefined;
+    } else {
+      const last = model.readings.length - 1;
+      if (pointerIndex !== undefined) pointerIndex = Math.min(pointerIndex, last);
+      if (focusIndex !== undefined) focusIndex = Math.min(focusIndex, last);
+    }
     return model;
   };
 
+  /** The pointer's departure is the only thing that clears the pointer's index. */
+  const pointAt = (index: number | undefined): void => {
+    if (pointerIndex === index) return;
+    pointerIndex = index;
+    options.fire();
+  };
+
+  /**
+   * A deliberate selection: a key, or a caller naming a step.
+   *
+   * It clears the pointer's index as it goes, because a pointer that is still
+   * standing on the plot must not outrank the step the reader just walked to
+   * (`74e8fcfd:src/ui/components/session-chart.tsx:287-289`). `undefined` clears
+   * both, which is what "inspect nothing" means.
+   */
   const inspect = (index: number | undefined): void => {
-    if (active === index) return;
-    active = index;
+    if (index === undefined) {
+      if (pointerIndex === undefined && focusIndex === undefined) return;
+      pointerIndex = undefined;
+      focusIndex = undefined;
+      options.fire();
+      return;
+    }
+    if (focusIndex === index && pointerIndex === undefined) return;
+    pointerIndex = undefined;
+    focusIndex = index;
     options.fire();
   };
 
   /** 1.4.0's walk, on the inspected step or the first one when nothing is inspected. */
   const keyAt = (count: number, keyName: string | undefined): void => {
     if (count <= 0 || keyName === undefined) return;
-    const current = active ?? 0;
+    const current = activeOf() ?? 0;
     if (STEP_FORWARD.has(keyName)) {
       inspect(Math.min(count - 1, current + 1));
       return;
@@ -310,8 +352,8 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
           // two steps is one reading after another rather than a blank frame.
           onHover: (event: UiEvent) => {
             if (event.entered === false) {
-              if (active === step.number - 1) inspect(undefined);
-            } else inspect(step.number - 1);
+              if (pointerIndex === step.number - 1) pointAt(undefined);
+            } else pointAt(step.number - 1);
           },
         },
         [],
@@ -398,6 +440,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
   return {
     render(input) {
       const model = modelOf(input);
+      const active = activeOf();
       const reading = active === undefined ? undefined : model.readings[active];
       const plot = ui.frame(
         {
@@ -416,7 +459,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
           // (`opencode.d.ts:1973-2104`); the slots cover the plot, so leaving the
           // last one clears the reading the way 1.4.0's `onPointerLeave` did.
           onHover: (event: UiEvent) => {
-            if (event.entered === false) inspect(undefined);
+            if (event.entered === false) pointAt(undefined);
           },
         },
         [
@@ -463,13 +506,14 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
     },
     inspect,
     inspected() {
-      return active;
+      return activeOf();
     },
     dispose() {
       images.dispose();
       shown = null;
       built = undefined;
-      active = undefined;
+      pointerIndex = undefined;
+      focusIndex = undefined;
     },
   };
 }

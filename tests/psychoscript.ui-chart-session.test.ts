@@ -1196,6 +1196,39 @@ describe("the session chart's surface", () => {
     expect(view.inspected()).toBeUndefined();
   });
 
+  it("keeps the pointer's step and the keyboard's step apart", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const count = modelOf().readings.length;
+    const frame = plotFrame(view.render(inputOf()));
+
+    // The pointer selects a step under it; a key walks from where the reading was
+    // and takes over from a pointer that is still standing on the plot
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:283-290`).
+    hover(hitSlots(view.render(inputOf()))[0]!, true);
+    expect(view.inspected()).toBe(0);
+    press(frame, "End");
+    expect(view.inspected()).toBe(count - 1);
+
+    // Under the pointer again, the pointer wins.
+    hover(hitSlots(view.render(inputOf()))[1]!, true);
+    expect(view.inspected()).toBe(1);
+
+    // The pointer leaves: it clears only its own index, so the keyboard's step is
+    // still the reading -- 1.4.0's `active = pointerIndex ?? focusIndex`
+    // (`src/ui/chart-inspection.ts:4-8`, `:23-27`).
+    hover(hitSlots(view.render(inputOf()))[1]!, false);
+    expect(view.inspected()).toBe(count - 1);
+    const tooltip = allOf(view.render(inputOf()), "tooltip")[0]!;
+    expect(propsOf(tooltip).open).toBe(true);
+    expect(texts(childrenOf(tooltip)[1])).toContain(`Step ${count}`);
+    // The frame keeps the keyboard's step as its name, too.
+    expect(propsOf(plotFrame(view.render(inputOf()))).label).toBe(
+      modelOf().readings[count - 1]!.ariaLabel,
+    );
+    view.dispose();
+  });
+
   it("walks the steps with the keys 1.4.0's slider answered", () => {
     const images = fakeImages();
     const { view } = viewFor(images);
