@@ -837,75 +837,74 @@ const GOLDEN_SNAPSHOT = snapshotOf({
 const GOLDEN =
   '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 ' +
   '900 260" role="img" aria-label="Usage by model. Stacked token usage by model, ' +
-  'with API-equivalent cost on the right axis."><defs><filter id="qg-cost-halo" x=' +
-  '"-2%" y="-2%" width="104%" height="104%"><feDropShadow dx="0" dy="0" stdDevia' +
-  'tion="1" flood-color="#000000" flood-opacity="0.75"/></filter></defs><line dat' +
-  'a-part="grid" x1="48" x2' +
-  '="842" y1="236" y2="236" stroke="#ffffff14" stroke-width="1"/><line data-part=' +
-  '"grid" x1="48" x2="842" y1="180" y2="180" stroke="#ffffff14" stroke-width="1"/' +
-  '><line data-part="grid" x1="48" x2="842" y1="124" y2="124" stroke="#ffffff14" ' +
-  'stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="68" y2="68" stro' +
-  'ke="#ffffff14" stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="1' +
-  '2" y2="12" stroke="#ffffff14" stroke-width="1"/><text data-part="axis" data-ax' +
-  'is="tokens" x="40" y="239" text-anchor="end" font-size="10" font-family="ui-sa' +
-  'ns-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fi' +
-  'll="#969696ff">0</text><text data-part="axis" data-axis="tokens" x="40" y="183' +
-  '" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
-  '-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">500</text>' +
-  '<text data-part="axis" data-axis="tokens" x="40" y="127" text-anchor="end" fon' +
-  't-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-var' +
-  'iant-numeric: tabular-nums" fill="#969696ff">1.0k</text><text data-part="axis"' +
-  ' data-axis="tokens" x="40" y="71" text-anchor="end" font-size="10" font-family' +
-  '="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-n' +
-  'ums" fill="#969696ff">1.5k</text><text data-part="axis" data-axis="tokens" x="' +
-  '40" y="15" text-anchor="end" font-size="10" font-family="ui-sans-serif, system' +
-  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">2' +
-  '.0k</text><text data-part="axis-title" data-axis="tokens" x="48" y="6" text-an' +
-  'chor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif"' +
-  ' style="font-variant-numeric: tabular-nums" fill="#969696ff" font-weight="550"' +
-  ' letter-spacing="0.06em">TOKEN USAGE</text><text data-part="axis-title" data-a' +
-  'xis="cost" x="842" y="6" text-anchor="end" font-size="10" font-family="ui-sans' +
-  '-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill' +
-  '="#ffb900ff" font-weight="550" letter-spacing="0.06em">API-EQUIVALENT ($)</tex' +
-  't><line data-part="tick-mark" x1="842" x2="846" y1="236" y2="236" stroke="#fff' +
-  'fff14" stroke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="180' +
-  '" y2="180" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark" x1' +
-  '="842" x2="846" y1="124" y2="124" stroke="#ffffff14" stroke-width="1"/><line d' +
-  'ata-part="tick-mark" x1="842" x2="846" y1="68" y2="68" stroke="#ffffff14" stro' +
-  'ke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="12" y2="12" st' +
-  'roke="#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="cost" x="' +
-  '850" y="239" text-anchor="start" font-size="10" font-family="ui-sans-serif, sy' +
-  'stem-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb900f' +
-  'f">0</text><text data-part="axis" data-axis="cost" x="850" y="183" text-anchor' +
-  '="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" sty' +
-  'le="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.001</text><text dat' +
-  'a-part="axis" data-axis="cost" x="850" y="127" text-anchor="start" font-size="' +
-  '10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-num' +
-  'eric: tabular-nums" fill="#ffb900ff">0.002</text><text data-part="axis" data-a' +
-  'xis="cost" x="850" y="71" text-anchor="start" font-size="10" font-family="ui-s' +
+  'with API-equivalent cost on the right axis."><defs><filter id="qg-cost-halo" x' +
+  '="-2%" y="-2%" width="104%" height="104%"><feDropShadow dx="0" dy="0" stdDevia' +
+  'tion="0.5" flood-color="#000000" flood-opacity="0.75"/></filter></defs><line d' +
+  'ata-part="grid" x1="48" x2="842" y1="236" y2="236" stroke="#ffffff14" stroke-w' +
+  'idth="1"/><line data-part="grid" x1="48" x2="842" y1="180" y2="180" stroke="#f' +
+  'fffff14" stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="124" y2' +
+  '="124" stroke="#ffffff14" stroke-width="1"/><line data-part="grid" x1="48" x2=' +
+  '"842" y1="68" y2="68" stroke="#ffffff14" stroke-width="1"/><line data-part="gr' +
+  'id" x1="48" x2="842" y1="12" y2="12" stroke="#ffffff14" stroke-width="1"/><tex' +
+  't data-part="axis" data-axis="tokens" x="40" y="239" text-anchor="end" font-si' +
+  'ze="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant' +
+  '-numeric: tabular-nums" fill="#969696ff">0</text><text data-part="axis" data-a' +
+  'xis="tokens" x="40" y="183" text-anchor="end" font-size="10" font-family="ui-s' +
   'ans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" f' +
-  'ill="#ffb900ff">0.003</text><text data-part="axis" data-axis="cost" x="850" y=' +
-  '"15" text-anchor="start" font-size="10" font-family="ui-sans-serif, system-ui,' +
-  ' sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.004' +
-  '</text><rect data-part="segment" data-series-key="model:known:claude-opus-4" d' +
-  'ata-bucket-index="0" x="103.58" y="101.6" width="285.84" height="134.4" rx="1"' +
-  ' ry="1" fill="#51a2ffff"/><rect data-part="segment" data-series-key="model:kno' +
-  'wn:gpt-5-codex" data-bucket-index="0" x="103.58" y="22.2" width="285.84" heigh' +
-  't="78.4" rx="1" ry="1" fill="#a684ffff"/><rect data-part="segment" data-series' +
-  '-key="model:known:claude-opus-4" data-bucket-index="1" x="500.58" y="135.2" wi' +
-  'dth="285.84" height="100.8" rx="1" ry="1" fill="#51a2ffff"/><rect data-part="s' +
-  'egment" data-series-key="model:known:gpt-5-codex" data-bucket-index="1" x="500' +
-  '.58" y="100.6" width="285.84" height="33.6" rx="1" ry="1" fill="#a684ffff"/><p' +
-  'ath data-part="cost-line" data-buckets="0-1" d="M 246.50 62.40 C 378.83 81.07 ' +
-  '511.17 99.73 643.50 118.40" fill="none" stroke="#ffb900ff" stroke-width="1.25"' +
-  ' stroke-linecap="round" stroke-linejoin="round" filter="url(#qg-cost-halo)"/><' +
-  'text data-part="axis" data-a' +
-  'xis="buckets" x="246.5" y="252" text-anchor="middle" font-size="10" font-famil' +
-  'y="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-' +
-  'nums" fill="#969696ff">09:00</text><text data-part="axis" data-axis="buckets" ' +
-  'x="643.5" y="252" text-anchor="middle" font-size="10" font-family="ui-sans-ser' +
+  'ill="#969696ff">500</text><text data-part="axis" data-axis="tokens" x="40" y="' +
+  '127" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, s' +
+  'ans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">1.0k</t' +
+  'ext><text data-part="axis" data-axis="tokens" x="40" y="71" text-anchor="end" ' +
+  'font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-' +
+  'variant-numeric: tabular-nums" fill="#969696ff">1.5k</text><text data-part="ax' +
+  'is" data-axis="tokens" x="40" y="15" text-anchor="end" font-size="10" font-fam' +
+  'ily="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabula' +
+  'r-nums" fill="#969696ff">2.0k</text><text data-part="axis-title" data-axis="to' +
+  'kens" x="48" y="6" text-anchor="start" font-size="10" font-family="ui-sans-ser' +
   'if, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#9' +
-  '69696ff">10:00</text></svg>';
+  '69696ff" font-weight="550" letter-spacing="0.06em">TOKEN USAGE</text><text dat' +
+  'a-part="axis-title" data-axis="cost" x="842" y="6" text-anchor="end" font-size' +
+  '="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-n' +
+  'umeric: tabular-nums" fill="#ffb900ff" font-weight="550" letter-spacing="0.06e' +
+  'm">API-EQUIVALENT ($)</text><line data-part="tick-mark" x1="842" x2="846" y1="' +
+  '236" y2="236" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark"' +
+  ' x1="842" x2="846" y1="180" y2="180" stroke="#ffffff14" stroke-width="1"/><lin' +
+  'e data-part="tick-mark" x1="842" x2="846" y1="124" y2="124" stroke="#ffffff14"' +
+  ' stroke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="68" y2="6' +
+  '8" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark" x1="842" x' +
+  '2="846" y1="12" y2="12" stroke="#ffffff14" stroke-width="1"/><text data-part="' +
+  'axis" data-axis="cost" x="850" y="239" text-anchor="start" font-size="10" font' +
+  '-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: ta' +
+  'bular-nums" fill="#ffb900ff">0</text><text data-part="axis" data-axis="cost" x' +
+  '="850" y="183" text-anchor="start" font-size="10" font-family="ui-sans-serif, ' +
+  'system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb90' +
+  '0ff">0.001</text><text data-part="axis" data-axis="cost" x="850" y="127" text-' +
+  'anchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-seri' +
+  'f" style="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.002</text><te' +
+  'xt data-part="axis" data-axis="cost" x="850" y="71" text-anchor="start" font-s' +
+  'ize="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-varian' +
+  't-numeric: tabular-nums" fill="#ffb900ff">0.003</text><text data-part="axis" d' +
+  'ata-axis="cost" x="850" y="15" text-anchor="start" font-size="10" font-family=' +
+  '"ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nu' +
+  'ms" fill="#ffb900ff">0.004</text><rect data-part="segment" data-series-key="mo' +
+  'del:known:claude-opus-4" data-bucket-index="0" x="103.58" y="101.6" width="285' +
+  '.84" height="134.4" rx="1" ry="1" fill="#51a2ffff"/><rect data-part="segment" ' +
+  'data-series-key="model:known:gpt-5-codex" data-bucket-index="0" x="103.58" y="' +
+  '22.2" width="285.84" height="78.4" rx="1" ry="1" fill="#a684ffff"/><rect data-' +
+  'part="segment" data-series-key="model:known:claude-opus-4" data-bucket-index="' +
+  '1" x="500.58" y="135.2" width="285.84" height="100.8" rx="1" ry="1" fill="#51a' +
+  '2ffff"/><rect data-part="segment" data-series-key="model:known:gpt-5-codex" da' +
+  'ta-bucket-index="1" x="500.58" y="100.6" width="285.84" height="33.6" rx="1" r' +
+  'y="1" fill="#a684ffff"/><path data-part="cost-line" data-buckets="0-1" d="M 24' +
+  '6.50 62.40 C 378.83 81.07 511.17 99.73 643.50 118.40" fill="none" stroke="#ffb' +
+  '900ff" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" filt' +
+  'er="url(#qg-cost-halo)"/><text data-part="axis" data-axis="buckets" x="246.5" ' +
+  'y="252" text-anchor="middle" font-size="10" font-family="ui-sans-serif, system' +
+  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">0' +
+  '9:00</text><text data-part="axis" data-axis="buckets" x="643.5" y="252" text-a' +
+  'nchor="middle" font-size="10" font-family="ui-sans-serif, system-ui, sans-seri' +
+  'f" style="font-variant-numeric: tabular-nums" fill="#969696ff">10:00</text></s' +
+  "vg>";
 
 describe("the Models page's chart figure", () => {
   it("is the golden document for two priced buckets", () => {
@@ -972,8 +971,10 @@ describe("the Models page's chart figure", () => {
       expect(line.filter).toBe("url(#qg-cost-halo)");
     });
     expect(svg).toContain('<filter id="qg-cost-halo" x="-2%" y="-2%" width="104%" height="104%">');
+    // A CSS blur radius is twice the standard deviation the Gaussian uses, so 1.4.0's
+    // `1px` is `stdDeviation` 0.5 and not 1: the same halo, drawn by the same curve.
     expect(svg).toContain(
-      '<feDropShadow dx="0" dy="0" stdDeviation="1" flood-color="#000000" flood-opacity="0.75"/>',
+      '<feDropShadow dx="0" dy="0" stdDeviation="0.5" flood-color="#000000" flood-opacity="0.75"/>',
     );
     // The arm is a different element and never carried the halo (`styles.css:1404-1406`).
     expect(attributesOf("cost-isolated", svg).every((arm) => arm.filter === undefined)).toBe(true);

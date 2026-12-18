@@ -45,8 +45,9 @@
  * The cost line's dark halo (`styles.css:1399-1400`) is the fifth, and the one that
  * is not the same thing: `drop-shadow(0 0 1px rgb(0 0 0 / .75))` is CSS, and this
  * document has no stylesheet to read it from. What it means as SVG is a filter with
- * an `feDropShadow` that does not offset and blurs by one unit, which the figure now
- * declares and the line references (`costHalo`). Whether the host's rasterizer
+ * an `feDropShadow` that does not offset and blurs by half a unit — a CSS blur radius
+ * is twice the standard deviation, so `1px` is `stdDeviation` 0.5 — which the figure
+ * now declares and the line references (`costHalo`). Whether the host's rasterizer
  * honours it is unverified — the d.ts documents the *decoder* that takes the
  * document, not the renderer that paints it (`opencode.d.ts:10671`,
  * `:10686-10687`) — so this is listed for a manual check; if the filter is ignored,
@@ -904,7 +905,9 @@ export function renderModelUsageChartSvg(
   // 1.4.0 wrote it as a CSS `drop-shadow(0 0 1px rgb(0 0 0 / .75))` on
   // `.qg-chart__cost-line` (`74e8fcfd:src/ui/styles.css:1399-1400`) so the amber line
   // stayed legible over the pale Other bar; the equivalent SVG is a filter with a
-  // shadow that does not offset and a 1-unit blur. Whether the host's rasterizer
+  // shadow that does not offset and a 0.5-unit standard deviation, because a CSS blur
+  // radius is twice the deviation that draws it — `1px` is `stdDeviation` 0.5, not 1.
+  // Whether the host's rasterizer
   // honours `feDropShadow` is unverified — the d.ts documents no SVG *renderer* at all,
   // only the decoder that takes the document (`opencode.d.ts:10671`, `:10686-10687`) —
   // so this is listed for a manual check, and a decoder that ignores it draws the line
@@ -1057,9 +1060,14 @@ const COST_HALO = "qg-cost-halo";
 /**
  * The cost line's halo, as the `defs` that describe it.
  *
- * The filter box is grown by two percent a side, because a blur of one unit reaches
- * past the path's own bounds and a filter region clipped to them would cut the halo
- * off at the ends of the line.
+ * The blur is 0.5, not 1: CSS measures a shadow's blur by its radius, which is twice
+ * the standard deviation a Gaussian uses — `drop-shadow(0 0 1px …)` is one pixel of
+ * blur radius, so `stdDeviation` 0.5 draws the same halo
+ * (`74e8fcfd:src/ui/styles.css:1399-1400`).
+ *
+ * The filter box is grown by two percent a side, because the blur reaches past the
+ * path's own bounds and a filter region clipped to them would cut the halo off at the
+ * ends of the line.
  *
  * `svgElement` escapes content, so the two nested elements are joined here rather
  * than nested through it: both attribute sets are literals, so there is nothing in
@@ -1069,7 +1077,7 @@ function costHalo(): string {
   const shadow = svgElement("feDropShadow", [
     ["dx", 0],
     ["dy", 0],
-    ["stdDeviation", 1],
+    ["stdDeviation", 0.5],
     ["flood-color", "#000000"],
     ["flood-opacity", 0.75],
   ]);
