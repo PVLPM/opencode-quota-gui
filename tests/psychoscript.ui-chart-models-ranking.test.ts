@@ -386,6 +386,17 @@ function attributesOf(part: string, svg: string): Record<string, string>[] {
   return rows;
 }
 
+/** The cost line's filter, as the attributes the document spells on it. */
+function haloOf(svg: string): Record<string, string> {
+  const match = /<filter id="qg-cost-halo"([^>]*)>/u.exec(svg);
+  expect(match, "the document declares no halo").not.toBeNull();
+  const attributes: Record<string, string> = {};
+  for (const pair of (match?.[1] ?? "").matchAll(/([a-zA-Z0-9-]+)="([^"]*)"/gu)) {
+    attributes[pair[1] as string] = pair[2] as string;
+  }
+  return attributes;
+}
+
 /** The rendered segments, in the document's own order. */
 function segmentsOf(svg: string): Record<string, string>[] {
   return [...svg.matchAll(/<rect data-part="segment"([^>]*)\/>/gu)].map((match) => {
@@ -840,9 +851,10 @@ const GOLDEN_SNAPSHOT = snapshotOf({
 const GOLDEN =
   '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 ' +
   '900 260" role="img" aria-label="Usage by model. Stacked token usage by model, ' +
-  'with API-equivalent cost on the right axis."><defs><filter id="qg-cost-halo" x' +
-  '="-2%" y="-2%" width="104%" height="104%"><feDropShadow dx="0" dy="0" stdDevia' +
-  'tion="0.5" flood-color="#000000" flood-opacity="0.75"/></filter></defs><line d' +
+  'with API-equivalent cost on the right axis."><defs><filter id="qg-cost-halo" f' +
+  'ilterUnits="userSpaceOnUse" x="44" y="8" width="802" height="232"><feDropShado' +
+  'w dx="0" dy="0" stdDeviation="0.5" flood-color="#000000" flood-opacity="0.75"/><' +
+  "/filter></defs><line d" +
   'ata-part="grid" x1="48" x2="842" y1="236" y2="236" stroke="#ffffff14" stroke-w' +
   'idth="1"/><line data-part="grid" x1="48" x2="842" y1="180" y2="180" stroke="#f' +
   'fffff14" stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="124" y2' +
@@ -973,7 +985,16 @@ describe("the Models page's chart figure", () => {
       // declares it once.
       expect(line.filter).toBe("url(#qg-cost-halo)");
     });
-    expect(svg).toContain('<filter id="qg-cost-halo" x="-2%" y="-2%" width="104%" height="104%">');
+    expect(svg).toContain('<filter id="qg-cost-halo" filterUnits="userSpaceOnUse"');
+    // The filter region is the plot padded by four units, in the figure's own
+    // coordinates: a percentage region is measured on the element's bounding box,
+    // which has no height at all when every bucket costs the same.
+    const halo = haloOf(svg);
+    expect(halo.filterUnits).toBe("userSpaceOnUse");
+    expect(Number(halo.x)).toBeCloseTo(model.geometry.plot.left - 4, 2);
+    expect(Number(halo.y)).toBeCloseTo(model.geometry.plot.top - 4, 2);
+    expect(Number(halo.width)).toBeCloseTo(model.geometry.plot.width + 8, 2);
+    expect(Number(halo.height)).toBeCloseTo(model.geometry.plot.height + 8, 2);
     // A CSS blur radius is twice the standard deviation the Gaussian uses, so 1.4.0's
     // `1px` is `stdDeviation` 0.5 and not 1: the same halo, drawn by the same curve.
     expect(svg).toContain(
@@ -1011,6 +1032,39 @@ describe("the Models page's chart figure", () => {
     // A range whose only price is a lone bucket draws no line, so it declares no halo:
     // the filter belongs to the element that names it.
     expect(modelsRanking.renderModelUsageChartSvg(isolated)).not.toContain("qg-cost-halo");
+  });
+
+  it("keeps a constant cost line visible, whose path has no bounding box", () => {
+    // Three buckets at one price: the run's path is horizontal, so its bounding box
+    // has no height at all. A filter region measured as a percentage of that box is
+    // empty, and a renderer that finds an empty region drops the element instead of
+    // painting it unblurred — the line would disappear at exactly this payload.
+    const flat = snapshotOf({
+      series: [
+        entity("claude-opus-4", [
+          costed({ input: 1_000 }, 0.000002),
+          costed({ input: 1_000 }, 0.000002),
+          costed({ input: 1_000 }, 0.000002),
+          costed({ input: 1_000 }, 0.000002),
+        ]),
+      ],
+    });
+    const model = modelOf(flat);
+    const run = model.cost.runs[0]!;
+    const svg = modelsRanking.renderModelUsageChartSvg(model);
+
+    expect(run.pointCount).toBe(4);
+    expect(new Set(model.cost.points.map((point) => point.y)).size).toBe(1);
+    // The region is the plot's own rect padded by four units, so it is never empty.
+    const halo = haloOf(svg);
+    expect(halo.filterUnits).toBe("userSpaceOnUse");
+    expect(Number(halo.height)).toBeCloseTo(model.geometry.plot.height + 8, 2);
+    expect(Number(halo.height)).toBeGreaterThan(0);
+    expect(Number(halo.width)).toBeCloseTo(model.geometry.plot.width + 8, 2);
+    // And the line that names it is still drawn, with its halo.
+    const [line] = attributesOf("cost-line", svg);
+    expect(line?.d).toBe(run.path);
+    expect(line?.filter).toBe("url(#qg-cost-halo)");
   });
 });
 

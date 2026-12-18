@@ -916,7 +916,7 @@ export function renderModelUsageChartSvg(
   // only the decoder that takes the document (`opencode.d.ts:10671`, `:10686-10687`) —
   // so this is listed for a manual check, and a decoder that ignores it draws the line
   // exactly as it did before.
-  if (cost.runs.length > 0) parts.push(costHalo());
+  if (cost.runs.length > 0) parts.push(costHalo(plot));
 
   // The token axis: its grid across the plot, then the counts it prints.
   for (const tick of geometry.ticks) parts.push(plotGridLine(plot, tick.y, palette.grid));
@@ -1062,6 +1062,15 @@ function sliceShape(input: {
 const COST_HALO = "qg-cost-halo";
 
 /**
+ * How far the halo's region reaches past the plot.
+ *
+ * The blur is 1.5 units of a 0.5 standard deviation — three deviations, the span a
+ * Gaussian's shadow is drawn over — plus the half of the 1.25 stroke that sits
+ * outside the path. Four units covers both and stays well inside the figure.
+ */
+const COST_HALO_REACH = 4;
+
+/**
  * The cost line's halo, as the `defs` that describe it.
  *
  * The blur is 0.5, not 1: CSS measures a shadow's blur by its radius, which is twice
@@ -1069,15 +1078,18 @@ const COST_HALO = "qg-cost-halo";
  * blur radius, so `stdDeviation` 0.5 draws the same halo
  * (`74e8fcfd:src/ui/styles.css:1399-1400`).
  *
- * The filter box is grown by two percent a side, because the blur reaches past the
- * path's own bounds and a filter region clipped to them would cut the halo off at the
- * ends of the line.
+ * The region is the plot padded by `COST_HALO_REACH` in user space, never a
+ * percentage of the element's own bounds: a percentage region is measured on the
+ * path's bounding box, and a run whose buckets all cost the same draws a horizontal
+ * path whose box has no height at all. An empty filter region makes the renderer
+ * skip the filtered element outright — the line would vanish at exactly the payload
+ * that most needs it. The plot's own rect is not degenerate, so the region never is.
  *
  * `svgElement` escapes content, so the two nested elements are joined here rather
  * than nested through it: both attribute sets are literals, so there is nothing in
  * them to escape.
  */
-function costHalo(): string {
+function costHalo(plot: PlotRect): string {
   const shadow = svgElement("feDropShadow", [
     ["dx", 0],
     ["dy", 0],
@@ -1086,7 +1098,11 @@ function costHalo(): string {
     ["flood-opacity", 0.75],
   ]);
   return (
-    `<defs><filter id="${COST_HALO}" x="-2%" y="-2%" width="104%" height="104%">` +
+    `<defs><filter id="${COST_HALO}" filterUnits="userSpaceOnUse"` +
+    ` x="${svgNumber(plot.left - COST_HALO_REACH)}"` +
+    ` y="${svgNumber(plot.top - COST_HALO_REACH)}"` +
+    ` width="${svgNumber(plot.width + COST_HALO_REACH * 2)}"` +
+    ` height="${svgNumber(plot.height + COST_HALO_REACH * 2)}">` +
     `${shadow}</filter></defs>`
   );
 }
