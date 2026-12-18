@@ -11,11 +11,12 @@
  * a filled one for a prompt — so they are inside the document here too, and the
  * legend names each of those kinds with the same glyph.
  * Third, the surface: the host draws no lines, so the figure is one image with a
- * transparent focusable slot per step, each carrying v1.4.0's own whole-step
- * `aria-valuetext`, and one tooltip whose rows are that step's exact figures,
- * including the model the step ran on once the session used more than one.
- * Fourth, the keyboard: the six keys 1.4.0's slider answered walk the same steps
- * here, and walking never re-decodes the figure.
+ * transparent slot per step, each carrying v1.4.0's own whole-step `aria-valuetext`,
+ * and one tooltip whose rows are that step's exact figures, including the model the
+ * step ran on once the session used more than one.
+ * Fourth, the keyboard: the plot is one tab stop -- not one per step -- and the six
+ * keys 1.4.0's slider answered walk the same steps from it, never re-decoding the
+ * figure.
  *
  * The zone is the payload's own (`ZoneOffset`, no `Intl`): the timestamps in the
  * reading and the compaction note are dated in it, and no tick in the figure is
