@@ -1539,7 +1539,7 @@ describe("the session chart's surface", () => {
     view.dispose();
   });
 
-  it("gives the two gap figures the explained stop the other charts have", () => {
+  it("explains the gap figures on hover only, as 1.4.0 did, and gives no key a stop", () => {
     const images = fakeImages();
     const { view, fires } = viewFor(images);
     const model = modelOf();
@@ -1548,44 +1548,37 @@ describe("the session chart's surface", () => {
     expect(gap.title).toBeDefined();
     expect(tokens.title).toBeUndefined();
 
-    /** The stops that explain a figure, in the strip's reading order. */
-    const stopsOf = (tree: unknown) =>
-      allOf(tree, "box").filter((rendered) => propsOf(rendered).key === "explained");
-    /** The line inside a stop that carries the explanation as its tooltip. */
-    const valueLineOf = (stop: RenderedNode) =>
-      allOf(stop, "text").find((line) => propsOf(line).key === "value")!;
+    /** One figure cell, by the key the model gave it. */
+    const cellOf = (tree: unknown, key: string) =>
+      allOf(tree, "col").find((rendered) => propsOf(rendered).key === key)!;
+    /** The cell's value line, which is the line that carries the tooltip. */
+    const valueLineOf = (cell: RenderedNode) =>
+      allOf(cell, "text").find((line) => propsOf(line).key === "value")!;
 
     const tree = view.render(inputOf());
-    // The two gaps carry a `title` and the two token figures do not, so the strip has
-    // two stops — and a frame without `figureControls` drew none of them at all.
-    const stops = stopsOf(tree);
-    expect(stops).toHaveLength(2);
-    expect(texts(tree)).toContain(tokens.value);
-
-    // The strip is the focus group that makes the press reachable: a role and a focus
-    // flag are not enough on their own (`opencode.d.ts:1307-1311`).
+    // No stop at all. 1.4.0 hung the gap's basis on its value as a hover `title` and
+    // gave no key a way to it (`74e8fcfd:src/ui/components/session-chart.tsx:164-178`);
+    // the one figure whose explanation a key could reach was the estimate's
+    // `EstimateInfo` trigger (`74e8fcfd:src/ui/components/estimate.tsx:30-46`), and this
+    // chart draws no estimate.
+    expect(
+      allOf(tree, "box").filter((rendered) => propsOf(rendered).key === "explained"),
+    ).toHaveLength(0);
+    // So the strip is a plain row of cells: nothing to press, nothing to tab through.
     const strip = descendants(tree).find((node) => propsOf(node).key === `${model.key}-figures`)!;
-    expect(strip.kind).toBe("frame");
-    expect(propsOf(strip).focusGroup).toBe(true);
-    // The stop answers a press, so it says it is a button (`opencode.d.ts:154`, `:698`,
-    // `:929-930`) — and 1.4.0 gave these figures no short sentence to borrow, so the
-    // name is the cell's own label rather than the explanation beneath it.
-    expect(propsOf(stops[0]!).role).toBe("button");
-    expect(propsOf(stops[0]!).label).toBe(gap.label);
-    expect(propsOf(stops[0]!).label).not.toBe(gap.title);
+    expect(strip.kind).toBe("row");
+    expect(propsOf(strip).focusGroup).toBeUndefined();
 
-    // 1.4.0's gap item hung its basis on the value as a hover title alone
-    // (`74e8fcfd:src/ui/components/session-chart.tsx:172-178`), which no key reaches;
-    // the stop opens the same words as a tooltip that stays open.
-    expect(propsOf(valueLineOf(stops[0]!)).help).toBe(gap.title);
-    expect(propsOf(valueLineOf(stops[0]!)).helpOpen).toBeUndefined();
-
-    (propsOf(stops[0]!).onPress as () => void)();
-    expect(fires).toHaveLength(1);
-    const opened = stopsOf(view.render(inputOf()));
-    expect(propsOf(valueLineOf(opened[0]!)).helpOpen).toBe(true);
-    // One explanation at a time: the second gap is still closed.
-    expect(propsOf(valueLineOf(opened[1]!)).helpOpen).toBeUndefined();
+    // The explanation is a title on the figure's own value line, where 1.4.0 put it, and
+    // no state holds it open.
+    expect(propsOf(valueLineOf(cellOf(tree, gap.key))).help).toBe(gap.title);
+    expect(propsOf(valueLineOf(cellOf(tree, tokens.key))).help).toBeUndefined();
+    expect(propsOf(valueLineOf(cellOf(tree, gap.key))).helpOpen).toBeUndefined();
+    // Nothing a frame was handed can report a press, so a render neither fires a redraw
+    // nor leaves anything open behind it.
+    expect(fires).toHaveLength(0);
+    view.render(inputOf());
+    expect(propsOf(valueLineOf(cellOf(view.render(inputOf()), gap.key))).helpOpen).toBeUndefined();
     view.dispose();
   });
 });
