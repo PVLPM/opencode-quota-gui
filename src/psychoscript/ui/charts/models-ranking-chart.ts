@@ -537,11 +537,16 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
           geometry.labelIndexes,
         );
   const spans = input.utcOffsets;
+  const title = input.title ?? usageTitle(dimension);
 
   return {
     key: input.key ?? "models-ranking",
     version: [
       dimension,
+      // The figure's own name is written into the document it decodes: `svgDocument`
+      // bakes `label` into its `aria-label`, and the label carries the title. A renamed
+      // chart is therefore a different image, never the old one drawn again.
+      title,
       size.width,
       size.height,
       size.padding.top,
@@ -561,8 +566,8 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
       input.deviceScale ?? 1,
       payloadDigest(ranked, buckets, dimension),
     ].join("|"),
-    title: input.title ?? usageTitle(dimension),
-    label: figureLabel(input.title ?? usageTitle(dimension), dimension),
+    title,
+    label: figureLabel(title, dimension),
     dimension,
     bucketUnit: unit,
     zone: input.zone,

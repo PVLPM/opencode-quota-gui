@@ -787,6 +787,13 @@ describe("the Models page's chart model", () => {
       ...SERIES.slice(1),
     ];
     expect(modelOf(snapshotOf({ series: shrunk })).version).not.toBe(base);
+    // The figure's own name is written into the document — `svgDocument`'s `aria-label`
+    // is `model.label`, which carries the title — so a page that retitles the chart
+    // must not be served the image that spells the old one.
+    expect(modelOf(snapshotOf(), { title: "Usage by model, yesterday" }).version).not.toBe(base);
+    expect(modelOf(snapshotOf(), { title: "Usage by model, yesterday" }).label).toContain(
+      "yesterday",
+    );
   });
 });
 
