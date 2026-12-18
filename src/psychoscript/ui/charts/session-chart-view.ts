@@ -109,9 +109,14 @@ const CROSSHAIR: UiBoxProps = Object.freeze<UiBoxProps>({
  *
  * The circle's fill is six points across, and `.qg-chart__rate-point--active` set a
  * 1.25 stroke centred on that edge (`74e8fcfd:src/ui/styles.css:1420-1423`), so the
- * ring reached 7.25 across. A host box's border is drawn inside its own bounds, so
- * the outer circle is what the box has to be: 7.25 wide and tall, with the ring at
- * its edge and the gold inside it.
+ * ring reached 7.25 across. The box is sized as that whole ring — 7.25 wide and tall,
+ * a 3.625 radius — with its 1.25 border on the edge, so the extent a reader measures
+ * the point by is 1.4.0's. The ring is then inside the box rather than half outside
+ * it, and the gold inside the ring is a little smaller than 1.4.0's r=3 fill: a host
+ * box has one border, at one place, and the d.ts does not say a box's is drawn
+ * outside its bounds (`opencode.d.ts:893`; only a frame states `box-sizing`
+ * `border-box` at `:1033`). Sizing the outer circle is the choice that keeps the
+ * point's silhouette — the thing that reads beside a one-unit rule — at 1.4.0's.
  */
 const ACTIVE_POINT: UiBoxProps = Object.freeze<UiBoxProps>({
   w: 7.25,
