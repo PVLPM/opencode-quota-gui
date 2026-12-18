@@ -653,13 +653,20 @@ function analyticsControls(surface: Surface, view: View, withDimension: boolean)
 function analyticsSection(surface: Surface, view: View, version: string): UiNode {
   const home = surface.reads.home;
   const data = home.data();
+  const failure = home.failure();
   const parts: (UiNode | null)[] = [
     data === undefined
-      ? home.failure() === undefined
+      ? failure === undefined
         ? ui.loader({ key: "analytics", role: "status", label: "Loading analytics" })
-        : // The route's own failure is the status line's, drawn above every body;
-          // a second copy here would say one refusal twice (`./panel.ts:1102-1119`).
-          null
+        : // 1.4.0's Analytics route answered a failed home read with its
+          // QueryState error card: the read's own message and a Retry that ran
+          // the route's query again
+          // (`74e8fcfd:src/ui/components/states.tsx:50-60`, `:90-113`,
+          // `:122-167`). That is this panel's `failureNotice`, whose Retry is
+          // `surface.retry()` — the range-scoped home read among them
+          // (`./state.ts`, `restartRange`). A payload that exists still wins:
+          // a failed refresh keeps its answer and reports freshness elsewhere.
+          failureNotice(view, surface, failure.message, "analytics-home-failed")
       : analyticsHomeNode({ surface, view, snapshot: data }),
     groupedLevel(surface, view, version),
   ];

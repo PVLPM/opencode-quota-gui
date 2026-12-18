@@ -3280,6 +3280,29 @@ describe("the Analytics tab's home view", () => {
     expect(sorted.indexOf("Older project")).toBeLessThan(sorted.indexOf("Newer project"));
   });
 
+  it("draws a failed home read's own error card on Analytics, with a retry that re-reads it", async () => {
+    const harness = createHarness({}, {}, { failing: ["home"] });
+    showTab(harness, "analytics");
+    const tree = await renderPanelSettled(harness);
+
+    // 1.4.0's Analytics route answered a failed home read with its QueryState
+    // error card: the read's message and a Retry that re-ran the route's query
+    // (`74e8fcfd:src/ui/components/states.tsx:50-60`, `:90-113`). The tab must
+    // not draw an empty body in its place.
+    expect(textsOf(tree)).toContain("The server refused the request.");
+    const retry = nodesOf(tree, "button").find(
+      (node) => (node.args[0] as { text?: string }).text === "Retry",
+    );
+    expect(retry).toBeDefined();
+
+    // The retry is the read: pressing it asks the home answer again.
+    harness.forgetRequests();
+    (retry?.args[0] as { onPress: () => void }).onPress();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("home")).toBe(1);
+  });
+
   it("emphasises the project a row or the chart names, and bridges the hand-off between them", async () => {
     const images = countingImages();
     const { theme } = createFakeTheme(themeAnswers());
