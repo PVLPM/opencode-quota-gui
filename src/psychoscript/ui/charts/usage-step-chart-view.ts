@@ -163,8 +163,10 @@ export interface UsageStepChartView {
   /**
    * Draws the figure, its crosshair and the readout for one payload.
    *
-   * The image is built only when the payload, the palette, the size or the mode
-   * moved; every other call is a node tree over the image already decoded.
+   * Every call recomputes the payload's digest (`chartVersion`), because the
+   * panel memo includes the interaction generation and a pointer move renders
+   * this view. The image itself is built only when that digest moved; every other
+   * call is a node tree over the image already decoded.
    */
   render(input: UsageStepChartViewInput): UiNode;
   /** Frees the image the view holds. */

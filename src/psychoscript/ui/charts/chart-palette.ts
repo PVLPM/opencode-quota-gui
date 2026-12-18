@@ -93,7 +93,7 @@ export type ChartInkResolver = (token: SemanticToken) => string;
 
 /** Every palette the window's charts draw with, resolved together. */
 export interface ChartPalettes {
-  /** The Usage tab's per-window step chart (`./usage-step-chart.ts:74-91`). */
+  /** The Usage tab's per-window step chart (`./usage-step-chart.ts:92-109`). */
   readonly usageStep: UsageStepChartPalette;
   /** The Analytics range chart, and a project's composition (`./usage-stacked-chart.ts:106-121`). */
   readonly usageStacked: UsageStackedChartPalette;

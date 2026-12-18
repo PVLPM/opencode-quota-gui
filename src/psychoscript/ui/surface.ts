@@ -41,7 +41,7 @@ const ZONE_MISSING =
  * The window's chart inputs: the image cache, the redraw, and the theme's inks.
  *
  * It is everything a chart view takes when it is created — `{ images, fire }`
- * (`./charts/usage-step-chart-view.ts:101-106`) — plus the palette every frame hands
+ * (`./charts/usage-step-chart-view.ts:110-115`) — plus the palette every frame hands
  * it, so a panel builds its views from one object and no view reaches a service
  * itself. The views' own lifetime is `createChartHost`'s
  * (`./charts/chart-host.ts`): which placements exist is the frame's answer, so

@@ -430,7 +430,7 @@ function windowChartNode(
     offsetAt,
     ...(utcOffsets === undefined ? {} : { utcOffsets }),
     // The table keys the figure's rebuild beside the usage one
-    // (`./charts/usage-step-chart-view.ts:508-519`): a re-read whose hand-over
+    // (`./charts/usage-step-chart-view.ts:510-521`): a re-read whose hand-over
     // crosses a drawn instant dates that instant differently.
     ...(beyond === undefined ? {} : { beyondUtcOffsets: beyond }),
     ...(sessions === undefined ? {} : { sessions }),

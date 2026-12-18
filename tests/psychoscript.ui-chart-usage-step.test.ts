@@ -1393,6 +1393,81 @@ describe("the usage step chart surface", () => {
     view.dispose();
   });
 
+  it("rebuilds when a quota table's hand-over crosses a step the grid draws", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    // The reviewer's weekly probe: a weekly window read in five-hour sessions with
+    // no sibling series, so its grid is the clock's. The two-day axis is drawn out
+    // to 31 March by the runway projection, and both quota tables open between the
+    // same two ticks. Only the grid boundary the last step ends on moves: the zone
+    // reads 23:00Z as the next local midnight under the first table and 00:00Z as
+    // that midnight under the second.
+    const splitMs = Date.UTC(2026, 2, 1, 22);
+    const window = buildWindow({
+      label: "Week",
+      rowKey: "week",
+      metric: { kind: "window", window: "week" },
+      axis: { startMs: Date.UTC(2026, 1, 28), endMs: splitMs },
+      points: [{ at: Date.UTC(2026, 2, 1, 21, 30), width: 30 * MINUTE, remaining: 60 }],
+      links: [],
+    });
+    const usageSpans = [{ fromMs: splitMs - 2 * DAY, offsetSeconds: 0 }];
+    const base = {
+      window,
+      accountLabel: "Copilot",
+      mode: "remaining" as const,
+      range: "current" as const,
+      nowMs: splitMs,
+      palette: PALETTE,
+      runway: {
+        kind: "lasts_past_reset" as const,
+        resetAtMs: Date.UTC(2026, 2, 31),
+        projectedRemainingPercent: 10,
+      },
+      utcOffsets: usageSpans,
+    };
+    const withQuota = (openingMs: number) => {
+      const quota = [{ fromMs: openingMs, offsetSeconds: 3600 }];
+      return {
+        ...base,
+        beyondUtcOffsets: quota,
+        offsetAt: offsetFromSpansBeyond(usageSpans, quota, splitMs),
+      };
+    };
+    const before = withQuota(Date.UTC(2026, 2, 1, 23));
+    const after = withQuota(Date.UTC(2026, 2, 2, 1));
+
+    // The ticks do not move: 23:00Z and 00:00Z print the same dates under their
+    // own table. The step the reading falls in is the difference.
+    const drawnBefore = buildUsageStepChart(before);
+    const drawnAfter = buildUsageStepChart(after);
+    expect(drawnBefore.ticks.time.map((tick) => tick.label)).toEqual([
+      "28 Feb",
+      "15 Mar",
+      "31 Mar",
+    ]);
+    expect(drawnAfter.ticks.time.map((tick) => tick.label)).toEqual(["28 Feb", "15 Mar", "31 Mar"]);
+    expect(drawnBefore.geometry.timeSteps.map((step) => step.endMs)).toEqual([
+      Date.UTC(2026, 2, 1, 23),
+    ]);
+    expect(drawnAfter.geometry.timeSteps.map((step) => step.endMs)).toEqual([Date.UTC(2026, 2, 2)]);
+
+    // The key has to see the boundary, or the second frame keeps the first figure:
+    // its retained step ends at 23:00Z and the second table dates that instant
+    // `1 Mar 23:00`, so the readout would print the stale span.
+    view.render(before);
+    view.render(before);
+    expect(images.created).toHaveLength(1);
+    const keys = driver(view, before);
+    keys.goTo(0);
+    expect(keys.readout()[0]).toBe("5h session · 1 Mar 20:00–2 Mar 00:00");
+
+    view.render(after);
+    expect(images.created).toHaveLength(2);
+    expect(readoutTexts(view.render(after))[0]).toBe("5h session · 1 Mar 20:00–2 Mar 00:00");
+    view.dispose();
+  });
+
   it("keeps the figure when the quota table's opening moves between drawn dates", () => {
     const images = fakeImages();
     const { view } = viewFor(images);
