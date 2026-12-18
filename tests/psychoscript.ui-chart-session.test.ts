@@ -1498,6 +1498,16 @@ describe("the session chart's surface", () => {
       expect(propsOf(entry).role).toBeUndefined();
       expect(propsOf(entry).focusable).toBeUndefined();
     }
+    // The words draw in the entry's own ink, `--qg-text-secondary` #c7c7c7
+    // (`74e8fcfd:src/ui/styles.css:1818`), and not the muted hint the aside's counts
+    // above use — those were `--qg-text-muted` (`:1893-1895`). `text-base` is the host's
+    // body text (`opencode.d.ts:21`), the rank a row's label draws in.
+    for (const entry of entries) {
+      const label = childrenOf(entry).find(
+        (child) => propsOf(child as RenderedNode).key === "label",
+      ) as RenderedNode;
+      expect(propsOf(label).color).toBe("text-base");
+    }
     // A dashed entry is two dashes at the series' ink; a diamond is one rotated box.
     const own = entries.find((entry) => propsOf(entry).key === "legend-own")!;
     // A dashed entry draws two dashes at the series' ink, then its label.

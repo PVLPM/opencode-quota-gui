@@ -115,18 +115,36 @@ const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
   textAlign: "center",
 });
 /**
+ * A legend entry's label ink.
+ *
+ * 1.4.0 coloured the whole entry `--qg-text-secondary` #c7c7c7
+ * (`74e8fcfd:src/ui/styles.css:1808-1821`, the colour on `:1818`) and gave the label
+ * inside it no ink of its own (`:1869-1872`), so every legend that rule reached — the
+ * models' badges, the usage stack's and the session's — drew its words there. That
+ * rank is `text-base`, the host's body text (`opencode.d.ts:21`), which is what this
+ * window draws 1.4.0's `--qg-text-secondary` with elsewhere: a row's label is the same
+ * token at `:930-933` and draws `text-base` too (`../design.ts`'s `LABEL`). `HINT` is
+ * a rank below it (`opencode.d.ts:23`), and the provider mark beside the label is
+ * `icon-weak`, so a hint here would leave the mark louder than the words it names.
+ */
+export const LEGEND_LABEL: UiTextProps = Object.freeze<UiTextProps>({
+  ...HINT,
+  color: "text-base",
+});
+/**
  * A provider's own mark in a legend entry.
  *
  * 1.4.0 drew it beside the swatch, 14 px (`74e8fcfd:src/ui/styles.css:2003-2007`):
  * the swatch carries the series' colour, the mark says which provider the series is,
- * and a reader needs both. Its ink was `--qg-text-muted` #969696 (`:2006`), quieter
- * than the label's `--qg-text-secondary` #c7c7c7 (`:1818`), so it is the weak icon ink
- * and not `text-muted` — that token is the chrome's text scale (`opencode.d.ts:24`),
- * which reads louder than the label beside it. Nor is it `icon-base`: a legend's label
- * is a hint (`HINT`), and the default icon ink outranks it. `icon-weak` is the host's
- * "secondary icon" (`opencode.d.ts:31`), the one step that sits below a mark like this
- * one. A provider mark elsewhere in this window reads louder because it stands beside
- * a row's full-strength name, not beside a hint (`./session-header.ts:71`,
+ * and a reader needs both. Its ink was `--qg-text-muted` #969696 (`:2006`), one rank
+ * quieter than the label's `--qg-text-secondary` #c7c7c7 (`:1818`), so it is the weak
+ * icon ink and not `text-muted` — that token is the chrome's text scale
+ * (`opencode.d.ts:24`), which reads louder than the label beside it. Nor is it
+ * `icon-base`: the default icon ink (`opencode.d.ts:30`) sits level with a label's body
+ * text, and 1.4.0's mark was a rank below its own. `icon-weak` is the host's "secondary
+ * icon" (`opencode.d.ts:31`), the one step under `text-base` and so the rank that
+ * #969696 held under #c7c7c7. A provider mark elsewhere in this window reads louder
+ * because it stands beside a row's full-strength name (`./session-header.ts:71`,
  * `./panel.ts:148`).
  */
 const LOGO: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-weak" });
@@ -575,7 +593,7 @@ function legendEntry(item: ChartLegendItem, control: boolean): UiNode {
       : item.logoGutter === true
         ? ui.box(LOGO_GUTTER, { key: "mark-gutter" })
         : null,
-    ui.text(item.label, HINT, {
+    ui.text(item.label, LEGEND_LABEL, {
       key: "label",
       truncate: true,
       ...(item.help === undefined ? {} : { help: item.help }),

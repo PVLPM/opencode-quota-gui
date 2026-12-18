@@ -1495,10 +1495,15 @@ describe("the Models page's chart surface", () => {
     // 14 px, in the weak icon ink: 1.4.0's mark was #969696 (`74e8fcfd:src/ui/styles.css:2006`)
     // and the label beside it #c7c7c7 (`:1818`), so the mark was the quieter of the two.
     // `icon-weak` is "a secondary icon" (`opencode.d.ts:31`); `icon-base` is the default
-    // one, which now outranks the hint the label draws in (`chart-frame.ts`'s `HINT`).
+    // one (`:30`), and it sits level with a label's body text rather than below it.
     expect(propsOf(first[1]!).size).toBe(14);
     expect(propsOf(first[1]!).color).toBe("icon-weak");
     expect(propsOf(first[2]!).key).toBe("label");
+    // The words are the entry's own ink, #c7c7c7 (`:1818`): `text-base` is the host's
+    // body text (`opencode.d.ts:21`), which is where this window draws
+    // `--qg-text-secondary` (a row's `LABEL`), so the label outranks its mark and not
+    // the other way round (`chart-frame.ts`'s `LEGEND_LABEL`).
+    expect(propsOf(first[2]!).color).toBe("text-base");
 
     // The aggregate has no provider identity, so it keeps the column and drops the mark
     // (`styles.css:2009-2012`): the labels still start at one edge.

@@ -52,7 +52,7 @@
  */
 import { plotInsetShares } from "../../../ui/plot-rect.js";
 import { HINT, NOTE, PREVIEW_CARD } from "../design.js";
-import { chartFrame, tooltipLines } from "./chart-frame.js";
+import { chartFrame, LEGEND_LABEL, tooltipLines } from "./chart-frame.js";
 import {
   buildSessionChartModel,
   renderSessionSvg,
@@ -490,7 +490,11 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
    * label each, no list and no name (`74e8fcfd:src/ui/components/session-chart.tsx:339-376`)
    * — and these are the same plain rows. No entry takes a press, so no role, no
    * `focusGroup` and no `listitem` belongs here: a list would announce a structure
-   * 1.4.0's divs did not have, and a row of them takes no keys at all.
+   * 1.4.0's divs did not have, and a row of them takes no keys at all. The words draw
+   * in the entry's own `--qg-text-secondary` #c7c7c7
+   * (`74e8fcfd:src/ui/styles.css:1818`), the rank the frame's legend labels take
+   * (`LEGEND_LABEL`), rather than the quieter hint the aside's counts above use — those
+   * were `--qg-text-muted` (`:1893-1895`).
    */
   const legendRow = (model: SessionChartModel): UiNode =>
     ui.row(
@@ -499,7 +503,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
       model.legend.map((entry) =>
         ui.row(LEGEND_ENTRY, { key: entry.key }, [
           legendMark(entry),
-          ui.text(entry.label, HINT, { key: "label", truncate: true }),
+          ui.text(entry.label, LEGEND_LABEL, { key: "label", truncate: true }),
         ]),
       ),
     );
