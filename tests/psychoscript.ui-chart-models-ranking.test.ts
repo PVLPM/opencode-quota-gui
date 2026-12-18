@@ -1390,8 +1390,8 @@ describe("the Models page's chart surface", () => {
     view.hover(second.seriesKey);
     view.render(model);
     // A third figure replaces the first emphasised one, and the release follows the
-    // decode — the frame that swaps images still has one to draw
-    // (`opencode.d.ts:10699`).
+    // decode — the frame that swaps images still has one to draw: `Images.Release`
+    // frees an image once nothing draws it (`opencode.d.ts:10700-10701`).
     expect(images.created).toHaveLength(3);
     expect(images.order.slice(-2)).toEqual(["FromSvg", "Release"]);
     expect(images.released).toHaveLength(1);
