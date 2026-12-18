@@ -1345,23 +1345,37 @@ describe("the session chart's surface", () => {
     );
     expect(propsOf(gap!).w).toBe(`${model.readings[1]!.xPct}%`);
 
-    // The point sits where the step's rate puts it, in the figure's own ink.
+    // The point sits where the step's rate puts it: a ring in the figure's own paper
+    // around a dot in its rate's ink.
     const point = allOf(tree, "box").find(
       (rendered) => propsOf(rendered).key === "session-chart-point",
     );
-    expect(propsOf(point!).fill).toBe(PALETTE.rate);
-    // 1.4.0's `r="3"` circle with a centred 1.25 stroke
+    // 1.4.0 drew an `r="3"` circle with a 1.25 stroke centred on its edge
     // (`74e8fcfd:src/ui/components/session-chart.tsx:593`,
-    // `src/ui/styles.css:1420-1423`) reaches 7.25 across, and a host border is drawn
-    // inside the box, so the outer circle is the box: a 7.25 circle with a 1.25 ring.
+    // `src/ui/styles.css:1420-1423`), which reaches 7.25 across and leaves a 4.75 hole;
+    // the stroke was `--qg-surface-raised` and the fill the rate's gold. A host box has
+    // one border, drawn at one place, so the two are two border-free boxes: the ring's
+    // 7.25 in the ring's ink, and the gold 4.75 centred inside it.
     expect(propsOf(point!).w).toBe(7.25);
     expect(propsOf(point!).h).toBe(7.25);
     expect(propsOf(point!).radius).toBe(3.625);
-    expect(propsOf(point!).borderWidth).toBe(1.25);
+    expect(propsOf(point!).fill).toBe(PALETTE.surface);
+    expect(propsOf(point!).border).toBeUndefined();
+    expect(propsOf(point!).borderWidth).toBeUndefined();
     // Both edges move, not just the left one: a share of the box can only place an
     // edge, so the point is centred on the rule and on its rate's height, and the
-    // offset is the point's own half.
+    // offset is the ring's own half.
     expect(propsOf(point!).offset).toEqual({ x: -3.625, y: -3.625 });
+    // The gold is the ring's one child, centred: 4.75 across is a 2.375 radius, and
+    // 3.625 - 2.375 is the 1.25 of ring left on each side.
+    expect(propsOf(point!).center).toBe(true);
+    const dot = childrenOf(point!)[0] as RenderedNode;
+    expect(propsOf(dot).w).toBe(4.75);
+    expect(propsOf(dot).h).toBe(4.75);
+    expect(propsOf(dot).radius).toBe(2.375);
+    expect(propsOf(dot).fill).toBe(PALETTE.rate);
+    expect(propsOf(dot).border).toBeUndefined();
+    expect(childrenOf(point!)).toHaveLength(1);
     const pointGap = allOf(tree, "box").find(
       (rendered) => propsOf(rendered).key === "session-chart-point-gap",
     );

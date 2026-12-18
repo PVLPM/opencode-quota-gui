@@ -104,28 +104,37 @@ const CROSSHAIR: UiBoxProps = Object.freeze<UiBoxProps>({
 });
 
 /**
- * The inspected step's rate point: 1.4.0's `r="3"` circle ringed in the figure's
- * own paper.
+ * The inspected step's rate point: 1.4.0's `r="3"` gold circle, ringed in the
+ * figure's own paper.
  *
- * The circle's fill is six points across, and `.qg-chart__rate-point--active` set a
- * 1.25 stroke centred on that edge (`74e8fcfd:src/ui/styles.css:1420-1423`), so the
- * ring reached 7.25 across. The box is sized as that whole ring — 7.25 wide and tall,
- * a 3.625 radius — with its 1.25 border on the edge, so the extent a reader measures
- * the point by is 1.4.0's. The ring is then inside the box rather than half outside
- * it, and the gold inside the ring is a little smaller than 1.4.0's r=3 fill: a host
- * box has one border, at one place, and the d.ts does not say a box's is drawn
- * outside its bounds (`opencode.d.ts:893`; only a frame states `box-sizing`
- * `border-box` at `:1033`). Sizing the outer circle is the choice that keeps the
- * point's silhouette — the thing that reads beside a one-unit rule — at 1.4.0's.
+ * `.qg-chart__rate-point--active` set a 1.25 stroke in `--qg-surface-raised`
+ * centred on the circle's edge (`74e8fcfd:src/ui/styles.css:1420-1423`), so the ring
+ * reached 7.25 across — `r=3` plus half the stroke either side — and the gold inside
+ * it was 4.75. A host box has one border, drawn at one place, and the d.ts does not
+ * say a box's border is drawn outside its bounds (`opencode.d.ts:893`; only a frame
+ * states `box-sizing` `border-box`, `:1033`), so a 7.25 box with a 1.25 border would
+ * leave the gold at 4.75 only if the border sat inside, and at 7.25 with no ring at
+ * all if a decoder ignored it.
+ *
+ * Two border-free boxes say the same thing in a way no decoder can misread: the
+ * 7.25 circle in the ring's own ink, and the 4.75 gold circle centred inside it, so
+ * the 1.25 of ring on each side is the space between them rather than a stroke.
  */
 const ACTIVE_POINT: UiBoxProps = Object.freeze<UiBoxProps>({
   w: 7.25,
   h: 7.25,
   radius: 3.625,
-  borderWidth: 1.25,
+  center: true,
 });
 
-/** Half the point: how far both edges move to centre it on the rule it sits on. */
+/** The gold inside the ring: the circle 1.4.0's `r=3` fill was, four and three quarters across. */
+const ACTIVE_POINT_DOT: UiBoxProps = Object.freeze<UiBoxProps>({
+  w: 4.75,
+  h: 4.75,
+  radius: 2.375,
+});
+
+/** Half the ring: how far both edges move to centre it on the rule it sits on. */
 const POINT_RADIUS = 3.625;
 
 /**
@@ -443,15 +452,20 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
               ui.box(
                 {
                   ...ACTIVE_POINT,
-                  fill: asColor(model.palette.rate),
-                  border: asColor(model.palette.surface),
+                  fill: asColor(model.palette.surface),
                   // Centres the point on the rule and on its rate's height, since a
-                  // share of the box can only place an edge: the point is 7.25 points
+                  // share of the box can only place an edge: the ring is 7.25 points
                   // wide and tall, and the rule under it is one point wide.
                   offset: { x: -POINT_RADIUS, y: -POINT_RADIUS },
                 },
                 { key: `${model.key}-point` },
-                [],
+                [
+                  ui.box(
+                    { ...ACTIVE_POINT_DOT, fill: asColor(model.palette.rate) },
+                    { key: `${model.key}-point-dot` },
+                    [],
+                  ),
+                ],
               ),
             ]),
           ];
