@@ -1,6 +1,14 @@
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import { resolveBuildIdentity, validateBuildIdentity } from "./scripts/build-identity.mjs";
+
+const rootDir = path.dirname(fileURLToPath(import.meta.url));
+const buildIdentity =
+  process.env.OPENCODE_QUOTA_BUILD_IDENTITY === undefined
+    ? resolveBuildIdentity(rootDir)
+    : validateBuildIdentity(JSON.parse(process.env.OPENCODE_QUOTA_BUILD_IDENTITY));
 
 const ICON_SOURCE = "src/ui/assets/provider-logos";
 const ICON_TARGET = "dist/gui-psychoscript/icons";
@@ -82,6 +90,10 @@ function providerIcons() {
  * the same folder ships.
  */
 export default defineConfig({
+  // The same build literal the browser UI and the packed backend receive: the
+  // window compares it with the server's health answer (1.4.0's native build
+  // did this at `74e8fcfd:vite.native.config.mjs:5,27-29,32`).
+  define: { __OPENCODE_QUOTA_BUILD_IDENTITY__: JSON.stringify(buildIdentity) },
   plugins: [providerIcons()],
   build: {
     lib: {
