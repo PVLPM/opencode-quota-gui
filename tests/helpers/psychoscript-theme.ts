@@ -18,7 +18,10 @@
  */
 import { createSignalHarness } from "./psychoscript-signals.js";
 
-/** One token table: 1.4.0's dark inks, one per token a chart palette resolves. */
+/**
+ * One token table, one entry per token a chart palette resolves: the seven dark
+ * inks 1.4.0's stylesheet names, plus the three stand-ins the note above explains.
+ */
 export function themeAnswers(): Record<string, string> {
   return {
     "bg-base": "#0a0a0aff",
