@@ -4,7 +4,10 @@ import {
   createWindowCacheObserver,
   type WindowCacheObserver,
 } from "../src/psychoscript/data/cache-observer.js";
-import { createNotificationLayer } from "../src/psychoscript/data/notifications.js";
+import {
+  createNotificationLayer,
+  type NotificationSession,
+} from "../src/psychoscript/data/notifications.js";
 import type { DashboardReads } from "../src/psychoscript/data/rpc.js";
 import { createWindowSession } from "../src/psychoscript/data/session.js";
 import type { ModelMismatchTransitionNotice } from "../src/shared/model-mismatch-notifications.js";
@@ -119,6 +122,13 @@ interface Rig {
   readonly attention: ReturnType<typeof vi.fn>;
   readonly sessions: ReturnType<typeof createSessions>;
   readonly reads: { read: ReturnType<typeof vi.fn> };
+  /**
+   * The session the window says it shows, as the notice rule reads it.
+   *
+   * Exposed so a case can ask the one question the rule asks without a
+   * delivered transition: a fallback added behind `Routed()` would answer here.
+   */
+  currentSession(): NotificationSession | undefined;
   /** The sessions the observer holds interest in right now, in order taken. */
   watching(): string[];
   deliver(event: unknown): void;
@@ -210,6 +220,7 @@ function createRig(options: {
     attention,
     sessions,
     reads,
+    currentSession: () => session.currentSession(),
     watching: () => [...watching],
     deliver: (event) => observer.deliver(event as never),
     async armed(sessionId, modelId) {
@@ -511,6 +522,35 @@ describe("the mismatch notices", () => {
     // the notice to the host's permission-aware notification service.
     expect(rig.toast).not.toHaveBeenCalled();
     expect(rig.attention).toHaveBeenCalledTimes(1);
+
+    rig.dispose();
+  });
+
+  it("shows the routed session only, with no open tab for a fallback", () => {
+    // The host keeps the tab open while the window routes nothing; `Open` is
+    // never the route (`74e8fcfd:src/native/gui.tsx:145-150`).
+    const routed = record("ses_routed", "openai", "gpt-5");
+    const openTab = { ...record("ses_open", "openai", "gpt-5"), serverId: "remote" };
+    const rig = createRig({
+      records: () => [routed, openTab],
+      open: () => [openTab],
+      policy: () => true,
+      focused: () => true,
+    });
+    rig.sessions.routeTo(routed);
+
+    // The routed session, on the app's own server (`src/psychoscript/data/session.ts:222-228`).
+    expect(rig.currentSession()).toEqual({ id: "ses_routed", builtin: true });
+    // A routed session on another server keeps its own server's notice out of
+    // the app's built-in path.
+    rig.sessions.routeTo(openTab);
+    expect(rig.currentSession()).toEqual({ id: "ses_open", builtin: false });
+
+    // Nothing routed: no session to show, though one tab is still open. A
+    // fallback such as `Open()[0]` would answer `ses_open` here.
+    rig.sessions.routeTo(null);
+    expect(rig.currentSession()).toBeUndefined();
+    expect(rig.watching()).toEqual([]);
 
     rig.dispose();
   });
