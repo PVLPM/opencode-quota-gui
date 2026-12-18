@@ -59,6 +59,17 @@ export interface ChartWorkspace {
   /** That snapshot's digest, which a view's version key carries. */
   version(): string;
   /**
+   * A generation that moves whenever a chart's inspected step changes.
+   *
+   * The crosshair, the readout and the surface's accessible name are drawn from
+   * the view's own state rather than from any read, so a panel memo whose
+   * version does not cover this keeps a subtree that never shows them
+   * (`../panel.ts`, `panelVersion`). Inclusive of the pointer and the keyboard.
+   */
+  interaction(): number;
+  /** Records that a chart's inspected step moved, before the redraw it asks for. */
+  noteInteraction(): void;
+  /**
    * The views one family of placements draws, created on first ask.
    *
    * It is `createChartHost`'s registry (`./charts/chart-host.ts`): the frame
@@ -548,11 +559,17 @@ function createChartWorkspace(
   // window that goes away leaves no image held by a chart it can no longer
   // draw (`./charts/chart-host.ts:96-102`).
   const hosts = new Map<string, ChartHost<ChartView>>();
+  /** How many inspection moves this window's charts have made. */
+  let interactions = 0;
   return {
     images,
     fire,
     palette: () => palettes.current(),
     version: () => palettes.digest(),
+    interaction: () => interactions,
+    noteInteraction() {
+      interactions += 1;
+    },
     host<V extends ChartView>(family: string, create: (key: string) => V): ChartHost<V> {
       const existing = hosts.get(family);
       if (existing !== undefined) return existing as unknown as ChartHost<V>;

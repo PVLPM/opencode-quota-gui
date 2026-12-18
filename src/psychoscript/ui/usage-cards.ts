@@ -358,7 +358,17 @@ function windowChartNode(
   // number it would have drawn beside one.
   if (charts === undefined) return null;
   const host = charts.host("usage-step", () =>
-    createUsageStepChartView({ images: charts.images, fire: charts.fire }),
+    createUsageStepChartView({
+      images: charts.images,
+      // An inspection moves the crosshair and the readout, never the image. It
+      // is recorded first so the panel's memo version covers it (`./panel.ts`,
+      // `panelVersion`), then the window is asked to draw the frame that shows
+      // it.
+      fire: () => {
+        charts.noteInteraction();
+        charts.fire();
+      },
+    }),
   );
   const view = host.view(`usage:${account.accountKey}:${window.rowId}`);
   return view.render({
@@ -525,6 +535,10 @@ function accountCard(
       ? recorded
       : undefined;
 
+  // 1.4.0 put the `·` before the plan and the account in its own
+  // `aria-hidden` span (`74e8fcfd:src/ui/components/card-account.tsx:23`,
+  // `:35`). Contract 1.21 has no hidden-text flag; a text's `label` is its
+  // accessible name, so the separator stays in the line and out of the name.
   return ui.col(CARD, { key: `account-${index}`, role: "region", label: account.providerLabel }, [
     ui.row(IDENTITY, { key: "identity" }, [
       presentation.logoKey === undefined
@@ -536,10 +550,16 @@ function accountCard(
         grow: 1,
         truncate: true,
       }),
-      plan === undefined ? null : ui.text(`· ${plan}`, SUBTITLE, { key: "plan", truncate: true }),
+      plan === undefined
+        ? null
+        : ui.text(`· ${plan}`, SUBTITLE, { key: "plan", truncate: true, label: plan }),
       accountLabel === undefined
         ? null
-        : ui.text(`· ${accountLabel}`, SUBTITLE, { key: "account", truncate: true }),
+        : ui.text(`· ${accountLabel}`, SUBTITLE, {
+            key: "account",
+            truncate: true,
+            label: accountLabel,
+          }),
     ]),
     ...notes.map((note, noteIndex) => ui.text(note, NOTE, { key: `source-${noteIndex}` })),
     account.windows.length === 0

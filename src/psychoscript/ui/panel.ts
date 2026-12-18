@@ -1532,12 +1532,6 @@ function usageBody(surface: Surface, view: View, status: UiNode | null): UiNode 
             cardsStale,
           }),
         ]);
-  // The frame that drew the cards ends here: a card it no longer asked for is
-  // a placement nothing draws, and its figure is released with it
-  // (`./charts/chart-host.ts:45-51`). The memo whose build this is runs exactly
-  // when what the cards draw moved, so a cached frame still has every image it
-  // asked for.
-  surface.charts?.endFrame();
   return body;
 }
 
@@ -1561,7 +1555,12 @@ function usageBody(surface: Surface, view: View, status: UiNode | null): UiNode 
  *   and the session one ends with the recorded activity;
  * - Models draws its ranking;
  * - Usage draws its own history over the tab's range, the recorded activity
- *   beside it, and the quota cards its charts project runway from.
+ *   beside it, and the quota cards its charts project runway from. It is also
+ *   the one route whose body draws a figure, so the palette those figures were
+ *   decoded from and the charts' own inspection generation are part of it: a
+ *   theme change re-decodes every plot, and a pointer or keyboard move redraws
+ *   the crosshair and the readout without touching any read (`./surface.ts`,
+ *   `ChartWorkspace.interaction`).
  */
 export function panelVersion(surface: Surface, narrow: boolean): string {
   const state = surface.state;
@@ -1578,6 +1577,14 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   // lists its eye toggles write, so that answer is part of what the tab draws
   // even though no route's answer is the settings one.
   if (route.name === "quota") parts.push(reads.settings.version());
+  // The Usage plots are the one chart-bearing view wired so far. A theme change
+  // moves their palette, and the pointer and keyboard move the crosshair and
+  // the readout; neither is a read, so neither reaches the list above
+  // (`./charts/usage-step-chart-view.ts:473-502`).
+  if (route.name === "usage") {
+    const charts = surface.charts;
+    parts.push(charts === undefined ? "" : `${charts.version()}:${charts.interaction()}`);
+  }
   parts.push(
     // The place, both ranges, and what the panels' own controls chose: the
     // dimension, the order, the rows a press opened and the outcome of every
@@ -1633,11 +1640,27 @@ export function renderPanel(surface: Surface, view: View, props: PanelProps): Ui
           ])
         : null;
 
-  return ui.col(TOP, [
+  // Whether this frame rebuilt the drawn route's body. A memo that answered
+  // with the tree it kept asked for no chart, so its figures are still drawn
+  // and must not be swept; a frame that built the tree asked for exactly the
+  // placements that tree draws.
+  let built = false;
+  const panel = ui.col(TOP, [
     masthead(surface, view),
     rangeBar,
     ui.col(PANEL_BODY, { key: `body-${route.name}` }, [
-      view.Memo(`panel-${route.name}`, version, () => body(surface, view, narrow, version)),
+      view.Memo(`panel-${route.name}`, version, () => {
+        built = true;
+        return body(surface, view, narrow, version);
+      }),
     ]),
   ]);
+  // The frame that built a body ends here: a placement it no longer asked for
+  // belongs to a route, a range or a snapshot this frame left behind, and its
+  // figure is released with it (`./charts/chart-host.ts:44-51`). Sweeping every
+  // family is what gives the images back when the Usage tab is left; a cached
+  // frame returns above without a sweep, because it asked for nothing and still
+  // draws every image it kept.
+  if (built) surface.charts?.endFrame();
+  return panel;
 }
