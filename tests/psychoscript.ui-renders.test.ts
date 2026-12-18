@@ -1639,6 +1639,14 @@ describe("the panel's navigation", () => {
     const range = controlOf(analytics, "range");
     // 1.4.0 named the control "Time range" (`74e8fcfd:src/native/panel.tsx:359`).
     expect(range.label).toBe("Time range");
+    // Its four labels are 1.4.0's own `RANGE_LABELS`
+    // (`74e8fcfd:src/ui/format.ts:315-320`): the day range reads `24h`.
+    expect(range.items?.map((item) => item.label)).toEqual([
+      "24h",
+      "7 days",
+      "30 days",
+      "Lifetime",
+    ]);
     expect(range.value).toBe("7d");
     pick(analytics, "range", "30d");
     expect(harness.surface.router.range()).toBe("30d");

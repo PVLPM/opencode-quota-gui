@@ -98,8 +98,13 @@ const ANALYTICS_TAB_ITEMS: UiSegmentedItem[] = [
   { id: "models", icon: "models", label: "Models" },
 ];
 
+/**
+ * The range selector's four labels, word for word 1.4.0's `RANGE_LABELS`
+ * (`74e8fcfd:src/ui/format.ts:315-320`) — the day range reads `24h`, never a
+ * spelled-out day.
+ */
 const RANGE_TITLES: Readonly<Record<RangeKey, string>> = Object.freeze({
-  "24h": "24 hours",
+  "24h": "24h",
   "7d": "7 days",
   "30d": "30 days",
   lifetime: "Lifetime",
