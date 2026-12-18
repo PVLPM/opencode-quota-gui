@@ -85,7 +85,7 @@ import {
   type UsageSeriesInfo,
   type UsageStoredRun,
 } from "../lib/usage-store.js";
-import { resolveHostTimeZone } from "./time-zone.js";
+import { resolveHostTimeZone, utcOffsetTable } from "./time-zone.js";
 import type { UsageActivityRetention } from "./usage-activity-retention.js";
 import {
   attributionProviderIdsAt,
@@ -319,6 +319,29 @@ function uniqueConflicts(conflicts: readonly UsageConflictPoint[]): UsageConflic
 
 function finiteDuration(range: UsageRangeKey): number | undefined {
   return range === "24h" || range === "7d" || range === "30d" ? FINITE_RANGE_MS[range] : undefined;
+}
+
+/**
+ * Every instant a Usage answer dates: each plotted window's axis, the answer's
+ * own span, and the read time.
+ *
+ * The window axes are what matter for `current` and `lifetime`: `current` has no
+ * snapshot span and an axis that may run to a future reset, and `lifetime`'s
+ * axis is the stored extent itself, so the table follows the plotted span rather
+ * than a fixed horizon around "now". `utcOffsetTable` adds its own margin, so
+ * every instant on any of those axes reads its own side of a transition.
+ */
+function usageInstants(
+  accounts: readonly WorkingAccount[],
+  span: { startMs: number; endMs: number } | undefined,
+  nowMs: number,
+): number[] {
+  const instants: number[] = [nowMs];
+  if (span !== undefined) instants.push(span.startMs, span.endMs);
+  for (const account of accounts) {
+    for (const window of account.windows) instants.push(window.axis.startMs, window.axis.endMs);
+  }
+  return instants;
 }
 
 function compareIds(a: string, b: string): number {
@@ -1549,6 +1572,9 @@ export function createUsageSnapshotBuilder(
         generatedAtMs: nowMs,
         range: query.range,
         timeZone,
+        // The server zone across every axis this answer plots, as Home's answer
+        // carries it; the window has no `Intl` to resolve `timeZone` itself.
+        utcOffsets: utcOffsetTable(usageInstants(accounts, span, nowMs), timeZone),
         ...(span !== undefined ? { span } : {}),
         accounts: accounts.map((account) => {
           const output: UsageAccount = {

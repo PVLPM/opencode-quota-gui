@@ -338,6 +338,21 @@ describe("GUI contract guards", () => {
     const snapshot = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
     expect(isUsageSnapshot(snapshot)).toBe(true);
 
+    // The zone table is additive: absent from a server older than the field, and
+    // validated for order and offset range when present.
+    const table = [
+      { fromMs: NOW - 86_400_000, offsetSeconds: 3600 },
+      { fromMs: NOW + 86_400_000, offsetSeconds: 7200 },
+    ];
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: table })).toBe(true);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: undefined })).toBe(true);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: [] })).toBe(true);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: [table[1], table[0]] })).toBe(false);
+    expect(
+      isUsageSnapshot({ ...snapshot, utcOffsets: [{ fromMs: NOW, offsetSeconds: 3599.5 }] }),
+    ).toBe(false);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: [table[0], { ...table[0] }] })).toBe(false);
+
     expect(
       isUsageSnapshot({
         ...snapshot,

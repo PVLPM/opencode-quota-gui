@@ -924,6 +924,7 @@ export function isUsageSnapshot(value: unknown): value is UsageSnapshot {
     !isFiniteNumber(value.generatedAtMs) ||
     !isUsageRangeKey(value.range) ||
     !isText(value.timeZone) ||
+    !isOptional(value.utcOffsets, isUtcOffsetSpans) ||
     !isArrayOf(value.models, isUsageModelKey) ||
     !isArrayOf(value.imports, isUsageImport) ||
     !isOptional(value.historyUnavailable, (entry) => entry === true) ||

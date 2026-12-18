@@ -64,6 +64,22 @@ describe("usage HTTP client", () => {
     ).toThrow(DashboardError);
   });
 
+  it("ignores a zone-offset table the browser dashboard never reads", () => {
+    // The v1.4.0 dashboard formatted with the payload's zone name through the
+    // browser's `Intl`, so a server that adds the table changes nothing it
+    // draws: `parseUsageSnapshot` reads the fields it knows and drops the rest.
+    const payload = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
+    const withTable = {
+      ...payload,
+      utcOffsets: [
+        { fromMs: NOW - 86_400_000, offsetSeconds: 0 },
+        { fromMs: NOW + 86_400_000, offsetSeconds: 3600 },
+      ],
+    };
+
+    expect(parseUsageSnapshot(withTable)).toEqual(parseUsageSnapshot(payload));
+  });
+
   it("requests the recorded-activity enrichment from its own route", async () => {
     const requests: string[] = [];
     const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });

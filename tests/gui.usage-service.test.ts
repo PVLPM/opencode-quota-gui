@@ -13,9 +13,11 @@ import type {
   CostedTokens,
   ProviderCard,
   QuotaCardRow,
+  UtcOffsetSpan,
 } from "../src/contracts/dashboard.js";
 import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-guards.js";
 import type { RowId } from "../src/contracts/identity.js";
+import { zoneOffsetSeconds } from "../src/contracts/time-zone.js";
 import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
 import {
@@ -33,6 +35,16 @@ import {
 const BASE = Date.parse("2026-05-01T00:00:00.000Z");
 const MINUTE = 60_000;
 const at = (minutes: number): number => BASE + minutes * MINUTE;
+
+/** The offset a table claims at `ms`, read the way the window reads it. */
+function offsetAt(table: readonly UtcOffsetSpan[], ms: number): number {
+  let offset = table[0]?.offsetSeconds ?? 0;
+  for (const entry of table) {
+    if (entry.fromMs > ms) break;
+    offset = entry.offsetSeconds;
+  }
+  return offset;
+}
 
 let root: string;
 let path: string;
@@ -1116,6 +1128,91 @@ describe("usage snapshot: ranges and coverage", () => {
       ordered.accounts[0]?.windows.map((window) => window.totals.observedBurnPercentPoints),
     ).toEqual([10, 20]);
     expect(ordered.models).toEqual([]);
+  });
+});
+
+describe("usage snapshot: the server zone's offset table", () => {
+  /** Europe/London's spring-forward: 29 March 2026, 01:00Z, +00:00 → +01:00. */
+  const SPRING_FORWARD_MS = Date.UTC(2026, 2, 29, 1, 0, 0);
+
+  it("carries two spans across a DST-crossing range, one on each side", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
+    const firstMs = Date.UTC(2026, 2, 27, 12, 0, 0);
+    const nowMs = Date.UTC(2026, 2, 30, 12, 0, 0);
+    record(db, firstMs, [{ series: fiveHour, remaining: 80 }]);
+    record(db, nowMs, [{ series: fiveHour, remaining: 60 }]);
+
+    const snapshot = await build(db, {
+      now: () => nowMs,
+      timeZone: "Europe/London",
+    }).usage({ range: "7d" });
+    const table = snapshot.utcOffsets ?? [];
+
+    expect(table.map((entry) => entry.offsetSeconds)).toEqual([0, 3600]);
+    // The transition is the exact instant the zone changed, not a probe that saw it.
+    expect(table[1]?.fromMs).toBe(SPRING_FORWARD_MS);
+    // The table starts before the range and runs past it, so no instant on any
+    // window's axis is clamped to the nearest entry.
+    expect(table[0]?.fromMs).toBeLessThan(snapshot.span?.startMs ?? firstMs);
+    expect(offsetAt(table, nowMs + 2 * 24 * 60 * MINUTE)).toBe(
+      table[table.length - 1]?.offsetSeconds,
+    );
+    for (const window of snapshot.accounts.flatMap((account) => account.windows)) {
+      for (const instant of [window.axis.startMs, window.axis.endMs]) {
+        expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, "Europe/London"));
+      }
+    }
+  });
+
+  it("covers a current axis that runs to a future reset past the transition", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
+    const observedMs = Date.UTC(2026, 2, 28, 12, 0, 0);
+    const resetAtMs = Date.UTC(2026, 2, 30, 12, 0, 0);
+    record(db, observedMs, [{ series: fiveHour, remaining: 70, resetAtMs }]);
+
+    const snapshot = await build(db, {
+      now: () => observedMs + 60 * MINUTE,
+      timeZone: "Europe/London",
+    }).usage({ range: "current" });
+    const table = snapshot.utcOffsets ?? [];
+    const window = snapshot.accounts[0]?.windows[0];
+
+    expect(snapshot.span).toBeUndefined();
+    // The axis is the open epoch, which ends at the provider's reset: past the
+    // transition, and inside the table rather than past its last entry.
+    expect(window?.axis).toEqual({ startMs: observedMs, endMs: resetAtMs });
+    expect(table.map((entry) => entry.offsetSeconds)).toEqual([0, 3600]);
+    for (const instant of [window?.axis.startMs, window?.axis.endMs]) {
+      if (instant === undefined) continue;
+      expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, "Europe/London"));
+    }
+  });
+
+  it("covers the whole lifetime extent, from its first reading to the read time", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
+    const firstMs = Date.UTC(2026, 0, 5, 8, 0, 0);
+    const nowMs = Date.UTC(2026, 2, 30, 12, 0, 0);
+    record(db, firstMs, [{ series: fiveHour, remaining: 90 }]);
+    record(db, nowMs, [{ series: fiveHour, remaining: 40 }]);
+
+    const snapshot = await build(db, {
+      now: () => nowMs,
+      timeZone: "Europe/London",
+    }).usage({ range: "lifetime" });
+    const table = snapshot.utcOffsets ?? [];
+    const window = snapshot.accounts[0]?.windows[0];
+
+    expect(snapshot.span).toBeUndefined();
+    expect(window?.axis).toEqual({ startMs: firstMs, endMs: nowMs });
+    expect(table.map((entry) => entry.offsetSeconds)).toEqual([0, 3600]);
+    // The table's own edges bracket the extent, so the first reading and the
+    // read time both read the real offset rather than a clamped neighbour.
+    expect(table[0]?.fromMs).toBeLessThan(firstMs);
+    expect(offsetAt(table, firstMs)).toBe(zoneOffsetSeconds(firstMs, "Europe/London"));
+    expect(offsetAt(table, nowMs)).toBe(zoneOffsetSeconds(nowMs, "Europe/London"));
   });
 });
 

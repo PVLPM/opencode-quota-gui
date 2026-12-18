@@ -10,7 +10,7 @@
  * to *used* at render time from the existing `percentDisplayMode` preference.
  * See USAGE_IMPLEMENTATION.md for the semantics behind every field.
  */
-import type { AccountingMetric, CostedTokens } from "./dashboard.js";
+import type { AccountingMetric, CostedTokens, UtcOffsetSpan } from "./dashboard.js";
 import type { CardId, RowId } from "./identity.js";
 
 export const USAGE_RANGE_KEYS = ["current", "24h", "7d", "30d", "lifetime"] as const;
@@ -242,6 +242,15 @@ export interface UsageSnapshot {
   generatedAtMs: number;
   range: UsageRangeKey;
   timeZone: string;
+  /**
+   * Additive: the zone's offsets across every instant this answer dates — each
+   * window's axis, and the stored extent `lifetime` spans — so a client without
+   * `Intl` can place them on the server's calendar. Sorted by `fromMs`; every
+   * earlier instant takes the first entry and every later one the last. Absent
+   * on a server older than this field, where a client falls back to the window's
+   * own offset. See `UtcOffsetSpan` (`./dashboard.ts:291-294`).
+   */
+  utcOffsets?: UtcOffsetSpan[];
   /** Requested span for finite ranges; per-window `axis` for `current`. */
   span?: { startMs: number; endMs: number };
   accounts: UsageAccount[];
