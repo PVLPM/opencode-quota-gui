@@ -41,7 +41,7 @@
  */
 
 import type { TokenStack } from "../../../contracts/dashboard.js";
-import { plotInsetShares, slotShares } from "../../../ui/plot-rect.js";
+import { plotInsetShares } from "../../../ui/plot-rect.js";
 import { PREVIEW_CARD } from "../design.js";
 import { type ChartLegendItem, chartFrame, tooltipLines } from "./chart-frame.js";
 import {
@@ -180,32 +180,30 @@ export function createUsageStackedChartView(
    * the drawing: the columns sit over the bars they name at every width, and no
    * measurement is taken.
    *
-   * A column is placed by its own slot rather than by one equal nth of the plot.
+   * A column is sized by its own slot rather than by one equal nth of the plot.
    * v1.4.0 wrote every button's `left` and `width` from `slotShares(plot, slotX,
-   * slot)` (`src/ui/chart-layout.ts:28-39`, applied at
+   * slot)` (`src/ui/plot-rect.ts:59-64`, written as CSS by `slotHitStyle` at
+   * `src/ui/chart-layout.ts:28-39`, applied at
    * `74e8fcfd:src/ui/components/usage-chart.tsx:467-469`), and a share is what the
    * host lays a node out with too, so the numbers are the geometry's and not the
-   * layout's. `buildUsageGeometry` tiles the plot with its slots
-   * (`src/ui/chart-geometry.ts:294-295`), so the gap a column leaves before itself
-   * is normally none — it is still taken from the slot's own `left`, so a plot that
-   * stopped tiling would move the columns with the bars.
+   * layout's.
+   *
+   * The width is the slot's own share, not `slotShares`' width: that one widens a
+   * slot narrower than a chart unit to one unit, which positions an absolutely placed
+   * button but cannot tile a row. `buildUsageGeometry` gives every bucket the same
+   * slot and starts them at its own `plot.left` (`src/ui/chart-geometry.ts:294-295`),
+   * so a row of these widths ends exactly at the plot's right edge — 1,100 buckets
+   * would otherwise claim 136% of it, the last ones over the rate axis.
    */
   const hitColumns = (model: UsageStackedChartModel): UiNode => {
     const plot = model.geometry.plot;
     const shares = plotInsetShares(plot, model.size);
     const columns: UiNode[] = [];
-    /** Where the last column ended, as a share of the plot's own width. */
-    let placed = 0;
+    const width = percent((model.geometry.slot / plot.width) * 100);
     for (const [index, reading] of model.readings.entries()) {
-      const slot = slotShares(plot, model.geometry.slotX(index), model.geometry.slot);
-      const gap = slot.left - placed;
-      if (gap > 0) {
-        columns.push(ui.box({ key: `${reading.key}-gap`, w: percent(gap) }, []));
-      }
-      placed = slot.left + slot.width;
       columns.push(
         ui.box(
-          { ...HIT, w: percent(slot.width) },
+          { ...HIT, w: width },
           {
             key: `${reading.key}-hit`,
             label: reading.ariaLabel,

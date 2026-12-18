@@ -795,6 +795,33 @@ describe("the Analytics range chart's surface", () => {
     view.dispose();
   });
 
+  it("tiles the plot exactly at a density a slot cannot be floored at", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    // 1,100 hourly buckets: 0.73 chart units a slot, under the one unit `slotShares`
+    // widens a slot to (`src/ui/plot-rect.ts:59-64`).
+    const dense: Bucket[] = Array.from({ length: 1100 }, (_, index) => ({
+      startMs: FIRST_DAY_MS + index * HOUR_MS,
+      endMs: FIRST_DAY_MS + (index + 1) * HOUR_MS,
+      tokens: stepTokens(index),
+    }));
+    const model = modelOf(usageOf(dense));
+    const plot = model.geometry.plot;
+    expect(model.geometry.slot).toBeLessThan(1);
+    // Laid out end to end, floored slots would claim 136% of the plot, and every
+    // column past its right edge would sit on the rate axis.
+    const floored = slotShares(plot, model.geometry.slotX(0), model.geometry.slot).width;
+    expect(floored * model.readings.length).toBeCloseTo(136.5, 1);
+
+    const widths = hitColumns(view.render(model)).map((node) =>
+      Number(String(propsOf(node).w).replace("%", "")),
+    );
+    expect(widths).toHaveLength(model.readings.length);
+    // Every column is its own slot's share of the plot, so the row ends at its edge.
+    expect(widths.reduce((sum, width) => sum + width, 0)).toBeCloseTo(100, 6);
+    view.dispose();
+  });
+
   it("opens one tooltip on the inspected bucket, with that bucket's own figures", () => {
     const images = fakeImages();
     const { view, fires } = viewFor(images);
