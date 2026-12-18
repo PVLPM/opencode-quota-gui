@@ -121,7 +121,9 @@ export function registerContributions(
     },
   });
 
-  // 5. The session's panel menu: the same action, where a tab is opened.
+  // 5. The session's panel menu: the same action, in the session's own region.
+  // 1.4.0's row revealed the panel and navigated nowhere
+  // (`74e8fcfd:src/native/gui.tsx:240-246`).
   ctx.AddMenuItem({
     menu: "session.panel",
     id: COMMAND_ID,

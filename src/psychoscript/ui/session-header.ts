@@ -166,6 +166,8 @@ function tokenNode(
       onPress: view.Handler(() => {
         // The panel takes over from the preview: v1.4.0 closed the disclosure on
         // the way to `onOpenPanel` (`74e8fcfd:src/native/session-header.tsx:286-289`).
+        // The reveal moves no route — 1.4.0's slot handler opened the panel and
+        // left its internal route alone (`74e8fcfd:src/native/gui.tsx:200`).
         disclosure.close();
         surface.revealPanel(sessionId);
       }),
@@ -199,9 +201,11 @@ function failureNode(
         key: "quota-failed",
         role: "button",
         label: `Quota unavailable: ${message}`,
-        // The mark stands for this session's quota, so it opens this session's
-        // panel: left to the routed session, a strip drawn on a non-routed tab
-        // would open someone else's.
+        // The mark stands for this session's quota, so the panel opens in this
+        // session's region: left to the routed session, a strip drawn on a
+        // non-routed tab would open someone else's. The route the panel stands
+        // on is kept, as 1.4.0's mark revealed without navigating
+        // (`74e8fcfd:src/native/gui.tsx:200`).
         onPress: view.Handler(() => {
           surface.revealPanel(sessionId);
         }),

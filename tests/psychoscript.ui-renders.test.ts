@@ -1270,6 +1270,8 @@ function createContributionHost() {
   }[] = [];
   const refreshes: string[] = [];
   const disposals: (() => void)[] = [];
+  /** The `session.panel` rows, as the host would run them. */
+  const menuItems: { menu: string; id: string; run: (target?: string) => void }[] = [];
   const handle = (kind: string) => ({
     Withdraw: () => undefined,
     Refresh: () => refreshes.push(kind),
@@ -1296,9 +1298,12 @@ function createContributionHost() {
     AddPanel: () => handle("panel"),
     AddSettingsPage: () => handle("settings-page"),
     AddCommand: () => handle("command"),
-    AddMenuItem: () => handle("menu-item"),
+    AddMenuItem(spec: (typeof menuItems)[number]) {
+      menuItems.push(spec);
+      return handle("menu-item");
+    },
   };
-  return { ctx, pills, refreshes, disposals };
+  return { ctx, pills, refreshes, disposals, menuItems };
 }
 
 describe("the composer pill", () => {
@@ -1938,10 +1943,26 @@ describe("the session header's peak/off-peak strip", () => {
     expect(texts).toContain("Off-peak");
   });
 
-  it("opens the failed mark's own session, not the routed one", async () => {
+  it("reveals a mark's own session, and leaves the panel's route where it stands", async () => {
     // A strip drawn on a tab that is not the routed one: the mark stands for the
     // session this header was given, so its press has to carry that session.
+    // 1.4.0's slot handler did exactly that much — `revealPanel(ctx, session)`,
+    // with no navigation (`74e8fcfd:src/native/gui.tsx:200`), because the reveal
+    // keeps the Panel's internal route (`74e8fcfd:src/native/panel-open.ts:6-14`).
+    const harness = createHarness({}, {}, { routed: "ses_routed" });
+    harness.surface.router.open({ name: "models" });
+    renderSessionHeader(harness.surface, harness.view, { sessionId: "ses_other" });
+    await harness.settleReads();
+    const tree = renderSessionHeader(harness.surface, harness.view, { sessionId: "ses_other" });
+
+    press(tree, "GitHub Copilot");
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
+    expect(harness.surface.router.route()).toEqual({ name: "models" });
+  });
+
+  it("reveals the failed mark's own session, not the routed one", async () => {
     const harness = createHarness({}, {}, { failing: ["quota"], routed: "ses_routed" });
+    harness.surface.router.open({ name: "models" });
     renderSessionHeader(harness.surface, harness.view, { sessionId: "ses_other" });
     await harness.settleReads();
     const tree = renderSessionHeader(harness.surface, harness.view, { sessionId: "ses_other" });
@@ -1949,9 +1970,26 @@ describe("the session header's peak/off-peak strip", () => {
 
     press(tree, "Quota unavailable");
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
-    // And the panel it revealed opens that session's own page: a link that names
-    // a session says which page it means.
-    expect(harness.surface.router.route()).toEqual({ name: "session", sessionId: "ses_other" });
+    // And it is a reveal, not a link: the route the panel stands on is kept, as
+    // the failed mark's press was 1.4.0's slot handler too.
+    expect(harness.surface.router.route()).toEqual({ name: "models" });
+  });
+
+  it("reveals on the menu row's session without navigating, as 1.4.0's row did", async () => {
+    // `session.panel`'s row called `openDashboardPanel(ctx)` — the routed
+    // session, revealed, and no route of its own
+    // (`74e8fcfd:src/native/gui.tsx:240-246`).
+    const harness = createHarness({}, {}, { routed: "ses_routed" });
+    const host = createContributionHost();
+    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
+    harness.surface.router.open({ name: "models" });
+
+    const row = host.menuItems.find((item) => item.menu === "session.panel");
+    if (row === undefined) throw new Error("no session.panel row was registered");
+    row.run("ses_row");
+
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_row" }]);
+    expect(harness.surface.router.route()).toEqual({ name: "models" });
   });
 
   it("leaves the route alone for a reveal that named no session", async () => {
@@ -1966,7 +2004,8 @@ describe("the session header's peak/off-peak strip", () => {
 
   it("opens the pill's session on its own page, as 1.4.0's pill navigated to", () => {
     // The pill's row named one session, and 1.4.0 navigated to `/session/<id>`
-    // before revealing the panel (`74e8fcfd:src/native/gui.tsx:163-170`).
+    // before revealing the panel (`74e8fcfd:src/native/gui.tsx:163-170`). It is
+    // the one reveal that moves the route.
     const harness = createHarness();
     harness.surface.openSessionPanel("ses_pill");
     expect(harness.surface.router.route()).toEqual({ name: "session", sessionId: "ses_pill" });

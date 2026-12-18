@@ -131,15 +131,16 @@ export interface Surface {
   patch(values: SettingsPatch): void;
   hideCard(cardId: string, hidden: boolean): void;
   /**
-   * Opens the dashboard panel, for one session or for the routed one.
+   * Opens the dashboard panel, in one session's region or the routed one's.
    *
-   * A session the caller names is also the session the panel opens *on*: its
-   * own page, which is the route the cache pill already carried 1.4.0 to
-   * (`74e8fcfd:src/native/gui.tsx:163-170`). Without one — a palette command or
-   * the settings page — the route is left where it stands, as 1.4.0's
-   * `revealDashboardPanel` deliberately did: "reveals the dashboard tab without
-   * resetting the Panel's internal route"
-   * (`74e8fcfd:src/native/panel-open.ts:6-14`).
+   * The route the panel stands on is not a part of this: it is kept as it is,
+   * whichever caller asked, which is what 1.4.0's `revealDashboardPanel`
+   * deliberately did — "reveals the dashboard tab without resetting the Panel's
+   * internal route" (`74e8fcfd:src/native/panel-open.ts:6-14`). The header marks
+   * and the `session.panel` row reach it with the session they stand for
+   * (`74e8fcfd:src/native/gui.tsx:200`, `:240-246`), and the palette command and
+   * the settings page reach it with none; only the cache pill navigates as well
+   * (`openSessionPanel`).
    */
   revealPanel(sessionId?: string): void;
   /** Opens the settings page. */
@@ -372,11 +373,9 @@ export function createSurface(options: SurfaceOptions): Surface {
       const target =
         sessionId ?? sessions?.Routed()?.id ?? sessions?.Open()[0]?.id ?? sessions?.List()[0]?.id;
       if (target === undefined) return;
-      // Only a link that named a session opens that session's page. A command
-      // that named none keeps the route the panel stands on, which is what
-      // 1.4.0's reveal did for every caller but the cache pill
+      // The panel is revealed and nothing else: the route it stands on is kept,
+      // as 1.4.0's reveal did for every caller but the cache pill
       // (`74e8fcfd:src/native/panel-open.ts:6-14`).
-      if (sessionId !== undefined) router.open({ name: "session", sessionId });
       options.layout.OpenPanel(PANEL_ID, { sessionId: target });
     },
 
