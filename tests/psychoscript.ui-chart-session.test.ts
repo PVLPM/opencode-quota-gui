@@ -1517,13 +1517,18 @@ describe("the session chart's surface", () => {
     expect(propsOf(swatch).scale).toBe(0.85);
     expect([propsOf(swatch).w, propsOf(swatch).h]).toEqual([8, 8]);
     expect(propsOf(swatch).fill).toBe(PALETTE.markerText);
-    // A prompt's mark is the filled square, and 1.4.0 kept the glyph's 1.25 border in
-    // the fill's own ink (`74e8fcfd:src/ui/styles.css:1444-1448`, `:1461-1464`).
+    // A prompt's mark is the filled square: `.qg-legend__mark--input` painted the 8-point
+    // glyph's background and its border the same `--qg-text-secondary`
+    // (`74e8fcfd:src/ui/styles.css:1444-1450`, `:1461-1464`), so the ring and the fill
+    // were one ink and there is no ring to draw — a border here would add nothing where
+    // the host paints it inside the box and 2.5 points where it paints it outside.
     const prompt = entries.find((entry) => propsOf(entry).key === "legend-input")!;
     const promptMark = propsOf(childrenOf(prompt)[0] as RenderedNode);
     expect(promptMark.fill).toBe(PALETTE.markerText);
-    expect(promptMark.border).toBe(PALETTE.markerText);
-    expect(promptMark.borderWidth).toBe(1.25);
+    expect(promptMark.border).toBeUndefined();
+    expect(promptMark.borderWidth).toBeUndefined();
+    expect([promptMark.w, promptMark.h]).toEqual([8, 8]);
+    expect(promptMark.radius).toBe(1);
     const effort = allOf(tree, "box").find((rendered) => propsOf(rendered).key === "legend-effort");
     expect(effort).toBeUndefined();
     // The aside's counts keep 1.4.0's labels under the plot.
