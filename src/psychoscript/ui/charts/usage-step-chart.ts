@@ -45,6 +45,7 @@ import {
   type UsageStepAxis,
   type UsageStepGeometry,
 } from "../../../ui/usage-step-geometry.js";
+import { axisFigureAttributes, svgDocument, svgElement, svgNumber } from "./svg-chart-surface.js";
 import { buildUsageChartGrid, usageStepNoun, usageWindowStepRule } from "./zoned-usage-steps.js";
 
 /**
@@ -65,22 +66,6 @@ const AXIS_FRACTIONS = [0, 0.5, 1] as const;
 
 /** A span this short labels its ticks with a clock rather than a date. */
 const TIME_ONLY_SPAN_MS = 36 * 60 * 60 * 1_000;
-
-/**
- * The axis figures' own size and stack, as 1.4.0's stylesheet set them: 10 px
- * (`styles.css:1288-1292`) in the app's sans stack — what `--font-family-sans`
- * resolved to when the app did not set it (`74e8fcfd:src/ui/base.css:28`).
- */
-const AXIS_FONT_SIZE = 10;
-const AXIS_FONT_FAMILY = "ui-sans-serif, system-ui, sans-serif";
-/**
- * `font-variant-numeric: tabular-nums`, which 1.4.0's `.qg-chart__axis-label`
- * set (`styles.css:1290`), so a percentage that changes keeps its width and the
- * axis figures do not jitter under a redraw. A raster asks CSS, not the SVG 1.1
- * presentation attributes — `font-variant-numeric` is not one of them — so it
- * travels in a `style` declaration.
- */
-const AXIS_TEXT_STYLE = "font-variant-numeric: tabular-nums";
 
 /**
  * The inks the figure draws with, one per token 1.4.0's stylesheet named, resolved
@@ -152,40 +137,6 @@ export interface UsageStepChartInput {
   size?: ChartSize;
 }
 
-/** The XML a text or attribute value cannot carry unescaped. */
-const XML_ENTITIES: Readonly<Record<string, string>> = {
-  "&": "&amp;",
-  "<": "&lt;",
-  ">": "&gt;",
-  '"': "&quot;",
-  "'": "&apos;",
-};
-
-function escapeXml(value: string): string {
-  return value.replace(/[&<>"']/gu, (character) => XML_ENTITIES[character] ?? character);
-}
-
-/** A coordinate as the shortest figure the SVG syntax needs. */
-function num(value: number): string {
-  return String(Number.isFinite(value) ? Math.round(value * 100) / 100 : 0);
-}
-
-/** One attribute, or nothing when the value is absent. */
-type Attribute = readonly [string, string | number | undefined];
-
-/**
- * One element. Attributes keep the order they are listed in, so the same figure
- * always spells the same string and a caller can compare two of them.
- */
-function element(tag: string, attributes: readonly Attribute[], content?: string): string {
-  let written = "";
-  for (const [name, value] of attributes) {
-    if (value === undefined) continue;
-    written += ` ${name}="${escapeXml(String(value))}"`;
-  }
-  return content === undefined ? `<${tag}${written}/>` : `<${tag}${written}>${content}</${tag}>`;
-}
-
 /**
  * The figure, from geometry alone.
  *
@@ -218,38 +169,35 @@ export function renderUsageStepChartSvg(input: {
   });
 
   const parts: string[] = [
-    element("rect", [
+    svgElement("rect", [
       ["data-part", "stage"],
-      ["x", num(plot.left)],
-      ["y", num(plot.top)],
-      ["width", num(plot.width)],
-      ["height", num(plot.height)],
+      ["x", svgNumber(plot.left)],
+      ["y", svgNumber(plot.top)],
+      ["width", svgNumber(plot.width)],
+      ["height", svgNumber(plot.height)],
       ["fill", palette.stage],
     ]),
   ];
 
   for (const tick of percent) {
     parts.push(
-      element("line", [
+      svgElement("line", [
         ["data-part", "grid"],
-        ["x1", num(plot.left)],
-        ["x2", num(plot.right)],
-        ["y1", num(tick.y)],
-        ["y2", num(tick.y)],
+        ["x1", svgNumber(plot.left)],
+        ["x2", svgNumber(plot.right)],
+        ["y1", svgNumber(tick.y)],
+        ["y2", svgNumber(tick.y)],
         ["stroke", palette.grid],
         ["stroke-width", 1],
       ]),
-      element(
+      svgElement(
         "text",
         [
           ["data-part", "axis"],
-          ["x", num(plot.left - 6)],
-          ["y", num(tick.y + 3)],
+          ["x", svgNumber(plot.left - 6)],
+          ["y", svgNumber(tick.y + 3)],
           ["text-anchor", "end"],
-          ["font-size", AXIS_FONT_SIZE],
-          ["font-family", AXIS_FONT_FAMILY],
-          ["style", AXIS_TEXT_STYLE],
-          ["fill", palette.axisText],
+          ...axisFigureAttributes(palette.axisText),
         ],
         `${tick.value}%`,
       ),
@@ -258,26 +206,23 @@ export function renderUsageStepChartSvg(input: {
 
   for (const tick of time) {
     parts.push(
-      element(
+      svgElement(
         "text",
         [
           ["data-part", "axis"],
-          ["x", num(tick.x)],
-          ["y", num(size.height - 6)],
+          ["x", svgNumber(tick.x)],
+          ["y", svgNumber(size.height - 6)],
           ["text-anchor", "middle"],
-          ["font-size", AXIS_FONT_SIZE],
-          ["font-family", AXIS_FONT_FAMILY],
-          ["style", AXIS_TEXT_STYLE],
-          ["fill", palette.axisText],
+          ...axisFigureAttributes(palette.axisText),
         ],
-        escapeXml(tick.label),
+        tick.label,
       ),
     );
   }
 
   for (const path of geometry.linePaths) {
     parts.push(
-      element("path", [
+      svgElement("path", [
         ["data-part", "line"],
         ["d", path],
         ["fill", "none"],
@@ -292,7 +237,7 @@ export function renderUsageStepChartSvg(input: {
 
   if (geometry.projectionPath !== undefined) {
     parts.push(
-      element("path", [
+      svgElement("path", [
         ["data-part", "projection"],
         ["d", geometry.projectionPath],
         ["fill", "none"],
@@ -309,27 +254,27 @@ export function renderUsageStepChartSvg(input: {
     const ink = marker.boundary === "reset" ? palette.reset : palette.boundary;
     const opacity = marker.boundary === "reset" ? 0.9 : 0.7;
     parts.push(
-      element("line", [
+      svgElement("line", [
         ["data-part", "boundary"],
         ["data-boundary", marker.boundary],
-        ["x1", num(marker.x)],
-        ["x2", num(marker.x)],
-        ["y1", num(plot.top)],
-        ["y2", num(plot.bottom)],
+        ["x1", svgNumber(marker.x)],
+        ["x2", svgNumber(marker.x)],
+        ["y1", svgNumber(plot.top)],
+        ["y2", svgNumber(plot.bottom)],
         ["stroke", ink],
         ["stroke-width", 1],
         ["stroke-dasharray", "3 3"],
         ["opacity", opacity],
       ]),
       // The diamond: a six-unit square turned 45° about the plot's top edge.
-      element("rect", [
+      svgElement("rect", [
         ["data-part", "boundary-mark"],
         ["data-boundary", marker.boundary],
-        ["x", num(marker.x - 3)],
-        ["y", num(plot.top + 2)],
+        ["x", svgNumber(marker.x - 3)],
+        ["y", svgNumber(plot.top + 2)],
         ["width", 6],
         ["height", 6],
-        ["transform", `rotate(45 ${num(marker.x)} ${num(plot.top + 5)})`],
+        ["transform", `rotate(45 ${svgNumber(marker.x)} ${svgNumber(plot.top + 5)})`],
         ["fill", ink],
         ["opacity", opacity],
       ]),
@@ -338,10 +283,10 @@ export function renderUsageStepChartSvg(input: {
 
   for (const dot of geometry.measurementDots) {
     parts.push(
-      element("circle", [
+      svgElement("circle", [
         ["data-part", "dot"],
-        ["cx", num(dot.x)],
-        ["cy", num(dot.y)],
+        ["cx", svgNumber(dot.x)],
+        ["cy", svgNumber(dot.y)],
         ["r", USAGE_MEASUREMENT_DOT_RADIUS],
         ["fill", palette.line],
         ["stroke", palette.stage],
@@ -350,10 +295,7 @@ export function renderUsageStepChartSvg(input: {
     );
   }
 
-  const svg =
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${num(size.width)}" height="${num(size.height)}" ` +
-    `viewBox="0 0 ${num(size.width)} ${num(size.height)}" role="img" aria-label="${escapeXml(label)}">` +
-    `${parts.join("")}</svg>`;
+  const svg = svgDocument({ size, label, parts });
 
   return { svg, ticks: { percent, time } };
 }

@@ -1165,6 +1165,37 @@ describe("the usage step chart surface", () => {
     view.dispose();
   });
 
+  it("keys the figure by the payload's own offset table when it is handed one", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const axis = input.window.axis;
+    // Europe/London's clocks went forward at 01:00Z on 29 March 2026, which is
+    // inside this payload's five-hour axis, and a table is what the panel builds
+    // the offset from (`offsetFromSpans`).
+    const spans = [
+      { fromMs: axis.startMs - HOUR, offsetSeconds: 0 },
+      { fromMs: Date.UTC(2026, 2, 29, 1), offsetSeconds: 3600 },
+    ];
+    const viaTable = viewModule.chartVersion({ ...input, utcOffsets: spans });
+    // The table's steps reach the key, so a payload that moves a transition draws
+    // a different figure even though the closure answering the offset is new.
+    expect(viaTable).toContain(`${Date.UTC(2026, 2, 29, 1)}@3600`);
+    // And the table and the seam's own answer describe the same zone: the walk is
+    // not a sample of it, it finds the same step the table states.
+    expect(viaTable).toBe(viewModule.chartVersion(input));
+    view.render({ ...input, utcOffsets: spans });
+    view.render({ ...input, utcOffsets: spans });
+    expect(images.created).toHaveLength(1);
+    // A moved transition is another zone, so another figure.
+    view.render({
+      ...input,
+      utcOffsets: [spans[0]!, { fromMs: Date.UTC(2026, 2, 30, 1), offsetSeconds: 3600 }],
+    });
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
   it("retries a figure the image cache refused instead of caching the refusal", () => {
     const images = refusingImages(1);
     const { view } = viewFor(images);
@@ -1342,7 +1373,7 @@ describe("the usage step chart surface", () => {
     const idle = surfaceProps(view.render(input));
     expect(idle.focusable).toBe(true);
     expect(idle.fit).toBe("contain");
-    expect(idle.h).toBe(USAGE_STEP_CHART_SIZE.height);
+    expect(idle.h).toBe("full");
     expect(idle.w).toBe("full");
     expect(idle.image).toEqual({ id: 1 });
     expect(String(idle.label).length).toBeGreaterThan(0);
@@ -1365,10 +1396,69 @@ describe("the usage step chart surface", () => {
     // `contain` is the proportional fit the surface offers.
     expect(props.fit).toBe("contain");
     expect(props.fit).not.toBe("fill");
-    // The box still reserves the figure's own height, so an image that lands
-    // late does not reflow the tab under it.
-    expect(props.h).toBe(USAGE_STEP_CHART_SIZE.height);
+    // The surface fills the box rather than a height of its own: the box is the
+    // figure's own shape, so the fit has no spare space to centre the drawing in.
+    expect(props.h).toBe("full");
     expect(props.w).toBe("full");
+    view.dispose();
+  });
+
+  it("keeps the crosshair on the drawn point at a width wider than the figure", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const input = chartInput();
+    const chart = buildUsageStepChart(input);
+    const props = surfaceProps(view.render(input));
+    const box = plotBox(view.render(input));
+    const shape = box.args[0] as { w?: unknown; aspect?: number } | undefined;
+    // A share of the box is a share of the drawing only when the two have the
+    // same shape. `contain` centres the image it fits, so a box of any other
+    // aspect letterboxes the figure and every percentage of the box drifts from
+    // the point it names by up to half that letterbox.
+    expect(shape?.aspect).toBeCloseTo(
+      USAGE_STEP_CHART_SIZE.width / USAGE_STEP_CHART_SIZE.height,
+      10,
+    );
+    expect(props.fit).toBe("contain");
+    // So for any width the panel takes — the figure's own 900 units, narrower, and
+    // wider — the rect `contain` draws into is the box's own rect, and the
+    // crosshair's share of the box is its share of the drawing.
+    const aspect = shape?.aspect as number;
+    for (const width of [360, 900, 1400]) {
+      const boxHeight = width / aspect;
+      const scale = Math.min(
+        width / USAGE_STEP_CHART_SIZE.width,
+        boxHeight / USAGE_STEP_CHART_SIZE.height,
+      );
+      const drawn = {
+        width: USAGE_STEP_CHART_SIZE.width * scale,
+        height: USAGE_STEP_CHART_SIZE.height * scale,
+      };
+      expect(drawn.width).toBeCloseTo(width, 6);
+      expect(drawn.height).toBeCloseTo(boxHeight, 6);
+    }
+    const move = props.onPointerMove as (event: {
+      inside: boolean;
+      nx: number;
+      ny: number;
+    }) => void;
+    move({ inside: true, nx: 0.5, ny: 0.5 });
+    expect(fires).toHaveLength(1);
+    const index = view.inspected();
+    expect(index).toBeTypeOf("number");
+    const step = chart.geometry.timeSteps[index as number];
+    // At 1400 units the figure's 900-unit coordinate space is scaled by 1400/900
+    // and not centred in anything: the crosshair's spacer is that same share.
+    const share =
+      ((step?.anchorMs === undefined ? 0 : chart.geometry.xForMs(step.anchorMs)) /
+        USAGE_STEP_CHART_SIZE.width) *
+      100;
+    const drawnTree = view.render(input);
+    const spacer = allOf(drawnTree, "box").find((rendered) => {
+      const own = rendered.args[0] as { w?: string } | undefined;
+      return own?.w === `${share}%`;
+    });
+    expect(spacer).toBeDefined();
     view.dispose();
   });
 

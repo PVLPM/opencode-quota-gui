@@ -37,6 +37,7 @@
  * (`opencode.d.ts:10699`), which is why the release follows the swap and not the
  * other way round.
  */
+import type { UtcOffsetSpan } from "../../../contracts/dashboard.js";
 import { formatClock, formatDay, type ZoneOffset } from "../../../shared/date-format.js";
 import type {
   UsageDisplayMode,
@@ -46,6 +47,14 @@ import type {
 import { usageTimeStepLengthText } from "../../../ui/usage-time-step-ladder.js";
 import { HINT, LABEL, NOTE, VALUE_LINE } from "../design.js";
 import {
+  CHART_OVERLAY,
+  chartFigureBox,
+  createSvgChartImages,
+  FIGURE_SURFACE,
+  offsetSpansFingerprint,
+  zoneFingerprint,
+} from "./svg-chart-surface.js";
+import {
   buildUsageStepChart,
   type UsageStepChart,
   type UsageStepChartInput,
@@ -54,10 +63,6 @@ import { usageStepNoun } from "./zoned-usage-steps.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
-/** The out-of-flow layer the crosshair sits in: the surface's own box, as a layer. */
-const OVERLAY: UiBoxProps = Object.freeze<UiBoxProps>({
-  pin: { left: 0, top: 0, right: 0, bottom: 0 },
-});
 /** The row the crosshair divides: a share of the width, then the line. */
 const CROSSHAIR_ROW: UiBoxProps = Object.freeze<UiBoxProps>({ w: "full", h: "full" });
 /**
@@ -84,6 +89,23 @@ export interface UsageStepChartViewOptions {
   readonly fire: () => void;
 }
 
+/**
+ * What one frame hands the view: the figure's own inputs, and the two things a
+ * version key can only get from the caller.
+ */
+export interface UsageStepChartViewInput extends UsageStepChartInput {
+  /** The caller's own digest of what the payload cannot see: the resolved theme, say. */
+  version?: string;
+  /**
+   * The payload's own offset table, when it has one.
+   *
+   * `offsetAt` is the same answer as a function, and a function is what the ticks
+   * read; but the table is the zone's exact source, so it keys a rebuild by the
+   * offsets themselves rather than by a walk that has to find them.
+   */
+  utcOffsets?: readonly UtcOffsetSpan[];
+}
+
 export interface UsageStepChartView {
   /**
    * Draws the figure, its crosshair and the readout for one payload.
@@ -91,7 +113,7 @@ export interface UsageStepChartView {
    * The image is built only when the payload, the palette, the size or the mode
    * moved; every other call is a node tree over the image already decoded.
    */
-  render(input: UsageStepChartInput & { version?: string }): UiNode;
+  render(input: UsageStepChartViewInput): UiNode;
   /** Frees the image the view holds. */
   dispose(): void;
   /** The step being inspected, for a test or a caller that needs to know. */
@@ -221,21 +243,6 @@ function ariaValueText(
 }
 
 /**
- * The zone's own fingerprint, because `offsetAt` is a function and not a value: a
- * caller builds one per payload, so two zones are two closures with no identity to
- * compare and an identity test would rebuild the figure on every frame.
- *
- * What the figure asks a zone is which offset is in force at the instants it
- * dates — the ticks it writes, the local midnights its grid steps on — so the
- * answer across the axis is what a rebuild turns on. Five samples catch a DST
- * change inside the axis and every change that moves a tick.
- */
-function zoneKey(offsetAt: ZoneOffset, axis: { startMs: number; endMs: number }): string {
-  const span = axis.endMs - axis.startMs;
-  return [0, 0.25, 0.5, 0.75, 1].map((share) => offsetAt(axis.startMs + span * share)).join("/");
-}
-
-/**
  * A digest of everything the figure is drawn from, so a frame that changes nothing
  * keeps the image it has.
  *
@@ -246,8 +253,12 @@ function zoneKey(offsetAt: ZoneOffset, axis: { startMs: number; endMs: number })
  * plot is stepped (`usageWindowStepRule`) — and neither is visible in the payload's
  * row id or label. A caller may add its own `version` for what this cannot see: the
  * theme the palette was resolved from.
+ *
+ * The zone is keyed by its own steps over the axis: the payload's table when the
+ * caller passes it (`utcOffsets`), which is exact by construction, and otherwise
+ * the walk in `zoneFingerprint`, which finds every change instead of sampling one.
  */
-export function chartVersion(input: UsageStepChartInput & { version?: string }): string {
+export function chartVersion(input: UsageStepChartViewInput): string {
   const window = input.window;
   let reading = 0;
   for (const point of window.points) {
@@ -255,13 +266,16 @@ export function chartVersion(input: UsageStepChartInput & { version?: string }):
       (reading * 31 + point.endMs + Math.round(point.remainingPercent * 1000)) % 2_147_483_647;
   }
   const size = input.size;
+  const spans = input.utcOffsets;
   return [
     input.version ?? "",
     window.rowId,
     window.label,
     window.axis.startMs,
     window.axis.endMs,
-    zoneKey(input.offsetAt, window.axis),
+    spans === undefined
+      ? zoneFingerprint(input.offsetAt, window.axis)
+      : offsetSpansFingerprint(spans, window.axis),
     window.metric === undefined ? "" : JSON.stringify(window.metric),
     window.points.length,
     window.links.length,
@@ -285,27 +299,29 @@ export function chartVersion(input: UsageStepChartInput & { version?: string }):
  * step the pointer or the keyboard is inspecting.
  */
 export function createUsageStepChartView(options: UsageStepChartViewOptions): UsageStepChartView {
+  const images = createSvgChartImages(options.images);
   let built: { version: string; chart: UsageStepChart } | undefined;
-  let image: ImageId | null = null;
+  let shown: ImageId | null = null;
   let active: number | undefined;
 
-  const chartOf = (input: UsageStepChartInput): UsageStepChart => {
+  const chartOf = (input: UsageStepChartViewInput): UsageStepChart => {
     const version = chartVersion(input);
     // A frame keeps the figure it has only once that figure can be drawn: an empty
     // window needs no image at all, and a decoded one is on screen. A refused
     // decode — `Images.FromSvg` answers `null` (`opencode.d.ts:10687`) — is
-    // neither, and caching its version would leave the plot blank for as long as
-    // the payload lived, so the next frame asks the cache again.
-    if (built?.version === version && (built.chart.empty || image !== null)) return built.chart;
+    // neither, and the cache does not remember it either, so the next frame asks
+    // again.
+    if (built?.version === version && (built.chart.empty || images.holds(version))) {
+      return built.chart;
+    }
     const chart = buildUsageStepChart(input);
-    const previous = image;
     // The figure is only decoded once it is known to be drawable: a window with no
     // reading draws an empty stage, which needs no image at all.
-    image = chart.empty ? null : options.images.FromSvg(chart.svg);
-    built = { version, chart };
+    shown = images.image(version, chart.empty ? null : chart.svg);
     // The frame that draws the new image is the first one that no longer draws the
     // old one, so the old one is freed here and not before.
-    if (previous !== null && previous !== image) options.images.Release(previous);
+    images.retain([version]);
+    built = { version, chart };
     if (chart.geometry.timeSteps.length === 0) active = undefined;
     else if (active !== undefined) active = Math.min(active, chart.geometry.timeSteps.length - 1);
     return chart;
@@ -346,7 +362,7 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
   const crosshair = (chart: UsageStepChart, step: UsageTimeStep): UiNode => {
     const x = chart.geometry.xForMs(step.anchorMs);
     const share = Math.max(0, Math.min(100, (x / chart.size.width) * 100));
-    return ui.box(OVERLAY, [
+    return ui.box(CHART_OVERLAY, [
       ui.row(CROSSHAIR_ROW, [ui.box({ w: `${share}%` }), ui.box(CROSSHAIR)]),
     ]);
   };
@@ -374,14 +390,8 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
       const step = active === undefined ? undefined : steps[active];
       const surface = ui.surface({
         key: "usage-step-chart",
-        ...(image === null ? {} : { image }),
-        w: "full",
-        h: chart.size.height,
-        // 1.4.0's figure kept its own aspect ratio as the layout narrowed
-        // (`styles.css:1269-1271`: `width: 100%; height: auto`), so the curve,
-        // the dots and the axis figures scaled together. `fill` would stretch
-        // all three; `contain` is the proportional fit a surface offers.
-        fit: "contain",
+        ...(shown === null ? {} : { image: shown }),
+        ...FIGURE_SURFACE,
         focusable: true,
         label: ariaValueText(step, chart.geometry, input.window.label, input.offsetAt, input.mode),
         onPointerMove: (event: SurfacePointerEvent) => pointerAt(chart, event),
@@ -391,8 +401,12 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
         ui.box(
           {
             key: "usage-step-chart-plot",
-            w: "full",
-            h: chart.size.height,
+            // The box is the figure's own shape (`chartFigureBox`), so the
+            // proportional fit has no spare space to centre the drawing in and a
+            // share of the box is a share of the drawing: the crosshair sits on
+            // the point it names at every width the panel takes, not only up to
+            // the plot's own 900 units.
+            ...chartFigureBox(chart.size),
             // A surface reports presses, moves, scrolls and keys, never the
             // pointer's departure (`opencode.d.ts:1973-2104`), so the box
             // around it carries the hover (`opencode.d.ts:939-940`) and clears
@@ -414,8 +428,8 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
       ]);
     },
     dispose() {
-      if (image !== null) options.images.Release(image);
-      image = null;
+      images.dispose();
+      shown = null;
       built = undefined;
       active = undefined;
     },
