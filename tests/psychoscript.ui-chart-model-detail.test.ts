@@ -320,6 +320,10 @@ describe("the model detail chart's model", () => {
     // what it said: the shared explanation, then this total's own.
     expect(model.chart.figures[1]?.title).toContain(API_EQUIVALENT_TOOLTIP);
     expect(model.chart.figures[1]?.title).toContain(costValueTitle(SNAPSHOT.totals));
+    // The trigger `CostInfo` drew carried its own short name over that tooltip text
+    // (`74e8fcfd:src/ui/components/cost-estimate.tsx:23`), which is the sentence the
+    // figure's stop is named with; the tooltip stays the explanation above.
+    expect(model.chart.figures[1]?.name).toBe("About the API-equivalent estimate");
     expect(model.chart.figures[2]?.value).toBe(formatExactCount(SNAPSHOT.sessionCount));
     expect(model.chart.figures[3]?.value).toBe(formatPercentExact(rate));
   });

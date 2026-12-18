@@ -1033,7 +1033,7 @@ describe("the Analytics range chart's surface", () => {
     view.dispose();
   });
 
-  it("explains a figure through one press on its stop, named by the explanation", () => {
+  it("explains a figure through one press on its stop, named by 1.4.0's sentence", () => {
     const images = fakeImages();
     const { view } = viewFor(images);
     const usage = usageOf(DAILY);
@@ -1042,11 +1042,7 @@ describe("the Analytics range chart's surface", () => {
     /** The stops that explain a figure: the host's focus is opt-in. */
     const explained = (tree: unknown) =>
       allOf(tree, "box").filter(
-        (rendered) =>
-          propsOf(rendered).focusable === true &&
-          String(propsOf(rendered).label ?? "").includes(
-            "API-equivalent estimate from list prices",
-          ),
+        (rendered) => propsOf(rendered).focusable === true && propsOf(rendered).key === "explained",
       );
     /** The value a stop wraps: the line whose `help` is the explanation. */
     const valueLineOf = (stop: RenderedNode) =>
@@ -1060,9 +1056,13 @@ describe("the Analytics range chart's surface", () => {
     // (`opencode.d.ts:705-709`).
     const stops = explained(view.render(model));
     expect(stops).toHaveLength(1);
-    // The name is the explanation alone: the visible label is the cell's own line
-    // above the stop, so a name of `${label}. ${explanation}` said it twice.
-    expect(propsOf(stops[0]!).label).toBe(cost?.title);
+    // It takes a press, so it says what it is (`opencode.d.ts:154`, `:698`, `:929-930`),
+    // and 1.4.0 named its trigger with a short sentence over the tooltip's own text
+    // (`74e8fcfd:src/ui/components/estimate.tsx:40`): the visible label is the cell's
+    // own line above the stop, so the name is neither it nor the paragraph.
+    expect(propsOf(stops[0]!).role).toBe("button");
+    expect(propsOf(stops[0]!).label).toBe("About the API-equivalent estimate");
+    expect(propsOf(stops[0]!).label).not.toBe(cost?.title);
     expect(texts(stops[0]!)).toEqual([cost?.value]);
     // Nothing is held open until the stop is pressed.
     expect(propsOf(valueLineOf(stops[0]!)).helpOpen).toBeUndefined();

@@ -1351,7 +1351,13 @@ describe("the Models page's chart surface", () => {
     // opens it (`opencode.d.ts:1307-1311`) and `helpOpen` holds it there (`:705-709`).
     const tree = view.render(model);
     expect(propsOf(stopOf(tree)).focusable).toBe(true);
-    expect(propsOf(stopOf(tree)).label).toBe(cost.title);
+    // It takes a press, so it says what it is: a role is declared (`opencode.d.ts:154`,
+    // `:698`) and focus is opt-in (`:929-930`).
+    expect(propsOf(stopOf(tree)).role).toBe("button");
+    // And it is named by 1.4.0's own short sentence for the trigger, not by the
+    // paragraph the tooltip holds (`74e8fcfd:src/ui/components/cost-estimate.tsx:23`).
+    expect(propsOf(stopOf(tree)).label).toBe("About the API-equivalent estimate");
+    expect(propsOf(stopOf(tree)).label).not.toBe(cost.title);
     expect(
       descendants(tree).some((node) => {
         const props = propsOf(node);

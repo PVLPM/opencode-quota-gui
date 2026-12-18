@@ -626,6 +626,18 @@ export function apiEquivalentFigureTitle(tokens: CostBearingTokens): string {
 }
 
 /**
+ * The estimate figure's short stop name, as 1.4.0 wrote it.
+ *
+ * Both of 1.4.0's estimate affordances carried the same `sr-only` sentence over their
+ * tooltip's own text (`74e8fcfd:src/ui/components/estimate.tsx:40`,
+ * `cost-estimate.tsx:23`), and the charts that print the estimate printed it from one
+ * of the two. It is a name, not a tooltip: the tooltip stays
+ * `apiEquivalentFigureTitle` above. It lives here, beside that title and in a module
+ * with no host library, because a chart's model builds its own figures.
+ */
+export const API_EQUIVALENT_FIGURE_NAME = "About the API-equivalent estimate";
+
+/**
  * The Models page's own two figures, as v1.4.0's summary strip carried them
  * (`74e8fcfd:src/ui/views/models.tsx:97-113`): the range's tokens, then the estimate
  * with the note that says what an estimate is.
@@ -644,6 +656,9 @@ function defaultFigures(totals: AnalyticsGroupSnapshot["totals"] | undefined): C
       label: "API-equivalent estimate",
       value: formatCostText(totals),
       title: apiEquivalentFigureTitle(totals),
+      // `CostInfo` named the trigger "About the API-equivalent estimate"
+      // (`74e8fcfd:src/ui/components/cost-estimate.tsx:15-29`, `views/models.tsx:87`).
+      name: API_EQUIVALENT_FIGURE_NAME,
     },
   ];
 }

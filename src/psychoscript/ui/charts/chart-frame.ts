@@ -136,10 +136,19 @@ export interface ChartFigure {
    * beside the figure (`74e8fcfd:src/ui/components/estimate.tsx:30-46`,
    * `usage-chart.tsx:214-219`). Here they are one slot, so a title may explain a
    * figure printed in full — the API-equivalent estimate is not abbreviated, it is
-   * estimated — and it is the value's hover text as well as the name of the figure's
-   * keyboard stop (`opencode.d.ts:702`, `:929-930`).
+   * estimated — and it is the value's hover text (`opencode.d.ts:702`).
    */
   title?: string;
+  /**
+   * The stop's short accessible name, when 1.4.0 had one for this figure.
+   *
+   * 1.4.0's estimate trigger carried a `sr-only` sentence naming it — "About the
+   * API-equivalent estimate" (`74e8fcfd:src/ui/components/estimate.tsx:40`,
+   * `cost-estimate.tsx:23`) — while the tooltip said what the estimate leaves out. The
+   * name is that sentence and the tooltip is the explanation; a figure 1.4.0 gave no
+   * sentence keeps its own label (`ChartFigure.title`'s fallback in `figureNode`).
+   */
+  name?: string;
   /** A qualification that belongs beside the figure, never in it. */
   note?: string;
   /**
@@ -421,20 +430,22 @@ function figureNode(figure: ChartFigure, controls: ChartFigureControls | undefin
   if (explanation === undefined || controls === undefined) {
     return ui.col(FIGURE, { key: figure.key }, [label, value, note]);
   }
-  // The stop is named by the explanation alone. 1.4.0's trigger carried a separate
-  // `sr-only` label, "About the API-equivalent estimate", over the tooltip's own text
-  // (`74e8fcfd:src/ui/components/estimate.tsx:35-40`), and its visible label sat beside
-  // the trigger rather than inside its name, so a reader heard the words once. Leading
-  // with `figure.label` here would say them twice: once as the cell's own line and once
-  // in the stop's name.
+  // The stop's name is short and its tooltip is long, as 1.4.0's trigger had it: a
+  // separate `sr-only` "About the API-equivalent estimate" over the tooltip's own
+  // paragraph (`74e8fcfd:src/ui/components/estimate.tsx:40`), and its visible label
+  // beside the trigger rather than inside its name, so a reader heard the words once.
+  // A name of the whole explanation would read a paragraph where a control's name
+  // belongs; a figure 1.4.0 gave no short sentence keeps its own label, the one other
+  // short name it has.
   const toggle = controls.toggle;
   return ui.col(FIGURE, { key: figure.key }, [
     label,
     ui.box(
       {
         key: "explained",
+        role: "button",
         focusable: true,
-        label: explanation,
+        label: figure.name ?? figure.label,
         onPress: () => toggle(figure.key),
       },
       [value],

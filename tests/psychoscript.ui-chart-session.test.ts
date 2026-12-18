@@ -1537,6 +1537,12 @@ describe("the session chart's surface", () => {
     const strip = descendants(tree).find((node) => propsOf(node).key === `${model.key}-figures`)!;
     expect(strip.kind).toBe("frame");
     expect(propsOf(strip).focusGroup).toBe(true);
+    // The stop answers a press, so it says it is a button (`opencode.d.ts:154`, `:698`,
+    // `:929-930`) — and 1.4.0 gave these figures no short sentence to borrow, so the
+    // name is the cell's own label rather than the explanation beneath it.
+    expect(propsOf(stops[0]!).role).toBe("button");
+    expect(propsOf(stops[0]!).label).toBe(gap.label);
+    expect(propsOf(stops[0]!).label).not.toBe(gap.title);
 
     // 1.4.0's gap item hung its basis on the value as a hover title alone
     // (`74e8fcfd:src/ui/components/session-chart.tsx:172-178`), which no key reaches;

@@ -68,7 +68,11 @@ import {
   type ProjectChartComposition,
 } from "../../../ui/project-composition.js";
 import type { ChartDetail, ChartFigure, ChartLegendItem } from "./chart-frame.js";
-import { bucketEndText, lastIncludedMs } from "./models-ranking-chart.js";
+import {
+  API_EQUIVALENT_FIGURE_NAME,
+  bucketEndText,
+  lastIncludedMs,
+} from "./models-ranking-chart.js";
 import {
   asColor,
   axisFigure,
@@ -361,6 +365,9 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
       // (`74e8fcfd:src/ui/components/usage-chart.tsx:213-218`,
       // `estimate.tsx:10-36`).
       title: estimateExplanation(usage.totals),
+      // The trigger's own short name, which the tooltip never held
+      // (`estimate.tsx:40`).
+      name: API_EQUIVALENT_FIGURE_NAME,
     },
     ...(input.figures ?? []),
   ];
@@ -570,6 +577,9 @@ function compositionFigure(
     emphasis: "secondary",
     note: `${formatCostText(composition.totals)}${costShare}`,
     title: estimateExplanation(composition.totals),
+    // The highlighted project's estimate was an `EstimateInfo` too
+    // (`74e8fcfd:src/ui/views/project.tsx:47`), so it is named the same way.
+    name: API_EQUIVALENT_FIGURE_NAME,
   };
 }
 

@@ -52,6 +52,7 @@ import { formatCostText, identityLabel, usageTitle } from "../../../ui/model-ana
 import { HINT, TITLE } from "../design.js";
 import type { ChartFigure } from "./chart-frame.js";
 import {
+  API_EQUIVALENT_FIGURE_NAME,
   apiEquivalentFigureTitle,
   buildModelUsageChartModel,
   type ModelUsageChartModel,
@@ -216,6 +217,9 @@ function detailFigures(snapshot: AnalyticsGroupSnapshot): ChartFigure[] {
       // (`74e8fcfd:src/ui/summary-items.tsx:19-27`), so the detail page's figure says
       // what the estimate is as well as what this total is.
       title: apiEquivalentFigureTitle(snapshot.totals),
+      // The shared strip's `CostInfo` named its trigger
+      // (`74e8fcfd:src/ui/components/cost-estimate.tsx:23`).
+      name: API_EQUIVALENT_FIGURE_NAME,
     },
     {
       key: "sessions",
