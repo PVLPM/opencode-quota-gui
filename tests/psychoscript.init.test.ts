@@ -183,6 +183,10 @@ function createWindow() {
       if (name === "Tabs") return { Open: vi.fn() };
       if (name === "System") return { UtcOffset: () => 3600 };
       if (name === "Console") return { Warn: vi.fn() };
+      // The pill's reduced-motion preference, which it reads from the app rather
+      // than from a `View` (`opencode.d.ts:10191-10194`, `opencode.d.ts:11034-11035`).
+      // This window never asks for less motion.
+      if (name === "App") return { ReducedMotion: () => false };
       throw new Error(`this window has no ${name} service`);
     },
     AddComposerPill: () => {
