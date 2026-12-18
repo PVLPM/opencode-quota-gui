@@ -1,6 +1,7 @@
 import { For, type JSX } from "solid-js";
 import type { ClaudeAgentAliasPricingProvenance } from "../../contracts/dashboard";
 import { formatModelIdentity } from "../format";
+import { targetLabel } from "../model-alias-summary";
 
 export interface ModelAliasPricingModel {
   providerId: string;
@@ -8,23 +9,10 @@ export interface ModelAliasPricingModel {
   effort?: string;
 }
 
-function targetLabel(alias: ClaudeAgentAliasPricingProvenance): string {
-  if (alias.targetName) return alias.targetName;
-  if (alias.targetProviderId && alias.targetModelId) {
-    return `${alias.targetProviderId}/${alias.targetModelId}`;
-  }
-  return alias.alias;
-}
-
 const UNAVAILABLE_COPY = {
   ambiguous:
     "The observed alias evidence does not identify one pricing target; pricing needs a single unambiguous match.",
   missing: "No confirmed target could be verified for this alias.",
-} as const;
-
-const UNAVAILABLE_SUMMARY = {
-  ambiguous: "unresolved target",
-  missing: "no confirmed target",
 } as const;
 
 /**
@@ -42,29 +30,14 @@ const SOURCE_LABELS: Record<
   "static-fallback": "static alias fallback + models.dev rates",
 };
 
-const SUMMARY_STATE_LABELS: Record<
-  Exclude<ClaudeAgentAliasPricingProvenance["state"], "unavailable">,
-  string
-> = {
-  catalog: "last observed native target, current catalog match",
-  "last-confirmed": "last observed native target, no current catalog corroboration",
-  "static-fallback": "static fallback",
-};
-
 /**
- * One line for surfaces that already show the model (session-chart readout,
- * Desktop pill description). Truthful about an unresolved price.
+ * The one-line summary, re-exported for the dashboard's existing imports.
+ *
+ * It lives in `src/ui/model-alias-summary.ts`, which reaches no formatter, because
+ * the Psychoscript window appends the same line to a step's reading and its VM has
+ * no `Intl` (`tests/psychoscript.format-boundary.test.ts`).
  */
-export function modelAliasPricingSummary(alias: ClaudeAgentAliasPricingProvenance): string {
-  if (alias.state === "unavailable") {
-    return `Pricing: not estimated (${UNAVAILABLE_SUMMARY[alias.unavailableReason ?? "missing"]})`;
-  }
-  const label = targetLabel(alias);
-  if (alias.priced !== true) {
-    return `Pricing: target ${label}, rates unavailable; not estimated; historical version unknown`;
-  }
-  return `Pricing: ${label} (${SUMMARY_STATE_LABELS[alias.state]}); historical version unknown`;
-}
+export { modelAliasPricingSummary } from "../model-alias-summary";
 
 /**
  * One wording for both surfaces. The alias is always the stored identity; only

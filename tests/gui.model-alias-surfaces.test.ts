@@ -18,6 +18,7 @@ import {
 } from "../src/ui/components/model-alias-pricing";
 import { SessionChart } from "../src/ui/components/session-chart";
 import { SessionModelStrip } from "../src/ui/components/session-model-strip";
+import * as summaryModule from "../src/ui/model-alias-summary";
 
 /**
  * The alias pricing disclosure only exists where a real browser keeps it
@@ -222,5 +223,26 @@ describe("session chart alias surface", () => {
     expect(overlay.querySelector(".qg-alias-pricing-trigger")).toBeNull();
     dispose();
     container.remove();
+  });
+});
+
+describe("the alias summary module", () => {
+  it("is the one wording both surfaces read, re-exported for the dashboard", () => {
+    // The Psychoscript window imports this module directly: the component module
+    // reaches `src/ui/format.ts`, whose formatters call `toLocale*`, and the
+    // window's VM has no `Intl` (`tests/psychoscript.format-boundary.test.ts`).
+    // Re-exported, so the dashboard keeps its one import and its one function.
+    expect(summaryModule.modelAliasPricingSummary).toBe(modelAliasPricingSummary);
+    expect(summaryModule.targetLabel(ALIAS)).toBe("Opus 5.6");
+  });
+
+  it("imports only the contracts, so the window can load it", () => {
+    const source = readFileSync(path.resolve("src/ui/model-alias-summary.ts"), "utf8");
+    const code = source.replace(/\/\*[\s\S]*?\*\//gu, "");
+    const specifiers = [...code.matchAll(/from\s+"([^"]+)"/gu)].map((match) => match[1]);
+
+    expect(specifiers).toEqual(["../contracts/dashboard"]);
+    expect(code).not.toMatch(/\bIntl\b/u);
+    expect(code).not.toMatch(/\btoLocale/u);
   });
 });

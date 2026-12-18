@@ -70,6 +70,7 @@ import {
   formatPercentExact,
   formatTokenCount,
 } from "../../../ui/format-no-intl.js";
+import { modelAliasPricingSummary } from "../../../ui/model-alias-summary.js";
 import {
   formatCacheReuse,
   SESSION_GAP_LABELS,
@@ -738,12 +739,12 @@ function figureLabel(
  * `Context · Main session`, and the rate is named `Cache reuse` there, because a
  * slider's value text is read out on its own.
  *
- * One sentence is not here. 1.4.0 appended `modelAliasPricingSummary` for a step
- * whose model carried a pricing alias; that formatter lives in
- * `src/ui/components/model-alias-pricing.tsx:68`, which reaches `src/ui/format.ts`
- * — the locale module the window may not load
- * (`tests/psychoscript.format-boundary.test.ts:44`). The alias is on the model, not
- * on this plot, so the sentence stops at the switch.
+ * Its last sentence is 1.4.0's too: `modelAliasPricingSummary` for a step whose model
+ * carried a pricing alias (`:265-266`). That formatter used to live in
+ * `src/ui/components/model-alias-pricing.tsx`, which reaches `src/ui/format.ts` — the
+ * locale module the window may not load (`tests/psychoscript.format-boundary.test.ts`)
+ * — so it moved to `src/ui/model-alias-summary.ts`, which reads no locale and which
+ * the dashboard's component module re-exports.
  */
 function stepText(input: {
   index: number;
@@ -789,6 +790,9 @@ function stepText(input: {
     parts.push(
       `${change.kind === "model" ? "Model changed" : "Effort changed"} from ${formatModelIdentity(change.from)} to ${formatModelIdentity(change.to)}`,
     );
+  }
+  if (input.step.model?.pricingAlias) {
+    parts.push(modelAliasPricingSummary(input.step.model.pricingAlias));
   }
   return parts.join(", ");
 }

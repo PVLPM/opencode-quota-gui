@@ -24,6 +24,7 @@
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
+  ClaudeAgentAliasPricingProvenance,
   SessionNode,
   SessionSnapshot,
   StepPoint,
@@ -588,6 +589,45 @@ describe("the session chart's model", () => {
     expect(modelOf(snapshotOf(), { zone: IST }).readings[2]?.seriesNotes).toEqual([
       "Compaction 14:45:00",
     ]);
+  });
+
+  it("ends the reading with the alias pricing sentence 1.4.0 appended", () => {
+    // `stepText` closed with `modelAliasPricingSummary` for a step whose model carried
+    // a pricing alias (`74e8fcfd:src/ui/components/session-chart.tsx:265-266`): the
+    // same one line the dashboard's tooltip shows, so a reader who needs it hears it.
+    const opus: ClaudeAgentAliasPricingProvenance = {
+      alias: "opus",
+      state: "catalog",
+      targetProviderId: "anthropic",
+      targetModelId: "claude-opus-5-6",
+      targetName: "Opus 5.6",
+      priced: true,
+    };
+    const steps = [
+      stepOf(ROOT, 0, {
+        model: { providerId: "claude-agent", modelId: "opus", pricingAlias: opus },
+      }),
+      stepOf(ROOT, 1, {
+        model: {
+          providerId: "claude-agent",
+          modelId: "opus",
+          pricingAlias: { alias: "opus", state: "unavailable", unavailableReason: "ambiguous" },
+        },
+      }),
+    ];
+    const model = modelOf(snapshotOf({ steps, nodes: [nodeOf(ROOT)], compactionMarkers: [] }), {
+      variant: "focus",
+    });
+
+    expect(model.readings[0]?.ariaLabel).toMatch(
+      /Pricing: Opus 5\.6 \(last observed native target, current catalog match\); historical version unknown$/u,
+    );
+    // An unresolved alias says so instead of inventing a target or a price.
+    expect(model.readings[1]?.ariaLabel).toMatch(
+      /Pricing: not estimated \(unresolved target\)$/u,
+    );
+    // A step whose model carried no alias says nothing about pricing.
+    expect(modelOf().readings[0]?.ariaLabel).not.toContain("Pricing:");
   });
 
   it("gives every step the band whose points are nearer it than any other", () => {
