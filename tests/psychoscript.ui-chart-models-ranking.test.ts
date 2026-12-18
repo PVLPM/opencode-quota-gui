@@ -1086,6 +1086,10 @@ describe("the Models page's chart emphasis", () => {
       expect(slice.opacity).toBe(selected ? undefined : "0.38");
       expect(slice.stroke).toBe(selected ? PALETTE.highlight : undefined);
       expect(slice["stroke-width"]).toBe(selected ? "1" : undefined);
+      // The one-unit mark is drawn *inside* the slice, not half outside it: 1.4.0 set
+      // `paint-order: stroke` on the selected slice (`styles.css:1364-1368`), so the
+      // stroke never eats into the neighbouring slice's share.
+      expect(slice["paint-order"]).toBe(selected ? "stroke" : undefined);
     }
     // The selection belongs to the emphasised series: a frame without the emphasis
     // draws no slices at all, selected or not.

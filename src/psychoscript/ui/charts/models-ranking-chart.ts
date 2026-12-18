@@ -1019,6 +1019,10 @@ function sliceShape(input: {
     ["fill-opacity", svgNumber(slice.fillOpacity)],
     ["stroke", selected ? palette.highlight : undefined],
     ["stroke-width", selected ? 1 : undefined],
+    // The mark is painted inside the slice, as `.qg-chart__child-slice[data-highlighted]`
+    // set `paint-order: stroke` (`74e8fcfd:src/ui/styles.css:1364-1368`): half a unit of
+    // the stroke would otherwise sit over the neighbour's share.
+    ["paint-order", selected ? "stroke" : undefined],
     ["opacity", composition.selectedKey !== undefined && !selected ? SLICE_QUIET : undefined],
   ]);
 }
