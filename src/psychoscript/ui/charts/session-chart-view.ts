@@ -384,9 +384,10 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
                   ...ACTIVE_POINT,
                   fill: asColor(model.palette.rate),
                   border: asColor(model.palette.surface),
-                  // Centres the point on the rule, since a share of the box can only
-                  // place an edge: the rule is one point wide and this is three.
-                  offset: { x: -POINT_RADIUS },
+                  // Centres the point on the rule and on its rate's height, since a
+                  // share of the box can only place an edge: the point is six points
+                  // wide and tall, and the rule under it is one point wide.
+                  offset: { x: -POINT_RADIUS, y: -POINT_RADIUS },
                 },
                 { key: `${model.key}-point` },
                 [],

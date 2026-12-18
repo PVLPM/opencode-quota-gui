@@ -1318,6 +1318,9 @@ describe("the session chart's surface", () => {
     );
     expect(propsOf(point!).fill).toBe(PALETTE.rate);
     expect(propsOf(point!).radius).toBe(3);
+    // Both edges move, not just the left one: a share of the box can only place an
+    // edge, so the point is centred on the rule and on its rate's height.
+    expect(propsOf(point!).offset).toEqual({ x: -3, y: -3 });
     const pointGap = allOf(tree, "box").find(
       (rendered) => propsOf(rendered).key === "session-chart-point-gap",
     );
