@@ -47,7 +47,7 @@ npx opencode-quota-gui init
 
 `init` is not required for the normal install. It previews the plugin entry, the global canonical GUI settings, and the OpenCode config location before writing. Choosing a project install selects only the project OpenCode plugin entry; behavior settings remain in the global `opencode-quota-gui/config.jsonc`. The preview states this, and an existing sibling GUI `config.json` is preserved unchanged, not converted or imported implicitly.
 
-On OpenCode Desktop 2.6.0 and newer, open **Quota & Usage** in the panel; web access is off by default there. An explicit `dashboard.enabled` value always wins: add `"dashboard": { "enabled": true }` to the canonical file above, restart OpenCode, then open <http://localhost:4144/quota>. There is no separate TUI entry to add. See [Web dashboard](configuration.md#web-dashboard) for the recovery edit and fixed-port behavior.
+On OpenCode Desktop 2.6.4 and newer (plugin contract 1.22), open **Quota & Usage** in the panel; web access is off by default there. An explicit `dashboard.enabled` value always wins: add `"dashboard": { "enabled": true }` to the canonical file above, restart OpenCode, then open <http://localhost:4144/quota>. There is no separate TUI entry to add. See [Web dashboard](configuration.md#web-dashboard) for the recovery edit and fixed-port behavior.
 
 ## First settings
 
@@ -61,7 +61,7 @@ A fresh setup works with defaults. The browser dashboard is off by default on ev
 
 ## Requirements
 
-- OpenCode `>=2.6.0 <3`, which is what this tree declares. The Psychoscript GUI folder ships in **2.x**, the next major release: the owner's version bump is the precondition, so an install of 1.4.0 loads the server plugin and not the GUI. That release needs OpenCode Desktop 2.6.0 or newer, the first host that loads such a folder; hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. This package does not support OpenCode 1.
+- OpenCode `>=2.6.0 <3`, which is what this tree declares. The Psychoscript GUI folder ships in **2.x**, the next major release: the owner's version bump is the precondition, so an install of 1.4.0 loads the server plugin and not the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. This package does not support OpenCode 1.
 - Node.js `22.13+` (or `23.4+` on Node 23), whether you run the package with `npx` or from a local checkout.
 
 ## Local checkout (development)

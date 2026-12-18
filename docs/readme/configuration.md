@@ -22,7 +22,7 @@ Provider credential sidecars are separate files in the same GUI namespace. For e
 
 ## Settings page
 
-In OpenCode Desktop 2.6.0 and newer, open the plugin's page in OpenCode Settings — the host that loads the panel whose **Settings** tab links to it. Alternatively, when the web dashboard is enabled, open <http://localhost:4144/settings>. The page groups the supported controls:
+In OpenCode Desktop 2.6.4 and newer (plugin contract 1.22), open the plugin's page in OpenCode Settings — the host that loads the panel whose **Settings** tab links to it. Alternatively, when the web dashboard is enabled, open <http://localhost:4144/settings>. The page groups the supported controls:
 
 | Group | What it changes |
 | --- | --- |

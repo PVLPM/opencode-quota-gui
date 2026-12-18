@@ -113,7 +113,7 @@ describe("the README's claims about the GUI", () => {
     expect(readme).toContain("**2.x**");
     expect(readme).toContain("next major release");
     expect(readme).toContain(packageVersion);
-    expect(readme).toContain("OpenCode Desktop 2.6.0 or newer");
+    expect(readme).toContain("OpenCode Desktop 2.6.4 or newer");
   });
 });
 

@@ -50,7 +50,7 @@ const repoRoot = path.resolve(scriptDir, "..");
 const OUT_DIR = "dist/gui-psychoscript";
 const MANIFEST_FILE = "plugin.toml";
 const ENTRY_FILE = "init.js";
-const EXPECTED_CONTRACT = "1.21";
+const EXPECTED_CONTRACT = "1.22";
 const REQUIRED_MANIFEST_KEYS = ["id", "name", "version", "contract", "capabilities"];
 /** The host's own manifest schema, whose `properties` are the only keys it allows. */
 const HOST_SCHEMA_FILE = path.join(

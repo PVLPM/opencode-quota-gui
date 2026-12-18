@@ -175,7 +175,7 @@ describe("native-first public documentation", () => {
     expect(quickStart).toContain("Quota & Usage");
     // The host the shipped GUI needs: a Psychoscript folder, which no 2.2
     // release of Desktop loads.
-    expect(quickStart).toContain("OpenCode Desktop 2.6.0");
+    expect(quickStart).toContain("OpenCode Desktop 2.6.4");
     expect(quickStart).toContain("installs the configured npm plugin");
     expect(quickStart).toContain("http://localhost:4144/quota");
     expect(quickStart).not.toContain("npx opencode-quota-gui init");
@@ -230,7 +230,7 @@ describe("native-first public documentation", () => {
     // carries it, with this tree's own version as the precondition: the GUI is
     // a Psychoscript folder, which no 2.2 host loads.
     const hero = readMarkdownSection(readme, "OpenCode Desktop");
-    expect(hero).toContain("OpenCode Desktop 2.6.0");
+    expect(hero).toContain("OpenCode Desktop 2.6.4");
     expect(hero).toContain("**2.x**");
     expect(hero).toContain("**1.4.0**");
 

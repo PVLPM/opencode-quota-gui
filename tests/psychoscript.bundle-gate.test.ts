@@ -33,9 +33,9 @@ const PACKAGE_NAME = "opencode-quota-gui";
 const MANIFEST = `id = "${PACKAGE_NAME}"
 name = "Quota & Usage"
 version = "1.4.0"
-contract = "1.21"
+contract = "1.22"
 description = "Quota, token usage, and provider limits inside OpenCode Desktop."
-capabilities = ["server-write"]
+capabilities = ["server-rpc"]
 `;
 
 /** Filler that clears the entry's size floor without adding a rule to break. */
