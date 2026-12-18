@@ -673,7 +673,8 @@ describe("the Models page's chart model", () => {
         geometry.labelIndexes,
       ),
     ).toBe(model.caption);
-    expect(model.caption).toMatch(/^Through \d{2}:\d{2}$/);
+    // The final bucket opens at 01:00 UTC, so its last included instant is 01:59.
+    expect(model.caption).toBe("Through 01:59");
     expect(model.caption).not.toBe(`Through ${formatBucketTick(last.endMs, "hour", UTC)}`);
   });
 

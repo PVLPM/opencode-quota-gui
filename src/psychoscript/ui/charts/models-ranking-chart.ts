@@ -306,9 +306,36 @@ const ENVELOPE_FADE = 0.32;
 const OTHER_TITLE =
   "Every entity outside the top five, combined exactly; usage and known cost are never dropped.";
 
-/** The last instant a half-open bucket includes, as v1.4.0's printed end did. */
-function lastIncludedMs(startMs: number, endMs: number): number {
+/**
+ * The instant a bucket's printed end names: the last one the half-open bucket
+ * includes.
+ *
+ * A bucket is half-open, but its printed end is not a duration claim
+ * (`74e8fcfd:src/ui/format.ts:225-235`): `endMs - 1` keeps a completed local day on
+ * one date, and subtracting one millisecond is DST-aware without changing the
+ * boundary the caller supplied.
+ */
+export function lastIncludedMs(startMs: number, endMs: number): number {
   return endMs > startMs ? endMs - 1 : endMs;
+}
+
+/**
+ * A range caption's own figure: the final bucket's last included instant, dated.
+ *
+ * v1.4.0 captioned a range the axis could not finish labelling with that bucket's
+ * *inclusive* end — `formatBucketEnd` (`74e8fcfd:src/ui/format.ts:237-245`) — and
+ * both of its charts called that same function whatever the unit
+ * (`usage-chart.tsx:259-266` for the range chart, `model-usage-chart.tsx:238-245`
+ * for the Models one). Both charts here read the answer from this one function, so
+ * the two cannot caption the same range at different minutes: an hourly range ends
+ * at `09:59`, never at the next hour's boundary.
+ */
+export function bucketEndText(
+  boundary: { startMs: number; endMs: number },
+  unit: "hour" | "day",
+  zone: ZoneOffset,
+): string {
+  return formatBucketTick(lastIncludedMs(boundary.startMs, boundary.endMs), unit, zone);
 }
 
 /** `15:04 – 16:04`, or the one date a completed day prints. */
@@ -490,8 +517,9 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
     last === undefined
       ? undefined
       : axisRangeCaption(
-          // The inclusive end, so a completed local day prints one date.
-          formatBucketTick(lastIncludedMs(last.startMs, last.endMs), unit, input.zone),
+          // The inclusive end, so a completed local day prints one date and an
+          // hourly range ends at the last minute of its final hour.
+          bucketEndText(last, unit, input.zone),
           buckets.length,
           geometry.labelIndexes,
         );

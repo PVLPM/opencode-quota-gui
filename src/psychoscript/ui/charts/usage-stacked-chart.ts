@@ -68,6 +68,7 @@ import {
   type ProjectChartComposition,
 } from "../../../ui/project-composition.js";
 import type { ChartDetail, ChartFigure, ChartLegendItem } from "./chart-frame.js";
+import { bucketEndText, lastIncludedMs } from "./models-ranking-chart.js";
 import {
   asColor,
   axisFigure,
@@ -253,17 +254,12 @@ const EMPHASIS_QUIET = 0.42;
 const COMPOSITION_QUIET = 0.3;
 
 /**
- * The last instant a half-open bucket includes.
+ * `15:04 – 16:04`, or the one date a completed day prints.
  *
- * This is v1.4.0's own rule for a printed bucket end (`src/ui/format.ts:229`,
- * `endMs - 1`): a completed local day prints one date, and a 23/25-hour day
- * still collapses to it.
+ * The printed end is the bucket's last included instant for a day, and its own
+ * boundary for an hour: a range reads `15:04 – 16:04`, while the caption above the
+ * plot prints only the instant the range stops including (`bucketEndText`).
  */
-function lastIncludedMs(startMs: number, endMs: number): number {
-  return endMs > startMs ? endMs - 1 : endMs;
-}
-
-/** `15:04 – 16:04`, or the one date a completed day prints. */
 export function bucketRangeText(
   startMs: number,
   endMs: number,
@@ -399,17 +395,13 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
   }));
 
   // 1.4.0 captioned the range's end when the axis could not label its last bucket
-  // (`74e8fcfd:src/ui/components/usage-chart.tsx:259-266`).
+  // (`74e8fcfd:src/ui/components/usage-chart.tsx:259-266`), hourly or daily.
   const last = usage.buckets.at(-1);
   const caption =
     last === undefined
       ? undefined
       : axisRangeCaption(
-          formatBucketTick(
-            unit === "day" ? lastIncludedMs(last.startMs, last.endMs) : last.endMs,
-            unit,
-            input.zone,
-          ),
+          bucketEndText(last, unit, input.zone),
           usage.buckets.length,
           geometry.labelIndexes,
         );

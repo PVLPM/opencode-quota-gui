@@ -30,7 +30,7 @@ import {
   type UsageStackedChartModel,
   type UsageStackedChartPalette,
 } from "../src/psychoscript/ui/charts/usage-stacked-chart.js";
-import type { ZoneOffset } from "../src/shared/date-format.js";
+import { formatBucketTick, type ZoneOffset } from "../src/shared/date-format.js";
 import { formatExactCount } from "../src/shared/number-format.js";
 import { buildUsageGeometry, DEFAULT_USAGE_SIZE } from "../src/ui/chart-geometry.js";
 import { formatPercentTick, formatTokenCount } from "../src/ui/format.js";
@@ -423,7 +423,14 @@ describe("the Analytics range chart's model", () => {
     const geometry = buildUsageGeometry([...usage.buckets], DEFAULT_USAGE_SIZE);
 
     expect(geometry.labelIndexes).not.toContain(usage.buckets.length - 1);
-    expect(model.caption).toMatch(/^Through \d{2}:\d{2}$/);
+    // v1.4.0 captioned the range's *last instant*, one millisecond inside the final
+    // half-open bucket (`74e8fcfd:src/ui/format.ts:233-245`): an hourly range ends at
+    // the last minute of its last hour, not at the next hour's boundary. The last
+    // bucket here opens at 11:00 UTC and closes at 12:00.
+    expect(model.caption).toBe("Through 11:59");
+    expect(model.caption).not.toBe(
+      `Through ${formatBucketTick(usage.buckets.at(-1)!.endMs, "hour", UTC)}`,
+    );
     // A range whose last bucket is labelled needs no caption at all.
     expect(modelOf(usageOf(DAILY)).caption).toBeUndefined();
   });
