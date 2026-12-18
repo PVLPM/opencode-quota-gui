@@ -59,6 +59,24 @@ export interface ChartWorkspace {
   dispose(): void;
 }
 
+/**
+ * The window's clock, read at call time.
+ *
+ * It is the same seam the cache pill takes (`./cache-pill.ts:114-134`): the VM
+ * schedules nothing here and owns no ticker, so a test moves time by moving the
+ * reading, and the strip recomputes on the next frame exactly as 1.4.0's did
+ * (`74e8fcfd:src/ui/components/temporal-status.tsx:289`, `:369`, `:432`,
+ * `:471`). The strip needs no timer, so this interface carries none.
+ */
+export interface SurfaceClock {
+  now(): number;
+}
+
+/** The VM's own clock, read at call time so a faked clock is honoured. */
+const SYSTEM_CLOCK: SurfaceClock = {
+  now: () => Date.now(),
+};
+
 export interface Surface {
   readonly reads: SurfaceReads;
   readonly state: ViewState;
@@ -153,6 +171,13 @@ export interface Surface {
    * (`74e8fcfd:src/ui/view-model.ts:233-241`, `src/native/panel-state.ts:259-261`).
    */
   reconnectEpoch(): number;
+  /**
+   * The window's clock at this render: the strip evaluates its phases,
+   * grouping and countdowns from it, as 1.4.0's own `Date.now()` calls did
+   * (`74e8fcfd:src/ui/components/temporal-status.tsx:289`, `:369`, `:432`,
+   * `:471`).
+   */
+  now(): number;
   /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
   retry(): void;
   /** Writes one settings patch and remembers the outcome. */
@@ -217,6 +242,12 @@ export interface SurfaceOptions {
   readonly images?: ImagesService;
   /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
   readonly windowOffset: ZoneOffset;
+  /**
+   * The render-time clock, absent on a test or host that supplies none. The
+   * default reads `Date.now()` at call time, like the cache pill's
+   * (`./cache-pill.ts:129-134`).
+   */
+  readonly clock?: SurfaceClock;
   /** The plugin console's warning line, where a payload without a table is named. */
   readonly warn: (message: string) => void;
   readonly signal: RedrawSignal;
@@ -224,6 +255,7 @@ export interface SurfaceOptions {
 
 export function createSurface(options: SurfaceOptions): Surface {
   const state = createViewState();
+  const clock = options.clock ?? SYSTEM_CLOCK;
   const redraws = new Set<() => void>();
   const fire = () => {
     try {
@@ -374,6 +406,8 @@ export function createSurface(options: SurfaceOptions): Surface {
     connected: () => options.data.connected(),
 
     reconnectEpoch: () => options.data.reconnectEpoch(),
+
+    now: () => clock.now(),
 
     retry() {
       options.data.retry();

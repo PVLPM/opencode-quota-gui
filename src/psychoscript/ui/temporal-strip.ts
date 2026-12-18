@@ -15,13 +15,16 @@
  * (`:436`) and opening the same detail body (`:363-428`) in a hosted tooltip
  * instead of the web page's popover. That body's schedule half was formatted by
  * `Intl` there (`src/ui/temporal-format.ts:374-518`); this window's VM has none,
- * so the same minutes and dates go through the Intl-free helpers the panel's
- * other dates already use (`src/shared/date-format.ts:1-15`) in the same server
- * zone. Every instant is read at the payload's own `generatedAtMs` — the moment
- * the server evaluated the schedules (`src/contracts/temporal.ts:79-80`) — and
- * never from a clock, which is the rule the session header's peak chips already
- * keep (`./session-header.ts:432-437`): time advances with the next poll, as it
- * did in 1.4.0 (`temporal-status.tsx:43-44`).
+ * so the same minutes and dates go through the Intl-free helpers starting at
+ * `src/shared/date-format.ts:106`, in the same server zone.
+ *
+ * Phase, grouping and countdown are evaluated when the strip is drawn, from the
+ * window's clock — the reading `surface.now()` returns — because 1.4.0's own
+ * chip, grouping and detail called `Date.now()` on every render
+ * (`temporal-status.tsx:289`, `:369`, `:432`, `:471`). There is no timer and no
+ * independent poll, exactly as 1.4.0 had none (`temporal-status.tsx:43-44`):
+ * the next frame is what advances the countdown, and it comes from the
+ * dashboard's refresh cycle or any other redraw.
  */
 import type {
   TemporalModelStatus,
@@ -54,7 +57,9 @@ import {
   temporalEffectVaries,
   temporalModelNextChange,
   temporalModelPhaseLabel,
+  temporalModelStateAt,
   temporalPhaseLabel,
+  temporalProviderPhaseAt,
   upcomingTemporalIntervals,
 } from "../../ui/temporal-format.js";
 import { LABEL, NOTE, SUBTITLE, TITLE } from "./design.js";
@@ -246,20 +251,23 @@ export interface TemporalScheduleLineView {
  *
  * `overrides` is `DisplayPreferences.temporalProviderOverrides`: an explicit
  * choice wins, and otherwise a discovered account is on
- * (`temporal-status.tsx:462-466`). A provider's phase is the payload's own
- * evaluation at `generatedAtMs` (`src/contracts/temporal.ts:121-122`), which is
- * the same reading `temporalProviderPhaseAt` recomputed live in 1.4.0.
+ * (`temporal-status.tsx:462-466`). A provider's phase is recomputed from its
+ * exact windows at `nowMs` (`temporalProviderPhaseAt`), which is the reading
+ * 1.4.0's strip grouped by on every render (`temporal-status.tsx:471`); the
+ * payload's own `phase` was evaluated at the server's `generatedAtMs` and is
+ * not drawn.
  */
 export function temporalStripView(
   temporal: TemporalStatusSnapshot | undefined,
   overrides: Readonly<Record<string, boolean>> | undefined,
   offsetAt: ZoneOffset,
+  nowMs: number,
 ): TemporalStripView {
   const byPhase = new Map<TemporalPhase, TemporalChipView[]>();
   for (const provider of temporal?.providers ?? []) {
     const override = overrides?.[provider.providerId];
     if (typeof override === "boolean" ? !override : !provider.discovered) continue;
-    const chip = chipView(provider, temporal?.generatedAtMs ?? 0, offsetAt);
+    const chip = chipView(provider, nowMs, offsetAt);
     const list = byPhase.get(chip.phase);
     if (list === undefined) byPhase.set(chip.phase, [chip]);
     else list.push(chip);
@@ -278,13 +286,14 @@ function chipView(
   offsetAt: ZoneOffset,
 ): TemporalChipView {
   const identity = temporalProviderIdentity(provider);
-  const phaseLabel = temporalPhaseLabel(provider.phase);
+  const phase = temporalProviderPhaseAt(provider, nowMs);
+  const phaseLabel = temporalPhaseLabel(phase);
   return {
     key: `temporal|${provider.providerId}`,
     providerId: provider.providerId,
     label: identity.label,
     ariaLabel: `${identity.label}: ${phaseLabel}. Show peak and off-peak details.`,
-    phase: provider.phase,
+    phase,
     phaseLabel,
     logoKey: identity.logoKey,
     detail: detailView(provider, nowMs, offsetAt),
@@ -303,19 +312,24 @@ function detailView(
   offsetAt: ZoneOffset,
 ): TemporalDetailView {
   const identity = temporalProviderIdentity(provider);
-  const phaseLabel = temporalPhaseLabel(provider.phase);
+  // 1.4.0's `TemporalPopoverBody` read the provider's phase at `now()`, not the
+  // server's snapshot (`temporal-status.tsx:369-370`).
+  const phase = temporalProviderPhaseAt(provider, nowMs);
+  const phaseLabel = temporalPhaseLabel(phase);
   // 1.4.0 named each model's phase only when the provider's own could not: a
   // mixed provider, or an unresolved one that still has a resolved model
   // (`temporal-status.tsx:390-397`).
   const showPhase =
-    provider.phase === "mixed" ||
-    (provider.phase === "unknown" && provider.models.some((model) => model.state !== "unknown"));
+    phase === "mixed" ||
+    (phase === "unknown" &&
+      provider.models.some((model) => temporalModelStateAt(model, nowMs).state !== "unknown"));
   const models = groupTemporalModels(provider.models).map((group, index) =>
     modelView(group, index, nowMs, showPhase, offsetAt),
   );
   const holiday = nearestTemporalHoliday(provider.holidays, nowMs);
   const unresolved =
-    provider.models.length > 0 && provider.models.every((model) => model.state === "unknown")
+    provider.models.length > 0 &&
+    provider.models.every((model) => temporalModelStateAt(model, nowMs).state === "unknown")
       ? "The current peak or off-peak window is unavailable for these models."
       : undefined;
   return {
@@ -352,16 +366,19 @@ function modelView(
   offsetAt: ZoneOffset,
 ): TemporalModelView {
   const model = group.models[0] as TemporalModelStatus;
-  const effect = temporalEffectLabel(model.effect);
-  const next = nextChangeLine(model, nowMs);
+  // 1.4.0's `TemporalModelDetail` read the live state, effect and reason at
+  // `now()` (`temporal-status.tsx:289-293`, `:311-327`).
+  const state = temporalModelStateAt(model, nowMs);
+  const effect = temporalEffectLabel(state.effect);
+  const next = nextChangeLine(model, nowMs, state.state);
   const summary = [effect, next].filter((part) => part !== undefined).join(" • ");
   const schedule = scheduleView(model, nowMs, offsetAt);
   return {
     key: `temporal-model|${index}`,
     ids: group.models.map((entry) => entry.modelId).join(", "),
-    ...(showPhase ? { state: temporalModelPhaseLabel(model.state) } : {}),
+    ...(showPhase ? { state: temporalModelPhaseLabel(state.state) } : {}),
     ...(summary.length === 0 ? {} : { summary }),
-    ...(model.reason === undefined ? {} : { reason: model.reason }),
+    ...(state.reason === undefined ? {} : { reason: state.reason }),
     ...(schedule === undefined ? {} : { schedule }),
   };
 }
@@ -370,13 +387,17 @@ function modelView(
  * `"<label> in <countdown>"`, where the label names the destination phase only
  * when it is another one (`temporal-status.tsx:89-99`, `:310-318`).
  */
-function nextChangeLine(model: TemporalModelStatus, nowMs: number): string | undefined {
+function nextChangeLine(
+  model: TemporalModelStatus,
+  nowMs: number,
+  currentState: TemporalModelStatus["state"],
+): string | undefined {
   const change = temporalModelNextChange(model, nowMs);
   if (change === undefined) return undefined;
   const destination = change.phase;
   const namesPhase = destination === "peak" || destination === "offpeak";
   const label =
-    namesPhase && destination !== model.state
+    namesPhase && destination !== currentState
       ? temporalModelPhaseLabel(destination)
       : "Next change";
   return `${label} in ${formatTemporalCountdown(nowMs, change.atMs)}`;
@@ -640,6 +661,7 @@ export function temporalStripNode(surface: Surface, view: View): UiNode | null {
     snapshot.temporal,
     preferences.temporalProviderOverrides,
     surface.zoneOf(snapshot.utcOffsets),
+    surface.now(),
   );
   if (strip.groups.length === 0) return null;
   return ui.frame(

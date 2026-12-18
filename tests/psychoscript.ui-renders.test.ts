@@ -483,6 +483,8 @@ function createHarness(
     readonly health?: Partial<DashboardHealth>;
     /** The reconnect generation the window reports; 0 until a test moves it. */
     readonly reconnects?: () => number;
+    /** The window's render-time clock; the quota answer's instant by default. */
+    readonly clock?: { now(): number };
     /**
      * Reads held open until `release()` is called, by method. A held read stays
      * in flight, which is how a test sees the stale mark between a reconnect
@@ -613,6 +615,10 @@ function createHarness(
     // The zone seam: a fixture that carries no offset table is formatted with the
     // window's own offset, which is what `System.UtcOffset` supplies in production.
     windowOffset: () => options.windowOffset ?? 0,
+    // The strip's render-time clock: 1.4.0 read `Date.now()` on every render, and
+    // the harness starts that clock at the fixture's own quota instant so every
+    // other test's countdown stays what the payload describes. `clock` moves it.
+    clock: options.clock ?? { now: () => QUOTA.generatedAtMs },
     warn: (message: string) => {
       warnings.push(message);
     },
@@ -2504,16 +2510,26 @@ describe("the Quota topbar's peak/off-peak strip", () => {
     expect(tooltipOpen(chipTooltip(tree, "openai"))).toBe(false);
   });
 
-  it("reads the detail's own times from the answer's instant, and formats them without Intl", async () => {
-    const harness = createHarness();
+  it("reads the detail's own times from the injected clock, and formats them without Intl", async () => {
+    let now = 1_700_000_000_000;
+    const harness = createHarness({}, {}, { clock: { now: () => now } });
     const quota = await renderPanelSettled(harness);
     // The fixture's OpenAI model changes one hour after the quota answer's own
-    // `generatedAtMs`; the countdown is read there and never from a clock
-    // (`temporal-status.tsx:43-44`, `src/contracts/temporal.ts:79-80`).
+    // `generatedAtMs`; the countdown is evaluated at the render's clock, as
+    // 1.4.0's chip read `Date.now()` on every render
+    // (`temporal-status.tsx:432`; the panel passed no `nowMs`, `panel.tsx:330-333`).
     expect(textsOf(chipTooltip(quota, "openai"))).toContain("Next change in 1h");
-    // The model ids and phases are the payload's own (`:305-308`, `:324-327`).
+    // The model ids are the payload's own (`:305-308`); the phase beside them
+    // is the live state's, recomputed from the clock (`:324-327`).
     const openai = textsOf(chipTooltip(quota, "openai"));
     expect(openai).toContain("gpt-5");
+
+    // Half an hour later the same answer counts down from the new reading: no
+    // read, no token and no timer is involved, only the next frame.
+    now += 30 * 60_000;
+    const later = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(chipTooltip(later, "openai"))).toContain("Next change in 30m");
+    expect(textsOf(chipTooltip(later, "openai"))).not.toContain("Next change in 1h");
 
     const provider: TemporalProviderStatus = {
       providerId: "zai",
@@ -2572,5 +2588,55 @@ describe("the Quota topbar's peak/off-peak strip", () => {
     // holiday's own dates (`:558-568`).
     expect(texts).toContain("Next Holiday:");
     expect(texts).toContain("20/11/2023–21/11/2023");
+  });
+
+  it("groups a chip by the phase at the render, not the server's evaluation", async () => {
+    const instant = 1_700_000_000_000;
+    let now = instant;
+    const provider: TemporalProviderStatus = {
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      discovered: true,
+      // The server evaluated this at `generatedAtMs`; the strip must draw the
+      // phase the exact windows give at the render's clock
+      // (`temporal-status.tsx:471`, `:432`).
+      phase: "peak",
+      models: [
+        {
+          modelId: "gpt-5",
+          state: "peak",
+          intervals: [
+            { startMs: instant, endMs: instant + 3_600_000, phase: "peak" },
+            { startMs: instant + 3_600_000, endMs: instant + 7_200_000, phase: "offpeak" },
+          ],
+        },
+      ],
+      holidays: [],
+    };
+    const harness = createHarness(
+      {},
+      {},
+      {
+        clock: { now: () => now },
+        quota: {
+          temporal: {
+            generatedAtMs: instant,
+            snapshot: { revision: "pinned-1", generatedAtMs: instant },
+            providers: [provider],
+          },
+        },
+      },
+    );
+
+    const before = await renderPanelSettled(harness);
+    expect(stripGroupKeys(before)).toEqual(["temporal-group-peak"]);
+    chipNamed(before, "OpenAI: Peak. Show peak and off-peak details.");
+
+    // The window crosses into the next window: the same answer, the same read
+    // and no timer, yet the chip moves to the group the clock now names.
+    now = instant + 3_600_000;
+    const after = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(stripGroupKeys(after)).toEqual(["temporal-group-offpeak"]);
+    chipNamed(after, "OpenAI: Off-peak. Show peak and off-peak details.");
   });
 });
