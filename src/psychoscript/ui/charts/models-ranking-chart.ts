@@ -31,8 +31,9 @@
  * | tick mark | `styles.css:1505-1508` | `data-part="tick-mark"`, the grid's ink |
  * | segment | `styles.css:1325-1331` | `data-part="segment"`, `rx`/`ry`, no stroke |
  * | child slice | `styles.css:1348-1366` | `data-part="child-slice"`, the shade ladder |
- * | cost line | `styles.css:1393-1402` | `data-part="cost-line"`, 1.25, round joins |
+ * | cost line | `styles.css:1393-1401` | `data-part="cost-line"`, 1.25, round joins |
  * | lone cost point | `styles.css:1404-1406` | `data-part="cost-isolated"`, 1.5, ±3 units, the line's halo (`model-usage-chart.tsx:559`) |
+ * | cost halo | `styles.css:1400` | `data-part="cost-line-halo"` under the line, `cost-isolated-halo` under the arm, black at 0.75, two units wider |
  *
  * Four things 1.4.0 expressed as stylesheet rules rather than elements travel as
  * attribute values instead: a series the legend did not emphasise is `opacity`
@@ -42,16 +43,18 @@
  * (`styles.css:1354-1362`), and the selected one takes the text ink as a one-unit
  * stroke with `paint-order` `stroke` (`styles.css:1364-1368`).
  *
- * The cost line's dark halo (`styles.css:1399-1400`) is the fifth, and the one that
- * is not the same thing: `drop-shadow(0 0 1px rgb(0 0 0 / .75))` is CSS, and this
- * document has no stylesheet to read it from. What it means as SVG is a filter with
- * an `feDropShadow` that does not offset and blurs by half a unit — a CSS blur radius
- * is twice the standard deviation, so `1px` is `stdDeviation` 0.5 — which the figure
- * now declares and the line references (`costHalo`). Whether the host's rasterizer
- * honours it is unverified — the d.ts documents the *decoder* that takes the
- * document, not the renderer that paints it (`opencode.d.ts:10671`,
- * `:10686-10687`) — so this is listed for a manual check; if the filter is ignored,
- * the line draws exactly as it did before, with no second stroke.
+ * The cost line's dark halo (`styles.css:1400`) is the fifth, and it is a stroke rather
+ * than a filter. `drop-shadow(0 0 1px rgb(0 0 0 / .75))` is CSS, and this document has
+ * no stylesheet to read it from; the equivalent SVG filter is an `feDropShadow` with no
+ * offset and a half-unit deviation, and whether the host paints it is unverified — the
+ * d.ts documents the *decoder* that takes the document, not the renderer that paints it
+ * (`opencode.d.ts:10671`), and of the SVG path it says no more than "An SVG image"
+ * (`:10686`) and `FromSvg(svg: string): ImageId | null` (`:10687`). A filter a decoder
+ * drops draws no shadow at all, and the line then loses the legibility the halo was
+ * there for. So the halo is what the session chart already draws for the same job
+ * (`./session-chart.ts:996-1011`): a second stroke of the shadow's own ink under the
+ * mark, one point wider on each side, which any decoder paints and which makes the two
+ * figures' halos the same thing.
  *
  * Dates and counts come from the shared formatters, which have no `Intl`:
  * `formatBucketTick` reads the payload's own offset table
@@ -924,21 +927,6 @@ export function renderModelUsageChartSvg(
   const inkAt = (seriesIndex: number): string =>
     rankInk(palette, seriesIndex, ranked[seriesIndex]?.kind ?? "other");
 
-  // The cost line's halo, as the one `<defs>` every element that names it shares.
-  // 1.4.0 wrote it as a CSS `drop-shadow(0 0 1px rgb(0 0 0 / .75))` on
-  // `.qg-chart__cost-line` (`74e8fcfd:src/ui/styles.css:1399-1400`) so the amber line
-  // stayed legible over the pale Other bar; the equivalent SVG is a filter with a
-  // shadow that does not offset and a 0.5-unit standard deviation, because a CSS blur
-  // radius is twice the deviation that draws it — `1px` is `stdDeviation` 0.5, not 1.
-  // A lone bucket's arm carried the same class as the line — `"qg-chart__cost-line
-  // qg-chart__cost-isolated"` (`model-usage-chart.tsx:559`) — so it wore the halo too,
-  // and it names it here for the same reason. Whether the host's rasterizer honours
-  // `feDropShadow` is unverified — the d.ts documents no SVG *renderer* at all, only
-  // the decoder that takes the document (`opencode.d.ts:10671`, `:10686-10687`) — so
-  // this is listed for a manual check, and a decoder that ignores it draws both marks
-  // exactly as they were.
-  if (cost.runs.length + cost.isolated.length > 0) parts.push(costHalo(plot));
-
   // The token axis: its grid across the plot, then the counts it prints.
   for (const tick of geometry.ticks) parts.push(plotGridLine(plot, tick.y, palette.grid));
   for (const tick of geometry.ticks) parts.push(tokenFigure(tick, plot, palette.axisText));
@@ -1079,79 +1067,66 @@ function sliceShape(input: {
   ]);
 }
 
-/** The halo's name inside one document, which is the only scope an SVG id has. */
-const COST_HALO = "qg-cost-halo";
+/** 1.4.0's `.qg-chart__cost-line` stroke width (`74e8fcfd:src/ui/styles.css:1396`). */
+const COST_LINE_WIDTH = 1.25;
+
+/** The arm's own width over the line's (`74e8fcfd:src/ui/styles.css:1405`). */
+const COST_ISOLATED_WIDTH = 1.5;
 
 /**
- * How far the halo's region reaches past the plot.
- *
- * The blur is 1.5 units of a 0.5 standard deviation — three deviations, the span a
- * Gaussian's shadow is drawn over — plus the half of the 1.25 stroke that sits
- * outside the path. Four units covers both and stays well inside the figure.
+ * How far a cost mark's halo reaches past it on each side: 1.4.0's `1px` blur radius,
+ * which the under-stroke spends as one point of width on either edge of the stroke.
  */
-const COST_HALO_REACH = 4;
+const COST_HALO_SPREAD = 1;
 
 /**
- * The cost line's halo, as the `defs` that describe it.
- *
- * The blur is 0.5, not 1: CSS measures a shadow's blur by its radius, which is twice
- * the standard deviation a Gaussian uses — `drop-shadow(0 0 1px …)` is one pixel of
- * blur radius, so `stdDeviation` 0.5 draws the same halo
- * (`74e8fcfd:src/ui/styles.css:1399-1400`).
- *
- * The region is the plot padded by `COST_HALO_REACH` in user space, never a
- * percentage of the element's own bounds: a percentage region is measured on the
- * path's bounding box, and a run whose buckets all cost the same draws a horizontal
- * path whose box has no height at all. An empty filter region makes the renderer
- * skip the filtered element outright — the line would vanish at exactly the payload
- * that most needs it. The plot's own rect is not degenerate, so the region never is.
- *
- * `svgElement` escapes content, so the two nested elements are joined here rather
- * than nested through it: both attribute sets are literals, so there is nothing in
- * them to escape.
+ * The halo's ink: 1.4.0's `rgb(0 0 0 / .75)`, written as `#RRGGBBAA` like every other
+ * ink in this document (`74e8fcfd:src/ui/styles.css:1400`; `Theme.Resolve`,
+ * `opencode.d.ts:10163`). `0.75 × 255` is 191, `0xbf`.
  */
-function costHalo(plot: PlotRect): string {
-  const shadow = svgElement("feDropShadow", [
-    ["dx", 0],
-    ["dy", 0],
-    ["stdDeviation", 0.5],
-    ["flood-color", "#000000"],
-    ["flood-opacity", 0.75],
-  ]);
-  return (
-    `<defs><filter id="${COST_HALO}" filterUnits="userSpaceOnUse"` +
-    ` x="${svgNumber(plot.left - COST_HALO_REACH)}"` +
-    ` y="${svgNumber(plot.top - COST_HALO_REACH)}"` +
-    ` width="${svgNumber(plot.width + COST_HALO_REACH * 2)}"` +
-    ` height="${svgNumber(plot.height + COST_HALO_REACH * 2)}">` +
-    `${shadow}</filter></defs>`
-  );
-}
+const COST_HALO_INK = "#000000bf";
 
-/** One contiguous numeric run of the cost line, as its own smooth path. */
+/**
+ * One contiguous numeric run of the cost line, as its own smooth path.
+ *
+ * The halo is a second stroke of the same path, under it, in the shadow's own ink and
+ * one point wider on each side, so the amber line stays legible over the pale Other
+ * bar it crosses. The two runs never overlap — a run ends where a bucket has no number
+ * — so pairing each halo with its own line cannot paint one run's halo over another.
+ */
 function costRunShape(run: ModelCostOverlayGeometry["runs"][number], ink: string): string {
-  return svgElement("path", [
-    ["data-part", "cost-line"],
-    ["data-partial", run.partial ? "true" : undefined],
-    ["data-buckets", `${run.firstBucketIndex}-${run.lastBucketIndex}`],
+  const geometry: readonly SvgAttribute[] = [
     ["d", run.path],
     ["fill", "none"],
-    ["stroke", ink],
-    ["stroke-width", 1.25],
-    ["stroke-linecap", "round"],
-    ["stroke-linejoin", "round"],
-    // The halo above, so the line reads over the bars it annotates.
-    ["filter", `url(#${COST_HALO})`],
-  ]);
+  ];
+  return (
+    svgElement("path", [
+      ["data-part", "cost-line-halo"],
+      ...geometry,
+      ["stroke", COST_HALO_INK],
+      ["stroke-width", COST_LINE_WIDTH + COST_HALO_SPREAD * 2],
+      ["stroke-linecap", "round"],
+      ["stroke-linejoin", "round"],
+    ]) +
+    svgElement("path", [
+      ["data-part", "cost-line"],
+      ["data-partial", run.partial ? "true" : undefined],
+      ["data-buckets", `${run.firstBucketIndex}-${run.lastBucketIndex}`],
+      ...geometry,
+      ["stroke", ink],
+      ["stroke-width", COST_LINE_WIDTH],
+      ["stroke-linecap", "round"],
+      ["stroke-linejoin", "round"],
+    ])
+  );
 }
 
 /**
  * One isolated cost bucket: a short arm at the plot's baseline when it has no y.
  *
  * It wore both of 1.4.0's classes — `"qg-chart__cost-line qg-chart__cost-isolated"`
- * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:559`) — so the 1.5-wide arm and
- * the halo the line carries are both the line's, and only the width is its own
- * (`styles.css:1404-1406`).
+ * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:559`) — so the arm carries the
+ * halo the line carries, and only its width is its own (`styles.css:1404-1406`).
  */
 function costPointShape(
   point: ModelCostOverlayGeometry["isolated"][number],
@@ -1159,19 +1134,30 @@ function costPointShape(
   ink: string,
 ): string {
   const y = point.y ?? baseline;
-  return svgElement("line", [
-    ["data-part", "cost-isolated"],
-    ["data-status", point.status],
-    ["data-bucket-index", point.bucketIndex],
+  const geometry: readonly SvgAttribute[] = [
     ["x1", svgNumber(point.x - 3)],
     ["x2", svgNumber(point.x + 3)],
     ["y1", svgNumber(y)],
     ["y2", svgNumber(y)],
-    ["stroke", ink],
-    ["stroke-width", 1.5],
-    ["stroke-linecap", "round"],
-    ["filter", `url(#${COST_HALO})`],
-  ]);
+  ];
+  return (
+    svgElement("line", [
+      ["data-part", "cost-isolated-halo"],
+      ...geometry,
+      ["stroke", COST_HALO_INK],
+      ["stroke-width", COST_ISOLATED_WIDTH + COST_HALO_SPREAD * 2],
+      ["stroke-linecap", "round"],
+    ]) +
+    svgElement("line", [
+      ["data-part", "cost-isolated"],
+      ["data-status", point.status],
+      ["data-bucket-index", point.bucketIndex],
+      ...geometry,
+      ["stroke", ink],
+      ["stroke-width", COST_ISOLATED_WIDTH],
+      ["stroke-linecap", "round"],
+    ])
+  );
 }
 
 /**

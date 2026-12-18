@@ -386,15 +386,21 @@ function attributesOf(part: string, svg: string): Record<string, string>[] {
   return rows;
 }
 
-/** The cost line's filter, as the attributes the document spells on it. */
-function haloOf(svg: string): Record<string, string> {
-  const match = /<filter id="qg-cost-halo"([^>]*)>/u.exec(svg);
-  expect(match, "the document declares no halo").not.toBeNull();
-  const attributes: Record<string, string> = {};
-  for (const pair of (match?.[1] ?? "").matchAll(/([a-zA-Z0-9-]+)="([^"]*)"/gu)) {
-    attributes[pair[1] as string] = pair[2] as string;
+/**
+ * The document's parts in its own order, so a halo can be compared with what it sits
+ * under: the element that names the part, and the attributes it spells.
+ */
+function orderedParts(svg: string): { part: string; attributes: Record<string, string> }[] {
+  const rows: { part: string; attributes: Record<string, string> }[] = [];
+  for (const match of svg.matchAll(/<(?:path|line) ([^>]*)\/>/gu)) {
+    const attributes: Record<string, string> = {};
+    for (const pair of (match[1] ?? "").matchAll(/([a-z0-9-]+)="([^"]*)"/gu)) {
+      attributes[pair[1] as string] = pair[2] as string;
+    }
+    const part = attributes["data-part"];
+    if (part !== undefined) rows.push({ part, attributes });
   }
-  return attributes;
+  return rows;
 }
 
 /** The rendered segments, in the document's own order. */
@@ -866,75 +872,73 @@ const GOLDEN_SNAPSHOT = snapshotOf({
 const GOLDEN =
   '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 ' +
   '900 260" role="img" aria-label="Usage by model. Stacked token usage by model, ' +
-  'with API-equivalent cost on the right axis."><defs><filter id="qg-cost-halo" f' +
-  'ilterUnits="userSpaceOnUse" x="44" y="8" width="802" height="232"><feDropShado' +
-  'w dx="0" dy="0" stdDeviation="0.5" flood-color="#000000" flood-opacity="0.75"/><' +
-  "/filter></defs><line d" +
-  'ata-part="grid" x1="48" x2="842" y1="236" y2="236" stroke="#ffffff14" stroke-w' +
-  'idth="1"/><line data-part="grid" x1="48" x2="842" y1="180" y2="180" stroke="#f' +
-  'fffff14" stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="124" y2' +
-  '="124" stroke="#ffffff14" stroke-width="1"/><line data-part="grid" x1="48" x2=' +
-  '"842" y1="68" y2="68" stroke="#ffffff14" stroke-width="1"/><line data-part="gr' +
-  'id" x1="48" x2="842" y1="12" y2="12" stroke="#ffffff14" stroke-width="1"/><tex' +
-  't data-part="axis" data-axis="tokens" x="40" y="239" text-anchor="end" font-si' +
-  'ze="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant' +
-  '-numeric: tabular-nums" fill="#969696ff">0</text><text data-part="axis" data-a' +
-  'xis="tokens" x="40" y="183" text-anchor="end" font-size="10" font-family="ui-s' +
+  'with API-equivalent cost on the right axis."><line data-part="grid" x1="48" x2' +
+  '="842" y1="236" y2="236" stroke="#ffffff14" stroke-width="1"/><line data-part=' +
+  '"grid" x1="48" x2="842" y1="180" y2="180" stroke="#ffffff14" stroke-width="1"/' +
+  '><line data-part="grid" x1="48" x2="842" y1="124" y2="124" stroke="#ffffff14" ' +
+  'stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="68" y2="68" stro' +
+  'ke="#ffffff14" stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="1' +
+  '2" y2="12" stroke="#ffffff14" stroke-width="1"/><text data-part="axis" data-ax' +
+  'is="tokens" x="40" y="239" text-anchor="end" font-size="10" font-family="ui-sa' +
+  'ns-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fi' +
+  'll="#969696ff">0</text><text data-part="axis" data-axis="tokens" x="40" y="183' +
+  '" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
+  '-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">500</text>' +
+  '<text data-part="axis" data-axis="tokens" x="40" y="127" text-anchor="end" fon' +
+  't-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-var' +
+  'iant-numeric: tabular-nums" fill="#969696ff">1.0k</text><text data-part="axis"' +
+  ' data-axis="tokens" x="40" y="71" text-anchor="end" font-size="10" font-family' +
+  '="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-n' +
+  'ums" fill="#969696ff">1.5k</text><text data-part="axis" data-axis="tokens" x="' +
+  '40" y="15" text-anchor="end" font-size="10" font-family="ui-sans-serif, system' +
+  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">2' +
+  '.0k</text><text data-part="axis-title" data-axis="tokens" x="48" y="6" text-an' +
+  'chor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif"' +
+  ' style="font-variant-numeric: tabular-nums" fill="#969696ff" font-weight="550"' +
+  ' letter-spacing="0.06em">TOKEN USAGE</text><text data-part="axis-title" data-a' +
+  'xis="cost" x="842" y="6" text-anchor="end" font-size="10" font-family="ui-sans' +
+  '-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill' +
+  '="#ffb900ff" font-weight="550" letter-spacing="0.06em">API-EQUIVALENT ($)</tex' +
+  't><line data-part="tick-mark" x1="842" x2="846" y1="236" y2="236" stroke="#fff' +
+  'fff14" stroke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="180' +
+  '" y2="180" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark" x1' +
+  '="842" x2="846" y1="124" y2="124" stroke="#ffffff14" stroke-width="1"/><line d' +
+  'ata-part="tick-mark" x1="842" x2="846" y1="68" y2="68" stroke="#ffffff14" stro' +
+  'ke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="12" y2="12" st' +
+  'roke="#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="cost" x="' +
+  '850" y="239" text-anchor="start" font-size="10" font-family="ui-sans-serif, sy' +
+  'stem-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb900f' +
+  'f">0</text><text data-part="axis" data-axis="cost" x="850" y="183" text-anchor' +
+  '="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" sty' +
+  'le="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.001</text><text dat' +
+  'a-part="axis" data-axis="cost" x="850" y="127" text-anchor="start" font-size="' +
+  '10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-num' +
+  'eric: tabular-nums" fill="#ffb900ff">0.002</text><text data-part="axis" data-a' +
+  'xis="cost" x="850" y="71" text-anchor="start" font-size="10" font-family="ui-s' +
   'ans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" f' +
-  'ill="#969696ff">500</text><text data-part="axis" data-axis="tokens" x="40" y="' +
-  '127" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, s' +
-  'ans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">1.0k</t' +
-  'ext><text data-part="axis" data-axis="tokens" x="40" y="71" text-anchor="end" ' +
-  'font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-' +
-  'variant-numeric: tabular-nums" fill="#969696ff">1.5k</text><text data-part="ax' +
-  'is" data-axis="tokens" x="40" y="15" text-anchor="end" font-size="10" font-fam' +
-  'ily="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabula' +
-  'r-nums" fill="#969696ff">2.0k</text><text data-part="axis-title" data-axis="to' +
-  'kens" x="48" y="6" text-anchor="start" font-size="10" font-family="ui-sans-ser' +
-  'if, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#9' +
-  '69696ff" font-weight="550" letter-spacing="0.06em">TOKEN USAGE</text><text dat' +
-  'a-part="axis-title" data-axis="cost" x="842" y="6" text-anchor="end" font-size' +
-  '="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-n' +
-  'umeric: tabular-nums" fill="#ffb900ff" font-weight="550" letter-spacing="0.06e' +
-  'm">API-EQUIVALENT ($)</text><line data-part="tick-mark" x1="842" x2="846" y1="' +
-  '236" y2="236" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark"' +
-  ' x1="842" x2="846" y1="180" y2="180" stroke="#ffffff14" stroke-width="1"/><lin' +
-  'e data-part="tick-mark" x1="842" x2="846" y1="124" y2="124" stroke="#ffffff14"' +
-  ' stroke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="68" y2="6' +
-  '8" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark" x1="842" x' +
-  '2="846" y1="12" y2="12" stroke="#ffffff14" stroke-width="1"/><text data-part="' +
-  'axis" data-axis="cost" x="850" y="239" text-anchor="start" font-size="10" font' +
-  '-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: ta' +
-  'bular-nums" fill="#ffb900ff">0</text><text data-part="axis" data-axis="cost" x' +
-  '="850" y="183" text-anchor="start" font-size="10" font-family="ui-sans-serif, ' +
-  'system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb90' +
-  '0ff">0.001</text><text data-part="axis" data-axis="cost" x="850" y="127" text-' +
-  'anchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-seri' +
-  'f" style="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.002</text><te' +
-  'xt data-part="axis" data-axis="cost" x="850" y="71" text-anchor="start" font-s' +
-  'ize="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-varian' +
-  't-numeric: tabular-nums" fill="#ffb900ff">0.003</text><text data-part="axis" d' +
-  'ata-axis="cost" x="850" y="15" text-anchor="start" font-size="10" font-family=' +
-  '"ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nu' +
-  'ms" fill="#ffb900ff">0.004</text><rect data-part="segment" data-series-key="mo' +
-  'del:known:claude-opus-4" data-bucket-index="0" x="103.58" y="101.6" width="285' +
-  '.84" height="134.4" rx="1" ry="1" fill="#51a2ffff"/><rect data-part="segment" ' +
-  'data-series-key="model:known:gpt-5-codex" data-bucket-index="0" x="103.58" y="' +
-  '22.2" width="285.84" height="78.4" rx="1" ry="1" fill="#a684ffff"/><rect data-' +
-  'part="segment" data-series-key="model:known:claude-opus-4" data-bucket-index="' +
-  '1" x="500.58" y="135.2" width="285.84" height="100.8" rx="1" ry="1" fill="#51a' +
-  '2ffff"/><rect data-part="segment" data-series-key="model:known:gpt-5-codex" da' +
-  'ta-bucket-index="1" x="500.58" y="100.6" width="285.84" height="33.6" rx="1" r' +
-  'y="1" fill="#a684ffff"/><path data-part="cost-line" data-buckets="0-1" d="M 24' +
-  '6.50 62.40 C 378.83 81.07 511.17 99.73 643.50 118.40" fill="none" stroke="#ffb' +
-  '900ff" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="round" filt' +
-  'er="url(#qg-cost-halo)"/><text data-part="axis" data-axis="buckets" x="246.5" ' +
-  'y="252" text-anchor="middle" font-size="10" font-family="ui-sans-serif, system' +
-  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">0' +
-  '9:00</text><text data-part="axis" data-axis="buckets" x="643.5" y="252" text-a' +
-  'nchor="middle" font-size="10" font-family="ui-sans-serif, system-ui, sans-seri' +
-  'f" style="font-variant-numeric: tabular-nums" fill="#969696ff">10:00</text></s' +
-  "vg>";
+  'ill="#ffb900ff">0.003</text><text data-part="axis" data-axis="cost" x="850" y=' +
+  '"15" text-anchor="start" font-size="10" font-family="ui-sans-serif, system-ui,' +
+  ' sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.004' +
+  '</text><rect data-part="segment" data-series-key="model:known:claude-opus-4" d' +
+  'ata-bucket-index="0" x="103.58" y="101.6" width="285.84" height="134.4" rx="1"' +
+  ' ry="1" fill="#51a2ffff"/><rect data-part="segment" data-series-key="model:kno' +
+  'wn:gpt-5-codex" data-bucket-index="0" x="103.58" y="22.2" width="285.84" heigh' +
+  't="78.4" rx="1" ry="1" fill="#a684ffff"/><rect data-part="segment" data-series' +
+  '-key="model:known:claude-opus-4" data-bucket-index="1" x="500.58" y="135.2" wi' +
+  'dth="285.84" height="100.8" rx="1" ry="1" fill="#51a2ffff"/><rect data-part="s' +
+  'egment" data-series-key="model:known:gpt-5-codex" data-bucket-index="1" x="500' +
+  '.58" y="100.6" width="285.84" height="33.6" rx="1" ry="1" fill="#a684ffff"/><p' +
+  'ath data-part="cost-line-halo" d="M 246.50 62.40 C 378.83 81.07 511.17 99.73 6' +
+  '43.50 118.40" fill="none" stroke="#000000bf" stroke-width="3.25" stroke-lineca' +
+  'p="round" stroke-linejoin="round"/><path data-part="cost-line" data-buckets="0' +
+  '-1" d="M 246.50 62.40 C 378.83 81.07 511.17 99.73 643.50 118.40" fill="none" s' +
+  'troke="#ffb900ff" stroke-width="1.25" stroke-linecap="round" stroke-linejoin="' +
+  'round"/><text data-part="axis" data-axis="buckets" x="246.5" y="252" text-anch' +
+  'or="middle" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" ' +
+  'style="font-variant-numeric: tabular-nums" fill="#969696ff">09:00</text><text ' +
+  'data-part="axis" data-axis="buckets" x="643.5" y="252" text-anchor="middle" fo' +
+  'nt-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-va' +
+  'riant-numeric: tabular-nums" fill="#969696ff">10:00</text></svg>';
 
 describe("the Models page's chart figure", () => {
   it("is the golden document for two priced buckets", () => {
@@ -995,32 +999,38 @@ describe("the Models page's chart figure", () => {
       expect(line["stroke-linejoin"]).toBe("round");
       expect(line.fill).toBe("none");
       expect(line["data-partial"]).toBe(run.partial ? "true" : undefined);
-      // The dark halo 1.4.0 set with `drop-shadow(0 0 1px rgb(0 0 0 / .75))`
-      // (`styles.css:1399-1400`), as SVG: the line names the filter, and the figure
-      // declares it once.
-      expect(line.filter).toBe("url(#qg-cost-halo)");
     });
-    expect(svg).toContain('<filter id="qg-cost-halo" filterUnits="userSpaceOnUse"');
-    // The filter region is the plot padded by four units, in the figure's own
-    // coordinates: a percentage region is measured on the element's bounding box,
-    // which has no height at all when every bucket costs the same.
-    const halo = haloOf(svg);
-    expect(halo.filterUnits).toBe("userSpaceOnUse");
-    expect(Number(halo.x)).toBeCloseTo(model.geometry.plot.left - 4, 2);
-    expect(Number(halo.y)).toBeCloseTo(model.geometry.plot.top - 4, 2);
-    expect(Number(halo.width)).toBeCloseTo(model.geometry.plot.width + 8, 2);
-    expect(Number(halo.height)).toBeCloseTo(model.geometry.plot.height + 8, 2);
-    // A CSS blur radius is twice the standard deviation the Gaussian uses, so 1.4.0's
-    // `1px` is `stdDeviation` 0.5 and not 1: the same halo, drawn by the same curve.
-    expect(svg).toContain(
-      '<feDropShadow dx="0" dy="0" stdDeviation="0.5" flood-color="#000000" flood-opacity="0.75"/>',
+
+    // 1.4.0's `drop-shadow(0 0 1px rgb(0 0 0 / .75))` (`styles.css:1400`), drawn as the
+    // session chart draws the same halo: a second stroke of the same path, under it, one
+    // point wider on each side — 1.25 + 2 — in the shadow's ink at its own alpha, with
+    // the marks' own round joins (`0.75 × 255` is `0xbf`, as `#RRGGBBAA`).
+    const haloLines = attributesOf("cost-line-halo", svg);
+    expect(haloLines).toHaveLength(model.cost.runs.length);
+    model.cost.runs.forEach((run, index) => {
+      const halo = haloLines[index]!;
+      expect(halo.d).toBe(run.path);
+      expect(halo.fill).toBe("none");
+      expect(halo.stroke).toBe("#000000bf");
+      expect(halo["stroke-width"]).toBe("3.25");
+      expect(halo["stroke-linecap"]).toBe("round");
+      expect(halo["stroke-linejoin"]).toBe("round");
+    });
+    // Under, not over: each run's halo is the element immediately before its line, so no
+    // line is drawn beneath a later run's shadow.
+    const parts = orderedParts(svg).filter(
+      (part) => part.part === "cost-line" || part.part === "cost-line-halo",
     );
+    expect(parts.map((part) => part.part)).toEqual(
+      model.cost.runs.flatMap(() => ["cost-line-halo", "cost-line"]),
+    );
+    // The old halo was a filter, and this document declares none at all.
+    expect(svg).not.toContain("<filter");
+    expect(svg).not.toContain("<defs>");
     // A lone bucket's arm carried both of 1.4.0's classes — `"qg-chart__cost-line
-    // qg-chart__cost-isolated"` (`model-usage-chart.tsx:559`) — so it wore the same
-    // halo, and only its 1.5-unit width was its own (`styles.css:1404-1406`).
-    expect(
-      attributesOf("cost-isolated", svg).every((arm) => arm.filter === "url(#qg-cost-halo)"),
-    ).toBe(true);
+    // qg-chart__cost-isolated"` (`model-usage-chart.tsx:559`) — so it wears the halo
+    // too, and only its 1.5-unit width is its own (`styles.css:1404-1406`).
+    expect(attributesOf("cost-isolated-halo", svg)).toHaveLength(0);
     // Four numeric buckets make one run and no isolated mark.
     expect(model.cost.isolated).toHaveLength(0);
     expect(attributesOf("cost-isolated", svg)).toHaveLength(0);
@@ -1048,19 +1058,30 @@ describe("the Models page's chart figure", () => {
     expect(Number(arm?.y1)).toBe(Number(arm?.y2));
     expect(arm?.["data-status"]).toBe("priced");
     expect(arm?.["stroke-width"]).toBe("1.5");
-    // A range whose only price is a lone bucket draws no line, and still declares the
-    // halo: the arm names it too, and the filter belongs to the element that names it.
+    expect(arm?.filter).toBeUndefined();
+    // A range whose only price is a lone bucket draws no line, and still draws the
+    // shadow under the arm: the arm carried the line's halo class, so it gets the line's
+    // halo, widened from 1.5 by the same two points and drawn at the arm's own edges.
     const armOnly = modelsRanking.renderModelUsageChartSvg(isolated);
     expect(attributesOf("cost-isolated", armOnly)).toHaveLength(1);
-    expect(arm?.filter).toBe("url(#qg-cost-halo)");
-    expect(haloOf(armOnly).filterUnits).toBe("userSpaceOnUse");
+    expect(attributesOf("cost-line", armOnly)).toHaveLength(0);
+    const [armHalo] = attributesOf("cost-isolated-halo", armOnly);
+    expect(armHalo?.stroke).toBe("#000000bf");
+    expect(armHalo?.["stroke-width"]).toBe("3.5");
+    expect(armHalo?.["stroke-linecap"]).toBe("round");
+    for (const edge of ["x1", "x2", "y1", "y2"]) expect(armHalo?.[edge]).toBe(arm?.[edge]);
+    // Under the arm, which is what keeps the arm's own ink visible on top of it.
+    const armParts = orderedParts(armOnly)
+      .filter((part) => part.part === "cost-isolated" || part.part === "cost-isolated-halo")
+      .map((part) => part.part);
+    expect(armParts).toEqual(["cost-isolated-halo", "cost-isolated"]);
   });
 
-  it("keeps a constant cost line visible, whose path has no bounding box", () => {
-    // Three buckets at one price: the run's path is horizontal, so its bounding box
-    // has no height at all. A filter region measured as a percentage of that box is
-    // empty, and a renderer that finds an empty region drops the element instead of
-    // painting it unblurred — the line would disappear at exactly this payload.
+  it("keeps a constant cost line visible, and shadows it the same way", () => {
+    // Four buckets at one price: the run's path is horizontal, so it carries the
+    // payload a stroke can draw and a blur region cannot describe. The halo is a stroke
+    // of that same path, so it needs no region of its own and cannot be dropped for one
+    // — the line and its shadow are the same element, drawn twice.
     const flat = snapshotOf({
       series: [
         entity("claude-opus-4", [
@@ -1077,16 +1098,14 @@ describe("the Models page's chart figure", () => {
 
     expect(run.pointCount).toBe(4);
     expect(new Set(model.cost.points.map((point) => point.y)).size).toBe(1);
-    // The region is the plot's own rect padded by four units, so it is never empty.
-    const halo = haloOf(svg);
-    expect(halo.filterUnits).toBe("userSpaceOnUse");
-    expect(Number(halo.height)).toBeCloseTo(model.geometry.plot.height + 8, 2);
-    expect(Number(halo.height)).toBeGreaterThan(0);
-    expect(Number(halo.width)).toBeCloseTo(model.geometry.plot.width + 8, 2);
-    // And the line that names it is still drawn, with its halo.
+    // The line is drawn, and its halo under it along the same flat path.
     const [line] = attributesOf("cost-line", svg);
     expect(line?.d).toBe(run.path);
-    expect(line?.filter).toBe("url(#qg-cost-halo)");
+    expect(line?.d).toBeDefined();
+    const [halo] = attributesOf("cost-line-halo", svg);
+    expect(halo?.d).toBe(run.path);
+    expect(halo?.stroke).toBe("#000000bf");
+    expect(halo?.["stroke-width"]).toBe("3.25");
   });
 });
 
