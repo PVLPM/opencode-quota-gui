@@ -34,6 +34,22 @@
  * and `ModelUsageChart` had no `onKeyDown` at all, so the tab stops above are the
  * whole of the keyboard contract and the frame answers no key.
  *
+ * One thing v1.4.0 gave a screen reader is gone, and this is the trade. Beside the
+ * plot it kept an `sr-only` table (`74e8fcfd:src/ui/components/model-usage-chart.tsx:693-727`):
+ * a caption, a header per ranked series with an API-equivalent and a total column,
+ * and one row per bucket whose row header was the bucket's own tick — so a reader
+ * could move by row and by column, and hear a zero where a series had no usage. The
+ * host's role list has no table, row or cell in it (`opencode.d.ts:154`: `none`,
+ * `group`, `region`, `button`, `link`, `switch`, `checkbox`, `radio`, `tab`, `list`,
+ * `listitem`, `heading`, `img`, `status`, `timer`, `alert`), so a table cannot be
+ * described even as an empty structure. What is left is the nearest true thing: one
+ * group per chart, named `${title} buckets` as 1.4.0's hit list was
+ * (`model-usage-chart.tsx:592-596`), and one control per bucket whose name is that
+ * bucket's row in full — the printed range, the exact total, each series' `N tokens,
+ * cost` in rank order, then the aggregate's estimate. A reader therefore still hears
+ * every figure of a bucket in one stop, but cannot move by series, and a series with
+ * no usage in a bucket has no words in the name at all rather than a printed zero.
+ *
  * The tooltip is one surface over the plot rather than a floating `<output>` the
  * chart positioned itself: `tooltip-layout.ts` measured the DOM to flip and clamp,
  * and a host places its own tooltips (`opencode.d.ts:4301-4400`), so the content is
@@ -355,7 +371,7 @@ export function createModelUsageChartView(
     return ui.box(
       CHART_OVERLAY,
       // The one group the buckets live in, named as v1.4.0 named it
-      // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:593`): it is what a reader
+      // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:592-596`): it is what a reader
       // lands in, and it says which chart's buckets they are.
       { key: `${model.key}-hits`, role: "group", label: `${model.title} buckets` },
       [
