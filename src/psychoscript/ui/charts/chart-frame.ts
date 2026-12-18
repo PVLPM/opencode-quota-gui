@@ -132,6 +132,15 @@ export interface ChartDetail {
     fill: Color;
     mark?: "square" | "line" | "outline";
   };
+  /**
+   * The exact figure behind an abbreviated or qualified one, as a hover title.
+   *
+   * 1.4.0's model tooltip carried one on both of its numeric columns
+   * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:643-661`): the count read in
+   * full, and the estimate's own qualification — what it excludes, and that it is
+   * not billed spend. A row that prints one figure and holds another says so here.
+   */
+  title?: string;
 }
 
 /** One legend entry: a swatch — or a provider's own mark — and its figures. */
@@ -143,6 +152,15 @@ export interface ChartLegendItem {
   fill: Color;
   /** A provider's logo key, as `resolveProviderPresentation` names it. */
   logoKey?: string;
+  /**
+   * What a hover on the entry says, when the label cannot say it.
+   *
+   * v1.4.0's Other badge explained the aggregate in its `title`
+   * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:222`): the five ranked
+   * entities are named, and what is left over is exact rather than dropped. The
+   * label has no room for the sentence, so the hover carries it.
+   */
+  help?: string;
   /**
    * The entry's press, when it is a control rather than a label: v1.4.0's legend
    * badges pinned a category's emphasis (`usage-chart.tsx:180-198`).
@@ -250,7 +268,11 @@ function legendEntry(item: ChartLegendItem): UiNode {
     item.logoKey === undefined
       ? ui.box(SWATCH, { key: "swatch", fill: item.fill })
       : ui.icon(item.logoKey, MARK, { key: "mark" }),
-    ui.text(item.label, HINT, { key: "label", truncate: true }),
+    ui.text(item.label, HINT, {
+      key: "label",
+      truncate: true,
+      ...(item.help === undefined ? {} : { help: item.help }),
+    }),
     item.value === undefined ? null : ui.text(item.value, VALUE, { key: "value" }),
   ]);
 }
@@ -386,7 +408,10 @@ export function tooltipLines(
                 : { fill: detail.swatch.fill }),
             }),
         ui.text(detail.label, LABEL, { key: "label", grow: 1, truncate: true }),
-        ui.text(detail.value, VALUE, { key: "value" }),
+        ui.text(detail.value, VALUE, {
+          key: "value",
+          ...(detail.title === undefined ? {} : { help: detail.title }),
+        }),
       ]),
     );
   }
@@ -460,6 +485,46 @@ export function chartFrame(input: ChartFrameInput): UiNode {
     ui.row(HEAD, { key: `${input.key}-head` }, head),
     ui.col(PANEL, { key: `${input.key}-panel` }, panel),
   ]);
+}
+
+/**
+ * The chrome half of a frame: the part a chart's own model already carries.
+ *
+ * A chart model that knows its title, its figures, its caption and its empty
+ * sentence already has everything the frame's head and panel need, so the frame
+ * takes them from it rather than asking the caller to spell each one twice.
+ */
+export type ChartChrome = Pick<ChartFrameInput, "key" | "title" | "figures"> & {
+  caption?: string;
+  empty?: string;
+};
+
+/**
+ * The frame around a chart whose own model carries the chrome.
+ *
+ * It is `chartFrame` with the parts a model can answer for itself filled in, so a
+ * chart's render ends in one call over its own model rather than in a transcript of
+ * the model's fields — the caption and the empty sentence cannot be dropped by
+ * forgetting to pass them.
+ */
+export function modelChartFrame(input: {
+  /** The chart's own model, as far as the frame is concerned. */
+  chrome: ChartChrome;
+  body: UiNode;
+  legend?: readonly ChartLegendItem[];
+  actions?: readonly UiNode[];
+}): UiNode {
+  const { chrome } = input;
+  return chartFrame({
+    key: chrome.key,
+    title: chrome.title,
+    figures: chrome.figures,
+    body: input.body,
+    ...(input.legend === undefined ? {} : { legend: input.legend }),
+    ...(input.actions === undefined ? {} : { actions: input.actions }),
+    ...(chrome.caption === undefined ? {} : { caption: chrome.caption }),
+    ...(chrome.empty === undefined ? {} : { empty: chrome.empty }),
+  });
 }
 
 /** The plot row: the left axis, the columns, the right axis. */

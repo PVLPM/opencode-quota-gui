@@ -31,7 +31,7 @@
  */
 import type { UtcOffsetSpan } from "../../../contracts/dashboard.js";
 import type { ZoneOffset } from "../../../shared/date-format.js";
-import type { ChartSize } from "../../../ui/chart-geometry.js";
+import type { ChartSize, PlotRect } from "../../../ui/chart-geometry.js";
 
 /** The XML a text or attribute value cannot carry unescaped. */
 const XML_ENTITIES: Readonly<Record<string, string>> = {
@@ -105,6 +105,21 @@ export function axisFigureAttributes(fill: string): readonly SvgAttribute[] {
 }
 
 /**
+ * An axis title's own type, as `.qg-chart__axis-title` set it
+ * (`74e8fcfd:src/ui/styles.css:1473-1479`): 550 with a `0.06em` tracking. The words
+ * a title carries are already upper case, so the rule's `text-transform` has
+ * nothing to do.
+ *
+ * It is `axisFigure`'s `extra` rather than a second writer: a title is an axis
+ * figure with this much more, and a chart that sets both its title and its ticks
+ * from one function cannot drift from the stylesheet's own type.
+ */
+export const AXIS_TITLE_TYPE: readonly SvgAttribute[] = Object.freeze([
+  ["font-weight", 550],
+  ["letter-spacing", "0.06em"],
+] as SvgAttribute[]);
+
+/**
  * One grid line across the plot.
  *
  * Both charts draw their grid the way 1.4.0's `.qg-chart__grid-line` was drawn
@@ -127,6 +142,18 @@ export function gridLine(input: {
     ["stroke", input.ink],
     ["stroke-width", 1],
   ]);
+}
+
+/**
+ * One grid rule across a plot, at `y`: `gridLine` for the width every cartesian chart
+ * gives it.
+ *
+ * A plot's grid runs from the axis figure's edge to the far one, so the two edges are
+ * the plot's, never the caller's: a chart that hands over a y and an ink cannot draw a
+ * grid line that stops short of the axis it belongs to.
+ */
+export function plotGridLine(plot: PlotRect, y: number, ink: string): string {
+  return gridLine({ x1: plot.left, x2: plot.right, y1: y, y2: y, ink });
 }
 
 /**

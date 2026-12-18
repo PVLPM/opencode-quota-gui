@@ -1,10 +1,11 @@
 /**
- * The model detail page's chart: model, parity and render, without a DOM.
+ * The model detail page's chart: the trail's links, the page frame and the shared
+ * chart, without a DOM.
  *
- * The page frame is what is new here, so the test pins the trail, the name and
- * the widened totals strip, and then asserts that the chart underneath is the
- * Models builder's own answer rather than a second, drifting implementation:
- * every column, axis tick and legend entry must match it exactly.
+ * The page frame is what is new here, so the test pins the trail, its link targets
+ * and the widened totals strip, and then asserts that the chart underneath is the
+ * Models builder's own answer rather than a second, drifting implementation: the
+ * same read, the same segments, the same legend and the same figure.
  */
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -19,7 +20,13 @@ import type { ZoneOffset } from "../src/shared/date-format.js";
 import { formatExactCount } from "../src/shared/number-format.js";
 import { cacheHitRate } from "../src/ui/chart-geometry.js";
 import { formatPercentExact } from "../src/ui/format.js";
-import { formatCostText, identityLabel, usageTitle } from "../src/ui/model-analytics.js";
+import {
+  costValueTitle,
+  formatCostText,
+  identityLabel,
+  rankSeries,
+  usageTitle,
+} from "../src/ui/model-analytics.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 /* Fixtures ------------------------------------------------------------------ */
@@ -27,6 +34,17 @@ import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 const HOUR_MS = 3_600_000;
 const FIRST_MS = Date.UTC(2026, 11, 3, 9, 0, 0);
 const UTC: ZoneOffset = () => 0;
+
+/** The same inks the Models page resolves, so the two pages draw one picture. */
+const PALETTE = {
+  ranks: ["#51a2ffff", "#a684ffff", "#00d5beff", "#9ae600ff", "#00bc7dff"],
+  other: "#969696ff",
+  cost: "#ffb900ff",
+  costQuiet: "#b9b9b9ff",
+  grid: "#ffffff14",
+  axisText: "#969696ff",
+  highlight: "#ffffffff",
+} as const;
 
 function stack(fields: Partial<TokenStack>): TokenStack {
   return {
@@ -113,12 +131,13 @@ const SNAPSHOT: AnalyticsGroupSnapshot = {
 
 /* The harness --------------------------------------------------------------- */
 
-const HOST_LIBRARY = "@opencode/ui";
+const surface = (...args: unknown[]) => ({ kind: "surface", args });
+const HOST_LIBRARY = { ...hostUi, surface };
 
 let restoreHostLibrary: () => void;
-let buildModelDetailChartModel: typeof import("../src/psychoscript/ui/charts/model-detail-chart.js").buildModelDetailChartModel;
-let renderModelDetailChart: typeof import("../src/psychoscript/ui/charts/model-detail-chart.js").renderModelDetailChart;
-let buildModelsRankingChartModel: typeof import("../src/psychoscript/ui/charts/models-ranking-chart.js").buildModelsRankingChartModel;
+let detail: typeof import("../src/psychoscript/ui/charts/model-detail-chart.js");
+let modelsRanking: typeof import("../src/psychoscript/ui/charts/models-ranking-chart.js");
+let chartsView: typeof import("../src/psychoscript/ui/charts/models-ranking-chart-view.js");
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -126,32 +145,27 @@ beforeAll(async () => {
   };
   const load = loader._load;
   loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
-    if (request === HOST_LIBRARY) return hostUi;
+    if (request === "@opencode/ui") return HOST_LIBRARY;
     return load.call(this, request, parent, isMain);
   };
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ buildModelDetailChartModel, renderModelDetailChart } = await import(
-    "../src/psychoscript/ui/charts/model-detail-chart.js"
-  ));
-  ({ buildModelsRankingChartModel } = await import(
-    "../src/psychoscript/ui/charts/models-ranking-chart.js"
-  ));
+  detail = await import("../src/psychoscript/ui/charts/model-detail-chart.js");
+  modelsRanking = await import("../src/psychoscript/ui/charts/models-ranking-chart.js");
+  chartsView = await import("../src/psychoscript/ui/charts/models-ranking-chart-view.js");
 });
 
 afterAll(() => {
   restoreHostLibrary();
 });
 
-/* The rendered tree --------------------------------------------------------- */
-
-interface FakeNode {
+interface RenderedNode {
   readonly kind: string;
   readonly args: readonly unknown[];
 }
 
-function isNode(value: unknown): value is FakeNode {
+function isNode(value: unknown): value is RenderedNode {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -160,29 +174,32 @@ function isNode(value: unknown): value is FakeNode {
   );
 }
 
-function nodesOf(node: unknown, kind: string, found: FakeNode[] = []): FakeNode[] {
-  if (Array.isArray(node)) {
-    for (const child of node) nodesOf(child, kind, found);
-    return found;
-  }
-  if (!isNode(node)) return found;
-  if (node.kind === kind) found.push(node);
-  for (const arg of node.args) nodesOf(arg, kind, found);
+function childrenOf(node: unknown): unknown[] {
+  if (!isNode(node)) return [];
+  const last = node.args[node.args.length - 1];
+  return Array.isArray(last) ? last : [];
+}
+
+function descendants(node: unknown): RenderedNode[] {
+  const found: RenderedNode[] = [];
+  const visit = (current: unknown): void => {
+    if (Array.isArray(current)) {
+      for (const child of current) visit(child);
+      return;
+    }
+    if (!isNode(current)) return;
+    found.push(current);
+    for (const child of childrenOf(current)) visit(child);
+  };
+  visit(node);
   return found;
 }
 
-function textsOf(node: unknown, found: string[] = []): string[] {
-  if (Array.isArray(node)) {
-    for (const child of node) textsOf(child, found);
-    return found;
-  }
-  if (!isNode(node)) return found;
-  if (node.kind === "text" && typeof node.args[0] === "string") found.push(node.args[0]);
-  for (const arg of node.args) textsOf(arg, found);
-  return found;
+function allOf(node: unknown, kind: string): RenderedNode[] {
+  return descendants(node).filter((rendered) => rendered.kind === kind);
 }
 
-function propsOf(node: FakeNode): Record<string, unknown> {
+function propsOf(node: RenderedNode): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
   for (const arg of node.args) {
     if (typeof arg !== "object" || arg === null || Array.isArray(arg) || isNode(arg)) continue;
@@ -191,31 +208,86 @@ function propsOf(node: FakeNode): Record<string, unknown> {
   return merged;
 }
 
+function texts(node: unknown): string[] {
+  return allOf(node, "text").map((rendered) => String(rendered.args[0]));
+}
+
+/** A fake image cache: one host service, and the record of what it was asked. */
+function fakeImages() {
+  let next = 0;
+  const created: string[] = [];
+  const released: unknown[] = [];
+  const service = {
+    FromSvg(svg: string): unknown {
+      created.push(svg);
+      next += 1;
+      return { id: next };
+    },
+    Release(image: unknown): void {
+      released.push(image);
+    },
+  };
+  return { created, released, service: service as unknown as ImagesService };
+}
+
+/** The chart view this page draws through, as a page constructs one. */
+function chartView(images: ReturnType<typeof fakeImages>) {
+  return chartsView.createModelUsageChartView({
+    images: images.service,
+    fire: () => {
+      // A test drives one render per assertion; the redraw is the host's own.
+    },
+  });
+}
+
 /* Model --------------------------------------------------------------------- */
 
 describe("the model detail chart's model", () => {
   const identity = { kind: "known" as const, id: "claude-opus-4" };
 
   it("draws the chart the Models page draws, not a second implementation", () => {
-    const model = buildModelDetailChartModel({ snapshot: SNAPSHOT, identity, zone: UTC });
-    const shared = buildModelsRankingChartModel({
+    const model = detail.buildModelDetailChartModel({
+      snapshot: SNAPSHOT,
+      identity,
+      zone: UTC,
+      palette: PALETTE,
+    });
+    const shared = modelsRanking.buildModelsRankingChartModel({
       snapshot: SNAPSHOT,
       zone: UTC,
+      palette: PALETTE,
       title: usageTitle(SNAPSHOT.dimension),
     });
 
-    expect(model.chart.columns).toEqual(shared.columns);
-    expect(model.chart.legend).toEqual(shared.legend);
-    expect(model.chart.leftTicks).toEqual(shared.leftTicks);
-    expect(model.chart.rightTicks).toEqual(shared.rightTicks);
-    expect(model.chart.title).toBe(shared.title);
     expect(model.chart.key).toBe("model-detail-chart");
+    // The read, the figure and the legend are the Models builder's own answer, so a
+    // segment, a tick or a series cannot drift between the two pages.
+    expect(model.chart.readings).toEqual(shared.readings);
+    expect(model.chart.legend).toEqual(shared.legend);
+    expect(model.chart.geometry.bars).toEqual(shared.geometry.bars);
+    expect(model.chart.cost).toEqual(shared.cost);
+    expect(model.chart.ranked).toEqual(shared.ranked);
+    expect(model.chart.size).toEqual(shared.size);
+    expect(model.chart.title).toBe(shared.title);
+    // The figure's own document is the same picture, drawn from the same version.
+    expect(model.chart.version).toBe(shared.version);
+    expect(modelsRanking.renderModelUsageChartSvg(model.chart)).toBe(
+      modelsRanking.renderModelUsageChartSvg(shared),
+    );
+    expect(rankSeries(SNAPSHOT.series)).toEqual(shared.ranked);
   });
 
   it("widens the shared totals strip with the payload's own cache rate", () => {
-    const model = buildModelDetailChartModel({ snapshot: SNAPSHOT, identity, zone: UTC });
+    const model = detail.buildModelDetailChartModel({
+      snapshot: SNAPSHOT,
+      identity,
+      zone: UTC,
+      palette: PALETTE,
+    });
     const rate = cacheHitRate(SNAPSHOT.totals);
 
+    // `74e8fcfd:src/ui/views/model.tsx:63-72`: the shared Analytics three, then the
+    // rate when the cache semantics yield a denominator.
     expect(model.chart.figures.map((figure) => figure.label)).toEqual([
       "Total tokens",
       "API-equivalent estimate",
@@ -225,45 +297,30 @@ describe("the model detail chart's model", () => {
     expect(model.chart.figures[0]?.value).toBe(formatExactCount(SNAPSHOT.totals.total));
     expect(model.chart.figures[0]?.emphasis).toBe("primary");
     expect(model.chart.figures[1]?.value).toBe(formatCostText(SNAPSHOT.totals));
+    expect(model.chart.figures[1]?.title).toBe(costValueTitle(SNAPSHOT.totals));
     expect(model.chart.figures[2]?.value).toBe(formatExactCount(SNAPSHOT.sessionCount));
     expect(model.chart.figures[3]?.value).toBe(formatPercentExact(rate));
   });
 
   it("omits the rate when no step reported an input side", () => {
     const totals = costed({ output: 4_000 });
-    const model = buildModelDetailChartModel({
+    const model = detail.buildModelDetailChartModel({
       snapshot: { ...SNAPSHOT, totals },
       identity,
       zone: UTC,
+      palette: PALETTE,
     });
 
     expect(cacheHitRate(totals)).toBeNull();
     expect(model.chart.figures.map((figure) => figure.label)).not.toContain("Cache hit rate");
   });
 
-  it("opens with the trail v1.4.0's detail page carried", () => {
-    const model = buildModelDetailChartModel({
-      snapshot: SNAPSHOT,
-      identity,
-      zone: UTC,
-      modelsGroup: "model",
-    });
-
-    expect(model.breadcrumbs.map((crumb) => crumb.label)).toEqual([
-      "Analytics",
-      "Models · model",
-      identityLabel(identity, "model"),
-    ]);
-    expect(model.breadcrumbs.filter((crumb) => crumb.current)).toHaveLength(1);
-    expect(model.breadcrumbs.at(-1)?.current).toBe(true);
-    expect(model.title).toBe(identityLabel(identity, "model"));
-  });
-
   it("names an entity the payload could not identify", () => {
-    const model = buildModelDetailChartModel({
+    const model = detail.buildModelDetailChartModel({
       snapshot: SNAPSHOT,
       identity: { kind: "unknown" },
       zone: UTC,
+      palette: PALETTE,
     });
 
     expect(model.title).toBe("Unknown model");
@@ -276,36 +333,61 @@ describe("the model detail chart's model", () => {
 describe("the model detail chart's render", () => {
   const identity = { kind: "known" as const, id: "claude-opus-4" };
 
-  it("draws the trail, the entity's name and the chart beneath them", () => {
-    const model = buildModelDetailChartModel({ snapshot: SNAPSHOT, identity, zone: UTC });
-    const tree = renderModelDetailChart(model);
-    const texts = textsOf(tree);
-
-    for (const crumb of model.breadcrumbs) expect(texts).toContain(crumb.label);
-    // The name is on the page, and again where the chart shell named the chart.
-    expect(texts.filter((text) => text === model.title).length).toBeGreaterThanOrEqual(1);
-    expect(texts).toContain(model.chart.title);
+  it("keeps the trail, the entity's name and the shared chart beneath them", () => {
+    const images = fakeImages();
+    const view = chartView(images);
+    const model = detail.buildModelDetailChartModel({
+      snapshot: SNAPSHOT,
+      identity,
+      zone: UTC,
+      palette: PALETTE,
+    });
+    const tree = detail.renderModelDetailChart(model, view);
+    const flow = texts(tree);
+    // The trail is a row of steps separated by the app's own chevron.
+    expect(flow).toEqual(expect.arrayContaining(model.breadcrumbs.map((crumb) => crumb.label)));
+    const trail = allOf(tree, "row").find(
+      (node) => (node.args[1] as { label?: string } | undefined)?.label === "Breadcrumb",
+    );
+    expect(trail).toBeDefined();
+    expect(texts(trail)).toHaveLength(model.breadcrumbs.length * 2 - 1);
+    expect(flow).toContain(model.title);
+    expect(flow).toContain(model.chart.title);
     for (const figure of model.chart.figures) {
-      expect(texts).toContain(figure.label);
-      expect(texts).toContain(figure.value);
+      expect(flow).toContain(figure.label);
+      expect(flow).toContain(figure.value);
     }
-
-    const crumbs = nodesOf(tree, "row").find((node) => propsOf(node).key === "breadcrumbs")!;
-    expect(propsOf(crumbs).label).toBe("Breadcrumb");
-    // The trail reads as three crumbs separated by two chevrons.
-    expect(nodesOf(crumbs, "text")).toHaveLength(model.breadcrumbs.length + 2);
+    // The heading the page carries is a heading role, as v1.4.0's `h2` was — the
+    // trail's last step names the same entity and is not a heading.
+    const heading = allOf(tree, "text").find((node) => propsOf(node).role === "heading")!;
+    expect(String(heading.args[0])).toBe(model.title);
   });
 
-  it("keeps the plot and its bucket tooltips under the page frame", () => {
-    const model = buildModelDetailChartModel({ snapshot: SNAPSHOT, identity, zone: UTC });
-    const tree = renderModelDetailChart(model);
+  it("keeps the plot, its columns, its legend and its tooltips under the page frame", () => {
+    const images = fakeImages();
+    const view = chartView(images);
+    const model = detail.buildModelDetailChartModel({
+      snapshot: SNAPSHOT,
+      identity,
+      zone: UTC,
+      palette: PALETTE,
+    });
+    const tree = detail.renderModelDetailChart(model, view);
 
-    expect(nodesOf(tree, "tooltip")).toHaveLength(model.chart.columns.length);
-    const bars = nodesOf(tree, "box").filter((node) =>
-      String(propsOf(node).key ?? "").startsWith("bar-"),
+    // One figure, one transparent column per bucket, one tooltip, one badge per series.
+    expect(allOf(tree, "surface")).toHaveLength(1);
+    expect(images.created).toHaveLength(1);
+    const hits = allOf(tree, "box").filter(
+      (node) => propsOf(node).focusable === true && propsOf(node).fill === "#00000000",
     );
-    expect(bars).toHaveLength(
-      model.chart.columns.reduce((count, column) => count + column.bars.length, 0),
+    expect(hits).toHaveLength(model.chart.readings.length);
+    expect(allOf(tree, "tooltip")).toHaveLength(1);
+    const badges = allOf(tree, "row").filter((node) =>
+      node.args.some(
+        (arg) => (arg as { label?: unknown }).label === model.chart.legend[0]?.ariaLabel,
+      ),
     );
+    expect(badges).toHaveLength(1);
+    view.dispose();
   });
 });

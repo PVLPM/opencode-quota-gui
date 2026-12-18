@@ -1,12 +1,22 @@
 /**
- * The Models page's chart: model, parity and render, without a DOM.
+ * The Models page's chart: the figure, the columns over it, the legend and the
+ * tooltip.
  *
- * The model is checked against the two pure modules v1.4.0's `ModelUsageChart`
- * drew from: `buildModelChartGeometry` for the ranked segments and the token
- * axis, `buildModelCostOverlayGeometry` for the cost axis. The render is checked
- * through the fake `@opencode/ui`, which records what the real module asked the
- * host to draw — one tooltip per bucket, themed bars, a provider's own logo in
- * the legend, and a cost strip where the cost line used to be.
+ * Three things are pinned here. First, parity: the figure is drawn from the same two
+ * pure modules v1.4.0's `ModelUsageChart` drew from (`buildModelChartGeometry` for
+ * the ranked segments and the token axis, `buildModelCostOverlayGeometry` for the
+ * cost line and its own axis), so every rect and every path is compared against
+ * those modules' own answer, and the whole document is compared against a golden
+ * string for a fixture small enough to read. Second, the drawing itself: v1.4.0 put
+ * both axes, their ticks, the two axis titles and the bucket labels *inside* its
+ * `<svg>`, so they are inside the document here too. Third, the emphasis and the
+ * subdivision: a legend badge quietens every other series and the cost line, and the
+ * active series' bars divide into the opposite-dimension children the payload
+ * carries — both in the figure, never in a node over it.
+ *
+ * The host draws no lines, so the figure is one image with a transparent focusable
+ * box over each bucket — the buttons v1.4.0 positioned by hand — and one tooltip
+ * whose rows are that bucket's exact figures, swatch and estimate footer.
  */
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,10 +24,12 @@ import type {
   AnalyticsBucketBoundary,
   AnalyticsGroupSnapshot,
   AnalyticsSeries,
+  AnalyticsSeriesChildBucket,
   CostedTokens,
   TokenStack,
 } from "../src/contracts/dashboard.js";
 import type { ZoneOffset } from "../src/shared/date-format.js";
+import { formatBucketTick } from "../src/shared/date-format.js";
 import { formatExactCount } from "../src/shared/number-format.js";
 import {
   axisRangeCaption,
@@ -26,7 +38,9 @@ import {
 } from "../src/ui/format.js";
 import {
   combineEstimates,
+  costValueTitle,
   disambiguatedIdentityLabel,
+  entityKey,
   formatCostText,
   rankSeries,
   seriesKey,
@@ -70,7 +84,7 @@ function costed(fields: Partial<TokenStack>, cost: number | null): CostedTokens 
 }
 
 function sumCosted(list: readonly CostedTokens[]): CostedTokens {
-  const total = list.reduce<CostedTokens>(
+  return list.reduce<CostedTokens>(
     (sum, entry) => {
       sum.input += entry.input;
       sum.cacheRead += entry.cacheRead;
@@ -86,47 +100,136 @@ function sumCosted(list: readonly CostedTokens[]): CostedTokens {
     },
     costed({}, 0),
   );
-  return total;
 }
 
-function entity(id: string, buckets: readonly CostedTokens[]): AnalyticsSeries {
+/** One opposite-dimension child inside a parent's bucket. */
+function child(id: string, buckets: readonly CostedTokens[]): AnalyticsSeriesChildBucket[] {
+  return buckets.map((tokens) => ({ identity: { kind: "known" as const, id }, tokens }));
+}
+
+function entity(
+  id: string,
+  buckets: readonly CostedTokens[],
+  children?: AnalyticsSeriesChildBucket[][],
+): AnalyticsSeries {
   return {
     kind: "entity",
     identity: { kind: "known", id },
     tokens: sumCosted(buckets),
     buckets: [...buckets],
+    ...(children === undefined ? {} : { childBuckets: children }),
   };
 }
 
-function other(buckets: readonly CostedTokens[]): AnalyticsSeries {
-  return { kind: "other", tokens: sumCosted(buckets), buckets: [...buckets] };
+function other(
+  buckets: readonly CostedTokens[],
+  children?: AnalyticsSeriesChildBucket[][],
+  parents?: AnalyticsSeriesChildBucket[][],
+): AnalyticsSeries {
+  return {
+    kind: "other",
+    tokens: sumCosted(buckets),
+    buckets: [...buckets],
+    ...(children === undefined ? {} : { childBuckets: children }),
+    ...(parents === undefined ? {} : { parentBuckets: parents }),
+  };
 }
+
+/**
+ * The inks, resolved for a theme the way the caller resolves them.
+ *
+ * 1.4.0 carried them as CSS variables (`74e8fcfd:src/ui/styles.css:44-70`); an SVG
+ * cannot read the window's theme, so the five ranks, the aggregate's neutral and the
+ * cost line's two tones arrive as `#RRGGBBAA` strings.
+ */
+const PALETTE = {
+  ranks: ["#51a2ffff", "#a684ffff", "#00d5beff", "#9ae600ff", "#00bc7dff"],
+  other: "#969696ff",
+  cost: "#ffb900ff",
+  costQuiet: "#b9b9b9ff",
+  grid: "#ffffff14",
+  axisText: "#969696ff",
+  highlight: "#ffffffff",
+} as const;
 
 const BOUNDARIES: AnalyticsBucketBoundary[] = Array.from({ length: 4 }, (_, index) => ({
   startMs: FIRST_MS + index * HOUR_MS,
   endMs: FIRST_MS + (index + 1) * HOUR_MS,
 }));
 
-/** Two models and the Other aggregate; the third bucket is unpriced. */
+const OPUS_BUCKETS = [
+  costed({ cacheRead: 40_000, input: 4_000, output: 9_000 }, 0.000002),
+  costed({ cacheRead: 52_000, input: 5_000, output: 11_000 }, 0.000002),
+  costed({ cacheRead: 61_000, input: 6_000, output: 13_000 }, 0.000002),
+  costed({ cacheRead: 20_000, input: 2_000, output: 4_000 }, 0.000002),
+];
+const CODEX_BUCKETS = [
+  costed({ cacheRead: 30_000, input: 3_000, output: 8_000 }, 0.0000015),
+  costed({ cacheRead: 33_000, input: 3_500, output: 9_000 }, 0.0000015),
+  costed({ cacheRead: 12_000, input: 1_200, output: 2_400 }, null),
+  costed({ output: 600 }, 0.0000015),
+];
+const OTHER_BUCKETS = [
+  costed({ cacheRead: 9_000, input: 900, output: 1_200 }, 0.000003),
+  costed({ cacheRead: 4_000, input: 500, output: 700 }, 0.000003),
+  costed({ input: 300, output: 400 }, 0.000003),
+  costed({ cacheRead: 1_000, input: 100, output: 200 }, 0.000003),
+];
+
+/** Two children in every bucket, so a bar has two slices to divide into. */
+function splitChildren(buckets: readonly CostedTokens[]): AnalyticsSeriesChildBucket[][] {
+  return buckets.map((tokens) => {
+    const first = Math.round(tokens.total * 0.6);
+    const second = tokens.total - first;
+    return [
+      {
+        identity: { kind: "known" as const, id: "anthropic" },
+        tokens: {
+          ...tokens,
+          total: first,
+          apiEquivalentCostUsd: (tokens.apiEquivalentCostUsd ?? 0) * 0.6,
+        },
+      },
+      {
+        identity: { kind: "known" as const, id: "openai" },
+        tokens: {
+          ...tokens,
+          total: second,
+          apiEquivalentCostUsd: (tokens.apiEquivalentCostUsd ?? 0) * 0.4,
+        },
+      },
+    ];
+  });
+}
+
+/** Two hidden models inside the aggregate: the Other series' own subdivision. */
+const OTHER_PARENTS = OTHER_BUCKETS.map((tokens) => {
+  const first = Math.round(tokens.total * 0.55);
+  return [
+    {
+      identity: { kind: "known" as const, id: "gemini-3-pro" },
+      tokens: {
+        ...tokens,
+        total: first,
+        apiEquivalentCostUsd: (tokens.apiEquivalentCostUsd ?? 0) * 0.55,
+      },
+    },
+    {
+      identity: { kind: "known" as const, id: "grok-5" },
+      tokens: {
+        ...tokens,
+        total: tokens.total - first,
+        apiEquivalentCostUsd: (tokens.apiEquivalentCostUsd ?? 0) * 0.45,
+      },
+    },
+  ];
+});
+
+/** Three ranked series and the aggregate; the third bucket mixes priced and unpriced. */
 const SERIES: AnalyticsSeries[] = [
-  entity("claude-opus-4", [
-    costed({ cacheRead: 40_000, input: 4_000, output: 9_000 }, 0.000002),
-    costed({ cacheRead: 52_000, input: 5_000, output: 11_000 }, 0.000002),
-    costed({ cacheRead: 61_000, input: 6_000, output: 13_000 }, 0.000002),
-    costed({ cacheRead: 20_000, input: 2_000, output: 4_000 }, 0.000002),
-  ]),
-  entity("gpt-5-codex", [
-    costed({ cacheRead: 30_000, input: 3_000, output: 8_000 }, 0.0000015),
-    costed({ cacheRead: 33_000, input: 3_500, output: 9_000 }, 0.0000015),
-    costed({ cacheRead: 12_000, input: 1_200, output: 2_400 }, null),
-    costed({ output: 600 }, 0.0000015),
-  ]),
-  other([
-    costed({ cacheRead: 9_000, input: 900, output: 1_200 }, 0.000003),
-    costed({ cacheRead: 4_000, input: 500, output: 700 }, 0.000003),
-    costed({ input: 300, output: 400 }, 0.000003),
-    costed({ cacheRead: 1_000, input: 100, output: 200 }, 0.000003),
-  ]),
+  entity("claude-opus-4", OPUS_BUCKETS, splitChildren(OPUS_BUCKETS)),
+  entity("gpt-5-codex", CODEX_BUCKETS),
+  other(OTHER_BUCKETS, splitChildren(OTHER_BUCKETS), OTHER_PARENTS),
 ];
 
 function snapshotOf(fields: Partial<AnalyticsGroupSnapshot> = {}): AnalyticsGroupSnapshot {
@@ -149,14 +252,36 @@ function snapshotOf(fields: Partial<AnalyticsGroupSnapshot> = {}): AnalyticsGrou
   };
 }
 
+/** The chart's own model, as a page's data builds it. */
+function modelOf(
+  snapshot: AnalyticsGroupSnapshot | undefined = snapshotOf(),
+  extra: Record<string, unknown> = {},
+) {
+  return modelsRanking.buildModelsRankingChartModel({
+    snapshot,
+    zone: UTC,
+    palette: PALETTE,
+    ...extra,
+  });
+}
+
 /* The harness --------------------------------------------------------------- */
 
-const HOST_LIBRARY = "@opencode/ui";
+/**
+ * The fake `@opencode/ui`, with the two writers a host surface needs.
+ *
+ * `surface` records the props whole, so a test can read which image was drawn and
+ * how it was named; `rich` records its segments, so a trail's links stay readable.
+ */
+const HOST_LIBRARY = {
+  ...hostUi,
+  surface: (...args: unknown[]) => ({ kind: "surface", args }),
+  rich: (...args: unknown[]) => ({ kind: "rich", args }),
+};
 
 let restoreHostLibrary: () => void;
-let buildModelsRankingChartModel: typeof import("../src/psychoscript/ui/charts/models-ranking-chart.js").buildModelsRankingChartModel;
-let renderModelsRankingChart: typeof import("../src/psychoscript/ui/charts/models-ranking-chart.js").renderModelsRankingChart;
-let rankInk: typeof import("../src/psychoscript/ui/charts/models-ranking-chart.js").rankInk;
+let modelsRanking: typeof import("../src/psychoscript/ui/charts/models-ranking-chart.js");
+let chartsView: typeof import("../src/psychoscript/ui/charts/models-ranking-chart-view.js");
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -164,29 +289,26 @@ beforeAll(async () => {
   };
   const load = loader._load;
   loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
-    if (request === HOST_LIBRARY) return hostUi;
+    if (request === "@opencode/ui") return HOST_LIBRARY;
     return load.call(this, request, parent, isMain);
   };
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ buildModelsRankingChartModel, renderModelsRankingChart, rankInk } = await import(
-    "../src/psychoscript/ui/charts/models-ranking-chart.js"
-  ));
+  modelsRanking = await import("../src/psychoscript/ui/charts/models-ranking-chart.js");
+  chartsView = await import("../src/psychoscript/ui/charts/models-ranking-chart-view.js");
 });
 
 afterAll(() => {
   restoreHostLibrary();
 });
 
-/* The rendered tree --------------------------------------------------------- */
-
-interface FakeNode {
+interface RenderedNode {
   readonly kind: string;
   readonly args: readonly unknown[];
 }
 
-function isNode(value: unknown): value is FakeNode {
+function isNode(value: unknown): value is RenderedNode {
   return (
     typeof value === "object" &&
     value !== null &&
@@ -195,18 +317,33 @@ function isNode(value: unknown): value is FakeNode {
   );
 }
 
-function nodesOf(node: unknown, kind: string, found: FakeNode[] = []): FakeNode[] {
-  if (Array.isArray(node)) {
-    for (const child of node) nodesOf(child, kind, found);
-    return found;
-  }
-  if (!isNode(node)) return found;
-  if (node.kind === kind) found.push(node);
-  for (const arg of node.args) nodesOf(arg, kind, found);
+function childrenOf(node: unknown): unknown[] {
+  if (!isNode(node)) return [];
+  const args = node.args;
+  const last = args[args.length - 1];
+  return Array.isArray(last) ? last : [];
+}
+
+function descendants(node: unknown): RenderedNode[] {
+  const found: RenderedNode[] = [];
+  const visit = (current: unknown): void => {
+    if (Array.isArray(current)) {
+      for (const child of current) visit(child);
+      return;
+    }
+    if (!isNode(current)) return;
+    found.push(current);
+    for (const child of childrenOf(current)) visit(child);
+  };
+  visit(node);
   return found;
 }
 
-function propsOf(node: FakeNode): Record<string, unknown> {
+function allOf(node: unknown, kind: string): RenderedNode[] {
+  return descendants(node).filter((rendered) => rendered.kind === kind);
+}
+
+function propsOf(node: RenderedNode): Record<string, unknown> {
   const merged: Record<string, unknown> = {};
   for (const arg of node.args) {
     if (typeof arg !== "object" || arg === null || Array.isArray(arg) || isNode(arg)) continue;
@@ -215,63 +352,173 @@ function propsOf(node: FakeNode): Record<string, unknown> {
   return merged;
 }
 
-function textsOf(node: unknown, found: string[] = []): string[] {
-  if (Array.isArray(node)) {
-    for (const child of node) textsOf(child, found);
-    return found;
+function texts(node: unknown): string[] {
+  return allOf(node, "text").map((rendered) => String(rendered.args[0]));
+}
+
+/** The one surface in a tree, as the props it was given. */
+function surfaceProps(node: unknown): Record<string, unknown> {
+  const drawn = allOf(node, "surface");
+  expect(drawn).toHaveLength(1);
+  return propsOf(drawn[0]!);
+}
+
+/** The hit columns: the focusable, transparent boxes over the plot. */
+function hitColumns(node: unknown): RenderedNode[] {
+  return allOf(node, "box").filter((rendered) => {
+    const props = propsOf(rendered);
+    return props.focusable === true && props.fill === "#00000000";
+  });
+}
+
+/** One element's attributes, as the document spells them. */
+function attributesOf(part: string, svg: string): Record<string, string>[] {
+  const found = new RegExp(`<[a-z]+ data-part="${part}"([^>]*)/?>`, "gu");
+  const rows: Record<string, string>[] = [];
+  for (const match of svg.matchAll(found)) {
+    const attributes: Record<string, string> = {};
+    for (const pair of (match[1] ?? "").matchAll(/([a-z0-9-]+)="([^"]*)"/gu)) {
+      attributes[pair[1] as string] = pair[2] as string;
+    }
+    rows.push(attributes);
   }
-  if (!isNode(node)) return found;
-  if (node.kind === "text" && typeof node.args[0] === "string") found.push(node.args[0]);
-  for (const arg of node.args) textsOf(arg, found);
-  return found;
+  return rows;
+}
+
+/** The rendered segments, in the document's own order. */
+function segmentsOf(svg: string): Record<string, string>[] {
+  return [...svg.matchAll(/<rect data-part="segment"([^>]*)\/>/gu)].map((match) => {
+    const attributes: Record<string, string> = {};
+    for (const pair of (match[1] ?? "").matchAll(/([a-z0-9-]+)="([^"]*)"/gu)) {
+      attributes[pair[1] as string] = pair[2] as string;
+    }
+    return attributes;
+  });
+}
+
+/** The rendered slices, in the document's own order. */
+function slicesOf(svg: string): Record<string, string>[] {
+  return [...svg.matchAll(/<rect data-part="child-slice"([^>]*)\/>/gu)].map((match) => {
+    const attributes: Record<string, string> = {};
+    for (const pair of (match[1] ?? "").matchAll(/([a-z0-9-]+)="([^"]*)"/gu)) {
+      attributes[pair[1] as string] = pair[2] as string;
+    }
+    return attributes;
+  });
+}
+
+interface FakeImages {
+  readonly created: string[];
+  readonly released: unknown[];
+  readonly order: string[];
+  readonly service: ImagesService;
+}
+
+function fakeImages(refusals = 0): FakeImages {
+  let left = refusals;
+  let next = 0;
+  const created: string[] = [];
+  const released: unknown[] = [];
+  const order: string[] = [];
+  const service = {
+    FromSvg(svg: string): unknown {
+      created.push(svg);
+      order.push("FromSvg");
+      if (left > 0) {
+        left -= 1;
+        return null;
+      }
+      next += 1;
+      return { id: next };
+    },
+    Release(image: unknown): void {
+      released.push(image);
+      order.push("Release");
+    },
+  };
+  return { created, released, order, service: service as unknown as ImagesService };
+}
+
+function viewFor(images: FakeImages) {
+  const fires: number[] = [];
+  const view = chartsView.createModelUsageChartView({
+    images: images.service,
+    fire: () => {
+      fires.push(fires.length);
+    },
+  });
+  return { view, fires };
 }
 
 /* Model parity -------------------------------------------------------------- */
 
 describe("the Models page's chart model", () => {
   it("stacks the ranked series exactly where the shared geometry puts them", () => {
-    const snapshot = snapshotOf();
-    const model = buildModelsRankingChartModel({ snapshot, zone: UTC });
-    const ranked = rankSeries(snapshot.series);
-    const geometry = buildModelChartGeometry(ranked, snapshot.buckets, DEFAULT_MODEL_USAGE_SIZE);
+    const model = modelOf();
+    const ranked = rankSeries(SERIES);
+    const geometry = buildModelChartGeometry(ranked, BOUNDARIES, DEFAULT_MODEL_USAGE_SIZE);
+    const drawn = segmentsOf(modelsRanking.renderModelUsageChartSvg(model));
 
-    expect(model.columns).toHaveLength(snapshot.buckets.length);
-    expect(model.leftTicks).toEqual(geometry.ticks.map((tick) => formatTokenCount(tick.value)));
-    for (const [bucketIndex, column] of model.columns.entries()) {
-      const segments = geometry.bars[bucketIndex]?.segments ?? [];
-      expect(column.bars).toHaveLength(segments.length);
-      for (const [segmentIndex, segment] of segments.entries()) {
-        const bar = column.bars[segmentIndex]!;
-        const share = (segment.height / geometry.plot.height) * 100;
-        expect(bar.key).toBe(`bar-${bucketIndex}-${segment.seriesIndex}`);
-        expect(Math.abs(bar.heightPct - share)).toBeLessThanOrEqual(0.05);
-        expect(bar.widthPct).toBe(72);
-        // A segment carries its rank's ink, and the aggregate keeps its own.
-        expect(bar.fill).toBe(rankInk(segment.seriesIndex, ranked[segment.seriesIndex]!.kind));
+    expect(model.ranked).toEqual(ranked);
+    expect(drawn).toHaveLength(geometry.bars.reduce((sum, bar) => sum + bar.segments.length, 0));
+    let index = 0;
+    for (const bar of geometry.bars) {
+      for (const segment of bar.segments) {
+        const rect = drawn[index]!;
+        // The geometry is 1.4.0's own module: nothing here recomputes a placement.
+        expect(rect["data-series-key"]).toBe(seriesKey(ranked[segment.seriesIndex]!, "model"));
+        expect(Number(rect["data-bucket-index"])).toBe(segment.bucketIndex);
+        expect(Number(rect.x)).toBeCloseTo(segment.x, 2);
+        expect(Number(rect.y)).toBeCloseTo(segment.y, 2);
+        expect(Number(rect.width)).toBeCloseTo(segment.width, 2);
+        expect(Number(rect.height)).toBeCloseTo(segment.height, 2);
+        expect(Number(rect.rx)).toBeCloseTo(segment.radius, 2);
+        expect(Number(rect.ry)).toBeCloseTo(segment.radius, 2);
+        // The rank's ink, resolved for the theme and never a CSS variable.
+        expect(rect.fill).toBe(
+          ranked[segment.seriesIndex]?.kind === "other"
+            ? PALETTE.other
+            : PALETTE.ranks[segment.seriesIndex],
+        );
+        // `stroke: none` (`src/ui/styles.css:1325-1331`): the gap is the divider.
+        expect(rect.stroke).toBeUndefined();
+        index += 1;
+      }
+      // The external one-unit gap between two segments of one bar.
+      for (let position = 1; position < bar.segments.length; position += 1) {
+        const upper = bar.segments[position]!;
+        const lower = bar.segments[position - 1]!;
+        expect(lower.y - (upper.y + upper.height)).toBeCloseTo(1, 6);
       }
     }
   });
 
-  it("reads the cost axis from the cost overlay, and gaps an unpriced bucket", () => {
-    const snapshot = snapshotOf();
-    const model = buildModelsRankingChartModel({ snapshot, zone: UTC });
-    const ranked = rankSeries(snapshot.series);
-    const geometry = buildModelChartGeometry(ranked, snapshot.buckets, DEFAULT_MODEL_USAGE_SIZE);
-    const overlay = buildModelCostOverlayGeometry(ranked, snapshot.buckets, geometry);
+  it("reads the cost axis from the cost overlay, and raises none for a range with no price", () => {
+    const model = modelOf();
+    const ranked = rankSeries(SERIES);
+    const geometry = buildModelChartGeometry(ranked, BOUNDARIES, DEFAULT_MODEL_USAGE_SIZE);
+    const overlay = buildModelCostOverlayGeometry(ranked, BOUNDARIES, geometry);
+    const svg = modelsRanking.renderModelUsageChartSvg(model);
 
-    expect(model.hasCost).toBe(true);
-    expect(model.rightTicks).toEqual(
-      overlay.ticks.map((tick) => formatApiEquivalentCostTick(tick.value, overlay.tickStep)),
-    );
-    expect(model.rightAxisTitle).toBe("API-EQUIVALENT ($)");
+    expect(model.cost).toEqual(overlay);
+    expect(model.cost.hasNumeric).toBe(true);
+    // 1.4.0's cost axis lives inside the figure, at the plot's right edge.
+    expect(svg).toContain(">API-EQUIVALENT ($)</text>");
+    const marks = attributesOf("tick-mark", svg);
+    expect(marks).toHaveLength(overlay.ticks.length);
+    overlay.ticks.forEach((tick, tickIndex) => {
+      expect(Number(marks[tickIndex]?.y1)).toBeCloseTo(tick.y, 2);
+      expect(Number(marks[tickIndex]?.x1)).toBeCloseTo(geometry.plot.right, 2);
+      expect(Number(marks[tickIndex]?.x2)).toBeCloseTo(geometry.plot.right + 4, 2);
+      expect(svg).toContain(`>${formatApiEquivalentCostTick(tick.value, overlay.tickStep)}</text>`);
+    });
 
     // Bucket 2 mixes a priced series with an unpriced one: a lower bound, so the
-    // strip marks it as partial rather than drawing a confident bar.
-    const partial = model.columns[2]!;
-    expect(partial.cost.fill).toBe("status-warning");
-    // Every bucket here is at least partly priced, so each one has a bar.
-    for (const column of model.columns) expect(column.cost.heightPct).toBeDefined();
-    // A range with no price at all raises no cost axis.
+    // overlay marks that run partial.
+    expect(model.cost.points[2]?.status).toBe("partial");
+    expect(model.cost.runs.some((run) => run.partial)).toBe(true);
+
+    // A range with no price at all raises no cost axis and draws no line.
     const unpriced = snapshotOf({
       series: [
         entity("claude-opus-4", [
@@ -282,35 +529,45 @@ describe("the Models page's chart model", () => {
         ]),
       ],
     });
-    const noCost = buildModelsRankingChartModel({ snapshot: unpriced, zone: UTC });
-    expect(noCost.hasCost).toBe(false);
-    expect(noCost.rightTicks).toEqual([]);
+    const bare = modelOf(unpriced);
+    const bareSvg = modelsRanking.renderModelUsageChartSvg(bare);
+    expect(bare.cost.hasNumeric).toBe(false);
+    expect(bareSvg).not.toContain("API-EQUIVALENT ($)");
+    expect(attributesOf("cost-line", bareSvg)).toHaveLength(0);
+    expect(attributesOf("tick-mark", bareSvg)).toHaveLength(0);
   });
 
-  it("ranks the legend by tokens and names the aggregate", () => {
-    const model = buildModelsRankingChartModel({ snapshot: snapshotOf(), zone: UTC });
+  it("ranks the legend by tokens and names each badge as 1.4.0 named it", () => {
+    const model = modelOf();
     const ranked = rankSeries(SERIES);
 
     expect(model.legend.map((entry) => entry.value)).toEqual(
       ranked.map((entry) => formatTokenCount(entry.tokens.total)),
     );
+    expect(model.legend.map((entry) => entry.seriesKey)).toEqual(
+      ranked.map((entry) => seriesKey(entry, "model")),
+    );
     expect(model.legend.at(-1)?.label).toBe("Other");
-    expect(model.legend.at(-1)?.fill).toBe("text-weaker");
-    expect(model.legend[0]?.fill).toBe("avatar-orange");
+    expect(model.legend.at(-1)?.fill).toBe(PALETTE.other);
+    expect(model.legend[0]?.fill).toBe(PALETTE.ranks[0]);
+    // The chart's own button name, exact count and all
+    // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:211`).
+    expect(model.legend[0]?.ariaLabel).toBe(
+      `Highlight ${model.legend[0]?.label}, ${formatExactCount(ranked[0]!.tokens.total)} tokens`,
+    );
+    // The aggregate explains itself on hover, as its `title` did.
+    expect(model.legend.at(-1)?.help).toContain("never dropped");
     // A model grouping has no provider mark to draw.
     for (const entry of model.legend) expect(entry.logoKey).toBeUndefined();
   });
 
   it("keeps each provider's own logo when the grouping is by provider", () => {
     const providerSeries: AnalyticsSeries[] = [
-      entity("anthropic", SERIES[0]!.buckets),
-      entity("openai", SERIES[1]!.buckets),
-      other(SERIES[2]!.buckets),
+      entity("anthropic", OPUS_BUCKETS),
+      entity("openai", CODEX_BUCKETS),
+      other(OTHER_BUCKETS),
     ];
-    const model = buildModelsRankingChartModel({
-      snapshot: snapshotOf({ dimension: "provider", series: providerSeries }),
-      zone: UTC,
-    });
+    const model = modelOf(snapshotOf({ dimension: "provider", series: providerSeries }));
 
     expect(model.dimension).toBe("provider");
     expect(model.legend[0]?.logoKey).toBe(resolveProviderPresentation("anthropic").logoKey);
@@ -320,16 +577,16 @@ describe("the Models page's chart model", () => {
     expect(model.title).toBe("Usage by provider");
   });
 
-  it("carries each bucket's rows and its exact total into the tooltip", () => {
+  it("carries each bucket's rows and its exact total into the reading", () => {
     const snapshot = snapshotOf();
-    const model = buildModelsRankingChartModel({ snapshot, zone: UTC });
+    const model = modelOf(snapshot);
     const ranked = rankSeries(snapshot.series);
-    const first = model.columns[0]!;
+    const first = model.readings[0]!;
     const estimate = combineEstimates(ranked.map((entry) => entry.buckets[0]!));
-
-    expect(first.head?.value).toBe(formatExactCount(estimate.total));
-    expect(first.head?.label).toMatch(/^\d{2}:\d{2} – \d{2}:\d{2}$/);
     const peers = ranked.flatMap((entry) => (entry.kind === "entity" ? [entry.identity] : []));
+
+    expect(first.head.value).toBe(formatExactCount(estimate.total));
+    expect(first.head.label).toMatch(/^\d{2}:\d{2} – \d{2}:\d{2}$/);
     expect(first.details.map((detail) => detail.label)).toEqual([
       ...ranked.map((entry) =>
         entry.kind === "other"
@@ -338,158 +595,894 @@ describe("the Models page's chart model", () => {
       ),
       "API-equivalent total",
     ]);
+    // A row holds the exact count and the estimate, and the ink the bar was drawn in.
     expect(first.details[0]?.value).toBe(
       `${formatExactCount(ranked[0]!.buckets[0]!.total)} · ${formatCostText(ranked[0]!.buckets[0]!)}`,
     );
+    expect(first.details[0]?.swatch?.fill).toBe(
+      ranked[0]!.kind === "other" ? PALETTE.other : PALETTE.ranks[0],
+    );
     expect(first.details.at(-1)?.value).toBe(formatCostText(estimate));
-    // The accessible name restates the whole bucket.
+    expect(first.details.at(-1)?.title).toBe(costValueTitle(estimate));
+    // The button's own name restates the whole bucket, range and all
+    // (`model-usage-chart.tsx:229-243`).
+    expect(first.ariaLabel.startsWith("Inspect ")).toBe(true);
+    expect(first.ariaLabel).toContain(" to ");
     expect(first.ariaLabel).toContain(`total ${formatExactCount(estimate.total)} tokens`);
-    expect(first.ariaLabel).toContain("API-equivalent total");
+    expect(first.ariaLabel).toContain(`API-equivalent total ${formatCostText(estimate)}`);
+  });
+
+  it("drops a bucket row whose series has no usage there", () => {
+    const series: AnalyticsSeries[] = [
+      entity("claude-opus-4", [
+        costed({ cacheRead: 1_000 }, 0.000002),
+        costed({}, 0),
+        costed({}, 0),
+        costed({}, 0),
+      ]),
+      entity("gpt-5-codex", [
+        costed({}, 0),
+        costed({ cacheRead: 500 }, 0.000002),
+        costed({}, 0),
+        costed({}, 0),
+      ]),
+    ];
+    const model = modelOf(snapshotOf({ series }));
+
+    // A zero series is absent from the bar and from the reading that describes it.
+    expect(model.readings[0]?.details.map((detail) => detail.label)).toEqual([
+      "claude-opus-4",
+      "API-equivalent total",
+    ]);
+    expect(model.readings[1]?.details.map((detail) => detail.label)).toEqual([
+      "gpt-5-codex",
+      "API-equivalent total",
+    ]);
   });
 
   it("captions an axis whose last bucket is unlabelled", () => {
-    // Forty-one buckets at this design width take a stride of three, which
-    // leaves the final bucket unlabelled: the caption names it instead.
+    // Forty-one buckets at this design width take a stride of three, which leaves
+    // the final bucket unlabelled: the caption names it instead.
     const boundaries: AnalyticsBucketBoundary[] = Array.from({ length: 41 }, (_, index) => ({
       startMs: FIRST_MS + index * HOUR_MS,
       endMs: FIRST_MS + (index + 1) * HOUR_MS,
     }));
     const series = SERIES.map(
-      (entry): AnalyticsSeries =>
-        entry.kind === "entity"
-          ? {
-              ...entry,
-              buckets: boundaries.map((_boundary, index) =>
-                costed({ cacheRead: 1_000 + index }, 0.000002),
-              ),
-            }
-          : { ...entry, buckets: boundaries.map(() => costed({ cacheRead: 10 }, 0.000002)) },
+      (entry): AnalyticsSeries => ({
+        ...entry,
+        buckets: boundaries.map((_boundary, index) =>
+          costed({ cacheRead: 1_000 + index, input: 40 }, 0.000002),
+        ),
+      }),
     );
-    const model = buildModelsRankingChartModel({
-      snapshot: snapshotOf({ buckets: boundaries, series }),
-      zone: UTC,
-    });
+    const model = modelOf(snapshotOf({ buckets: boundaries, series }));
     const geometry = buildModelChartGeometry(
       rankSeries(series),
       boundaries,
       DEFAULT_MODEL_USAGE_SIZE,
     );
+    const last = boundaries.at(-1)!;
 
+    // v1.4.0 captioned the range's *end instant*, one millisecond inside the last
+    // half-open bucket (`74e8fcfd:src/ui/format.ts:234-241`), so an hourly range ends
+    // at the last minute of its final hour rather than at the next hour's boundary.
     expect(
       axisRangeCaption(
-        model.columns.at(-1)!.head!.label.split(" – ").at(-1)!,
+        formatBucketTick(last.endMs - 1, "hour", UTC),
         boundaries.length,
         geometry.labelIndexes,
       ),
     ).toBe(model.caption);
     expect(model.caption).toMatch(/^Through \d{2}:\d{2}$/);
+    expect(model.caption).not.toBe(`Through ${formatBucketTick(last.endMs, "hour", UTC)}`);
   });
 
   it("says so when the answer carries no series yet", () => {
-    const model = buildModelsRankingChartModel({ snapshot: undefined, zone: UTC });
+    const model = modelsRanking.buildModelsRankingChartModel({
+      snapshot: undefined,
+      zone: UTC,
+      palette: PALETTE,
+    });
 
-    expect(model.columns).toEqual([]);
+    expect(model.readings).toEqual([]);
     expect(model.legend).toEqual([]);
     expect(model.figures).toEqual([]);
     expect(model.empty).toBe("No activity in this range.");
     expect(model.title).toBe("Usage by model");
+    // A page's own sentence wins, as the range chart's `emptyMessage` did.
+    expect(modelOf(snapshotOf({ series: [] }), { empty: "Nothing here." }).empty).toBe(
+      "Nothing here.",
+    );
+  });
+
+  it("carries the Models page's own two figures, or a page's figures in their place", () => {
+    const model = modelOf();
+
+    expect(model.figures.map((figure) => figure.label)).toEqual([
+      "Processed tokens",
+      "API-equivalent estimate",
+    ]);
+    expect(model.figures[0]?.emphasis).toBe("primary");
+    expect(model.figures[1]?.title).toBe(costValueTitle(snapshotOf().totals));
+
+    const replaced = modelOf(snapshotOf(), {
+      figures: [{ key: "sessions", label: "Sessions", value: "3" }],
+    });
+    expect(replaced.figures.map((figure) => figure.label)).toEqual(["Sessions"]);
+  });
+
+  it("keys a rebuild by the data, the inks, the size and the zone", () => {
+    const base = modelOf().version;
+    // A payload that is the same answers the same key, or every frame would decode.
+    expect(modelOf().version).toBe(base);
+    expect(modelOf(snapshotOf(), { palette: { ...PALETTE, other: "#ffffffff" } }).version).not.toBe(
+      base,
+    );
+    expect(
+      modelOf(snapshotOf(), { size: { ...DEFAULT_MODEL_USAGE_SIZE, width: 640 } }).version,
+    ).not.toBe(base);
+    // The zone dates every axis figure, so a payload in another zone is another figure.
+    expect(
+      modelsRanking.buildModelsRankingChartModel({
+        snapshot: snapshotOf(),
+        zone: () => 3600,
+        palette: PALETTE,
+      }).version,
+    ).not.toBe(base);
+    // A bucket whose total moved draws different bars, so it draws a new figure.
+    const moved: AnalyticsSeries[] = SERIES.map((entry, entryIndex) =>
+      entryIndex === 0
+        ? {
+            ...entry,
+            buckets: entry.buckets.map((bucket, index) =>
+              index === 0 ? { ...bucket, total: bucket.total + 1 } : bucket,
+            ),
+          }
+        : entry,
+    );
+    expect(modelOf(snapshotOf({ series: moved })).version).not.toBe(base);
+    // A subdivided child that moved redraws too: its slices are part of the picture.
+    const opus = SERIES[0]!;
+    const children = opus.kind === "entity" ? opus.childBuckets : undefined;
+    const shrunk: AnalyticsSeries[] = [
+      {
+        ...opus,
+        childBuckets: children?.map((bucket, index) =>
+          index === 0
+            ? bucket.map((slice) => ({ ...slice, tokens: { ...slice.tokens, total: 1 } }))
+            : bucket,
+        ),
+      } as AnalyticsSeries,
+      ...SERIES.slice(1),
+    ];
+    expect(modelOf(snapshotOf({ series: shrunk })).version).not.toBe(base);
   });
 });
 
-/* Render -------------------------------------------------------------------- */
+/* The figure ---------------------------------------------------------------- */
 
-describe("the Models page's chart render", () => {
-  it("draws ranked bars in rank ink, one tooltip per bucket", () => {
-    const model = buildModelsRankingChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const tree = renderModelsRankingChart(model);
-    const tooltips = nodesOf(tree, "tooltip");
+/**
+ * Two priced models over two hourly buckets: small enough to pin the whole document.
+ *
+ * This is the fixture a golden buys: one coordinate, one ink or one attribute that
+ * moves shows up as one line of the diff instead of passing every count in the file,
+ * and the picture is the contract, not the count of the elements in it.
+ */
+const GOLDEN_BOUNDARIES: AnalyticsBucketBoundary[] = [0, 1].map((index) => ({
+  startMs: FIRST_MS + index * HOUR_MS,
+  endMs: FIRST_MS + (index + 1) * HOUR_MS,
+}));
+const GOLDEN_A = [
+  costed({ cacheRead: 1_000, input: 200 }, 0.000002),
+  costed({ cacheRead: 800, input: 100 }, 0.000002),
+];
+const GOLDEN_B = [
+  costed({ cacheRead: 400, input: 50, output: 250 }, 0.000001),
+  costed({ input: 300 }, 0.000001),
+];
+const GOLDEN_SNAPSHOT = snapshotOf({
+  range: "24h",
+  window: { sinceMs: FIRST_MS, untilMs: FIRST_MS + 2 * HOUR_MS },
+  bucketUnit: "hour",
+  buckets: GOLDEN_BOUNDARIES,
+  series: [entity("claude-opus-4", GOLDEN_A), entity("gpt-5-codex", GOLDEN_B)],
+  sessionCount: 1,
+  stepCount: 2,
+});
 
-    expect(tooltips).toHaveLength(model.columns.length);
-    expect(textsOf(tree)).toContain(model.title);
-    expect(textsOf(tree)).toContain("Processed tokens");
+/**
+ * The whole document for two priced buckets, element for element.
+ *
+ * The figure is propped open by hand rather than written on one line: it is one 5 kB
+ * string, and a diff of one wrapped piece reads as the change it is.
+ */
+const GOLDEN =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 ' +
+  '900 260" role="img" aria-label="Usage by model. Stacked token usage by model, ' +
+  'with API-equivalent cost on the right axis."><line data-part="grid" x1="48" x2' +
+  '="842" y1="236" y2="236" stroke="#ffffff14" stroke-width="1"/><line data-part=' +
+  '"grid" x1="48" x2="842" y1="180" y2="180" stroke="#ffffff14" stroke-width="1"/' +
+  '><line data-part="grid" x1="48" x2="842" y1="124" y2="124" stroke="#ffffff14" ' +
+  'stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="68" y2="68" stro' +
+  'ke="#ffffff14" stroke-width="1"/><line data-part="grid" x1="48" x2="842" y1="1' +
+  '2" y2="12" stroke="#ffffff14" stroke-width="1"/><text data-part="axis" data-ax' +
+  'is="tokens" x="40" y="239" text-anchor="end" font-size="10" font-family="ui-sa' +
+  'ns-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fi' +
+  'll="#969696ff">0</text><text data-part="axis" data-axis="tokens" x="40" y="183' +
+  '" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
+  '-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">500</text>' +
+  '<text data-part="axis" data-axis="tokens" x="40" y="127" text-anchor="end" fon' +
+  't-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-var' +
+  'iant-numeric: tabular-nums" fill="#969696ff">1.0k</text><text data-part="axis"' +
+  ' data-axis="tokens" x="40" y="71" text-anchor="end" font-size="10" font-family' +
+  '="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-n' +
+  'ums" fill="#969696ff">1.5k</text><text data-part="axis" data-axis="tokens" x="' +
+  '40" y="15" text-anchor="end" font-size="10" font-family="ui-sans-serif, system' +
+  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">2' +
+  '.0k</text><text data-part="axis-title" data-axis="tokens" x="48" y="6" text-an' +
+  'chor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif"' +
+  ' style="font-variant-numeric: tabular-nums" fill="#969696ff" font-weight="550"' +
+  ' letter-spacing="0.06em">TOKEN USAGE</text><text data-part="axis-title" data-a' +
+  'xis="cost" x="842" y="6" text-anchor="end" font-size="10" font-family="ui-sans' +
+  '-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill' +
+  '="#ffb900ff" font-weight="550" letter-spacing="0.06em">API-EQUIVALENT ($)</tex' +
+  't><line data-part="tick-mark" x1="842" x2="846" y1="236" y2="236" stroke="#fff' +
+  'fff14" stroke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="180' +
+  '" y2="180" stroke="#ffffff14" stroke-width="1"/><line data-part="tick-mark" x1' +
+  '="842" x2="846" y1="124" y2="124" stroke="#ffffff14" stroke-width="1"/><line d' +
+  'ata-part="tick-mark" x1="842" x2="846" y1="68" y2="68" stroke="#ffffff14" stro' +
+  'ke-width="1"/><line data-part="tick-mark" x1="842" x2="846" y1="12" y2="12" st' +
+  'roke="#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="cost" x="' +
+  '850" y="239" text-anchor="start" font-size="10" font-family="ui-sans-serif, sy' +
+  'stem-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb900f' +
+  'f">0</text><text data-part="axis" data-axis="cost" x="850" y="183" text-anchor' +
+  '="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" sty' +
+  'le="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.001</text><text dat' +
+  'a-part="axis" data-axis="cost" x="850" y="127" text-anchor="start" font-size="' +
+  '10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-num' +
+  'eric: tabular-nums" fill="#ffb900ff">0.002</text><text data-part="axis" data-a' +
+  'xis="cost" x="850" y="71" text-anchor="start" font-size="10" font-family="ui-s' +
+  'ans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" f' +
+  'ill="#ffb900ff">0.003</text><text data-part="axis" data-axis="cost" x="850" y=' +
+  '"15" text-anchor="start" font-size="10" font-family="ui-sans-serif, system-ui,' +
+  ' sans-serif" style="font-variant-numeric: tabular-nums" fill="#ffb900ff">0.004' +
+  '</text><rect data-part="segment" data-series-key="model:known:claude-opus-4" d' +
+  'ata-bucket-index="0" x="103.58" y="101.6" width="285.84" height="134.4" rx="1"' +
+  ' ry="1" fill="#51a2ffff"/><rect data-part="segment" data-series-key="model:kno' +
+  'wn:gpt-5-codex" data-bucket-index="0" x="103.58" y="22.2" width="285.84" heigh' +
+  't="78.4" rx="1" ry="1" fill="#a684ffff"/><rect data-part="segment" data-series' +
+  '-key="model:known:claude-opus-4" data-bucket-index="1" x="500.58" y="135.2" wi' +
+  'dth="285.84" height="100.8" rx="1" ry="1" fill="#51a2ffff"/><rect data-part="s' +
+  'egment" data-series-key="model:known:gpt-5-codex" data-bucket-index="1" x="500' +
+  '.58" y="100.6" width="285.84" height="33.6" rx="1" ry="1" fill="#a684ffff"/><p' +
+  'ath data-part="cost-line" data-buckets="0-1" d="M 246.50 62.40 C 378.83 81.07 ' +
+  '511.17 99.73 643.50 118.40" fill="none" stroke="#ffb900ff" stroke-width="1.25"' +
+  ' stroke-linecap="round" stroke-linejoin="round"/><text data-part="axis" data-a' +
+  'xis="buckets" x="246.5" y="252" text-anchor="middle" font-size="10" font-famil' +
+  'y="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-' +
+  'nums" fill="#969696ff">09:00</text><text data-part="axis" data-axis="buckets" ' +
+  'x="643.5" y="252" text-anchor="middle" font-size="10" font-family="ui-sans-ser' +
+  'if, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#9' +
+  '69696ff">10:00</text></svg>';
 
-    const boxes = nodesOf(tree, "box");
-    for (const column of model.columns) {
-      for (const bar of column.bars) {
-        const match = boxes.find((node) => propsOf(node).key === bar.key)!;
-        expect(propsOf(match).fill).toBe(bar.fill);
-        expect(propsOf(match).h).toBe(`${bar.heightPct}%`);
-      }
-    }
+describe("the Models page's chart figure", () => {
+  it("is the golden document for two priced buckets", () => {
+    const model = modelOf(GOLDEN_SNAPSHOT);
 
-    // The trigger of each tooltip is the bucket column, named in full.
-    const children = tooltips[0]!.args[1] as unknown[];
-    const trigger = children[0] as FakeNode;
-    expect(propsOf(trigger).role).toBe("img");
-    expect(propsOf(trigger).label).toBe(model.columns[0]!.ariaLabel);
-    expect(textsOf(children[1])).toContain("API-equivalent total");
+    expect(modelsRanking.renderModelUsageChartSvg(model)).toBe(GOLDEN);
   });
 
-  it("draws the cost strip at the model's own values", () => {
-    const model = buildModelsRankingChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const tree = renderModelsRankingChart(model);
+  it("puts both axes, their ticks, the two titles and the bucket labels in the figure", () => {
+    const model = modelOf();
+    const svg = modelsRanking.renderModelUsageChartSvg(model);
+    const geometry = model.geometry;
 
-    expect(textsOf(tree)).toContain("API-EQUIVALENT ($)");
-    const cells = nodesOf(tree, "col").filter((node) =>
-      String(propsOf(node).key ?? "").endsWith("-cost-cell"),
-    );
-    expect(cells).toHaveLength(model.columns.length);
-    for (const column of model.columns) {
-      const cell = cells.find((node) => propsOf(node).key === `${column.key}-cost-cell`)!;
-      expect(propsOf(cell).label).toBe(`API-equivalent ${column.cost.text}`);
-    }
-    const bars = nodesOf(tree, "box").filter((node) =>
-      String(propsOf(node).key ?? "").endsWith("-cost-bar"),
-    );
-    expect(bars).toHaveLength(
-      model.columns.filter((column) => column.cost.heightPct !== undefined).length,
-    );
-    expect(propsOf(bars[0]!).h).toBe(`${model.columns[0]!.cost.heightPct}%`);
-  });
-
-  it("draws a provider's own mark in the legend, and the aggregate's swatch", () => {
-    const providerSeries: AnalyticsSeries[] = [
-      entity("anthropic", SERIES[0]!.buckets),
-      other(SERIES[2]!.buckets),
-    ];
-    const model = buildModelsRankingChartModel({
-      snapshot: snapshotOf({ dimension: "provider", series: providerSeries }),
-      zone: UTC,
+    // 1.4.0 drew them inside its `<svg>` (`model-usage-chart.tsx:410-500`), so they
+    // are inside the document here: axis text beside the image could not line up
+    // with a figure the host scales to the panel's width.
+    const grid = attributesOf("grid", svg);
+    expect(grid).toHaveLength(geometry.ticks.length);
+    geometry.ticks.forEach((tick, tickIndex) => {
+      expect(Number(grid[tickIndex]?.y1)).toBeCloseTo(tick.y, 2);
+      expect(Number(grid[tickIndex]?.x1)).toBeCloseTo(geometry.plot.left, 2);
+      expect(Number(grid[tickIndex]?.x2)).toBeCloseTo(geometry.plot.right, 2);
+      expect(grid[tickIndex]?.stroke).toBe(PALETTE.grid);
+      expect(svg).toContain(`>${formatTokenCount(tick.value)}</text>`);
     });
-    const tree = renderModelsRankingChart(model);
-
-    const icons = nodesOf(tree, "icon").map((node) => node.args[0]);
-    expect(icons).toContain(resolveProviderPresentation("anthropic").logoKey);
-    // The Other entry has no identity, so it draws the swatch box instead.
-    const swatches = nodesOf(tree, "box").filter((node) => propsOf(node).key === "swatch");
-    expect(swatches).toHaveLength(1);
-    expect(propsOf(swatches[0]!).fill).toBe("text-weaker");
+    expect(svg).toContain(">TOKEN USAGE</text>");
+    // The axis titles are 550 with 1.4.0's own tracking.
+    for (const attributes of attributesOf("axis-title", svg)) {
+      expect(attributes["font-weight"]).toBe("550");
+      expect(attributes["letter-spacing"]).toBe("0.06em");
+    }
+    // The bucket labels are the payload's own zone read back, under each slot's centre.
+    const ticks = attributesOf("axis", svg).filter((row) => row["data-axis"] === "buckets");
+    expect(ticks).toHaveLength(geometry.labelIndexes.length);
+    expect(Number(ticks[0]?.x)).toBeCloseTo(
+      geometry.slotX(geometry.labelIndexes[0]!) + geometry.slot / 2,
+      2,
+    );
+    expect(Number(ticks[0]?.y)).toBeCloseTo(model.size.height - 8, 2);
+    expect(ticks[0]?.["text-anchor"]).toBe("middle");
   });
 
-  it("places the page's own control beside the heading", () => {
-    const model = buildModelsRankingChartModel({ snapshot: snapshotOf(), zone: UTC });
+  it("draws the cost line as the overlay's own path, and a lone bucket as a short arm", () => {
+    const model = modelOf();
+    const svg = modelsRanking.renderModelUsageChartSvg(model);
+    const lines = attributesOf("cost-line", svg);
+
+    expect(lines).toHaveLength(model.cost.runs.length);
+    model.cost.runs.forEach((run, index) => {
+      const line = lines[index]!;
+      // The path is the shared module's monotone cubic, not a second interpolation.
+      expect(line.d).toBe(run.path);
+      expect(line.stroke).toBe(PALETTE.cost);
+      // `.qg-chart__cost-line`: 1.25 wide, round joins, no fill
+      // (`src/ui/styles.css:1393-1402`).
+      expect(line["stroke-width"]).toBe("1.25");
+      expect(line["stroke-linecap"]).toBe("round");
+      expect(line["stroke-linejoin"]).toBe("round");
+      expect(line.fill).toBe("none");
+      expect(line["data-partial"]).toBe(run.partial ? "true" : undefined);
+    });
+    // Four numeric buckets make one run and no isolated mark.
+    expect(model.cost.isolated).toHaveLength(0);
+    expect(attributesOf("cost-isolated", svg)).toHaveLength(0);
+
+    // A numeric bucket with no numeric neighbour on either side is an arm, never a dot
+    // (`model-usage-chart.tsx:520-535`).
+    const lone = snapshotOf({
+      series: [
+        entity("claude-opus-4", [
+          costed({ cacheRead: 100 }, null),
+          costed({ cacheRead: 200 }, null),
+          costed({ cacheRead: 300 }, 0.000002),
+          costed({ cacheRead: 400 }, null),
+        ]),
+      ],
+    });
+    const isolated = modelOf(lone);
+    expect(isolated.cost.isolated).toHaveLength(1);
+    expect(isolated.cost.runs).toHaveLength(0);
+    const [arm] = attributesOf("cost-isolated", modelsRanking.renderModelUsageChartSvg(isolated));
+    const point = isolated.cost.isolated[0]!;
+    expect(Number(arm?.x1)).toBeCloseTo(point.x - 3, 2);
+    expect(Number(arm?.x2)).toBeCloseTo(point.x + 3, 2);
+    expect(Number(arm?.y1)).toBeCloseTo(point.y!, 2);
+    expect(Number(arm?.y1)).toBe(Number(arm?.y2));
+    expect(arm?.["data-status"]).toBe("priced");
+    expect(arm?.["stroke-width"]).toBe("1.5");
+  });
+});
+
+/* Emphasis and subdivision --------------------------------------------------- */
+
+describe("the Models page's chart emphasis", () => {
+  it("quietens every other series and the cost line while one badge is emphasised", () => {
+    const model = modelOf();
+    const first = model.legend[0]!;
+    const quiet = segmentsOf(modelsRanking.renderModelUsageChartSvg(model));
+    const emphasised = segmentsOf(modelsRanking.renderModelUsageChartSvg(model, first.seriesKey));
+    const svg = modelsRanking.renderModelUsageChartSvg(model, first.seriesKey);
+
+    expect(quiet.every((rect) => rect.opacity === undefined)).toBe(true);
+    quiet.forEach((rect, index) => {
+      // `.qg-chart[data-highlight] .qg-chart__segment:not([data-highlighted="true"])`
+      // (`src/ui/styles.css:1370-1372`): the others quiet, the active one does not.
+      const expected = rect["data-series-key"] === first.seriesKey ? undefined : "0.42";
+      expect(emphasised[index]?.opacity).toBe(expected);
+    });
+    // The line keeps its true geometry and only its tone moves
+    // (`src/ui/styles.css:1994-2001`), and the axis that annotates it with it.
+    const [line] = attributesOf("cost-line", svg);
+    expect(line?.stroke).toBe(PALETTE.costQuiet);
+    const costFigures = attributesOf("axis", svg).filter((row) => row["data-axis"] === "cost");
+    expect(costFigures.length).toBeGreaterThan(0);
+    for (const figure of costFigures) expect(figure.fill).toBe(PALETTE.costQuiet);
+    const costTitle = attributesOf("axis-title", svg).find((row) => row["data-axis"] === "cost");
+    expect(costTitle?.fill).toBe(PALETTE.costQuiet);
+    // The token axis is not the emphasised thing and keeps its own ink.
+    const tokenFigures = attributesOf("axis", svg).filter((row) => row["data-axis"] === "tokens");
+    for (const figure of tokenFigures) expect(figure.fill).toBe(PALETTE.axisText);
+  });
+
+  it("divides the active series' bars into the payload's children", () => {
+    const model = modelOf();
+    const opus = model.legend.find((entry) => entry.seriesKey === "model:known:claude-opus-4")!;
+    const svg = modelsRanking.renderModelUsageChartSvg(model, opus.seriesKey);
+    const slices = slicesOf(svg);
+
+    // Two children in every bucket of the emphasised series, and none anywhere else.
+    const buckets = model.geometry.bars.length;
+    expect(slices).toHaveLength(buckets * 2);
+    for (const slice of slices) {
+      expect(slice["data-slice-kind"]).toBe("child");
+      expect(slice["data-series-key"]).toBe(opus.seriesKey);
+      // A slice's ink is its parent's: the subdivision never borrows another rank.
+      expect(slice.fill).toBe(PALETTE.ranks[0]);
+      // The neutral shade ladder, top to bottom, from `model-chart-composition.ts`.
+      expect(Number(slice["fill-opacity"])).toBeGreaterThan(0.5);
+      expect(Number(slice["fill-opacity"])).toBeLessThanOrEqual(0.95);
+      expect(slice.stroke).toBeUndefined();
+    }
+    const firstBucket = slices.filter((slice) => slice["data-bucket-index"] === "0");
+    expect(firstBucket.map((slice) => slice["data-child-key"])).toEqual([
+      entityKey("provider", { kind: "known", id: "anthropic" }),
+      entityKey("provider", { kind: "known", id: "openai" }),
+    ]);
+    // The envelope keeps its exact geometry and only its own fill quietens.
+    const envelope = segmentsOf(svg).find(
+      (rect) => rect["data-series-key"] === opus.seriesKey && rect["data-bucket-index"] === "0",
+    )!;
+    expect(envelope["fill-opacity"]).toBe("0.32");
+    // Slices and envelope tile: the first slice starts at the envelope's bottom edge,
+    // the second at the first's top, and the two heights are the envelope's own.
+    const segment = model.geometry.bars[0]!.segments.find(
+      (candidate) => candidate.seriesIndex === 0,
+    )!;
+    expect(Number(firstBucket[0]?.height) + Number(firstBucket[1]?.height)).toBeCloseTo(
+      segment.height,
+      6,
+    );
+    expect(Number(firstBucket[0]?.y) + Number(firstBucket[0]?.height)).toBeCloseTo(
+      segment.y + segment.height,
+      6,
+    );
+    expect(Number(firstBucket[1]?.y) + Number(firstBucket[1]?.height)).toBeCloseTo(
+      Number(firstBucket[0]?.y),
+      6,
+    );
+  });
+
+  it("marks the slice the breakdown selects, and quiets its siblings", () => {
+    const model = modelOf();
+    const opus = model.legend.find((entry) => entry.seriesKey === "model:known:claude-opus-4")!;
+    const inspected = {
+      child: {
+        seriesKey: opus.seriesKey,
+        childKey: entityKey("provider", { kind: "known", id: "openai" }),
+      },
+    };
+    const svg = modelsRanking.renderModelUsageChartSvg(model, opus.seriesKey, inspected);
+    const slices = slicesOf(svg);
+
+    // `data-highlighted` and the volley of opacities are 1.4.0's own three rules:
+    // an unselected slice quiets to 0.38 (`styles.css:1354-1362`) and the selected
+    // one takes the text ink as a one-unit stroke (`styles.css:1364-1368`).
+    for (const slice of slices) {
+      const selected = slice["data-child-key"] === inspected.child.childKey;
+      expect(slice["data-highlighted"]).toBe(String(selected));
+      expect(slice.opacity).toBe(selected ? undefined : "0.38");
+      expect(slice.stroke).toBe(selected ? PALETTE.highlight : undefined);
+      expect(slice["stroke-width"]).toBe(selected ? "1" : undefined);
+    }
+    // The selection belongs to the emphasised series: a frame without the emphasis
+    // draws no slices at all, selected or not.
+    expect(slicesOf(modelsRanking.renderModelUsageChartSvg(model))).toHaveLength(0);
+  });
+
+  it("subdivides the aggregate by its hidden parents, not by the opposite dimension", () => {
+    const model = modelOf();
+    const aggregate = model.legend.at(-1)!;
+    const svg = modelsRanking.renderModelUsageChartSvg(model, aggregate.seriesKey);
+    const slices = slicesOf(svg);
+
+    expect(aggregate.label).toBe("Other");
+    expect(slices.length).toBeGreaterThan(0);
+    for (const slice of slices) {
+      expect(slice["data-slice-kind"]).toBe("parent");
+      expect(slice.fill).toBe(PALETTE.other);
+      expect(slice["data-parent-key"]).toBeDefined();
+      expect(slice["data-child-key"]).toBeUndefined();
+    }
+    expect(slices[0]?.["data-parent-key"]).toBe(
+      entityKey("model", { kind: "known", id: "gemini-3-pro" }),
+    );
+  });
+
+  it("keeps the parent envelope when a sole hidden parent is selected", () => {
+    // One hidden parent cannot divide into slices: 1.4.0 emphasised the aggregate's
+    // own bar instead, and quietened it when the selected parent was another row.
+    const series: AnalyticsSeries[] = [
+      entity("claude-opus-4", OPUS_BUCKETS),
+      other(OTHER_BUCKETS, undefined, [
+        [{ identity: { kind: "known", id: "gemini-3-pro" }, tokens: OTHER_BUCKETS[0]! }],
+        [{ identity: { kind: "known", id: "gemini-3-pro" }, tokens: OTHER_BUCKETS[1]! }],
+        [{ identity: { kind: "known", id: "gemini-3-pro" }, tokens: OTHER_BUCKETS[2]! }],
+        [{ identity: { kind: "known", id: "gemini-3-pro" }, tokens: OTHER_BUCKETS[3]! }],
+      ]),
+    ];
+    const model = modelOf(snapshotOf({ series }));
+    const aggregate = model.legend.at(-1)!;
+    const sole = {
+      parent: {
+        seriesKey: aggregate.seriesKey,
+        parentKey: entityKey("model", { kind: "known", id: "gemini-3-pro" }),
+      },
+    };
+    const svg = modelsRanking.renderModelUsageChartSvg(model, aggregate.seriesKey, sole);
+
+    expect(slicesOf(svg)).toHaveLength(0);
+    const envelope = segmentsOf(svg).find(
+      (rect) => rect["data-series-key"] === aggregate.seriesKey,
+    )!;
+    // Selected: the aggregate *is* the row under the pointer, so it stays at full ink.
+    expect(envelope.opacity).toBeUndefined();
+
+    // A selection that names no parent in this payload selects nothing at all.
+    const stray = modelsRanking.renderModelUsageChartSvg(model, aggregate.seriesKey, {
+      parent: {
+        seriesKey: aggregate.seriesKey,
+        parentKey: entityKey("model", { kind: "known", id: "grok-5" }),
+      },
+    });
+    expect(
+      segmentsOf(stray).find((rect) => rect["data-series-key"] === aggregate.seriesKey)?.opacity,
+    ).toBe(undefined);
+  });
+
+  it("keys the variant by the emphasis and the selection, so two figures are two keys", () => {
+    expect(modelsRanking.modelChartVariant(undefined, undefined)).toBe("||");
+    expect(modelsRanking.modelChartVariant("model:known:claude-opus-4", undefined)).not.toBe(
+      modelsRanking.modelChartVariant(undefined, undefined),
+    );
+    expect(
+      modelsRanking.modelChartVariant("model:known:claude-opus-4", {
+        child: { seriesKey: "model:known:claude-opus-4", childKey: "provider:known:openai" },
+      }),
+    ).toContain("provider:known:openai");
+  });
+});
+
+/* The surface --------------------------------------------------------------- */
+
+/** The box that owns the surface: the figure's own frame. */
+function plotBox(node: unknown): RenderedNode {
+  const drawn = allOf(node, "box").find((rendered) =>
+    childrenOf(rendered).some((child) => (child as RenderedNode | null)?.kind === "surface"),
+  );
+  expect(drawn).toBeDefined();
+  return drawn as RenderedNode;
+}
+
+/** A hover handler, as the fake library recorded it. */
+function hoverOf(node: RenderedNode): (event: { kind: "hover"; entered: boolean }) => void {
+  return propsOf(node).onHover as (event: { kind: "hover"; entered: boolean }) => void;
+}
+
+describe("the Models page's chart surface", () => {
+  it("draws one focusable transparent column per bucket, named as 1.4.0 named it", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const tree = view.render(model);
+
+    const hits = hitColumns(tree);
+    expect(hits).toHaveLength(model.readings.length);
+    model.readings.forEach((reading, index) => {
+      const props = propsOf(hits[index]!);
+      // v1.4.0's `<li class="qg-chart__hit">`: one per bucket, reachable by Tab,
+      // labelled with the whole bucket (`model-usage-chart.tsx:609`).
+      expect(props.label).toBe(reading.ariaLabel);
+      expect(props.focusable).toBe(true);
+      expect(props.w).toBe("full");
+      expect(props.h).toBe("full");
+    });
+    // The figure is one image, fitted proportionally and named like its `<svg>` was.
+    const figure = surfaceProps(tree);
+    expect(figure.fit).toBe("contain");
+    expect(figure.w).toBe("full");
+    expect(figure.h).toBe("full");
+    expect(figure.image).toEqual({ id: 1 });
+    expect(figure.label).toBe(model.label);
+    expect(figure.label).toContain("Stacked token usage by model, with API-equivalent cost");
+    view.dispose();
+  });
+
+  it("shapes the plot box as the figure, and insets the columns in the plot's own units", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const plot = model.geometry.plot;
+    const byKey = (key: string) =>
+      descendants(view.render(model)).find(
+        (rendered) => (rendered.args[0] as { key?: string } | undefined)?.key === key,
+      );
+
+    // The insets below are chart units only when the box is the drawing's own shape;
+    // `contain` centres what it fits, so any other box letterboxes it.
+    expect(propsOf(plotBox(view.render(model))).aspect).toBeCloseTo(
+      model.size.width / model.size.height,
+      10,
+    );
+    // 1.4.0 inset its hit container by the plot's margins and placed each hit over its
+    // own slot (`74e8fcfd:src/ui/chart-layout.ts:5-27`). The weights are those same
+    // units, so the four spacers and the columns add up to the figure exactly.
+    expect(propsOf(byKey("above-plot")!).grow).toBe(plot.top);
+    expect(propsOf(byKey("plot-band")!).grow).toBe(plot.height);
+    expect(propsOf(byKey("left-axis")!).grow).toBe(plot.left);
+    expect(propsOf(byKey("right-axis")!).grow).toBe(model.size.width - plot.right);
+    expect(propsOf(byKey("below-plot")!).grow).toBe(model.size.height - plot.bottom);
+    const columnProps = propsOf(byKey("models-ranking-columns")!);
+    expect(columnProps.grow).toBe(plot.width);
+    expect(columnProps.gap).toBe(0);
+    expect(columnProps.cols).toBe(model.readings.length);
+    view.dispose();
+  });
+
+  it("opens one tooltip on the inspected bucket, with its rows, swatches and estimate footer", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const model = modelOf();
+    const idle = allOf(view.render(model), "tooltip")[0]!;
+    const idleProps = propsOf(idle);
+    // Nothing is inspected, so nothing shows and a bare hover opens nothing.
+    expect(idleProps.open).toBe(false);
+    expect(idleProps.disabled).toBe(true);
+    expect(idleProps.side).toBe("top");
+
+    hoverOf(hitColumns(view.render(model))[1]!)({ kind: "hover", entered: true });
+    expect(view.inspected()).toBe(1);
+    expect(fires).toHaveLength(1);
+
+    const shown = allOf(view.render(model), "tooltip")[0]!;
+    const props = propsOf(shown);
+    expect(props.open).toBe(true);
+    expect(props.disabled).toBe(false);
+    const body = childrenOf(shown)[1];
+    const lines = texts(body);
+    const reading = model.readings[1]!;
+    expect(lines).toContain(reading.head.label);
+    expect(lines).toContain(reading.head.value);
+    for (const detail of reading.details) {
+      expect(lines).toContain(detail.label);
+      expect(lines).toContain(detail.value);
+    }
+    // The estimate's own qualification is a hover on its figure, as `costValueTitle`
+    // was on 1.4.0's footer (`model-usage-chart.tsx:666-676`).
+    const footerValue = allOf(body, "text").at(-1)!;
+    expect(String(footerValue.args[0])).toBe(reading.details.at(-1)?.value);
+    expect(propsOf(footerValue).help).toBe(reading.details.at(-1)?.title);
+    // Every row that has a swatch is drawn in the ink its bar was drawn with.
+    const swatches = allOf(body, "box").filter((rendered) => propsOf(rendered).key === "swatch");
+    expect(swatches).toHaveLength(
+      reading.details.filter((detail) => detail.swatch !== undefined).length,
+    );
+    expect(propsOf(swatches[0]!).fill).toBe(reading.details[0]?.swatch?.fill);
+    // The tooltip cost a node, not a decode.
+    expect(images.created).toHaveLength(1);
+    view.dispose();
+  });
+
+  it("clears the reading when the pointer leaves the inspected column", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const model = modelOf();
+    const hoverAt = (index: number) => hoverOf(hitColumns(view.render(model))[index]!);
+
+    hoverAt(2)({ kind: "hover", entered: true });
+    expect(view.inspected()).toBe(2);
+    // Passing over another column reads that one: one reading after another, never a
+    // blank frame between them.
+    hoverAt(1)({ kind: "hover", entered: true });
+    expect(view.inspected()).toBe(1);
+    // Leaving a column that is no longer the inspected one changes nothing.
+    hoverAt(2)({ kind: "hover", entered: false });
+    expect(view.inspected()).toBe(1);
+    hoverAt(1)({ kind: "hover", entered: false });
+    expect(view.inspected()).toBeUndefined();
+    expect(fires).toHaveLength(3);
+    view.dispose();
+  });
+
+  it("inspects a bucket on a press, which is the keyboard's way in", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const press = propsOf(hitColumns(view.render(model))[1]!).onPress as () => void;
+
+    // A box reports no focus arriving, so a Tab plus Enter or Space is what inspects
+    // a column from the keyboard: 1.4.0's `onFocus` had no host event.
+    press();
+    expect(view.inspected()).toBe(1);
+    const body = texts(childrenOf(allOf(view.render(model), "tooltip")[0]!)[1]);
+    expect(body).toContain(model.readings[1]!.head.value);
+    view.dispose();
+  });
+
+  it("emphasises a series while its badge is hovered, and pins it on a press", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const model = modelOf();
+    const first = model.legend[0]!;
+    const second = model.legend[1]!;
+    /** A legend badge: the row the frame drew around the entry's own key. */
+    const badge = (index: number) =>
+      allOf(view.render(model), "row").find((rendered) =>
+        rendered.args.some(
+          (arg) => (arg as { key?: string } | undefined)?.key === model.legend[index]!.key,
+        ),
+      )!;
+
+    // The frame draws 1.4.0's badge border only where the emphasis asks for it
+    // (`src/ui/styles.css:1838-1841`).
+    expect(propsOf(badge(0)).border).toBeUndefined();
+    expect(propsOf(badge(0)).label).toBe(first.ariaLabel);
+
+    hoverOf(badge(0))({ kind: "hover", entered: true });
+    expect(view.emphasis()).toBe(first.seriesKey);
+    expect(propsOf(badge(0)).border).toBe("border-weak");
+    expect(propsOf(badge(1)).border).toBeUndefined();
+    // Moving between badges is one emphasis after another, not a quiet frame.
+    hoverOf(badge(1))({ kind: "hover", entered: true });
+    expect(view.emphasis()).toBe(second.seriesKey);
+    hoverOf(badge(0))({ kind: "hover", entered: false });
+    expect(view.emphasis()).toBe(second.seriesKey);
+    hoverOf(badge(1))({ kind: "hover", entered: false });
+    expect(view.emphasis()).toBeUndefined();
+
+    // A press pins it, so it survives the pointer leaving; a second press releases it.
+    (propsOf(badge(0)).onPress as () => void)();
+    expect(view.emphasis()).toBe(first.seriesKey);
+    expect(propsOf(badge(0)).selected).toBe(true);
+    hoverOf(badge(1))({ kind: "hover", entered: true });
+    // The pointer's emphasis outranks the pin, as 1.4.0's `activeSeries` did.
+    expect(view.emphasis()).toBe(second.seriesKey);
+    hoverOf(badge(1))({ kind: "hover", entered: false });
+    expect(view.emphasis()).toBe(first.seriesKey);
+
+    // A press on the plot clears the pin, as 1.4.0's chart-wide click did.
+    (propsOf(hitColumns(view.render(model))[0]!).onPress as () => void)();
+    expect(view.emphasis()).toBeUndefined();
+    expect(fires.length).toBeGreaterThan(0);
+    view.dispose();
+  });
+
+  it("never rebuilds the figure on a pointer move", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const hoverAt = (index: number) => hoverOf(hitColumns(view.render(model))[index]!);
+
+    view.render(model);
+    hoverAt(0)({ kind: "hover", entered: true });
+    view.render(model);
+    hoverAt(1)({ kind: "hover", entered: true });
+    hoverAt(1)({ kind: "hover", entered: false });
+    view.render(model);
+
+    // Moving over the plot changes the tooltip and the inspection, never the picture.
+    expect(images.created).toHaveLength(1);
+    expect(view.inspected()).toBeUndefined();
+    view.dispose();
+  });
+
+  it("holds at most two figures: the quiet one and the emphasised one", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const first = model.legend[0]!;
+    const second = model.legend[1]!;
+
+    view.render(model);
+    view.render(model);
+    // The same data is the same version: one decode, however many frames draw it.
+    expect(images.created).toHaveLength(1);
+
+    view.hover(first.seriesKey);
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    // Both are held while the badge is emphasised, because leaving it swaps back.
+    expect(images.released).toHaveLength(0);
+
+    view.hover(undefined);
+    view.render(model);
+    // Back to the quiet figure, which was never freed: no third decode.
+    expect(images.created).toHaveLength(2);
+    expect(images.released).toHaveLength(0);
+
+    view.hover(second.seriesKey);
+    view.render(model);
+    // A third figure replaces the first emphasised one, and the release follows the
+    // decode — the frame that swaps images still has one to draw
+    // (`opencode.d.ts:10699`).
+    expect(images.created).toHaveLength(3);
+    expect(images.order.slice(-2)).toEqual(["FromSvg", "Release"]);
+    expect(images.released).toHaveLength(1);
+
+    view.dispose();
+    expect(images.released).toHaveLength(3);
+    // Disposing twice is what a view's `dispose` and its owner's both do.
+    view.dispose();
+    expect(images.released).toHaveLength(3);
+  });
+
+  it("frees both figures when the payload moves, and only after the new ones exist", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const first = model.legend[0]!;
+
+    view.hover(first.seriesKey);
+    view.render(model);
+    view.render(modelOf(snapshotOf({ buckets: BOUNDARIES.slice(0, 3) })));
+
+    // Two decodes for the new payload, then the two old figures go.
+    expect(images.created).toHaveLength(4);
+    expect(images.order.slice(-4)).toEqual(["FromSvg", "FromSvg", "Release", "Release"]);
+    view.dispose();
+  });
+
+  it("retries a figure the image cache refused instead of caching the refusal", () => {
+    const images = fakeImages(1);
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const first = view.render(model);
+    expect(images.order).toEqual(["FromSvg"]);
+    expect(surfaceProps(first).image).toBeUndefined();
+    // `Images.FromSvg` answers `null` when it will not decode the document
+    // (`opencode.d.ts:10687`): that is not a settled figure.
+    const second = view.render(model);
+    expect(images.order).toEqual(["FromSvg", "FromSvg"]);
+    expect(surfaceProps(second).image).toEqual({ id: 1 });
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
+  it("draws the caption under the plot, and the empty sentence instead of one", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const boundaries: AnalyticsBucketBoundary[] = Array.from({ length: 41 }, (_, index) => ({
+      startMs: FIRST_MS + index * HOUR_MS,
+      endMs: FIRST_MS + (index + 1) * HOUR_MS,
+    }));
+    const series = SERIES.map(
+      (entry): AnalyticsSeries => ({
+        ...entry,
+        buckets: boundaries.map((_boundary, index) =>
+          costed({ cacheRead: 1_000 + index }, 0.000002),
+        ),
+      }),
+    );
+    const long = modelOf(snapshotOf({ buckets: boundaries, series }));
+    expect(long.caption).toBeDefined();
+    expect(texts(view.render(long))).toContain(long.caption);
+    expect(images.created).toHaveLength(1);
+
+    const empty = modelsRanking.buildModelsRankingChartModel({
+      snapshot: undefined,
+      zone: UTC,
+      palette: PALETTE,
+    });
+    const tree = view.render(empty);
+    expect(texts(tree)).toContain("No activity in this range.");
+    // No plot at all: no surface to decode, no columns to tab through, and the
+    // figure the previous payload held is freed.
+    expect(allOf(tree, "surface")).toHaveLength(0);
+    expect(hitColumns(tree)).toHaveLength(0);
+    expect(images.created).toHaveLength(1);
+    expect(images.released).toHaveLength(1);
+    view.dispose();
+  });
+
+  it("places the page's Provider|Model switch beside the heading, through the actions slot", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
     const control = hostUi.segmented({ items: [] });
-    const tree = renderModelsRankingChart(model, { actions: [control] });
+    const tree = view.render(model, { actions: [control] });
 
-    expect(nodesOf(tree, "segmented")).toHaveLength(1);
-    expect(nodesOf(tree, "text").some((node) => node.args[0] === model.title)).toBe(true);
-  });
-
-  it("draws the empty sentence instead of a plot when there is no series", () => {
-    const tree = renderModelsRankingChart(
-      buildModelsRankingChartModel({ snapshot: undefined, zone: UTC }),
+    // 1.4.0 put the switch in the chart's own actions slot
+    // (`74e8fcfd:src/ui/views/models.tsx:139-160`), so the control travels with the
+    // frame rather than beside it.
+    const head = allOf(tree, "row").find(
+      (rendered) =>
+        (rendered.args[1] as { key?: string } | undefined)?.key === "models-ranking-head",
     );
-
-    expect(textsOf(tree)).toContain("No activity in this range.");
-    expect(nodesOf(tree, "tooltip")).toHaveLength(0);
-  });
-
-  it("keeps the series keys the legend and the bars share", () => {
-    const model = buildModelsRankingChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const ranked = rankSeries(SERIES);
-
-    expect(model.legend.map((entry) => entry.key)).toEqual(
-      ranked.map((entry) => `legend-${seriesKey(entry, "model")}`),
-    );
+    expect(head).toBeDefined();
+    expect(allOf(head, "segmented")).toHaveLength(1);
+    expect(texts(head)).toContain(model.title);
+    view.dispose();
   });
 });

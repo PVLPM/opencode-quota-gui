@@ -19,6 +19,8 @@ import {
   AXIS_FONT_FAMILY,
   AXIS_FONT_SIZE,
   AXIS_TEXT_STYLE,
+  AXIS_TITLE_TYPE,
+  axisFigure,
   axisFigureAttributes,
   CHART_OVERLAY,
   chartFigureBox,
@@ -102,6 +104,34 @@ describe("the SVG document", () => {
     expect(AXIS_FONT_SIZE).toBe(10);
     expect(AXIS_FONT_FAMILY).toBe("ui-sans-serif, system-ui, sans-serif");
     expect(AXIS_TEXT_STYLE).toBe("font-variant-numeric: tabular-nums");
+  });
+
+  it("sets an axis title's own weight and tracking, and nothing else", () => {
+    // `.qg-chart__axis-title` (`74e8fcfd:src/ui/styles.css:1473-1479`): 550 with a
+    // `0.06em` tracking on the axis' own 10 px. A title's words are already upper
+    // case, so the rule's `text-transform` has nothing to add.
+    expect(AXIS_TITLE_TYPE).toEqual([
+      ["font-weight", 550],
+      ["letter-spacing", "0.06em"],
+    ]);
+    // It rides on an axis figure, after the axis' own type and before anything the
+    // caller adds, so a title cannot disagree with the ticks beside it.
+    const title = axisFigure({
+      part: "axis-title",
+      axis: "cost",
+      x: 842,
+      y: 6,
+      anchor: "end",
+      fill: "#ffb900ff",
+      content: "API-EQUIVALENT ($)",
+      extra: AXIS_TITLE_TYPE,
+    });
+    expect(title).toBe(
+      '<text data-part="axis-title" data-axis="cost" x="842" y="6" text-anchor="end" ' +
+        'font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" ' +
+        'style="font-variant-numeric: tabular-nums" fill="#ffb900ff" font-weight="550" ' +
+        'letter-spacing="0.06em">API-EQUIVALENT ($)</text>',
+    );
   });
 
   it("pins a chart's own markup to the four edges of the figure's box", () => {
