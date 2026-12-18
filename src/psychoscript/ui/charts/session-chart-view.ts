@@ -119,11 +119,23 @@ const POINT_RADIUS = 3;
  */
 const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 16, align: "center", wrap: true });
 const LEGEND_ENTRY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center", minW: 0 });
-/** A series swatch: 8×8 at the series' own ink, as 1.4.0's `.qg-legend__swatch` was. */
-const SWATCH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 8, h: 8, radius: 2 });
-/** One dash of a cumulative curve's swatch: 1.4.0's `2px dashed` rule, in two parts. */
-const DASH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 5, h: 2, radius: 1 });
-const MARK: UiBoxProps = Object.freeze<UiBoxProps>({ w: 7, h: 7 });
+/**
+ * A series swatch: 10 points square with a 2-point radius, as 1.4.0's
+ * `.qg-legend__swatch` was (`74e8fcfd:src/ui/styles.css:1853-1859`).
+ */
+const SWATCH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 10, h: 10, radius: 2 });
+/**
+ * A cumulative curve's swatch, as 1.4.0's `.qg-legend__swatch--dashed` drew it: a
+ * 16-point rule 2 points thick (`74e8fcfd:src/ui/styles.css:1861-1867`). A host draws
+ * no border, so the rule is two dashes whose span and 2-point gap make up the 16.
+ */
+const DASH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 7, h: 2, radius: 1 });
+/**
+ * A marker's glyph: 8 points square, the size 1.4.0's `.qg-legend__mark` gave the
+ * diamond, the hollow square and the filled one
+ * (`74e8fcfd:src/ui/styles.css:1444-1450`).
+ */
+const MARK: UiBoxProps = Object.freeze<UiBoxProps>({ w: 8, h: 8 });
 const TOTALS: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 14, align: "center", wrap: true });
 
 /**

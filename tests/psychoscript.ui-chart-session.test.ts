@@ -1426,9 +1426,19 @@ describe("the session chart's surface", () => {
     const dashes = childrenOf(childrenOf(own)[0] as RenderedNode) as RenderedNode[];
     expect(dashes).toHaveLength(2);
     expect(propsOf(dashes[0]!).fill).toBe(PALETTE.own);
+    // 1.4.0's own sizes: a series swatch is a 10-point square
+    // (`74e8fcfd:src/ui/styles.css:1853-1859`), a marker glyph an 8-point one
+    // (`:1444-1450`), and the dashed swatch a 16-point rule 2 points thick (`:1861-1867`).
+    expect(propsOf(dashes[0]!).w).toBe(7);
+    expect(propsOf(dashes[0]!).h).toBe(2);
+    expect(dashes.reduce((width, dash) => width + Number(propsOf(dash).w), 0) + 2).toBe(16);
+    const context = entries.find((entry) => propsOf(entry).key === "legend-context")!;
+    const contextSwatch = propsOf(childrenOf(context)[0] as RenderedNode);
+    expect([contextSwatch.w, contextSwatch.h, contextSwatch.radius]).toEqual([10, 10, 2]);
     const diamond = entries.find((entry) => propsOf(entry).key === "legend-model")!;
     const swatch = childrenOf(diamond)[0] as RenderedNode;
     expect(propsOf(swatch).rotate).toBe(45);
+    expect([propsOf(swatch).w, propsOf(swatch).h]).toEqual([8, 8]);
     expect(propsOf(swatch).fill).toBe(PALETTE.markerText);
     const effort = allOf(tree, "box").find((rendered) => propsOf(rendered).key === "legend-effort");
     expect(effort).toBeUndefined();
