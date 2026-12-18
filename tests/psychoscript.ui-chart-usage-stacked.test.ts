@@ -1411,6 +1411,15 @@ describe("the Analytics range chart's emphasis", () => {
       (rendered) => typeof propsOf(rendered).fill === "string",
     );
     expect(propsOf(swatch!).fill).toBe(model.legend[0]!.fill);
+    // And the share beside the label is 13, the entry's own size: 1.4.0's
+    // `.qg-legend__value` set only tabular figures and a colour
+    // (`74e8fcfd:src/ui/styles.css:1874-1877`), so the figure inherited
+    // `font-size: var(--font-size-small)` from the item (`:1820`,
+    // `74e8fcfd:src/native/native.css:342`) rather than a row's 12.
+    const figure = descendants(badges()[0]!).find(
+      (rendered) => rendered.kind === "text" && propsOf(rendered).key === "value",
+    );
+    expect(propsOf(figure!).size).toBe(13);
 
     // Pressing it again unpins it, so the same press resets the bars.
     (pinned.onPress as () => void)();

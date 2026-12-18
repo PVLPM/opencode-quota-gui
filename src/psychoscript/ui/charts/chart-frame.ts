@@ -149,6 +149,21 @@ export const LEGEND_LABEL: UiTextProps = Object.freeze<UiTextProps>({
   color: "text-base",
 });
 /**
+ * A legend entry's figure: the entry's own size too, one rank louder.
+ *
+ * 1.4.0's `.qg-legend__value` set only `font-variant-numeric` and a colour
+ * (`74e8fcfd:src/ui/styles.css:1874-1877`), so the figure it drew — the Models
+ * badge's token count (`74e8fcfd:src/ui/components/model-usage-chart.tsx:303`) and
+ * the Usage legend's share (`74e8fcfd:src/ui/components/usage-chart.tsx:298`) —
+ * inherited the entry's `font-size: var(--font-size-small)` (`:1820`), 13 px
+ * (`74e8fcfd:src/native/native.css:342`). A row's `VALUE` is 12 (`../design.ts`),
+ * which is right beside a label of its own size and one point small here.
+ */
+const LEGEND_VALUE: UiTextProps = Object.freeze<UiTextProps>({
+  ...VALUE,
+  size: 13,
+});
+/**
  * A provider's own mark in a legend entry.
  *
  * 1.4.0 drew it beside the swatch, 14 px (`74e8fcfd:src/ui/styles.css:2003-2007`):
@@ -620,7 +635,7 @@ function legendEntry(item: ChartLegendItem, control: boolean): UiNode {
       truncate: true,
       ...(item.help === undefined ? {} : { help: item.help }),
     }),
-    item.value === undefined ? null : ui.text(item.value, VALUE, { key: "value" }),
+    item.value === undefined ? null : ui.text(item.value, LEGEND_VALUE, { key: "value" }),
   ]);
 }
 

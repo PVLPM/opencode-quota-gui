@@ -1532,6 +1532,12 @@ describe("the Models page's chart surface", () => {
     // holding a gutter, so the label follows the swatch directly.
     expect(modelBadge[1]).toBeNull();
     expect(propsOf(modelBadge[2]!).key).toBe("label");
+    // The figure is the entry's own size too: 1.4.0's `.qg-legend__value` set no
+    // size of its own (`74e8fcfd:src/ui/styles.css:1874-1877`), so the count it drew
+    // (`model-usage-chart.tsx:303`) inherited the item's 13 (`:1820`,
+    // `native.css:342`) rather than the 12 a row's figure beside a label takes.
+    expect(propsOf(modelBadge[3]!).key).toBe("value");
+    expect(propsOf(modelBadge[3]!).size).toBe(13);
     view.dispose();
   });
 
