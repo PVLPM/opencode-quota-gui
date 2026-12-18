@@ -371,16 +371,23 @@ function windowChartNode(
     }),
   );
   const view = host.view(`usage:${account.accountKey}:${window.rowId}`);
+  const utcOffsets =
+    snapshot.utcOffsets === undefined || snapshot.utcOffsets.length === 0
+      ? undefined
+      : snapshot.utcOffsets;
   return view.render({
     window,
     accountLabel,
     mode: input.preferences.percentMode,
     range: snapshot.range,
     nowMs: snapshot.generatedAtMs,
-    // `UsageSnapshot` carries a zone name, not an offset table, and the window
-    // VM has no `Intl` to read one from a name; the window's own offset is the
-    // zone every other date in this port is drawn in (`./surface.ts:264-265`).
-    offsetAt: surface.windowOffset,
+    // The payload's table is the server zone, which is what 1.4.0 dated the
+    // chart's axis in. A server older than the field (`UsageSnapshot.utcOffsets`
+    // is additive) can only provide the window's own offset, which is what this
+    // card has always drawn (`./surface.ts:166`, `:275-276`); the table is also
+    // what keys the figure's rebuild (`./charts/usage-step-chart-view.ts:399-437`).
+    offsetAt: utcOffsets === undefined ? surface.windowOffset : surface.zoneOf(utcOffsets),
+    ...(utcOffsets === undefined ? {} : { utcOffsets }),
     ...(sessions === undefined ? {} : { sessions }),
     ...(weeks === undefined ? {} : { weeks }),
     ...(runway === undefined ? {} : { runway }),

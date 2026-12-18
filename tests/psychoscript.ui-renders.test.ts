@@ -425,6 +425,68 @@ const USAGE: UsageSnapshot = {
   imports: [],
 };
 
+/**
+ * `USAGE` with its one window moved onto `axis`: two readings inside the span,
+ * so the figure is drawn and its ticks can be read back from the SVG.
+ */
+function usageOnAxis(axis: { startMs: number; endMs: number }): Partial<UsageSnapshot> {
+  const account = USAGE.accounts[0] as UsageSnapshot["accounts"][number];
+  const window = account.windows[0] as UsageSnapshot["accounts"][number]["windows"][number];
+  return {
+    generatedAtMs: axis.endMs,
+    span: { startMs: axis.startMs, endMs: axis.endMs },
+    accounts: [
+      {
+        ...account,
+        windows: [
+          {
+            ...window,
+            axis,
+            coverage: { observedMs: axis.endMs - axis.startMs, sampleCount: 2 },
+            points: [
+              {
+                startMs: axis.startMs,
+                endMs: axis.startMs,
+                remainingPercent: 80,
+                sampleCount: 1,
+                source: "opencode-poll",
+              },
+              {
+                startMs: axis.endMs,
+                endMs: axis.endMs,
+                remainingPercent: 60,
+                sampleCount: 1,
+                source: "opencode-poll",
+              },
+            ],
+            links: [{ kind: "observed" }],
+            intervals: [
+              {
+                fromPoint: 0,
+                toPoint: 1,
+                startMs: axis.startMs,
+                endMs: axis.endMs,
+                previousRemainingPercent: 80,
+                currentRemainingPercent: 60,
+                link: "observed",
+                burnPercentPoints: 20,
+                attributedBurnPercentPoints: 0,
+                unattributedBurnPercentPoints: 20,
+                activity: [],
+              },
+            ],
+            totals: {
+              observedBurnPercentPoints: 20,
+              attributedBurnPercentPoints: 0,
+              unattributedBurnPercentPoints: 20,
+            },
+          },
+        ],
+      },
+    ],
+  };
+}
+
 /** The quota answer the session header draws and the panel's tab lists. */
 const QUOTA: QuotaSnapshot = {
   generatedAtMs: 1_700_000_000_000,
@@ -2099,6 +2161,82 @@ describe("the Usage tab's cards", () => {
     const analytics = await renderPanelSettled(harness);
     expect(hasControl(analytics, "usage-range")).toBe(false);
     expect(controlOf(analytics, "range").label).toBe("Time range");
+  });
+
+  it("dates the Usage axis in the server's zone, not the window's", async () => {
+    // The payload's table is the server's zone; the window runs two hours ahead
+    // of UTC, so a tick at either value says which side the date came from.
+    const serverZone = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: serverZone.service },
+        windowOffset: 7200,
+        usage: { utcOffsets: AHEAD_ONE_HOUR },
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+
+    // The fixture's axis runs 18:26:40Z–22:13:20Z on 13–14 November 2023. An
+    // hour ahead reads 19:26 at the start and 23:13 at the end; the window's own
+    // two hours would read 20:26 and 00:13 (`74e8fcfd:src/ui/views/usage.tsx:98`).
+    expect(serverZone.documents[0]).toContain("19:26");
+    expect(serverZone.documents[0]).toContain("23:13");
+    expect(serverZone.documents[0]).not.toContain("20:26");
+    expect(serverZone.documents[0]).not.toContain("00:13");
+
+    // A server older than the field has no table to offer, and the card keeps
+    // drawing in the window's own offset, exactly as it did before it existed.
+    const older = countingImages();
+    const olderHarness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: older.service },
+        windowOffset: 7200,
+        usage: { utcOffsets: undefined },
+      },
+    );
+    showTab(olderHarness, "usage");
+    await renderPanelSettled(olderHarness);
+    expect(older.documents[0]).toContain("20:26");
+    expect(older.documents[0]).toContain("00:13");
+  });
+
+  it("switches the Usage axis offset at a DST change the table names", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    // 00:00Z–20:00Z on 29 March 2026: the whole axis is inside 36 hours, so the
+    // ticks print clocks, and Europe/London's clocks go forward at 01:00Z.
+    const axis = { startMs: Date.UTC(2026, 2, 29, 0, 0), endMs: Date.UTC(2026, 2, 29, 20, 0) };
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: images.service },
+        usage: {
+          ...usageOnAxis(axis),
+          utcOffsets: [
+            { fromMs: axis.startMs - 86_400_000, offsetSeconds: 0 },
+            { fromMs: Date.UTC(2026, 2, 29, 1, 0), offsetSeconds: 3600 },
+          ],
+        },
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+
+    // The start tick is still GMT (`00:00`); the middle and end ticks are past
+    // the change and read BST (`11:00`, `21:00`). One offset for the whole axis
+    // would read `01:00`/`12:00`/`21:00` or `00:00`/`10:00`/`20:00`.
+    expect(images.documents[0]).toContain("00:00");
+    expect(images.documents[0]).toContain("11:00");
+    expect(images.documents[0]).toContain("21:00");
+    expect(images.documents[0]).not.toContain("10:00");
+    expect(images.documents[0]).not.toContain("20:00");
   });
 
   it("keeps one live chart image per drawn placement, through a range change and a card's disappearance", async () => {
