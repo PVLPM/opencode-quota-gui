@@ -38,7 +38,13 @@ import type {
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
 import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
-import type { UsageActivitySnapshot, UsageSnapshot } from "../src/contracts/usage.js";
+import type {
+  UsageActivitySnapshot,
+  UsageActivityWindowTotals,
+  UsageImportedActivity,
+  UsageImportHarness,
+  UsageSnapshot,
+} from "../src/contracts/usage.js";
 import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
 import { createDataTokens } from "../src/psychoscript/data/tokens.js";
@@ -48,7 +54,7 @@ import type {
   CacheObserverModelMismatch,
   CacheObserverRuntime,
 } from "../src/shared/cache-observer-runtime.js";
-import { createFakeTheme, themeAnswers } from "./helpers/psychoscript-theme.js";
+import { A_THEME, createFakeTheme, themeAnswers } from "./helpers/psychoscript-theme.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 /* The fake view ------------------------------------------------------------- */
@@ -1923,24 +1929,82 @@ describe("the panel's navigation", () => {
  */
 function countingImages() {
   let next = 0;
+  const documents: string[] = [];
+  const order: string[] = [];
   const created: { id: number }[] = [];
   const released: { id: number }[] = [];
   return {
     service: {
-      FromSvg(_svg: string): { id: number } {
+      FromSvg(svg: string): { id: number } {
         next += 1;
         const image = { id: next };
+        documents.push(svg);
+        order.push("FromSvg");
         created.push(image);
         return image;
       },
       Release(image: unknown): void {
+        order.push("Release");
         released.push(image as { id: number });
       },
     },
     created,
     released,
+    documents,
+    order,
     live: () => created.length - released.length,
   };
+}
+
+/** The Usage fixture's one window row: the same key both of the tab's reads use. */
+const FIVE_HOUR_ROW = "openai#window:five_hour" as RowId;
+
+/**
+ * The recorded activity one interval of the Usage fixture's window holds, in the
+ * shape the enrichment answers with. The interval's bounds are the plotted
+ * interval's own, so `recordedTotals` accepts it without a retained payload
+ * (`src/psychoscript/ui/usage-cards.ts:296-335`).
+ */
+function recordedInterval(total: number): UsageActivityWindowTotals {
+  return {
+    rowId: FIVE_HOUR_ROW,
+    intervals: [
+      {
+        index: 0,
+        startMs: 1_699_940_000_000,
+        endMs: 1_699_960_000_000,
+        tokens: tokens(total, 0.2),
+        stepCount: 2,
+        incomplete: false,
+      },
+    ],
+  };
+}
+
+/** The enrichment answer for the fixture card, with one window's totals. */
+function recordedActivity(total: number): Partial<UsageActivitySnapshot> {
+  return {
+    accounts: [{ ...ACTIVITY.accounts[0], windows: [recordedInterval(total)] }],
+  };
+}
+
+/** One harness's imported section, in the shape `usage-imported` drew. */
+function importedSection(harness: UsageImportHarness, total: number): UsageImportedActivity {
+  return {
+    harness,
+    span: { startMs: 1_699_000_000_000, endMs: 1_700_000_000_000 },
+    models: [],
+    totals: tokens(total, 0.1),
+    stepCount: 1,
+    incomplete: false,
+  };
+}
+
+/** The chart surface's props: the handlers this test file drives. */
+function chartSurfaceOf(tree: unknown): Record<string, unknown> {
+  const surface = nodesOf(tree, "surface")[0];
+  if (surface === undefined) throw new Error("no chart surface in the rendered tree");
+  return surface.args[0] as Record<string, unknown>;
 }
 
 /** The Usage legend, word for word (`74e8fcfd:src/ui/views/usage.tsx:13-24`). */
@@ -1967,6 +2031,12 @@ describe("the Usage tab's cards", () => {
     const positions = order.map((text) => texts.indexOf(text));
     expect(positions.every((index) => index >= 0)).toBe(true);
     expect([...positions].sort((left, right) => left - right)).toEqual(positions);
+
+    // 1.4.0 kept the `·` out of the accessible name (`aria-hidden` in
+    // `CardAccountMeta`); contract 1.21 has no hidden-text flag, so the text's
+    // `label` is the plan alone.
+    const plan = nodesOf(tree, "text").find((node) => node.args[0] === "· Plus");
+    expect((plan?.args[2] as { label?: string } | undefined)?.label).toBe("Plus");
 
     // The one legend below every card, never one per card.
     for (const sentence of USAGE_LEGEND)
@@ -2071,6 +2141,185 @@ describe("the Usage tab's cards", () => {
     placements = nodesOf(tree, "surface").length;
     expect(placements).toBe(0);
     expect(images.live()).toBe(0);
+  });
+
+  it("repaints the crosshair and the readout on a pointer move without decoding the figure again", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness({}, {}, { charts: { theme, images: images.service } });
+    showTab(harness, "usage");
+    const tree = await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(1);
+
+    // The inspected step is the second reading, whose 80 -> 62 fall is the
+    // fixture's measured change (`USAGE` above).
+    const move = chartSurfaceOf(tree).onPointerMove as
+      | ((event: { inside: boolean; nx: number; ny: number }) => void)
+      | undefined;
+    expect(move).toBeTypeOf("function");
+    move?.({ inside: true, nx: 0.75, ny: 0.5 });
+
+    // The panel's memo covers the charts' own inspection generation, so the very
+    // next frame draws what the pointer chose.
+    const repainted = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(repainted)).toContain("Change of allowance");
+    // A pointer move is a node over the kept figure: it asked for no decode.
+    expect(images.created).toHaveLength(1);
+    expect(images.live()).toBe(1);
+  });
+
+  it("repaints the crosshair and the readout on a keyboard inspection without decoding the figure again", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness({}, {}, { charts: { theme, images: images.service } });
+    showTab(harness, "usage");
+    const tree = await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(1);
+
+    // `End` takes the last step, which is the fixture's measured fall.
+    const keys = chartSurfaceOf(tree).onKeyDown as ((event: { key: string }) => void) | undefined;
+    expect(keys).toBeTypeOf("function");
+    keys?.({ key: "End" });
+
+    const repainted = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(repainted)).toContain("Change of allowance");
+    // The keyboard's step is the readable one too: the surface names it.
+    const name = chartSurfaceOf(repainted).label as string;
+    expect(name).toContain("observed change");
+    expect(name).toContain("Remaining 62.00%");
+    // One figure, still: the key moved the crosshair, not the chart.
+    expect(images.created).toHaveLength(1);
+    expect(images.live()).toBe(1);
+  });
+
+  it("re-decodes every Usage figure in the new palette after a theme change", async () => {
+    const images = countingImages();
+    const answers = themeAnswers();
+    const { theme, changed } = createFakeTheme(answers);
+    const harness = createHarness({}, {}, { charts: { theme, images: images.service } });
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+
+    // The grid ink is what a figure writes into its SVG (`usageStep.grid`).
+    expect(images.documents[0]).toContain(answers["border-base"]);
+    expect(images.live()).toBe(1);
+
+    answers["border-base"] = "#404040ff";
+    changed.emit(A_THEME);
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    // 1.4.0's colours were CSS and changed with the theme; an image carries the
+    // colours it was decoded with, so the figure is decoded once more - and the
+    // release follows the new decode (`Images.Release` frees what nothing draws).
+    expect(images.order).toEqual(["FromSvg", "FromSvg", "Release"]);
+    expect(images.documents[1]).toContain("#404040ff");
+    expect(images.live()).toBe(1);
+  });
+
+  it("gives the Usage figures back on a tab switch, and decodes them again on return", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness({}, {}, { charts: { theme, images: images.service } });
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+    expect(images.live()).toBe(1);
+
+    // The frame that builds Quota draws no chart, so the sweep at its end frees
+    // the Usage placement (`src/psychoscript/ui/charts/chart-host.ts:13-16`).
+    showTab(harness, "quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(images.live()).toBe(0);
+
+    showTab(harness, "usage");
+    const back = await renderPanelSettled(harness);
+    expect(nodesOf(back, "surface")).toHaveLength(1);
+    expect(images.live()).toBe(1);
+  });
+
+  it("waits for the history payload of the range before starting the Usage activity read", async () => {
+    const harness = createHarness();
+    harness.hold("usage");
+    showTab(harness, "usage");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    // 1.4.0 started the enrichment only once `displayed() !== undefined`, so a
+    // slow history read never delays or re-triggers the chart read
+    // (`74e8fcfd:src/ui/routes.tsx:572-581`).
+    expect(harness.countOf("usage")).toBe(1);
+    expect(harness.countOf("usageActivity")).toBe(0);
+
+    harness.release("usage");
+    await harness.settleReads();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("usageActivity")).toBe(1);
+  });
+
+  it("marks the latest balance and the recorded figures busy while a newer read is on its way", async () => {
+    const harness = createHarness({}, {}, { activity: recordedActivity(4321) });
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+
+    harness.hold("usage");
+    harness.hold("usageActivity");
+    // A local history write re-reads both of the tab's answers; their last
+    // answers stay on screen while the new requests are in flight
+    // (`74e8fcfd:src/ui/routes.tsx:607-611`).
+    harness.tokens.invalidate({ topic: "quota.changed", scope: "usage-history", at: 1 });
+    const refreshing = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    const labels = nodesOf(refreshing, "loader").map(
+      (node) => (node.args[0] as { label?: string }).label,
+    );
+    expect(labels).toContain("Updating the latest observed balance");
+    expect(labels).toContain("Updating recorded tokens and cost");
+
+    harness.release();
+    await harness.settleReads();
+  });
+
+  it("adds the recorded totals a window's own intervals carry to its header", async () => {
+    // 4321 tokens is the interval's own total; the card's totals are 800, so the
+    // figure can only come from `recordedTotals`.
+    const harness = createHarness({}, {}, { activity: recordedActivity(4321) });
+    showTab(harness, "usage");
+    const texts = textsOf(await renderPanelSettled(harness));
+
+    expect(texts.join("\n")).toContain("4.3k tokens");
+    // The monitored burn is still the history's, drawn beside the recorded sum
+    // (`74e8fcfd:src/ui/components/usage-window-chart.tsx:465-480`).
+    expect(texts).toContain("Monitored 18% usage");
+  });
+
+  it("keeps an imported harness section only when no card of its quota provider covers it", async () => {
+    const harness = createHarness(
+      {},
+      {},
+      {
+        activity: {
+          importedActivity: [importedSection("claude-code", 500), importedSection("codex", 700)],
+        },
+      },
+    );
+    showTab(harness, "usage");
+    const tree = await renderPanelSettled(harness);
+    const regions = regionsOf(tree);
+
+    // Claude Code bills `claude-agent`, which this answer has no card for, so its
+    // history keeps its own section; Codex bills the OpenAI card above it
+    // (`74e8fcfd:src/ui/components/usage-imported.tsx:11-32`).
+    const data = harness.surface.reads.usageActivityFor("current").data();
+    expect(data?.importedActivity).toHaveLength(2);
+    expect(regions).toContain(
+      "Imported from Claude Code — recorded activity, not attributed to quota",
+    );
+    expect(regions).not.toContain(
+      "Imported from Codex — recorded activity, not attributed to quota",
+    );
+    expect(regions).not.toContain(
+      "Imported from Codex - recorded activity, not attributed to quota",
+    );
+    // And the figures really are drawn, not only the section.
+    expect(textsOf(tree)).toContain("No imported token activity in this range.");
   });
 });
 
