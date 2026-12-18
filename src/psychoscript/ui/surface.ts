@@ -69,12 +69,14 @@ export interface Surface {
   readonly sessions: SessionsService | undefined;
   /**
    * What a panel that draws charts needs from the window, or nothing on a host
-   * that exposes no `Theme` or no `Images`.
+   * that exposes no `Theme` or no `Images` — or whose theme cannot resolve an ink
+   * at setup.
    *
    * Both are required and neither is stood in for: a figure is an image decoded
    * from inks the theme resolved (`./charts/chart-palette.ts`), so a window that
    * has one service and not the other draws no chart rather than a chart in
-   * colours no theme chose.
+   * colours no theme chose, and a theme that throws when it is first asked leaves
+   * the window with no chart rather than with a palette it never answered for.
    */
   readonly charts: ChartWorkspace | undefined;
   /**
@@ -204,7 +206,10 @@ export function createSurface(options: SurfaceOptions): Surface {
   };
   // The charts' inks and the cache that decodes their figures. A host that
   // exposes one of the two services and not the other draws no chart: the inks
-  // and the image are the same figure, and neither has a stand-in.
+  // and the image are the same figure, and neither has a stand-in. Nor does a
+  // theme that cannot resolve an ink at setup: the palette service answers
+  // nothing then, and the window keeps its panel, its strip and its settings
+  // page without a chart in them.
   const charts: ChartWorkspace | undefined =
     options.theme === undefined || options.images === undefined
       ? undefined
@@ -424,14 +429,17 @@ export function createSurface(options: SurfaceOptions): Surface {
  *
  * `charts.dispose` is what releases that service, so the subscriber's lifetime is
  * the surface's: the surface is created once per window and disposed once with it
- * (`../init.ts`).
+ * (`../init.ts`). A theme that cannot answer at setup leaves the service absent,
+ * and this with it: the window then draws no chart, exactly as it does on a host
+ * that exposes no `Theme` or no `Images`, and no subscriber outlives the attempt.
  */
 function createChartWorkspace(
   theme: ThemeService,
   images: ImagesService,
   fire: () => void,
-): ChartWorkspace {
+): ChartWorkspace | undefined {
   const palettes = createChartPalette({ theme, fire });
+  if (palettes === undefined) return undefined;
   return {
     images,
     fire,

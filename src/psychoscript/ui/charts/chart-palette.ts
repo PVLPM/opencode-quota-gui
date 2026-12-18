@@ -111,8 +111,8 @@ export interface ChartPalettes {
  * plugin's variable block, and its `prefers-color-scheme: dark` block restated the
  * same five (`:80-84`), so there is no light variant to choose between. The
  * category each hex belongs to is what `TokenStack` keys
- * (`src/contracts/dashboard.ts:180-186`), which is also the order the stack draws
- * them in (`src/ui/format.ts:44-51`).
+ * (`src/contracts/dashboard.ts:180-186`), which is also the order the stack and
+ * its legend draw them in (`TOKEN_CATEGORIES`, `74e8fcfd:src/ui/format.ts:23-29`).
  */
 const TOKEN_INK: Readonly<Record<keyof TokenStack, string>> = Object.freeze({
   cacheRead: "#51a2ff",
@@ -185,10 +185,10 @@ function hexChannels(value: string): [number, number, number, number] | undefine
  *
  * The mix is 1.4.0's formula (`:3917`) applied to the tokens its two variables
  * became, so it invents no colour: every channel is a weighted average of two
- * answers the theme gave, and the result is opaque unless both answers had alpha.
- * An answer that is not a hex colour leaves `under` — one of the two inks rather
- * than a third one — because the host contract says `Resolve` answers a hex and a
- * host that breaks it still leaves a readable plot.
+ * answers the theme gave, alpha included, so the result is opaque only when both
+ * answers were opaque. An answer that is not a hex colour leaves `under` — one of
+ * the two inks rather than a third one — because the host contract says `Resolve`
+ * answers a hex and a host that breaks it still leaves a readable plot.
  */
 function mixStage(under: string, over: string): string {
   const below = hexChannels(under);
@@ -363,6 +363,11 @@ function digestOf(text: string): string {
  * the snapshot it had — the last inks a reader saw, never a half-resolved one — and
  * still asks for the frame, because the theme did change and something that reads
  * `view.dark` may need to draw again.
+ *
+ * A *first* build that fails is the other case, and it has no snapshot to keep:
+ * `createChartPalette` then answers nothing, and answers it before it connects, so
+ * the window draws no chart at all — never a figure in inks no theme chose — and
+ * leaves no subscriber for a window that would have to release it.
  */
 export interface ChartPaletteService {
   /** The chart inks of the theme in force. */
@@ -380,10 +385,19 @@ export interface ChartPaletteOptions {
   readonly fire: () => void;
 }
 
-export function createChartPalette(options: ChartPaletteOptions): ChartPaletteService {
+export function createChartPalette(options: ChartPaletteOptions): ChartPaletteService | undefined {
   const resolve: ChartInkResolver = (token) => options.theme.Resolve(token);
-  let palette = buildChartPalette(resolve);
-  let digest = chartPaletteDigest(palette);
+  let palette: ChartPalettes;
+  let digest: string;
+  try {
+    palette = buildChartPalette(resolve);
+    digest = chartPaletteDigest(palette);
+  } catch {
+    // A theme that throws at setup is the same answer as no theme at all: no
+    // snapshot, no stand-in inks, and nothing connected, so the caller draws no
+    // chart rather than one in colours no host chose.
+    return undefined;
+  }
   let connection: Connection | undefined;
   try {
     connection = options.theme.Changed.Connect(() => {
