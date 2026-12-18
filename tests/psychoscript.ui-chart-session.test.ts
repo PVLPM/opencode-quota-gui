@@ -209,10 +209,16 @@ function modelOf(
 /** One node the fake library handed back: its kind and the arguments it took. */
 type RenderedNode = ReturnType<typeof hostUi.box>;
 
-const HOST_LIBRARY = { ...hostUi };
+/** `ui.surface`: the props whole, so a test can read what was drawn. */
+function surface(props: Record<string, unknown>): RenderedNode {
+  return { kind: "surface", args: [props] };
+}
+
+const HOST_LIBRARY = { ...hostUi, surface };
 
 let restoreHostLibrary: () => void;
 let chart: typeof import("../src/psychoscript/ui/charts/session-chart.js");
+let viewModule: typeof import("../src/psychoscript/ui/charts/session-chart-view.js");
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -227,11 +233,68 @@ beforeAll(async () => {
     loader._load = load;
   };
   chart = await import("../src/psychoscript/ui/charts/session-chart.js");
+  viewModule = await import("../src/psychoscript/ui/charts/session-chart-view.js");
 });
 
 afterAll(() => {
   restoreHostLibrary();
 });
+
+/* Reading the tree and the document ----------------------------------------- */
+
+function childrenOf(node: unknown): unknown[] {
+  if (node === null || typeof node !== "object") return [];
+  const args = (node as RenderedNode).args;
+  const last = args[args.length - 1];
+  return Array.isArray(last) ? last : [];
+}
+
+function descendants(node: unknown): RenderedNode[] {
+  const found: RenderedNode[] = [];
+  const visit = (current: unknown): void => {
+    if (current === null || typeof current !== "object") return;
+    const rendered = current as RenderedNode;
+    if (typeof rendered.kind !== "string") return;
+    found.push(rendered);
+    for (const child of childrenOf(rendered)) visit(child);
+  };
+  visit(node);
+  return found;
+}
+
+function allOf(node: unknown, kind: string): RenderedNode[] {
+  return descendants(node).filter((rendered) => rendered.kind === kind);
+}
+
+/** A node's props: every plain-object argument it was given, style and all. */
+function propsOf(node: RenderedNode): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  for (const arg of node.args) {
+    if (typeof arg !== "object" || arg === null || Array.isArray(arg)) continue;
+    if (typeof (arg as { kind?: unknown }).kind === "string") continue;
+    Object.assign(merged, arg);
+  }
+  return merged;
+}
+
+function texts(node: unknown): string[] {
+  return allOf(node, "text").map((rendered) => String(rendered.args[0]));
+}
+
+/** The one surface in a tree, as the props it was given. */
+function surfaceProps(node: unknown): Record<string, unknown> {
+  const drawn = allOf(node, "surface");
+  expect(drawn).toHaveLength(1);
+  return propsOf(drawn[0]!);
+}
+
+/** The hit slots: the focusable, transparent boxes over the plot. */
+function hitSlots(node: unknown): RenderedNode[] {
+  return allOf(node, "box").filter((rendered) => {
+    const props = propsOf(rendered);
+    return props.focusable === true && props.fill === "#00000000";
+  });
+}
 
 /**
  * Every element of one part, as the attributes the document spells
@@ -938,3 +1001,297 @@ const GOLDEN =
   '" y="236" text-anchor="start" font-size="9" font-family="ui-sans-serif, system' +
   '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff" f' +
   'ont-weight="550" letter-spacing="0.02em">Steps</text></svg>';
+
+/* The surface --------------------------------------------------------------- */
+
+describe("the session chart's surface", () => {
+  it("draws one focusable transparent slot per step, named as 1.4.0 named it", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const tree = view.render(inputOf());
+
+    const slots = hitSlots(tree);
+    expect(slots).toHaveLength(model.readings.length);
+    model.readings.forEach((reading, index) => {
+      const props = propsOf(slots[index]!);
+      // 1.4.0's slider `aria-valuetext`: the whole reading of one step.
+      expect(props.label).toBe(reading.ariaLabel);
+      expect(props.focusable).toBe(true);
+      // The slots tile the plot, so no pointer position is a step of its own.
+      expect(props.w).toBe(`${reading.slot.width}%`);
+    });
+    // The figure is one image, fitted proportionally, named like its `<svg>` was.
+    const figure = surfaceProps(tree);
+    expect(figure.fit).toBe("contain");
+    expect(figure.image).toEqual({ id: 1 });
+    expect(figure.label).toBe(model.label);
+    view.dispose();
+  });
+
+  it("shapes the plot box as the figure, so a slot sits over its own step", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const frame = plotFrame(view.render(inputOf()));
+    const style = propsOf(frame);
+    const plot = model.geometry.plot;
+
+    // The shares below are shares of the drawing only when the box is the drawing's
+    // own shape; `contain` centres what it fits, so any other box letterboxes it.
+    expect(style.aspect).toBeCloseTo(model.size.width / model.size.height, 10);
+    expect(style.focusable).toBe(true);
+    expect(style.keys).toEqual(["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"]);
+    // 1.4.0's own name and orientation for the surface it inspected through.
+    expect(style.label).toBe("Inspect session steps");
+    // The slots are the plot's inset, in the plot's own shares: the axis strips stay
+    // out of the hit area, as 1.4.0's absolutely placed surface did.
+    const band = descendants(view.render(inputOf())).find(
+      (rendered) =>
+        (rendered.args[0] as { key?: string } | undefined)?.key === "session-chart-slots-band",
+    );
+    expect(band).toBeDefined();
+    expect(propsOf(band!).h).toBe(`${(plot.height / model.size.height) * 100}%`);
+    const inner = descendants(view.render(inputOf())).find(
+      (rendered) =>
+        (rendered.args[0] as { key?: string } | undefined)?.key === "session-chart-slots-plot",
+    );
+    expect(inner).toBeDefined();
+    expect(propsOf(inner!).w).toBe(`${(plot.width / model.size.width) * 100}%`);
+    view.dispose();
+  });
+
+  it("opens the tooltip on the inspected step, with that step's own reading", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const tree = view.render(inputOf());
+    const tooltips = allOf(tree, "tooltip");
+
+    expect(tooltips).toHaveLength(1);
+    expect(propsOf(tooltips[0]!).open).toBe(false);
+    expect(propsOf(tooltips[0]!).disabled).toBe(true);
+
+    hover(hitSlots(tree)[1]!, true);
+    const open = view.render(inputOf());
+    const tip = allOf(open, "tooltip")[0]!;
+    expect(propsOf(tip).open).toBe(true);
+    expect(propsOf(tip).disabled).toBe(false);
+    const body = texts(childrenOf(tip)[1]);
+    const reading = model.readings[1]!;
+    expect(body).toContain("Step 2");
+    // The model this step ran on, since the session used more than one.
+    expect(body).toContain(reading.head.value);
+    for (const detail of [...reading.series, ...reading.timing]) {
+      expect(body).toContain(detail.label);
+      expect(body).toContain(detail.value);
+    }
+    // One head row, one row per series and timing detail, no note on this step.
+    expect(allOf(childrenOf(tip)[1], "row")).toHaveLength(
+      1 + reading.series.length + reading.timing.length,
+    );
+    view.dispose();
+  });
+
+  it("names the switch and the compaction in the reading they belong to", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const tree = view.render(inputOf());
+
+    hover(hitSlots(tree)[2]!, true);
+    const body = texts(childrenOf(allOf(view.render(inputOf()), "tooltip")[0]!)[1]);
+    expect(body).toContain("Model changed from openai/gpt-5-codex to anthropic/claude-opus-4");
+    expect(body).toContain("Compaction 09:15:00");
+    view.dispose();
+  });
+
+  it("clears the reading when the pointer leaves the inspected step", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const tree = view.render(inputOf());
+    const slots = hitSlots(tree);
+
+    hover(slots[0]!, true);
+    expect(view.inspected()).toBe(0);
+    // Entering another slot is one reading after another, never a blank frame.
+    hover(slots[0]!, true);
+    expect(fires).toHaveLength(1);
+    hover(slots[2]!, true);
+    expect(view.inspected()).toBe(2);
+    // Only the departure of the inspected slot clears.
+    hover(slots[0]!, false);
+    expect(view.inspected()).toBe(2);
+    hover(slots[2]!, false);
+    expect(view.inspected()).toBeUndefined();
+  });
+
+  it("walks the steps with the keys 1.4.0's slider answered", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const frame = plotFrame(view.render(inputOf()));
+    const count = modelOf().readings.length;
+
+    // Right and Down forward, Left and Up back, clamped at both ends; Home and End
+    // take the ends (`src/ui/chart-inspection.ts:56-71`).
+    press(frame, "ArrowRight");
+    expect(view.inspected()).toBe(1);
+    press(frame, "ArrowDown");
+    expect(view.inspected()).toBe(2);
+    press(frame, "ArrowLeft");
+    expect(view.inspected()).toBe(1);
+    press(frame, "ArrowUp");
+    expect(view.inspected()).toBe(0);
+    press(frame, "ArrowLeft");
+    expect(view.inspected()).toBe(0);
+    press(frame, "End");
+    expect(view.inspected()).toBe(count - 1);
+    press(frame, "ArrowRight");
+    expect(view.inspected()).toBe(count - 1);
+    press(frame, "Home");
+    expect(view.inspected()).toBe(0);
+    // A key 1.4.0 did not answer changes nothing.
+    press(frame, "PageDown");
+    expect(view.inspected()).toBe(0);
+    // Walking never rebuilds the figure: one decode for the whole payload.
+    expect(images.created).toHaveLength(1);
+  });
+
+  it("inspects a step on a press, which is the keyboard's way in from its slot", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const slot = hitSlots(view.render(inputOf()))[3]!;
+    const onPress = propsOf(slot).onPress as (() => void) | undefined;
+
+    expect(onPress).toBeTypeOf("function");
+    onPress?.();
+    expect(view.inspected()).toBe(3);
+    expect(fires).toHaveLength(1);
+  });
+
+  it("draws the crosshair and the rate point on the inspected step only", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    // Nothing inspected, nothing drawn over the figure.
+    expect(
+      allOf(view.render(inputOf()), "box").some(
+        (rendered) => propsOf(rendered).key === "session-chart-cursor",
+      ),
+    ).toBe(false);
+
+    hover(hitSlots(view.render(inputOf()))[1]!, true);
+    const tree = view.render(inputOf());
+    const cursor = allOf(tree, "box").find(
+      (rendered) => propsOf(rendered).key === "session-chart-cursor",
+    );
+    expect(cursor).toBeDefined();
+    // 1.4.0's `.qg-chart__cursor`: one point wide, white, 0.9 of it.
+    expect(propsOf(cursor!).fill).toBe("#ffffffff");
+    expect(propsOf(cursor!).opacity).toBe(0.9);
+    const gap = allOf(tree, "box").find(
+      (rendered) => propsOf(rendered).key === "session-chart-cursor-gap",
+    );
+    expect(propsOf(gap!).w).toBe(`${model.readings[1]!.xPct}%`);
+
+    // The point sits where the step's rate puts it, in the figure's own ink.
+    const point = allOf(tree, "box").find(
+      (rendered) => propsOf(rendered).key === "session-chart-point",
+    );
+    expect(propsOf(point!).fill).toBe(PALETTE.rate);
+    expect(propsOf(point!).radius).toBe(3);
+    const pointGap = allOf(tree, "box").find(
+      (rendered) => propsOf(rendered).key === "session-chart-point-gap",
+    );
+    expect(propsOf(pointGap!).h).toBe(`${100 - model.readings[1]!.ratePct!}%`);
+
+    // A step whose rate is unknown has a crosshair and no point.
+    hover(hitSlots(tree).at(-1)!, true);
+    const last = view.render(inputOf());
+    expect(
+      allOf(last, "box").some((rendered) => propsOf(rendered).key === "session-chart-cursor"),
+    ).toBe(true);
+    expect(
+      allOf(last, "box").some((rendered) => propsOf(rendered).key === "session-chart-point"),
+    ).toBe(false);
+  });
+
+  it("decodes one image per figure and frees it only after the next one", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const snapshot = snapshotOf();
+
+    view.render(inputOf(snapshot));
+    view.render(inputOf(snapshot));
+    expect(images.created).toHaveLength(1);
+    expect(images.released).toHaveLength(0);
+
+    // A measurement that moved is a new figure: the new image exists before the old
+    // one is freed, because the frame that swaps them still has to draw one.
+    const moved = ROOT_STEPS.map((step, index) =>
+      index === 1 ? { ...step, totalTokens: step.totalTokens + 400 } : step,
+    );
+    view.render(inputOf(snapshotOf({ steps: [...moved, ...CHILD_STEPS] })));
+    expect(images.created).toHaveLength(2);
+    expect(images.released).toEqual([{ id: 1 }]);
+
+    view.dispose();
+    expect(images.released).toEqual([{ id: 1 }, { id: 2 }]);
+  });
+
+  it("retries a figure the image cache refused instead of caching the refusal", () => {
+    const images = fakeImages(1);
+    const { view } = viewFor(images);
+    const snapshot = snapshotOf();
+
+    // A refused decode leaves nothing to draw, and nothing to remember.
+    expect(surfaceProps(view.render(inputOf(snapshot))).image).toBeUndefined();
+    expect(images.created).toHaveLength(1);
+    // The next frame asks again, and keeps what it gets.
+    expect(surfaceProps(view.render(inputOf(snapshot))).image).toEqual({ id: 1 });
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
+  it("draws the empty sentence instead of a figure when there is no step", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const tree = view.render(inputOf(snapshotOf({ steps: [], compactionMarkers: [] })));
+
+    expect(texts(tree)).toContain("No completed steps in the main session yet.");
+    // No step means no figure: nothing is decoded, and nothing is held.
+    expect(images.created).toHaveLength(0);
+    expect(allOf(tree, "surface")).toHaveLength(0);
+    expect(hitSlots(tree)).toHaveLength(0);
+    view.dispose();
+  });
+
+  it("draws the legend at 1.4.0's own marks, and the aside's counts above it", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf();
+    const tree = view.render(inputOf());
+
+    const entries = allOf(tree, "row").filter((rendered) =>
+      String(propsOf(rendered).key ?? "").startsWith("legend-"),
+    );
+    expect(entries).toHaveLength(model.legend.length);
+    // A dashed entry is two dashes at the series' ink; a diamond is one rotated box.
+    const own = entries.find((entry) => propsOf(entry).key === "legend-own")!;
+    // A dashed entry draws two dashes at the series' ink, then its label.
+    const dashes = childrenOf(childrenOf(own)[0] as RenderedNode) as RenderedNode[];
+    expect(dashes).toHaveLength(2);
+    expect(propsOf(dashes[0]!).fill).toBe(PALETTE.own);
+    const diamond = entries.find((entry) => propsOf(entry).key === "legend-model")!;
+    const swatch = childrenOf(diamond)[0] as RenderedNode;
+    expect(propsOf(swatch).rotate).toBe(45);
+    expect(propsOf(swatch).fill).toBe(PALETTE.markerText);
+    const effort = allOf(tree, "box").find((rendered) => propsOf(rendered).key === "legend-effort");
+    expect(effort).toBeUndefined();
+    // The aside's counts keep 1.4.0's labels under the plot.
+    for (const entry of model.totals) {
+      expect(texts(tree)).toContain(entry.label);
+      expect(texts(tree)).toContain(entry.value);
+    }
+    view.dispose();
+  });
+});

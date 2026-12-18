@@ -1,0 +1,457 @@
+/**
+ * The session chart as a host surface: the figure, a hit slot per step, and the
+ * crosshair and tooltip the inspected step opens.
+ *
+ * v1.4.0 drew the series as live DOM and moved a crosshair inside it on every
+ * pointer move (`74e8fcfd:src/ui/components/session-chart.tsx:420-680`), because a
+ * renderer could. The host draws no lines, so the figure is one image —
+ * `Images.FromSvg` (`opencode.d.ts:10687`), decoded off the UI thread — shown in a
+ * surface (`ui.surface`, `opencode.d.ts:1973-2106`). An image costs a decode, so the
+ * figure is built once per payload and kept: a pointer move or a key press changes
+ * the crosshair, the rate point and the tooltip, never the image.
+ *
+ * What 1.4.0 drew into the figure as an active state is a node over it. Its cursor
+ * was a white rule from the plot's top to its bottom on the inspected step's x, and
+ * its active rate point a 3-unit circle on that step's rate
+ * (`74e8fcfd:src/ui/styles.css:1591-1596`, `:1410-1413`); the surface is drawn at the
+ * figure's own shape (`chartFigureBox`), so each is a share of the box and lands on
+ * the point it names at every width. Nothing is measured, and nothing is re-decoded.
+ *
+ * The plot's own keyboard contract is 1.4.0's: the pointer selects the nearest step,
+ * leaving the plot clears that selection, focus inspects the current step, and the
+ * arrow keys, Home and End walk it (`74e8fcfd:src/ui/chart-inspection.ts:56-71`). A
+ * host has no `slider` role (`Role`, `opencode.d.ts:154`), so the plot is a focusable
+ * frame that declares those six keys (`keys`/`onKey`, `opencode.d.ts:1313-1320`) and
+ * every step is its own tab stop carrying 1.4.0's whole `aria-valuetext` as its name.
+ *
+ * The tooltip is the host's own (`ui.tooltip`, `opencode.d.ts:4301-4400`) rather
+ * than a floating `<output>` the chart positions itself: `tooltip-layout.ts` measured
+ * the DOM to flip and clamp, and a host places its own tooltips. Its content is what
+ * 1.4.0's output held — the head with the step's model identity and any switch
+ * recorded there, the series rows with the swatch each was drawn with, the notes
+ * about late descendant traffic and compactions, then the message's own timing — and
+ * the position is the host's.
+ *
+ * The legend is drawn here rather than through `chartFrame`'s list because 1.4.0's
+ * session legend is the one legend whose entries are shapes: a filled swatch for the
+ * two plain series, a dashed rule for the two cumulative curves, a filled diamond
+ * for a model change, a hollow square for an effort change and a filled square for a
+ * prompt (`74e8fcfd:src/ui/styles.css:1444-1463`). Three neutral marks of one ink
+ * would be one mark if they were all squares.
+ */
+import { plotInsetShares } from "../../../ui/plot-rect.js";
+import { HINT, NOTE, PREVIEW_CARD } from "../design.js";
+import { chartFrame, tooltipLines } from "./chart-frame.js";
+import {
+  buildSessionChartModel,
+  renderSessionSvg,
+  type SessionChartInput,
+  type SessionChartModel,
+  type SessionLegendEntry,
+  type SessionStepReading,
+} from "./session-chart.js";
+import {
+  asColor,
+  CHART_OVERLAY,
+  chartFigureBox,
+  createSvgChartImages,
+  FIGURE_SURFACE,
+} from "./svg-chart-surface.js";
+
+const ui: UiLibrary = require("@opencode/ui");
+
+/**
+ * A hit slot's fill.
+ *
+ * v1.4.0's inspection surface was `background: transparent` and it said why: the
+ * active step is communicated by the crosshair and the tooltip, never by a
+ * full-height hover column that could read as a second crosshair
+ * (`74e8fcfd:src/ui/styles.css:1294-1324`). A paint with no alpha keeps the box
+ * hit-testable without drawing anything.
+ */
+const HIT_FILL: Color = "#00000000";
+
+const HIT: UiBoxProps = Object.freeze<UiBoxProps>({
+  h: "full",
+  fill: HIT_FILL,
+  focusable: true,
+  cursor: "crosshair",
+});
+
+/** The inspected step's rule: one point wide, 1.4.0's own white at its own 0.9. */
+const CROSSHAIR: UiBoxProps = Object.freeze<UiBoxProps>({
+  w: 1,
+  h: "full",
+  fill: "#ffffffff",
+  opacity: 0.9,
+});
+
+/** The inspected step's rate point: r 3, ringed in the figure's own paper. */
+const ACTIVE_POINT: UiBoxProps = Object.freeze<UiBoxProps>({
+  w: 6,
+  h: 6,
+  radius: 3,
+  borderWidth: 1.25,
+});
+
+/** How far the point's left edge moves to centre it on the rule it sits on. */
+const POINT_RADIUS = 3;
+
+/**
+ * The legend's own rhythm: `.qg-legend` was a wrapped row with `4px 16px` between
+ * entries and `.qg-legend__item` 8 px between a mark and its words
+ * (`74e8fcfd:src/ui/styles.css:1800-1823`).
+ */
+const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 16, align: "center", wrap: true });
+const LEGEND_ENTRY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center", minW: 0 });
+/** A series swatch: 8×8 at the series' own ink, as 1.4.0's `.qg-legend__swatch` was. */
+const SWATCH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 8, h: 8, radius: 2 });
+/** One dash of a cumulative curve's swatch: 1.4.0's `2px dashed` rule, in two parts. */
+const DASH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 5, h: 2, radius: 1 });
+const MARK: UiBoxProps = Object.freeze<UiBoxProps>({ w: 7, h: 7 });
+const TOTALS: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 14, align: "center", wrap: true });
+
+/**
+ * The keys 1.4.0's walk answered, all six of them.
+ *
+ * `nextInspectionIndex` (`src/ui/chart-inspection.ts:56-71`) took Left and Up back
+ * one, Right and Down forward one, Home the first step and End the last, and clamped
+ * at both ends; a key it did not answer changed nothing, and it had no Escape. Those
+ * six names are what the frame declares, so they are the whole of its contract.
+ */
+const STEP_FORWARD = new Set(["ArrowRight", "ArrowDown"]);
+const STEP_BACK = new Set(["ArrowLeft", "ArrowUp"]);
+const WALK_KEYS = ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"] as const;
+/** 1.4.0's own name for the inspection surface (`session-chart.tsx:508`). */
+const SURFACE_LABEL = "Inspect session steps";
+
+export interface SessionChartViewOptions {
+  /** The host's image cache, from `ctx.GetService("Images")`. */
+  readonly images: ImagesService;
+  /** Asks the host to draw again, when the inspected step moved. */
+  readonly fire: () => void;
+}
+
+export interface SessionChartView {
+  /** Draws the figure, its hit slots, its totals, its legend and the reading. */
+  render(input: SessionChartInput): UiNode;
+  /** Inspects one step, or clears the inspection. */
+  inspect(index: number | undefined): void;
+  /** The step the pointer or the keyboard is inspecting, for a test. */
+  inspected(): number | undefined;
+  /** Frees the image the view holds. */
+  dispose(): void;
+}
+
+/** A share of a box, as the length the host reads. */
+function percent(value: number): `${number}%` {
+  return `${Number.isFinite(value) ? value : 0}%`;
+}
+
+/** One legend entry's mark, at the shape 1.4.0 drew for it. */
+function legendMark(entry: SessionLegendEntry): UiNode {
+  switch (entry.mark) {
+    case "dashed":
+      return ui.row({ key: "swatch", gap: 2 }, [
+        ui.box({ ...DASH, key: "dash-0", fill: entry.fill }, []),
+        ui.box({ ...DASH, key: "dash-1", fill: entry.fill }, []),
+      ]);
+    case "diamond":
+      return ui.box({ ...MARK, key: "swatch", fill: entry.fill, rotate: 45 }, []);
+    case "hollow-square":
+      return ui.box({ ...MARK, key: "swatch", border: entry.fill, borderWidth: 1.25 }, []);
+    case "filled-square":
+      return ui.box({ ...MARK, key: "swatch", radius: 1, fill: entry.fill }, []);
+    default:
+      return ui.box({ ...SWATCH, key: "swatch", fill: entry.fill }, []);
+  }
+}
+
+/**
+ * One chart's lifetime: the figure it holds, the image it was decoded into, and the
+ * step the pointer or the keyboard is inspecting.
+ */
+export function createSessionChartView(options: SessionChartViewOptions): SessionChartView {
+  const images = createSvgChartImages(options.images);
+  let built: { version: string; model: SessionChartModel } | undefined;
+  let shown: ImageId | null = null;
+  let active: number | undefined;
+
+  /**
+   * The model for this frame, rebuilt only when the figure it draws moved.
+   *
+   * A frame keeps the model it has only once that model can be drawn: a session with
+   * no step needs no image at all, and a decoded one is on screen. A refused decode —
+   * `Images.FromSvg` answers `null` (`opencode.d.ts:10687`) — is neither, and the
+   * cache does not remember it either, so the next frame asks again.
+   */
+  const modelOf = (input: SessionChartInput): SessionChartModel => {
+    const model = buildSessionChartModel(input);
+    if (
+      built?.version === model.version &&
+      (model.empty !== undefined || images.holds(model.version))
+    ) {
+      return built.model;
+    }
+    shown = images.image(model.version, () =>
+      model.empty === undefined ? renderSessionSvg(model) : null,
+    );
+    // The frame that draws the new image is the first one that no longer draws the
+    // old one, so the old one is freed here and not before (`opencode.d.ts:10699`).
+    images.retain([model.version]);
+    built = { version: model.version, model };
+    if (model.readings.length === 0) active = undefined;
+    else if (active !== undefined) active = Math.min(active, model.readings.length - 1);
+    return model;
+  };
+
+  const inspect = (index: number | undefined): void => {
+    if (active === index) return;
+    active = index;
+    options.fire();
+  };
+
+  /** 1.4.0's walk, on the inspected step or the first one when nothing is inspected. */
+  const keyAt = (count: number, keyName: string | undefined): void => {
+    if (count <= 0 || keyName === undefined) return;
+    const current = active ?? 0;
+    if (STEP_FORWARD.has(keyName)) {
+      inspect(Math.min(count - 1, current + 1));
+      return;
+    }
+    if (STEP_BACK.has(keyName)) {
+      inspect(Math.max(0, current - 1));
+      return;
+    }
+    if (keyName === "Home") inspect(0);
+    else if (keyName === "End") inspect(count - 1);
+  };
+
+  /** The tooltip's lines: the head, then each group in the order 1.4.0 printed it. */
+  const readingLines = (key: string, reading: SessionStepReading): (UiNode | null)[] => {
+    const lines: (UiNode | null)[] = tooltipLines(`${key}-head`, reading.head, []);
+    if (reading.headNote !== undefined) {
+      lines.push(ui.text(reading.headNote, NOTE, { key: `${key}-head-note` }));
+    }
+    lines.push(...tooltipLines(`${key}-series`, undefined, reading.series));
+    for (const [index, note] of reading.seriesNotes.entries()) {
+      lines.push(ui.text(note, NOTE, { key: `${key}-series-note-${index}` }));
+    }
+    lines.push(...tooltipLines(`${key}-timing`, undefined, reading.timing));
+    return lines;
+  };
+
+  /**
+   * The plot's own inset band, as a column: what is above it, a row inside it, and
+   * what is below. The shares are the plot's, so the layer sits over the drawing at
+   * every width without a measurement (`plotInsetShares`).
+   */
+  const band = (model: SessionChartModel, key: string, content: readonly UiNode[]): UiNode => {
+    const plot = model.geometry.plot;
+    const shares = plotInsetShares(plot, model.size);
+    return ui.col({ key: `${key}-insets`, w: "full", h: "full" }, [
+      ui.box({ key: `${key}-above`, w: "full", h: percent(shares.top) }),
+      ui.row(
+        {
+          key: `${key}-band`,
+          w: "full",
+          h: percent((plot.height / model.size.height) * 100),
+          gap: 0,
+        },
+        [
+          ui.box({ key: `${key}-left`, w: percent(shares.left) }),
+          ui.row(
+            { key: `${key}-plot`, w: percent((plot.width / model.size.width) * 100), gap: 0 },
+            [...content],
+          ),
+          ui.box({ key: `${key}-right`, w: percent(shares.right) }),
+        ],
+      ),
+      ui.box({ key: `${key}-below`, w: "full", h: percent(shares.bottom) }),
+    ]);
+  };
+
+  /**
+   * The layer the pointer and the keyboard inspect the plot through.
+   *
+   * Each slot is its own band of the plot — the steps whose nearest step it is — so a
+   * slot's name is the reading the pointer would have selected, and the bands tile the
+   * plot from its left edge to its right. The crosshair and the rate point are the
+   * active state 1.4.0 drew inside the figure, laid over the same band.
+   */
+  const inspectionLayer = (
+    model: SessionChartModel,
+    reading: SessionStepReading | undefined,
+  ): UiNode => {
+    const slots = model.readings.map((step) =>
+      ui.box(
+        { ...HIT, key: `${step.key}-hit`, w: percent(step.slot.width) },
+        {
+          label: step.ariaLabel,
+          // 1.4.0's `onPointerEnter`/`onPointerLeave` on its surface, one slot per
+          // step: only the departure of the inspected one clears, so moving between
+          // two steps is one reading after another rather than a blank frame.
+          onHover: (event: UiEvent) => {
+            if (event.entered === false) {
+              if (active === step.number - 1) inspect(undefined);
+            } else inspect(step.number - 1);
+          },
+          // A press is the keyboard's way in from a tab stop of its own: a box
+          // reports no focus event, so Enter or Space on the slot inspects it.
+          onPress: () => inspect(step.number - 1),
+        },
+        [],
+      ),
+    );
+    const cursor =
+      reading === undefined
+        ? []
+        : [
+            ui.box({ key: `${model.key}-cursor-gap`, w: percent(reading.xPct) }),
+            ui.box(CROSSHAIR, { key: `${model.key}-cursor` }, []),
+          ];
+    const point =
+      reading === undefined || reading.ratePct === null
+        ? []
+        : [
+            ui.col(
+              { key: `${model.key}-point-track`, w: percent(reading.xPct), h: "full", gap: 0 },
+              [
+                ui.box({
+                  key: `${model.key}-point-gap`,
+                  w: "full",
+                  h: percent(100 - reading.ratePct),
+                }),
+                ui.box(
+                  {
+                    ...ACTIVE_POINT,
+                    fill: asColor(model.palette.rate),
+                    border: asColor(model.palette.surface),
+                    // Centres the point on the rule, since a share of the box can only
+                    // place an edge: the rule is one point wide and this is three.
+                    offset: { x: -POINT_RADIUS },
+                  },
+                  { key: `${model.key}-point` },
+                  [],
+                ),
+              ],
+            ),
+          ];
+    return ui.box(CHART_OVERLAY, { key: `${model.key}-hits` }, [
+      band(model, `${model.key}-slots`, [
+        ui.row({ key: `${model.key}-slot-row`, w: "full", h: "full", gap: 0 }, slots),
+      ]),
+      reading === undefined ? null : band(model, `${model.key}-crosshair`, cursor),
+      reading === undefined || reading.ratePct === null
+        ? null
+        : band(model, `${model.key}-point-band`, point),
+    ]);
+  };
+
+  /**
+   * The aside's counts, above the legend where 1.4.0's column sat
+   * (`74e8fcfd:src/ui/components/session-chart.tsx:520-570`).
+   */
+  const totalsRow = (model: SessionChartModel): UiNode =>
+    ui.row(
+      TOTALS,
+      { key: `${model.key}-totals`, role: "group" },
+      model.totals.map((entry) =>
+        ui.row({ gap: 4, align: "center", key: entry.key }, [
+          ui.text(entry.label, HINT, { key: "label" }),
+          ui.text(
+            entry.value,
+            { size: 12, tabular: true, color: "text-strong", noWrap: true },
+            { key: "value" },
+          ),
+        ]),
+      ),
+    );
+
+  /** 1.4.0's legend: a series swatch or a marker glyph, then its name. */
+  const legendRow = (model: SessionChartModel): UiNode =>
+    ui.row(
+      LEGEND,
+      { key: `${model.key}-legend`, role: "list" },
+      model.legend.map((entry) =>
+        ui.row(LEGEND_ENTRY, { key: entry.key }, [
+          legendMark(entry),
+          ui.text(entry.label, HINT, { key: "label", truncate: true }),
+        ]),
+      ),
+    );
+
+  return {
+    render(input) {
+      const model = modelOf(input);
+      const reading = active === undefined ? undefined : model.readings[active];
+      const plot = ui.frame(
+        {
+          ...chartFigureBox(model.size),
+          key: `${model.key}-plot`,
+          role: "group",
+          label: SURFACE_LABEL,
+          focusable: true,
+          keys: [...WALK_KEYS],
+          onKey: (event: UiEvent) => keyAt(model.readings.length, event.keyName),
+          // A frame reports presses and keys, never the pointer's departure
+          // (`opencode.d.ts:1973-2104`); the slots cover the plot, so leaving the
+          // last one clears the reading the way 1.4.0's `onPointerLeave` did.
+          onHover: (event: UiEvent) => {
+            if (event.entered === false) inspect(undefined);
+          },
+        },
+        [
+          ui.surface({
+            key: `${model.key}-figure`,
+            ...(shown === null ? {} : { image: shown }),
+            ...FIGURE_SURFACE,
+            label: model.label,
+          }),
+          inspectionLayer(model, reading),
+        ],
+      );
+      const body = ui.col({ key: `${model.key}-body`, gap: 6 }, [
+        ui.tooltip(
+          {
+            key: `${model.key}-tooltip`,
+            side: "top",
+            align: "center",
+            // The reading is the tooltip: it opens while a step is inspected and
+            // never on a bare hover of the plot's frame.
+            open: reading !== undefined,
+            disabled: reading === undefined,
+          },
+          [
+            plot,
+            ui.col(
+              PREVIEW_CARD,
+              { key: `${model.key}-tooltip-body` },
+              reading === undefined ? [] : readingLines(model.key, reading),
+            ),
+          ],
+        ),
+        totalsRow(model),
+        legendRow(model),
+      ]);
+      return chartFrame({
+        key: model.key,
+        title: model.title,
+        figures: model.figures,
+        body,
+        ...(model.note === undefined ? {} : { note: model.note }),
+        ...(model.empty === undefined ? {} : { empty: model.empty }),
+      });
+    },
+    inspect,
+    inspected() {
+      return active;
+    },
+    dispose() {
+      images.dispose();
+      shown = null;
+      built = undefined;
+      active = undefined;
+    },
+  };
+}
