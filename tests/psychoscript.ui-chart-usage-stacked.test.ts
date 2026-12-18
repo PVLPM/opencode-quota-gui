@@ -1123,6 +1123,29 @@ describe("the Analytics range chart's emphasis", () => {
     view.dispose();
   });
 
+  it("reaches the legend badges from the keyboard, as 1.4.0's buttons were", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+    const badges = allOf(view.render(model), "row").filter((rendered) =>
+      String(propsOf(rendered).label ?? "").startsWith("Highlight "),
+    );
+
+    expect(badges.length).toBeGreaterThan(0);
+    for (const badge of badges) {
+      const props = propsOf(badge);
+      // 1.4.0's badge was a `<button aria-pressed>` (`74e8fcfd:src/ui/styles.css:1838-1851`):
+      // a control, so a reader is told it is one and a Tab reaches it. The host's focus
+      // is opt-in and its role is declared, not inferred (`opencode.d.ts:928-929`,
+      // `:154`), so a badge with a press and a pin but neither is pointer-only.
+      expect(props.role).toBe("button");
+      expect(props.focusable).toBe(true);
+      // The pin still reports itself as pressed, as `aria-pressed` did.
+      expect(props.onPress).toBeTypeOf("function");
+    }
+    view.dispose();
+  });
+
   it("clears the pin when the plot is pressed, as 1.4.0's chart did", () => {
     const images = fakeImages();
     const { view } = viewFor(images);

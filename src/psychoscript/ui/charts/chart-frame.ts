@@ -255,6 +255,14 @@ export function figuresNode(key: string, figures: readonly ChartFigure[]): UiNod
 function legendEntry(item: ChartLegendItem): UiNode {
   const control = item.onPress !== undefined || item.onHover !== undefined;
   const interaction: UiBoxProps = {
+    // 1.4.0's badge was a `<button aria-pressed>`
+    // (`74e8fcfd:src/ui/styles.css:1838-1851`), so an entry that answers the pointer
+    // says it is a control and takes focus. Neither is inferred from the handlers: a
+    // role is declared (`opencode.d.ts:154`) and focus is opt-in
+    // (`opencode.d.ts:928-929`), and a focusable control is pressed on Space as the
+    // pointer presses it (`opencode.d.ts:1303-1310`) — which is how the keyboard pins
+    // a category, and how 1.4.0's badge emphasised one on focus.
+    ...(control ? { role: "button" as Role, focusable: true } : {}),
     ...(item.onPress === undefined ? {} : { onPress: item.onPress }),
     ...(item.onHover === undefined ? {} : { onHover: item.onHover }),
     ...(item.ariaLabel === undefined ? {} : { label: item.ariaLabel }),

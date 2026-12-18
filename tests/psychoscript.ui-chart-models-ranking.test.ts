@@ -1308,6 +1308,11 @@ describe("the Models page's chart surface", () => {
     // (`src/ui/styles.css:1838-1841`).
     expect(propsOf(badge(0)).border).toBeUndefined();
     expect(propsOf(badge(0)).label).toBe(first.ariaLabel);
+    // The frame's badge is a control a reader is told about and a Tab reaches, as
+    // 1.4.0's `<button aria-pressed>` was (`74e8fcfd:src/ui/styles.css:1838-1851`,
+    // `opencode.d.ts:154`, `:928-929`).
+    expect(propsOf(badge(0)).role).toBe("button");
+    expect(propsOf(badge(0)).focusable).toBe(true);
 
     hoverOf(badge(0))({ kind: "hover", entered: true });
     expect(view.emphasis()).toBe(first.seriesKey);
