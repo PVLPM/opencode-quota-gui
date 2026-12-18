@@ -314,28 +314,28 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
       reading === undefined || reading.ratePct === null
         ? []
         : [
-            ui.col(
-              { key: `${model.key}-point-track`, w: percent(reading.xPct), h: "full", gap: 0 },
-              [
-                ui.box({
-                  key: `${model.key}-point-gap`,
-                  w: "full",
-                  h: percent(100 - reading.ratePct),
-                }),
-                ui.box(
-                  {
-                    ...ACTIVE_POINT,
-                    fill: asColor(model.palette.rate),
-                    border: asColor(model.palette.surface),
-                    // Centres the point on the rule, since a share of the box can only
-                    // place an edge: the rule is one point wide and this is three.
-                    offset: { x: -POINT_RADIUS },
-                  },
-                  { key: `${model.key}-point` },
-                  [],
-                ),
-              ],
-            ),
+            // The spacer is the step's own share across the plot, so the column that
+            // holds the point starts on the step rather than on the plot's edge.
+            ui.box({ key: `${model.key}-point-left`, w: percent(reading.xPct) }),
+            ui.col({ key: `${model.key}-point-track`, h: "full", gap: 0 }, [
+              ui.box({
+                key: `${model.key}-point-gap`,
+                w: "full",
+                h: percent(100 - reading.ratePct),
+              }),
+              ui.box(
+                {
+                  ...ACTIVE_POINT,
+                  fill: asColor(model.palette.rate),
+                  border: asColor(model.palette.surface),
+                  // Centres the point on the rule, since a share of the box can only
+                  // place an edge: the rule is one point wide and this is three.
+                  offset: { x: -POINT_RADIUS },
+                },
+                { key: `${model.key}-point` },
+                [],
+              ),
+            ]),
           ];
     return ui.box(CHART_OVERLAY, { key: `${model.key}-hits` }, [
       band(model, `${model.key}-slots`, [

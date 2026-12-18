@@ -1203,6 +1203,12 @@ describe("the session chart's surface", () => {
       (rendered) => propsOf(rendered).key === "session-chart-point-gap",
     );
     expect(propsOf(pointGap!).h).toBe(`${100 - model.readings[1]!.ratePct!}%`);
+    // The point's column starts on the inspected step, not on the plot's edge.
+    const pointLeft = allOf(tree, "box").find(
+      (rendered) => propsOf(rendered).key === "session-chart-point-left",
+    );
+    expect(propsOf(pointLeft!).w).toBe(`${model.readings[1]!.xPct}%`);
+    expect(model.readings[1]!.xPct).toBeGreaterThan(0);
 
     // A step whose rate is unknown has a crosshair and no point.
     hover(hitSlots(tree).at(-1)!, true);
