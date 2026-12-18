@@ -1182,6 +1182,81 @@ describe("the usage step chart surface", () => {
     view.dispose();
   });
 
+  it("keys the figure by where a boundary sits, not only by its instant", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput({ window: weeklyWindow() });
+    const start = DST_DAY - 3 * DAY;
+    const resetAt = start + DAY;
+    // The same four readings in both series, with the reset instant unchanged: only
+    // the boundary's index moves. The grid reads the link *before* each reading
+    // (`src/ui/usage-step-grid.ts:161`), so the epoch opens over another reading and is
+    // closed by the other one's reset — the last reading of an epoch carries its
+    // provider reset, which is the reading at index 3 here and not the one at index 2.
+    const points: UsagePoint[] = [
+      {
+        startMs: start,
+        endMs: start + 5 * HOUR,
+        remainingPercent: 100,
+        sampleCount: 12,
+        source: "opencode-poll",
+      },
+      {
+        startMs: start + 5 * HOUR,
+        endMs: resetAt,
+        remainingPercent: 41,
+        sampleCount: 19,
+        source: "opencode-poll",
+      },
+      {
+        startMs: resetAt,
+        endMs: resetAt + 5 * HOUR,
+        remainingPercent: 100,
+        sampleCount: 12,
+        source: "opencode-poll",
+      },
+      {
+        startMs: resetAt + 5 * HOUR,
+        endMs: resetAt + DAY,
+        remainingPercent: 62,
+        sampleCount: 19,
+        source: "opencode-poll",
+        resetAtMs: resetAt + 2 * HOUR,
+      },
+    ];
+    const settled: UsageLink[] = [
+      { kind: "observed" },
+      { kind: "observed" },
+      { kind: "boundary", boundary: "reset", atMs: resetAt },
+    ];
+    const moved: UsageLink[] = [
+      { kind: "observed" },
+      { kind: "boundary", boundary: "reset", atMs: resetAt },
+      { kind: "observed" },
+    ];
+    // Every boundary instant in both series is the one `resetAt`, and every reading is
+    // the same reading — yet a session step lands elsewhere, so this is the dashboard's
+    // grid giving two different figures for two payloads a key could confuse.
+    const spansOf = (links: readonly UsageLink[]) =>
+      buildDashboardGrid({
+        axis: input.window.axis,
+        plotWidth: PLOT.width,
+        timeZone: "Europe/London",
+        rule: usageWindowStepRule(input.window),
+        sessions: { points, links },
+      }).spans;
+    expect(spansOf(settled)).not.toEqual(spansOf(moved));
+
+    view.render({ ...input, sessions: { points, links: settled } });
+    expect(images.created).toHaveLength(1);
+    view.render({ ...input, sessions: { points, links: moved } });
+    expect(images.created).toHaveLength(2);
+    // And a frame that moves neither still rebuilds nothing.
+    view.render({ ...input, sessions: { points, links: moved } });
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
   it("rebuilds when the zone or the window's own metric moves", () => {
     const images = fakeImages();
     const { view } = viewFor(images);

@@ -248,9 +248,14 @@ function ariaValueText(
  *
  * `buildUsageChartGrid` reads exactly these fields to place a session or week step:
  * each point's `startMs`, the reset instant the last reading of an epoch carries
- * (`resetAtMs`), and each link's `kind`/`atMs`, which is where the next epoch opens
- * (`src/ui/usage-step-grid.ts:146-180`). Nothing else in the series can move a
- * boundary, so nothing else belongs in the key.
+ * (`resetAtMs`), and each link's `kind`/`atMs`, which is where the next epoch opens.
+ * Nothing else in the series can move a boundary, so nothing else belongs in the key.
+ *
+ * Every link is folded, at its own index and not only when it is a boundary: the
+ * grid reads the link *before* a reading (`src/ui/usage-step-grid.ts:161`), so a
+ * boundary moved to another index at the same instant opens its epoch over a
+ * different reading and draws a different figure. A key that collected the boundary
+ * instants alone would fold that move away and leave the old figure on screen.
  */
 function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undefined): string {
   if (series === undefined) return "";
@@ -260,7 +265,10 @@ function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undef
   }
   for (const link of series.links) {
     // Only a boundary link opens an epoch, and only it carries the instant
-    // (`UsageLink`, `src/contracts/usage.ts:103-106`).
+    // (`UsageLink`, `src/contracts/usage.ts:103-106`) — but a link that is not one
+    // still decides that the reading after it is not a boundary, so its kind is part
+    // of the key at its position.
+    reading = (reading * 31 + (link.kind === "boundary" ? 1 : 2)) % 2_147_483_647;
     if (link.kind !== "boundary") continue;
     reading = (reading * 31 + (link.atMs ?? 0)) % 2_147_483_647;
   }
