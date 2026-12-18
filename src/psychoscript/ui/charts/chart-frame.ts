@@ -114,13 +114,17 @@ const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
  *
  * 1.4.0 drew it beside the swatch, 14 px (`74e8fcfd:src/ui/styles.css:2003-2007`):
  * the swatch carries the series' colour, the mark says which provider the series is,
- * and a reader needs both. Its ink was quieter than the label's (`:1818`), so it is
- * the icon ink and not `text-muted` — that token is the chrome's text scale
- * (`opencode.d.ts:24`), which reads louder than the label beside it. A 14 px provider
- * mark takes `icon-base` everywhere else in this window
- * (`./session-header.ts:71`, `./panel.ts:147`).
+ * and a reader needs both. Its ink was `--qg-text-muted` #969696 (`:2006`), quieter
+ * than the label's `--qg-text-secondary` #c7c7c7 (`:1818`), so it is the weak icon ink
+ * and not `text-muted` — that token is the chrome's text scale (`opencode.d.ts:24`),
+ * which reads louder than the label beside it. Nor is it `icon-base`: a legend's label
+ * is a hint (`HINT`), and the default icon ink outranks it. `icon-weak` is the host's
+ * "secondary icon" (`opencode.d.ts:31`), the one step that sits below a mark like this
+ * one. A provider mark elsewhere in this window reads louder because it stands beside
+ * a row's full-strength name, not beside a hint (`./session-header.ts:71`,
+ * `./panel.ts:148`).
  */
-const LOGO: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-base" });
+const LOGO: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-weak" });
 /**
  * The empty gutter a by-provider entry keeps where a mark would sit.
  *

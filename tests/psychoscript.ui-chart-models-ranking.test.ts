@@ -1427,11 +1427,12 @@ describe("the Models page's chart surface", () => {
     expect(propsOf(first[0]!).fill).toBe(model.legend[0]!.fill);
     expect(first[1]!.kind).toBe("icon");
     expect(first[1]!.args[0]).toBe(resolveProviderPresentation("anthropic").logoKey);
-    // 14 px, in the icon ink the window gives every provider mark: 1.4.0's own mark
-    // was quieter than the label beside it (`74e8fcfd:src/ui/styles.css:2003-2007` vs
-    // `:1818`), and `text-muted` is the chrome's text scale (`opencode.d.ts:24`).
+    // 14 px, in the weak icon ink: 1.4.0's mark was #969696 (`74e8fcfd:src/ui/styles.css:2006`)
+    // and the label beside it #c7c7c7 (`:1818`), so the mark was the quieter of the two.
+    // `icon-weak` is "a secondary icon" (`opencode.d.ts:31`); `icon-base` is the default
+    // one, which now outranks the hint the label draws in (`chart-frame.ts`'s `HINT`).
     expect(propsOf(first[1]!).size).toBe(14);
-    expect(propsOf(first[1]!).color).toBe("icon-base");
+    expect(propsOf(first[1]!).color).toBe("icon-weak");
     expect(propsOf(first[2]!).key).toBe("label");
 
     // The aggregate has no provider identity, so it keeps the column and drops the mark
