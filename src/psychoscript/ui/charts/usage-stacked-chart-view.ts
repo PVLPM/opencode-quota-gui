@@ -96,6 +96,17 @@ export interface UsageStackedChartViewOptions {
   readonly images: ImagesService;
   /** Asks the host to draw again, when the inspected bucket moved. */
   readonly fire: () => void;
+  /**
+   * The inspected bucket changed, or the chart's inspection ended.
+   *
+   * v1.4.0's home chart reported the selected project when a bucket's pointer
+   * arrived and reported nothing when the hit surface was left
+   * (`74e8fcfd:src/ui/components/usage-chart.tsx:463-494`), which is what kept
+   * the project row emphasised while the pointer walked the plot. The order the
+   * chart's own state changes in is this callback's: it runs before the redraw,
+   * so the frame that draws the new reading already sees the caller's select.
+   */
+  readonly onInspect?: (index: number | undefined) => void;
 }
 
 export interface UsageStackedChartView {
@@ -156,6 +167,9 @@ export function createUsageStackedChartView(
   const inspect = (index: number | undefined): void => {
     if (active === index) return;
     active = index;
+    // The caller's select first: the redraw below is the frame that draws it
+    // (`74e8fcfd:src/ui/components/usage-chart.tsx:470-490`).
+    options.onInspect?.(index);
     options.fire();
   };
 
@@ -404,6 +418,11 @@ export function createUsageStackedChartView(
       pinned = undefined;
       emphasisedFigure = undefined;
       figureControls.forget();
+      // v1.4.0's HomeView unmounted with the route, taking its project select with
+      // it (`74e8fcfd:src/ui/views/home.tsx:133-137`). A chart that is swept while
+      // a bucket is inspected releases the caller's select too, so coming back to
+      // the tab does not draw a row emphasised by a pointer that is long gone.
+      options.onInspect?.(undefined);
     },
   };
 }

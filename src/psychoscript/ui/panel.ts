@@ -19,12 +19,7 @@
  * answer says so instead of leaving the pane blank.
  */
 import { buildMismatchMessage } from "../../contracts/build-identity.js";
-import type {
-  HomeSnapshot,
-  QuotaSnapshot,
-  SettingsSnapshot,
-  UtcOffsetSpan,
-} from "../../contracts/dashboard.js";
+import type { QuotaSnapshot, SettingsSnapshot, UtcOffsetSpan } from "../../contracts/dashboard.js";
 import { RANGE_KEYS, type RangeKey } from "../../contracts/ranges.js";
 import { isUsageRangeKey, USAGE_RANGE_KEYS, type UsageRangeKey } from "../../contracts/usage.js";
 import {
@@ -35,6 +30,7 @@ import {
 import { pluralize } from "../../shared/number-format.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
+import { analyticsHomeNode } from "./analytics-home.js";
 import {
   BUILD_BADGE,
   BUILD_BADGE_TEXT,
@@ -70,7 +66,6 @@ import {
   groupRows,
   groupTotals,
   projectLevel,
-  projectRows,
   quotaCards,
   type RowView,
   type SessionNodeView,
@@ -644,21 +639,46 @@ function analyticsControls(surface: Surface, view: View, withDimension: boolean)
   ]);
 }
 
-/** The Analytics tab's first level: the grouped answer and the projects it covers. */
+/**
+ * The Analytics tab: v1.4.0's home view, then the grouped level W5 reworks.
+ *
+ * 1.4.0's Analytics route drew `HomeView` and nothing else
+ * (`74e8fcfd:src/ui/routes.tsx:626-760`, `src/ui/views/home.tsx:127-309`): the
+ * range's stacked usage chart, then its projects with the Activity|Tokens order
+ * control. Both sections are `./analytics-home.ts`'s, in that order. The grouped
+ * answer below them is this panel's own W1 level and is kept until the Models
+ * rework draws the grouping on the tab 1.4.0 kept it on
+ * (`src/ui/routes.tsx:762-819`).
+ */
 function analyticsSection(surface: Surface, view: View, version: string): UiNode {
+  const home = surface.reads.home;
+  const data = home.data();
+  const parts: (UiNode | null)[] = [
+    data === undefined
+      ? home.failure() === undefined
+        ? ui.loader({ key: "analytics", role: "status", label: "Loading analytics" })
+        : // The route's own failure is the status line's, drawn above every body;
+          // a second copy here would say one refusal twice (`./panel.ts:1102-1119`).
+          null
+      : analyticsHomeNode({ surface, view, snapshot: data }),
+    groupedLevel(surface, view, version),
+  ];
+  return ui.col(STACK, parts);
+}
+
+/** The grouped answer's level: its two controls, its totals, then its rows. */
+function groupedLevel(surface: Surface, view: View, version: string): UiNode {
   const read = surface.reads.groups(surface.state.dimension);
-  // The projects list below is the home answer's; its own section reports that
-  // read, so this level does not restate the quota status above it.
-  const data = surface.reads.home.data();
   const parts: (UiNode | null)[] = [analyticsControls(surface, view, true)];
   const failure = read.failure();
-  if (failure !== undefined)
+  if (failure !== undefined) {
     parts.push(failureNotice(view, surface, failure.message, "analytics-failed"));
+  }
   const snapshot = read.data();
   if (snapshot === undefined) {
     parts.push(
       failure === undefined
-        ? ui.loader({ key: "analytics", role: "status", label: "Reading analytics…" })
+        ? ui.loader({ key: "analytics-groups", role: "status", label: "Reading analytics…" })
         : null,
     );
     return ui.col(STACK, parts);
@@ -681,57 +701,7 @@ function analyticsSection(surface: Surface, view: View, version: string): UiNode
       `Grouped by ${DIMENSION_TITLES[snapshot.dimension].toLowerCase()}`,
     ),
   );
-  parts.push(ui.text("Projects", TITLE, { role: "heading" }));
-  parts.push(ui.text("Open a project to walk its sessions and their activity.", NOTE));
-  parts.push(projectsSection(surface, view, version, data));
   return ui.col(STACK, parts);
-}
-
-/** The projects the range covers: each row opens that project's level. */
-function projectsSection(
-  surface: Surface,
-  view: View,
-  version: string,
-  data: HomeSnapshot | undefined,
-): UiNode {
-  if (data === undefined) {
-    // The projects come from the home answer, so an answer that has not landed
-    // is not "no project": it is still being read, or it failed.
-    const failure = surface.reads.home.failure();
-    return failure === undefined
-      ? ui.text("Reading projects…", NOTE, { key: "projects-reading", role: "status" })
-      : failureNotice(view, surface, failure.message, "projects-failed");
-  }
-  const rows = projectRows(data.projects);
-  if (rows.length === 0) {
-    return ui.col(MESSAGE, { key: "projects" }, [
-      ui.text("No project recorded activity in this range.", TITLE),
-      ui.text("Widen the range to see earlier projects.", NOTE),
-    ]);
-  }
-  return ui.virtualList({
-    key: "projects",
-    count: rows.length,
-    estimatedRowHeight: 26,
-    version,
-    rowKey: (index) => rows[index].key,
-    scrollY: false,
-    renderRow: (index) => {
-      const row = rows[index];
-      return ui.row(
-        PRESSABLE,
-        {
-          key: row.key,
-          role: "button",
-          label: `${row.name}: ${row.tokens} tokens. Open this project.`,
-          onPress: view.Handler(() => {
-            surface.router.open({ name: "project", projectId: row.key });
-          }),
-        },
-        [ui.text(row.name, LABEL, { grow: 1, truncate: true }), ui.text(row.tokens, VALUE_LINE)],
-      );
-    },
-  });
 }
 
 /** The Models tab: the same answer ranked, one figure-pair per model. */
@@ -1553,16 +1523,17 @@ function usageBody(surface: Surface, view: View, status: UiNode | null): UiNode 
  * - every body opens with the status line, which is the home answer's;
  * - the Quota cards are the quota answer's and follow the settings answer's
  *   display preferences;
- * - Analytics at the project list draws its grouped answer and the projects the
- *   home answer lists; a level below draws its own project or session answer,
- *   and the session one ends with the recorded activity;
+ * - Analytics at the project list draws its grouped answer and the home answer's
+ *   usage chart and projects; a level below draws its own project or session
+ *   answer, and the session one ends with the recorded activity;
  * - Models draws its ranking;
  * - Usage draws its own history over the tab's range, the recorded activity
- *   beside it, and the quota cards its charts project runway from. It is also
- *   the one route whose body draws a figure, so the palette those figures were
- *   decoded from and the charts' own inspection generation are part of it: a
- *   theme change re-decodes every plot, and a pointer or keyboard move redraws
- *   the crosshair and the readout without touching any read (`./surface.ts`,
+ *   beside it, and the quota cards its charts project runway from. Usage and
+ *   Analytics are the two routes whose bodies draw a figure, so the palette those
+ *   figures were decoded from and the charts' own inspection generation are part
+ *   of them: a theme change re-decodes every plot, and a pointer or keyboard move
+ *   redraws the Usage crosshair, the Analytics tooltip and the Analytics row's
+ *   emphasis without touching any read (`./surface.ts`,
  *   `ChartWorkspace.interaction`).
  */
 export function panelVersion(surface: Surface, narrow: boolean): string {
@@ -1580,21 +1551,24 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   // lists its eye toggles write, so that answer is part of what the tab draws
   // even though no route's answer is the settings one.
   if (route.name === "quota") parts.push(reads.settings.version());
-  // The Usage plots are the one chart-bearing view wired so far. A theme change
-  // moves their palette, and the pointer and keyboard move the crosshair and
-  // the readout; neither is a read, so neither reaches the list above
-  // (`./charts/usage-step-chart-view.ts:555-607`).
-  if (route.name === "usage") {
+  // The Usage plots and the Analytics range chart are the chart-bearing views
+  // wired so far. A theme change moves their palettes, and the pointer and the
+  // keyboard move the Usage crosshair, the Analytics tooltip and the Analytics
+  // row's emphasis; neither is a read, so neither reaches the list above
+  // (`./charts/usage-step-chart-view.ts:555-607`, `./analytics-home.ts:443-475`).
+  if (route.name === "usage" || route.name === "analytics") {
     const charts = surface.charts;
     parts.push(charts === undefined ? "" : `${charts.version()}:${charts.interaction()}`);
   }
   parts.push(
     // The place, both ranges, and what the panels' own controls chose: the
-    // dimension, the order, the rows a press opened and the outcome of every
-    // write. `touch` moves the last of those, and no read reports any of them.
+    // dimension, the order, the projects' order, the rows a press opened and the
+    // outcome of every write. `touch` moves the last of those, and no read
+    // reports any of them.
     surface.router.version(),
     state.dimension,
     state.sort,
+    state.projectSort,
     String(state.revision),
     narrow ? "narrow" : "wide",
   );

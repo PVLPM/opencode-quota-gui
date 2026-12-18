@@ -16,6 +16,7 @@
 import type { AnalyticsDimension, UtcOffsetSpan } from "../../contracts/dashboard.js";
 import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
+import type { SortMode } from "../../ui/sorting.js";
 import type { GuiData } from "../data/index.js";
 import { type ChartHost, type ChartView, createChartHost } from "./charts/chart-host.js";
 import { type ChartPalettes, createChartPalette } from "./charts/chart-palette.js";
@@ -179,6 +180,26 @@ export interface Surface {
   setDimension(dimension: AnalyticsDimension): void;
   /** The order the Analytics and Models rankings use at one level. */
   setSort(sort: BreakdownSort): void;
+  /**
+   * The order the Analytics tab's projects list uses.
+   *
+   * v1.4.0's `SortControl` kept it in the view's own signal
+   * (`74e8fcfd:src/ui/views/home.tsx:128`, `src/ui/components/sort-control.tsx:7-25`),
+   * so it is view state here and never a read.
+   */
+  setProjectSort(sort: SortMode): void;
+  /**
+   * One project-emphasis source changed: a project row's pointer, or the chart's
+   * inspection.
+   *
+   * `undefined` clears that source. A live source also retains the id, which is
+   * v1.4.0's hand-off from a row into the chart
+   * (`74e8fcfd:src/ui/views/home.tsx:164-211`); clearing the last live source
+   * releases the retained id with it (`:178-187`).
+   */
+  emphasizeProject(source: "pointer" | "chart", projectId: string | undefined): void;
+  /** Clears every project-emphasis source, as leaving the home block did (`:213-217`, `:226-231`). */
+  clearProjectEmphasis(): void;
   toggleDetail(key: string): void;
   /**
    * Pins open one provider's peak/off-peak detail in the Quota strip, or closes
@@ -334,7 +355,14 @@ export function createSurface(options: SurfaceOptions): Surface {
       touch();
     },
   });
-  const reads = createSurfaceReads(options.data, fire, () => router.range());
+  const reads = createSurfaceReads(
+    options.data,
+    fire,
+    () => router.range(),
+    // The one route whose body draws the home answer's projects; off it the same
+    // answer is the status line's alone (see `createSurfaceReads`, `state.ts`).
+    () => router.route().name === "analytics",
+  );
   const routeReads: RouteReads = createRouteReads({
     reads,
     router,
@@ -420,6 +448,49 @@ export function createSurface(options: SurfaceOptions): Surface {
     setSort(sort) {
       if (state.sort === sort) return;
       state.sort = sort;
+      touch();
+    },
+
+    setProjectSort(sort) {
+      if (state.projectSort === sort) return;
+      state.projectSort = sort;
+      touch();
+    },
+
+    emphasizeProject(source, projectId) {
+      const key = source === "pointer" ? "projectPointer" : "projectChart";
+      if (state[key] === projectId) return;
+      state[key] = projectId;
+      // A live source carries the id across a hand-off; the chart's departure
+      // releases it when no other source is live, which is v1.4.0's
+      // `activateProject` and `releaseRetainedIfIdle`
+      // (`74e8fcfd:src/ui/views/home.tsx:164-187`, `:201-211`).
+      //
+      // A row's departure is not the same signal: 1.4.0 kept the id when the
+      // pointer's related target was the chart (`:189-193`, `:159-162`), and
+      // contract 1.21 reports no related target (`opencode.d.ts:437-443`), so a
+      // row's departure cannot tell a hand-off from a walk into empty space. It
+      // clears its own source and leaves the id for the chart's arrival or for
+      // the block's departure, which is the boundary the view's root drew
+      // (`:213-217`, `:226-231`; `./analytics-home.ts`).
+      if (projectId !== undefined) state.projectRetained = projectId;
+      else if (source === "chart" && state.projectPointer === undefined) {
+        state.projectRetained = undefined;
+      }
+      touch();
+    },
+
+    clearProjectEmphasis() {
+      if (
+        state.projectPointer === undefined &&
+        state.projectChart === undefined &&
+        state.projectRetained === undefined
+      ) {
+        return;
+      }
+      state.projectPointer = undefined;
+      state.projectChart = undefined;
+      state.projectRetained = undefined;
       touch();
     },
 

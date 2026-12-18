@@ -106,6 +106,10 @@ function createRig(dimension: AnalyticsDimension = "provider") {
       redraws += 1;
     },
     () => router.range(),
+    // The projects the Analytics tab draws are session activity; the answer is
+    // read on every route at the status line, and follows activity only here
+    // (`74e8fcfd:src/native/panel-state.ts:153-172`).
+    () => router.route().name === "analytics",
   );
   const routeReads = createRouteReads({ reads, router, dimension: () => dimension });
   return {

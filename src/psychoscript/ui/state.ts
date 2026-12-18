@@ -25,6 +25,7 @@ import type {
 import type { RangeKey } from "../../contracts/ranges.js";
 import type { UsageActivitySnapshot, UsageRangeKey, UsageSnapshot } from "../../contracts/usage.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
+import { DEFAULT_SORT_MODE, type SortMode } from "../../ui/sorting.js";
 import type { GuiData } from "../data/index.js";
 import type { ReadFailure, ReadOutcome } from "../data/rpc.js";
 import type { DataReadTopic, DataTokens } from "../data/tokens.js";
@@ -92,8 +93,17 @@ export interface TopicRead<Result> {
 
 interface TopicReadOptions<Result> {
   readonly tokens: DataTokens;
-  /** The topics that invalidate this read. */
-  readonly topics: readonly DataReadTopic[];
+  /**
+   * The topics that invalidate this read.
+   *
+   * A function is a read whose coverage follows what is drawn: 1.4.0 mounted its
+   * route queries with the route, so an event invalidated a route's answer only
+   * while that route was the one on screen (`74e8fcfd:src/ui/routes.tsx:666-671`,
+   * `74e8fcfd:src/native/panel-state.ts:153-172`). `ensure` and `version` ask it
+   * on every call, so the frame after a route change already covers the new
+   * route's topics.
+   */
+  readonly topics: readonly DataReadTopic[] | (() => readonly DataReadTopic[]);
   /**
    * The server generation this read belongs to. An answer from another one is
    * not this window's to draw: another server produced it, and the request that
@@ -126,9 +136,34 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
   let settledEpoch: number | undefined;
   /** Identifies the newest request, so a replaced one's settle is not read. */
   let request = 0;
-  let startedFor: string | undefined;
+  /**
+   * The token counts the last request covered, one per topic.
+   *
+   * A read is current for the topics it is asked for when every one of them is
+   * still at the count it was read at; a topic the request never covered is
+   * absent and reads as uncovered. Coverage therefore grows and shrinks with the
+   * topic set without asking again for what it already holds — a route that adds
+   * a topic re-reads, one that drops a topic does not.
+   */
+  let coveredBy: ReadonlyMap<DataReadTopic, number> | undefined;
+  /** The epoch and reconnect generation that coverage was recorded under. */
+  let coveredEpoch: number | undefined;
+  let coveredFresh: number | undefined;
   /** The reconnect generation the last accepted settle started under. */
   let fresh = 0;
+
+  /** The topics the read covers right now; a fixed array is its own answer. */
+  const topics = (): readonly DataReadTopic[] =>
+    typeof options.topics === "function" ? options.topics() : options.topics;
+
+  /** Whether the last request already covers these topics at these generations. */
+  function covers(wanted: readonly DataReadTopic[], epoch: number, freshEpoch: number): boolean {
+    if (coveredBy === undefined || coveredEpoch !== epoch || coveredFresh !== freshEpoch) {
+      return false;
+    }
+    const covered = coveredBy;
+    return wanted.every((topic) => covered.get(topic) === options.tokens.count(topic));
+  }
 
   /** Whether what the read holds came from the server answering now. */
   function settled(): boolean {
@@ -157,18 +192,20 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     ensure() {
       const epoch = options.epoch();
       const freshEpoch = options.freshEpoch?.() ?? 0;
-      // The epoch is part of what was asked for: a read started for another
-      // server is not an answer to this one, whatever the tokens say. The
-      // reconnect generation is too: a request that predates a reconnect
-      // cannot clear the stale mark a later frame draws.
-      const covered = `${epoch}#${freshEpoch}#${options.tokens.version(options.topics)}`;
       // A request from another server is not in flight here: it can never land
       // for this one, so it does not hold the read back. Nor does one that
       // started before the last reconnect: it cannot clear that generation's
       // stale mark, so a read that can starts beside it and replaces it.
       if (inFlight && inFlightEpoch === epoch && inFlightFresh === freshEpoch) return;
-      if (startedFor === covered) return;
-      startedFor = covered;
+      // The epoch and the reconnect generation are part of what was covered: a
+      // read started for another server is not an answer to this one, whatever
+      // the tokens say, and one that predates a reconnect cannot clear the stale
+      // mark a later frame draws.
+      const wanted = topics();
+      if (covers(wanted, epoch, freshEpoch)) return;
+      coveredBy = new Map(wanted.map((topic) => [topic, options.tokens.count(topic)]));
+      coveredEpoch = epoch;
+      coveredFresh = freshEpoch;
       inFlight = true;
       inFlightEpoch = epoch;
       inFlightFresh = freshEpoch;
@@ -231,7 +268,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
 
     restart() {
       attempts += 1;
-      startedFor = undefined;
+      coveredBy = undefined;
     },
 
     refresh() {
@@ -242,7 +279,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
       // though this refresh was already answered.
       if (inFlight && inFlightEpoch === epoch && inFlightFresh === generation) return;
       attempts += 1;
-      startedFor = undefined;
+      coveredBy = undefined;
     },
 
     abandon() {
@@ -258,12 +295,12 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
       inFlightEpoch = undefined;
       inFlightFresh = undefined;
       // The coverage goes with the request it was written for: the topics that
-      // started it are still ahead of the answer under them, so leaving
-      // `startedFor` naming them would make the next `ensure` believe the
-      // dropped request answered them, and the route would come back to the
+      // started it are still ahead of the answer under them, so keeping the
+      // counts it recorded would make the next `ensure` believe the dropped
+      // request answered them, and the route would come back to the
       // pre-invalidation answer with nothing asking again. `restart()` above
       // drops the same coverage for the same reason.
-      startedFor = undefined;
+      coveredBy = undefined;
       // The answer itself stays: a read that has answered goes on drawing its
       // last one while the route is away, and the frame that draws it next asks
       // again beside it. A read that has never answered drops the state it never
@@ -274,7 +311,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     },
 
     version() {
-      return `${options.tokens.version(options.topics)}#${attempts}`;
+      return `${options.tokens.version(topics())}#${attempts}`;
     },
   };
 }
@@ -314,6 +351,26 @@ export interface ViewState {
   dimension: AnalyticsDimension;
   /** How the Analytics and Models rankings order one level. */
   sort: BreakdownSort;
+  /**
+   * The order the Analytics tab's projects list uses.
+   *
+   * v1.4.0's own default and vocabulary: `"activity"` until the reader picks
+   * otherwise (`74e8fcfd:src/ui/views/home.tsx:128`, `src/ui/sorting.ts:12`).
+   */
+  projectSort: SortMode;
+  /**
+   * The Analytics chart's transient project emphasis, source by source.
+   *
+   * v1.4.0 kept five signals (`74e8fcfd:src/ui/views/home.tsx:133-150`): a row's
+   * pointer and focus, the chart hit's pointer and focus, and the id that
+   * bridges the hand-off between them. Contract 1.21 reports no focus for a
+   * node (`opencode.d.ts:767-999`), so the two focus sources cannot be carried;
+   * what remains is the row's pointer, the chart's pointer, and the retained id
+   * that keeps the selection across the gap between them.
+   */
+  projectPointer?: string;
+  projectChart?: string;
+  projectRetained?: string;
   /** Row keys whose detail lines are open. */
   expanded: Record<string, true>;
   /**
@@ -335,10 +392,33 @@ export interface ViewState {
   revision: number;
 }
 
+/**
+ * The project the Analytics chart draws a composition for.
+ *
+ * v1.4.0's order (`74e8fcfd:src/ui/views/home.tsx:145-150`): a live source
+ * first, then the id the hand-off retained. The focus arms it named between the
+ * pointer arms are absent because the host reports no focus.
+ */
+export function selectedProjectId(state: ViewState): string | undefined {
+  return state.projectPointer ?? state.projectChart ?? state.projectRetained;
+}
+
+/**
+ * The project a row is drawn highlighted for.
+ *
+ * v1.4.0 answered this only while the composition existed, and from the live
+ * sources alone (`74e8fcfd:src/ui/views/home.tsx:159-162`): the retained id is a
+ * bridge, never a highlight of its own.
+ */
+export function highlightedProjectId(state: ViewState): string | undefined {
+  return state.projectPointer ?? state.projectChart;
+}
+
 export function createViewState(): ViewState {
   return {
     dimension: DEFAULT_DIMENSION,
     sort: "cost",
+    projectSort: DEFAULT_SORT_MODE,
     expanded: {},
     write: { status: "idle" },
     revision: 0,
@@ -430,6 +510,19 @@ export function createSurfaceReads(
   data: GuiData,
   fire: () => void,
   range: () => RangeKey,
+  /**
+   * Whether the Analytics tab is the route drawn right now.
+   *
+   * The home answer's projects are session activity, but only that tab draws
+   * them; 1.4.0 mounted its home read with the route, so a session-activity
+   * event re-read the answer on that route and on no other
+   * (`74e8fcfd:src/ui/routes.tsx:666-671`,
+   * `74e8fcfd:src/native/panel-state.ts:153-172`). The chrome's status line draws
+   * the same answer everywhere, which is why the topic is added rather than the
+   * read being split: one answer, one request, and activity covered exactly
+   * where the projects are drawn.
+   */
+  analyticsDrawn: () => boolean,
 ): SurfaceReads {
   const epoch = () => data.epoch.current();
   /**
@@ -460,13 +553,21 @@ export function createSurfaceReads(
     tokens: data.tokens,
     epoch,
     freshEpoch,
-    // No `analytics`: activity events bump that topic, and nothing on the
-    // panel draws the answer's analytics half, so subscribing it made every
-    // session activity event re-read the whole home range. The range's usage
-    // still follows `usage`, which `quota.changed` and `settings.changed`
-    // bump; the one view whose own totals are activity data — the composer
-    // pill — keeps `analytics` on its session read below.
-    topics: ["quota", "usage", "settings"],
+    // The Analytics tab draws this answer's usage chart and projects, so while
+    // that tab is drawn the projects follow session activity: 1.4.0 bumped its
+    // route's reload token on every event that was neither `settings.changed`
+    // nor `quota.changed`, and that token re-ran the home read
+    // (`74e8fcfd:src/native/panel-state.ts:153-172`,
+    // `74e8fcfd:src/ui/routes.tsx:666-671`, `:718-722`). Activity events bump
+    // `analytics` (`../data/tokens.ts:36`), which is the topic this read takes
+    // for them; off that tab the topic is absent, because the status line's copy
+    // of this answer has no projects in it and a re-read would draw nothing new.
+    // The range's usage still follows `usage`, which `quota.changed` and
+    // `settings.changed` bump, on every route.
+    topics: () =>
+      analyticsDrawn()
+        ? ["quota", "usage", "settings", "analytics"]
+        : ["quota", "usage", "settings"],
     fire,
     load: () => data.reads.read<HomeSnapshot>("home", { range: range() }),
   });

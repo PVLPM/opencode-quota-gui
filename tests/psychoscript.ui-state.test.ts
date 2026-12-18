@@ -97,6 +97,7 @@ function createRig() {
   const readHost = createReads();
   let reconnects = 0;
   let redraws = 0;
+  let analyticsDrawn = false;
   const data = {
     tokens,
     epoch,
@@ -109,6 +110,7 @@ function createRig() {
       redraws += 1;
     },
     () => "7d",
+    () => analyticsDrawn,
   );
   return {
     tokens,
@@ -118,6 +120,10 @@ function createRig() {
     redraws: () => redraws,
     bumpReconnect() {
       reconnects += 1;
+    },
+    /** The route became, or stopped being, the one that draws the home projects. */
+    drawAnalytics(on: boolean) {
+      analyticsDrawn = on;
     },
   };
 }
@@ -377,6 +383,57 @@ describe("a read a route change abandons", () => {
     expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
     expect(quota.status()).toBe("ready");
     expect(rig.redraws()).toBe(1);
+  });
+});
+
+/**
+ * The home answer carries the Analytics tab's projects, which are session
+ * activity (`src/psychoscript/data/tokens.ts:36`). 1.4.0's home query was
+ * mounted with the route, so activity re-read it while the tab was drawn and
+ * only then (`74e8fcfd:src/ui/routes.tsx:666-671`,
+ * `74e8fcfd:src/native/panel-state.ts:168-172`).
+ */
+describe("the home answer on the tab that draws its projects", () => {
+  const HOME_ANSWER = { usage: { buckets: [] }, projects: [] };
+
+  it("follows session activity only while the Analytics tab is drawn", async () => {
+    const rig = createRig();
+    const home = rig.reads.home;
+
+    // Every body opens with the status line's copy of this answer, so it is read
+    // on every route; off the Analytics tab its projects are not drawn and an
+    // activity event costs no request.
+    home.ensure();
+    expect(rig.readHost.countOf("home")).toBe(1);
+    await rig.readHost.settle(0, HOME_ANSWER);
+    rig.tokens.invalidate({ topic: "sessions.changed", at: 1 });
+    home.ensure();
+    expect(rig.readHost.countOf("home")).toBe(1);
+
+    // Arriving at the tab adds the topic the projects follow, and the frame
+    // reads the answer the tab draws — what 1.4.0's route-mounted query did.
+    rig.drawAnalytics(true);
+    home.ensure();
+    expect(rig.readHost.countOf("home")).toBe(2);
+    await rig.readHost.settle(1, HOME_ANSWER);
+
+    // Activity while it is drawn re-reads it.
+    rig.tokens.invalidate({ topic: "sessions.changed", at: 2 });
+    home.ensure();
+    expect(rig.readHost.countOf("home")).toBe(3);
+    await rig.readHost.settle(2, HOME_ANSWER);
+
+    // Leaving drops the topic without asking: the answer already covers the
+    // three the status line draws and none of their counters moved.
+    rig.drawAnalytics(false);
+    home.ensure();
+    expect(rig.readHost.countOf("home")).toBe(3);
+
+    // Coming back to an answer that already covers activity asks for nothing:
+    // the coverage went with the answer, not with the route.
+    rig.drawAnalytics(true);
+    home.ensure();
+    expect(rig.readHost.countOf("home")).toBe(3);
   });
 });
 

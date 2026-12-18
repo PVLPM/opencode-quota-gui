@@ -3149,6 +3149,281 @@ describe("the Analytics and Models tabs", () => {
   });
 });
 
+/* The Analytics tab's home view ---------------------------------------------- */
+
+/**
+ * A home answer the Analytics tab can draw a figure for: one day-bucket, and two
+ * projects whose Activity and Tokens orders are each other's reverse, so a test
+ * can tell the mode the list was sorted in.
+ */
+function homeWithBuckets(): Partial<HomeSnapshot> {
+  return {
+    usage: { ...HOME.usage, buckets: [BUCKET] },
+    projects: [
+      {
+        ...PROJECT_ACTIVITY,
+        projectId: "proj_old",
+        name: "Older project",
+        tokens: tokens(5000, 1),
+        latestActivityAtMs: 1_699_800_000_000,
+        buckets: [tokens(5000, 1)],
+      },
+      {
+        ...PROJECT_ACTIVITY,
+        projectId: "proj_new",
+        name: "Newer project",
+        tokens: tokens(1200, 0.2),
+        latestActivityAtMs: 1_699_950_000_000,
+        buckets: [tokens(1200, 0.2)],
+      },
+    ],
+  };
+}
+
+/** The node whose props or overrides carry `key`. */
+function nodeKeyed(tree: unknown, key: string): FakeNode {
+  for (const kind of ["col", "row", "box", "frame"]) {
+    const found = nodesOf(tree, kind).find((candidate) =>
+      candidate.args.some(
+        (arg) => typeof arg === "object" && arg !== null && (arg as { key?: unknown }).key === key,
+      ),
+    );
+    if (found !== undefined) return found;
+  }
+  throw new Error(`no node keyed "${key}" in the rendered tree`);
+}
+
+/** A node's own style props, which is where an emphasis is drawn. */
+function styleOf(tree: unknown, key: string): Record<string, unknown> {
+  return nodeKeyed(tree, key).args[0] as Record<string, unknown>;
+}
+
+/**
+ * The hover handler a host would fire for this node.
+ *
+ * A pointer's arrival and departure are the only emphasis signal contract 1.21
+ * reports (`opencode.d.ts:437-443`, `:940`), so a render test drives them as the
+ * host does: one `entered` event at a time.
+ */
+function hoverOf(node: FakeNode): (event: { entered?: boolean }) => void {
+  const handler = node.args
+    .map((arg) =>
+      typeof arg === "object" && arg !== null ? (arg as { onHover?: unknown }).onHover : undefined,
+    )
+    .find((candidate) => typeof candidate === "function");
+  if (typeof handler !== "function") throw new Error("the node declares no onHover");
+  return handler as (event: { entered?: boolean }) => void;
+}
+
+/** The chart's first bucket column: the role-button box over the plot. */
+function bucketHitOf(tree: unknown): FakeNode {
+  const hit = nodesOf(tree, "box").find((candidate) => {
+    const overrides = candidate.args[1] as { role?: unknown; label?: unknown } | undefined;
+    return overrides?.role === "button" && String(overrides.label ?? "").includes("total ");
+  });
+  if (hit === undefined) throw new Error("no bucket column in the rendered chart");
+  return hit;
+}
+
+describe("the Analytics tab's home view", () => {
+  it("draws the range chart, then the projects, with 1.4.0's own order control", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness(
+      homeWithBuckets(),
+      {},
+      { charts: { theme, images: images.service } },
+    );
+    showTab(harness, "analytics");
+    const tree = await renderPanelSettled(harness);
+    const texts = textsOf(tree);
+
+    // The range's chart: 1.4.0's title for a day-bucketed answer
+    // (`src/ui/format-no-intl.ts:149-151`), and one decoded figure.
+    expect(texts).toContain("Daily token usage");
+    expect(images.created).toHaveLength(1);
+    expect(images.live()).toBe(1);
+    // The chart, then the projects: `HomeView`'s own order
+    // (`74e8fcfd:src/ui/views/home.tsx:226-231`, `:255-305`).
+    expect(texts.indexOf("Daily token usage")).toBeLessThan(texts.indexOf("Projects"));
+
+    // Activity is 1.4.0's default order, and its own words (`src/ui/sorting.ts:12-17`).
+    expect(texts.indexOf("Newer project")).toBeLessThan(texts.indexOf("Older project"));
+    const control = controlOf(tree, "projects-sort");
+    expect(control.label).toBe("Sort projects");
+    expect(control.value).toBe("activity");
+    expect(control.items?.map((item) => item.label)).toEqual(["Activity", "Tokens"]);
+
+    // The other order, from the control the header draws
+    // (`74e8fcfd:src/ui/components/sort-control.tsx:7-25`).
+    pick(tree, "projects-sort", "tokens");
+    expect(harness.surface.state.projectSort).toBe("tokens");
+    const sorted = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
+    expect(sorted.indexOf("Older project")).toBeLessThan(sorted.indexOf("Newer project"));
+  });
+
+  it("emphasises the project a row or the chart names, and bridges the hand-off between them", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness(
+      homeWithBuckets(),
+      {},
+      { charts: { theme, images: images.service } },
+    );
+    showTab(harness, "analytics");
+    const first = await renderPanelSettled(harness);
+    const state = harness.surface.state;
+
+    // A row's arrival selects it: the row keeps its ink and its peers fade
+    // (`74e8fcfd:src/ui/styles.css:1243-1249`, `src/ui/views/home.tsx:170-173`).
+    hoverOf(nodeKeyed(first, "proj_new"))({ entered: true });
+    expect(state.projectPointer).toBe("proj_new");
+    expect(state.projectRetained).toBe("proj_new");
+    let frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(styleOf(frame, "proj_new").fill).toBe("surface-hover");
+    expect(styleOf(frame, "proj_old").opacity).toBe(0.55);
+
+    // Its departure clears the live source but keeps the retained id: the host
+    // reports no related target, so a move into the chart cannot be told from a
+    // move into empty space (`opencode.d.ts:437-443`), and the id is what the
+    // chart's arrival reads (`src/ui/views/home.tsx:178-193`).
+    hoverOf(nodeKeyed(frame, "proj_new"))({ entered: false });
+    expect(state.projectPointer).toBeUndefined();
+    expect(state.projectRetained).toBe("proj_new");
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(styleOf(frame, "proj_new").fill).toBeUndefined();
+
+    // The chart's inspection carries the retained id into its own source, and
+    // the row is emphasised again (`src/ui/components/usage-chart.tsx:470-475`).
+    hoverOf(bucketHitOf(frame))({ entered: true });
+    expect(state.projectChart).toBe("proj_new");
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(styleOf(frame, "proj_new").fill).toBe("surface-hover");
+
+    // The hit surface's departure releases both (`usage-chart.tsx:458-461`,
+    // `src/ui/views/home.tsx:201-205`).
+    hoverOf(bucketHitOf(frame))({ entered: false });
+    expect(state.projectChart).toBeUndefined();
+    expect(state.projectRetained).toBeUndefined();
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(styleOf(frame, "proj_new").fill).toBeUndefined();
+    expect(styleOf(frame, "proj_old").opacity).toBeUndefined();
+
+    // The block's own departure clears whatever a pointer left behind
+    // (`74e8fcfd:src/ui/views/home.tsx:213-217`, `:226-231`).
+    hoverOf(nodeKeyed(frame, "proj_old"))({ entered: true });
+    hoverOf(nodeKeyed(frame, "analytics-home"))({ entered: false });
+    expect(state.projectPointer).toBeUndefined();
+    expect(state.projectRetained).toBeUndefined();
+  });
+
+  it("releases the figure and the selection when the tab is left, and decodes a new one on return", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness(
+      homeWithBuckets(),
+      {},
+      { charts: { theme, images: images.service } },
+    );
+    showTab(harness, "analytics");
+    const tree = await renderPanelSettled(harness);
+    expect(images.live()).toBe(1);
+
+    // A row's selection draws the project's composition over the stack: v1.4.0
+    // rendered the overlay inside the same SVG, so the figure is decoded again
+    // for the selected payload, once, and not per pointer move
+    // (`74e8fcfd:src/ui/components/usage-chart.tsx:144-196`).
+    hoverOf(nodeKeyed(tree, "proj_new"))({ entered: true });
+    const frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(images.created).toHaveLength(2);
+
+    // The chart's inspection moves the tooltip and keeps the composition: no
+    // third figure (`usage-stacked-chart-view.ts:337-367`).
+    hoverOf(bucketHitOf(frame))({ entered: true });
+    expect(harness.surface.state.projectChart).toBe("proj_new");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(images.created).toHaveLength(2);
+
+    // Leaving the tab is the sweep the view's unmount was in 1.4.0: the figure
+    // goes back, and so does the select the unmounted view owned
+    // (`src/psychoscript/ui/charts/chart-host.ts:44-51`,
+    // `74e8fcfd:src/ui/views/home.tsx:133-150`).
+    showTab(harness, "quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(images.live()).toBe(0);
+    expect(harness.surface.state.projectChart).toBeUndefined();
+    expect(harness.surface.state.projectRetained).toBeUndefined();
+
+    // Coming back decodes the same payload once more: the view is new, the
+    // payload is not re-decoded per frame (`src/psychoscript/ui/charts/usage-stacked-chart-view.ts:337-367`).
+    showTab(harness, "analytics");
+    await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(3);
+    expect(images.live()).toBe(1);
+  });
+
+  it("re-decodes the figure in the new palette after a theme change", async () => {
+    const images = countingImages();
+    const answers = themeAnswers();
+    const { theme, changed } = createFakeTheme(answers);
+    const harness = createHarness(
+      homeWithBuckets(),
+      {},
+      { charts: { theme, images: images.service } },
+    );
+    showTab(harness, "analytics");
+    await renderPanelSettled(harness);
+    // The grid ink is what a figure writes into its SVG (`usageStacked.grid`).
+    expect(images.documents[0]).toContain(answers["border-weak"]);
+
+    answers["border-weak"] = "#404040ff";
+    changed.emit(A_THEME);
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    // An image carries the colours it was decoded with; the frame's memo version
+    // covers the palette's digest, so the new inks are decoded once and the old
+    // image released after them (`./panel.ts`, `panelVersion`).
+    expect(images.order).toEqual(["FromSvg", "FromSvg", "Release"]);
+    expect(images.documents[1]).toContain("#404040ff");
+    expect(images.live()).toBe(1);
+  });
+
+  it("draws v1.4.0's empty section for a range with activity but no bucket", async () => {
+    // The default answer records steps and no bucket: 1.4.0 told those apart from
+    // a range with no activity at all (`74e8fcfd:src/ui/views/home.tsx:232-243`,
+    // `src/ui/view-model.ts:270-280`).
+    const harness = createHarness();
+    showTab(harness, "analytics");
+    const tree = await renderPanelSettled(harness);
+    const texts = textsOf(tree);
+    expect(texts).toContain("Daily token usage");
+    expect(texts).toContain("No tokens were recorded in this range.");
+    expect(regionsOf(tree)).toContain("Daily token usage");
+  });
+
+  it("re-reads the home answer on session activity while that tab draws its projects", async () => {
+    const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
+    showTab(harness, "analytics");
+    await renderPanelSettled(harness);
+    expect(harness.countOf("home")).toBe(1);
+
+    // 1.4.0 bumped the home route's reload token on session activity
+    // (`74e8fcfd:src/native/panel-state.ts:168-172`).
+    harness.tokens.invalidate({ topic: "sessions.changed", at: 1 });
+    await renderPanelSettled(harness);
+    expect(harness.countOf("home")).toBe(2);
+
+    // Off that tab the same event changes nothing the panel draws: the answer is
+    // read there for the status line only, and its projects are not mounted.
+    showTab(harness, "quota");
+    await renderPanelSettled(harness);
+    harness.forgetRequests();
+    harness.tokens.invalidate({ topic: "sessions.changed", at: 2 });
+    await renderPanelSettled(harness);
+    expect(harness.countOf("home")).toBe(0);
+  });
+});
+
 describe("the project › session › activity drilldown", () => {
   it("walks the levels, reads what each one draws, and the back path restores it", async () => {
     const harness = createHarness({ projects: [PROJECT_ACTIVITY] });

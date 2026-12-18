@@ -17,7 +17,6 @@ import type {
   AnalyticsGroupRow,
   AnalyticsGroupSnapshot,
   CostedTokens,
-  ProjectActivityRow,
   ProjectSnapshot,
   ProviderCard,
   QuotaCardRow,
@@ -750,21 +749,6 @@ export function groupItems(
 }
 
 /* The drilldown ------------------------------------------------------------ */
-
-/** One project the drilldown can open. The old list was name and tokens. */
-export interface ProjectRowView {
-  key: string;
-  name: string;
-  tokens: string;
-}
-
-export function projectRows(projects: readonly ProjectActivityRow[]): ProjectRowView[] {
-  return projects.map((project) => ({
-    key: project.projectId,
-    name: project.name,
-    tokens: formatTokenCount(project.tokens.total),
-  }));
-}
 
 /** One root session of the open project. */
 export interface RootRowView {
