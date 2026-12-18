@@ -1193,7 +1193,16 @@ describe("the Models page's chart surface", () => {
       expect(props.focusable).toBe(true);
       expect(props.w).toBe("full");
       expect(props.h).toBe("full");
+      // It answers a press, so it says it is a control (`opencode.d.ts:154`, `:698`,
+      // `:929-930`): a focusable box with a name and no role was reached by Tab and
+      // read as nothing.
+      expect(props.role).toBe("button");
     });
+    // The buckets live in one named group, as v1.4.0's `<div aria-label="${title}
+    // buckets">` did (`model-usage-chart.tsx:593`).
+    const group = descendants(tree).find((node) => propsOf(node).key === `${model.key}-hits`)!;
+    expect(propsOf(group).role).toBe("group");
+    expect(propsOf(group).label).toBe(`${model.title} buckets`);
     // The figure is one image, fitted proportionally and named like its `<svg>` was.
     const figure = surfaceProps(tree);
     expect(figure.fit).toBe("contain");

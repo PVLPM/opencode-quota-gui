@@ -153,6 +153,10 @@ interface HitControls {
  * reading after another, not a blank frame. A press is the keyboard's way in — a box
  * has no focus event to answer — and it dismisses a pinned badge on the way, which
  * is what 1.4.0's chart-wide click did (`model-usage-chart.tsx:319-325`).
+ *
+ * The box says it is a button, because it takes a press and it does something with
+ * it: `role` is declared (`opencode.d.ts:154`, `:698`) and focus is opt-in
+ * (`opencode.d.ts:929-930`), so without the two a Tab reached an unnamed nothing.
  */
 function hitSlot(reading: ModelBucketReading, index: number, controls: HitControls): UiNode {
   return ui.box(
@@ -160,6 +164,7 @@ function hitSlot(reading: ModelBucketReading, index: number, controls: HitContro
     {
       key: `${reading.key}-hit`,
       label: reading.ariaLabel,
+      role: "button",
       onHover: (event: UiEvent) => {
         if (event.entered !== false) controls.inspect(index);
         else if (controls.inspected() === index) controls.inspect(undefined);
@@ -347,21 +352,28 @@ export function createModelUsageChartView(
   const hitColumns = (model: ModelUsageChartModel): UiNode => {
     const plot = model.geometry.plot;
     const columns = model.readings.map((reading, index) => hitSlot(reading, index, hits));
-    return ui.box(CHART_OVERLAY, { key: `${model.key}-hits` }, [
-      ui.col({ key: `${model.key}-insets`, w: "full", h: "full", align: "stretch" }, [
-        ui.box({ key: "above-plot", grow: plot.top }),
-        ui.row({ key: "plot-band", grow: plot.height, align: "stretch", gap: 0 }, [
-          ui.box({ key: "left-axis", grow: plot.left }),
-          ui.row(
-            { key: `${model.key}-columns`, grow: plot.width, gap: 0 },
-            { cols: Math.max(1, columns.length) },
-            columns,
-          ),
-          ui.box({ key: "right-axis", grow: model.size.width - plot.right }),
+    return ui.box(
+      CHART_OVERLAY,
+      // The one group the buckets live in, named as v1.4.0 named it
+      // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:593`): it is what a reader
+      // lands in, and it says which chart's buckets they are.
+      { key: `${model.key}-hits`, role: "group", label: `${model.title} buckets` },
+      [
+        ui.col({ key: `${model.key}-insets`, w: "full", h: "full", align: "stretch" }, [
+          ui.box({ key: "above-plot", grow: plot.top }),
+          ui.row({ key: "plot-band", grow: plot.height, align: "stretch", gap: 0 }, [
+            ui.box({ key: "left-axis", grow: plot.left }),
+            ui.row(
+              { key: `${model.key}-columns`, grow: plot.width, gap: 0 },
+              { cols: Math.max(1, columns.length) },
+              columns,
+            ),
+            ui.box({ key: "right-axis", grow: model.size.width - plot.right }),
+          ]),
+          ui.box({ key: "below-plot", grow: model.size.height - plot.bottom }),
         ]),
-        ui.box({ key: "below-plot", grow: model.size.height - plot.bottom }),
-      ]),
-    ]);
+      ],
+    );
   };
 
   return {
