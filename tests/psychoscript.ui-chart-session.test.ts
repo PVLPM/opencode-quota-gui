@@ -1508,4 +1508,48 @@ describe("the session chart's surface", () => {
     }
     view.dispose();
   });
+
+  it("gives the two gap figures the explained stop the other charts have", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const model = modelOf();
+    const gap = model.figures[2]!;
+    const tokens = model.figures[0]!;
+    expect(gap.title).toBeDefined();
+    expect(tokens.title).toBeUndefined();
+
+    /** The stops that explain a figure, in the strip's reading order. */
+    const stopsOf = (tree: unknown) =>
+      allOf(tree, "box").filter((rendered) => propsOf(rendered).key === "explained");
+    /** The line inside a stop that carries the explanation as its tooltip. */
+    const valueLineOf = (stop: RenderedNode) =>
+      allOf(stop, "text").find((line) => propsOf(line).key === "value")!;
+
+    const tree = view.render(inputOf());
+    // The two gaps carry a `title` and the two token figures do not, so the strip has
+    // two stops — and a frame without `figureControls` drew none of them at all.
+    const stops = stopsOf(tree);
+    expect(stops).toHaveLength(2);
+    expect(texts(tree)).toContain(tokens.value);
+
+    // The strip is the focus group that makes the press reachable: a role and a focus
+    // flag are not enough on their own (`opencode.d.ts:1307-1311`).
+    const strip = descendants(tree).find((node) => propsOf(node).key === `${model.key}-figures`)!;
+    expect(strip.kind).toBe("frame");
+    expect(propsOf(strip).focusGroup).toBe(true);
+
+    // 1.4.0's gap item hung its basis on the value as a hover title alone
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:172-178`), which no key reaches;
+    // the stop opens the same words as a tooltip that stays open.
+    expect(propsOf(valueLineOf(stops[0]!)).help).toBe(gap.title);
+    expect(propsOf(valueLineOf(stops[0]!)).helpOpen).toBeUndefined();
+
+    (propsOf(stops[0]!).onPress as () => void)();
+    expect(fires).toHaveLength(1);
+    const opened = stopsOf(view.render(inputOf()));
+    expect(propsOf(valueLineOf(opened[0]!)).helpOpen).toBe(true);
+    // One explanation at a time: the second gap is still closed.
+    expect(propsOf(valueLineOf(opened[1]!)).helpOpen).toBeUndefined();
+    view.dispose();
+  });
 });

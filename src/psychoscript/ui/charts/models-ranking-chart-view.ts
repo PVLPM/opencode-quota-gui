@@ -66,8 +66,8 @@
 import { PREVIEW_CARD } from "../design.js";
 import type { ChartDetail } from "./chart-frame.js";
 import {
-  type ChartFigureControls,
   type ChartLegendItem,
+  createFigureState,
   modelChartFrame,
   tooltipLines,
 } from "./chart-frame.js";
@@ -313,16 +313,9 @@ export function createModelUsageChartView(
    * the payload itself moves, which is when both figures are freed.
    */
   let emphasisedFigure: { version: string; key: string } | undefined;
-  /**
-   * The figure whose explanation a press opened, by key.
-   *
-   * 1.4.0's `EstimateInfo` opened its tooltip as it took focus
-   * (`74e8fcfd:src/ui/components/estimate.tsx:30-46`); the host reports no focus event,
-   * so the press a figure strip's `focusGroup` gives the stop is what opens it
-   * (`opencode.d.ts:1307-1311`). The state is the view's because the frame is drawn
-   * from the model, and this is what the model cannot answer.
-   */
-  let openExplanation: string | undefined;
+
+  /** The figures' explanations: one open at a time, and a press on a stop toggles it. */
+  const figures = createFigureState(options.fire);
 
   /** The series the figure is drawn with emphasised, if any. */
   const emphasisOf = (): string | undefined => hovered ?? pinned;
@@ -361,16 +354,7 @@ export function createModelUsageChartView(
     hovered = undefined;
     pinned = undefined;
     emphasisedFigure = undefined;
-    openExplanation = undefined;
-  };
-
-  /** The figures' explanations: one open at a time, and a press on a stop toggles it. */
-  const figures: ChartFigureControls = {
-    opened: () => openExplanation,
-    toggle(key: string): void {
-      openExplanation = openExplanation === key ? undefined : key;
-      options.fire();
-    },
+    figures.forget();
   };
 
   const hits: HitControls = {

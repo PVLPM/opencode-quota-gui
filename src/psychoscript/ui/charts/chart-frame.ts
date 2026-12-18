@@ -337,6 +337,34 @@ export interface ChartFigureControls {
   toggle(key: string): void;
 }
 
+/** The state a view keeps for those controls, and what its `dispose` does with it. */
+export interface ChartFigureState extends ChartFigureControls {
+  /** Drops the open explanation, which a view's `dispose` does. */
+  forget(): void;
+}
+
+/**
+ * The one implementation of `ChartFigureControls` the chart views share.
+ *
+ * It lives here, beside the interface, because every view that has a figure to
+ * explain needs the same three answers: what is open, what a press does with it, and
+ * what a view that is going away leaves behind. A view of its own would be a second
+ * place for a second press to mean something else.
+ */
+export function createFigureState(fire: () => void): ChartFigureState {
+  let opened: string | undefined;
+  return {
+    opened: () => opened,
+    toggle(key: string): void {
+      opened = opened === key ? undefined : key;
+      fire();
+    },
+    forget(): void {
+      opened = undefined;
+    },
+  };
+}
+
 /** One figure: its label, its figure and the note beneath it. */
 function figureNode(figure: ChartFigure, controls: ChartFigureControls | undefined): UiNode {
   const explanation = figure.title;

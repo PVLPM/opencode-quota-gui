@@ -52,7 +52,7 @@
  */
 import { plotInsetShares } from "../../../ui/plot-rect.js";
 import { HINT, NOTE, PREVIEW_CARD } from "../design.js";
-import { chartFrame, tooltipLines } from "./chart-frame.js";
+import { chartFrame, createFigureState, tooltipLines } from "./chart-frame.js";
 import {
   buildSessionChartModel,
   renderSessionSvg,
@@ -233,6 +233,17 @@ function legendMark(entry: SessionLegendEntry): UiNode {
  */
 export function createSessionChartView(options: SessionChartViewOptions): SessionChartView {
   const images = createSvgChartImages(options.images);
+  /**
+   * The gap figures' explanations.
+   *
+   * The two gaps carry a `title` — the basis of the span, and the steps it runs
+   * between (`74e8fcfd:src/ui/components/session-chart.tsx:164-178`) — and 1.4.0
+   * hung it on the value as a hover title alone, which no key reaches. The frame
+   * turns a figure with a title into a stop on its strip, but only when the view
+   * hands it something to open with, so the state is created here for every
+   * session chart and not only for the ones with a figure to explain.
+   */
+  const figures = createFigureState(options.fire);
   /** The figure whose image the cache holds, keyed by everything that draws it. */
   let built: string | undefined;
   let shown: ImageId | null = null;
@@ -552,6 +563,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
         key: model.key,
         title: model.title,
         figures: model.figures,
+        figureControls: figures,
         body,
         ...(model.note === undefined ? {} : { note: model.note }),
         ...(model.empty === undefined ? {} : { empty: model.empty }),
@@ -567,6 +579,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
       built = undefined;
       pointerIndex = undefined;
       focusIndex = undefined;
+      figures.forget();
     },
   };
 }
