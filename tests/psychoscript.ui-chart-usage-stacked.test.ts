@@ -260,11 +260,10 @@ function figureCells(
   return childrenOf(strip!).map((child) => {
     const cell = child as RenderedNode;
     const props = cell.args[1] as { key?: string } | undefined;
-    // A line a cell does not draw is `null` in the child list, which is exactly
-    // the difference a reserved line covers.
-    const lines = childrenOf(cell).filter(
-      (line): line is RenderedNode => (line as RenderedNode | null)?.kind === "text",
-    );
+    // Every text line the cell draws, however it wraps it: a value that explains
+    // itself sits in its own focusable box, and a line the cell does not draw is
+    // absent — which is exactly the difference a reserved line covers.
+    const lines = descendants(cell).filter((line) => line.kind === "text");
     return {
       key: String(props?.key),
       lines: lines.map((line) => String(propsOf(line).key)),
@@ -964,6 +963,39 @@ describe("the Analytics range chart's surface", () => {
     );
     expect(valued).toHaveLength(1);
     expect(propsOf(valued[0]!).help).toBe(cost?.title);
+    view.dispose();
+  });
+
+  it("reaches the explanation from the keyboard, as 1.4.0's info trigger did", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const usage = usageOf(DAILY);
+    const model = modelOf(usage, IST);
+    const cost = model.figures.find((figure) => figure.key === "cost");
+    /** The Tab stops that explain a figure: the host's focus is opt-in. */
+    const explained = (tree: unknown) =>
+      allOf(tree, "box").filter(
+        (rendered) =>
+          propsOf(rendered).focusable === true &&
+          String(propsOf(rendered).label ?? "").includes(
+            "API-equivalent estimate from list prices",
+          ),
+      );
+
+    // 1.4.0's `EstimateInfo` was a tooltip trigger with `triggerTabIndex={0}` and an
+    // `sr-only` name (`74e8fcfd:src/ui/components/estimate.tsx:30-46`). A `help`
+    // tooltip opens under the pointer only (`opencode.d.ts:702`) and the host reports
+    // no focus event to open it on (`opencode.d.ts:220`), so the explanation is the
+    // Tab stop's own name (`opencode.d.ts:928-929`) and the value stays printed.
+    const stops = explained(view.render(model));
+    expect(stops).toHaveLength(1);
+    expect(propsOf(stops[0]!).label).toBe(`${cost?.label}. ${cost?.title}`);
+    expect(texts(stops[0]!)).toEqual([cost?.value]);
+
+    // The selected project's figure explains itself over the project's totals, so a
+    // highlighted row is a second stop with its own explanation.
+    const composed = modelOf(usage, IST, { composition: compositionOf(usage) });
+    expect(explained(view.render(composed))).toHaveLength(2);
     view.dispose();
   });
 

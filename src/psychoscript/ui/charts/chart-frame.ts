@@ -242,12 +242,31 @@ export function barNode(bar: ChartBar): UiNode {
 
 /** One figure: its label, its figure and the note beneath it. */
 function figureNode(figure: ChartFigure): UiNode {
+  const value = ui.text(figure.value, figure.emphasis === "primary" ? TITLE : VALUE, {
+    key: "value",
+    ...(figure.title === undefined ? {} : { help: figure.title }),
+  });
   return ui.col(FIGURE, { key: figure.key }, [
     ui.text(figure.label, HINT, { key: "label" }),
-    ui.text(figure.value, figure.emphasis === "primary" ? TITLE : VALUE, {
-      key: "value",
-      ...(figure.title === undefined ? {} : { help: figure.title }),
-    }),
+    // A figure that explains itself is a Tab stop, and the explanation is its name.
+    // 1.4.0's `EstimateInfo` was a tooltip trigger with `triggerTabIndex={0}` and an
+    // `sr-only` name (`74e8fcfd:src/ui/components/estimate.tsx:30-46`), so a keyboard
+    // reader heard what the estimate leaves out. The host's `help` opens under the
+    // pointer only (`opencode.d.ts:702`), and it reports no focus event to open it on
+    // — `UiEventKind` lists none (`opencode.d.ts:220`), and `helpOpen` is a value the
+    // frame sets rather than something focus can drive (`opencode.d.ts:706-709`) —
+    // so the name carries the explanation, on a box that takes focus
+    // (`opencode.d.ts:928-929`).
+    figure.title === undefined
+      ? value
+      : ui.box(
+          {
+            key: "explained",
+            focusable: true,
+            label: `${figure.label}. ${figure.title}`,
+          },
+          [value],
+        ),
     // A cell with a note slot draws the line filled or empty, so its height does not
     // depend on whether a transient highlight had something to say: 1.4.0 kept the
     // empty note's line on screen with a `min-height` rule
