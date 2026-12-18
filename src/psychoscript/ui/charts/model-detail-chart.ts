@@ -251,9 +251,11 @@ function stepNode(
     crumb.label,
     crumb.current
       ? // The step the page is on reads at full strength, as `[aria-current="page"]` did
-        // (`src/ui/styles.css:410-412`); the others stay quiet (`:398-408`).
+        // (`src/ui/styles.css:410-412`); the others stay quiet in the trail's own ink
+        // (`:398-408`, `--qg-text-muted` #969696), which is this window's `text-weak`.
+        // `text-weaker` is the hint tone below it, and a step is a step, not a hint.
         { ...TRAIL, color: "text-strong" }
-      : { ...TRAIL, color: "text-weaker" },
+      : { ...TRAIL, color: "text-weak" },
     { key: "label" },
   );
   if (target === undefined || onNavigate === undefined) {

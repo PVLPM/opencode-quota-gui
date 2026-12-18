@@ -492,6 +492,12 @@ describe("the model detail chart's render", () => {
       expect(propsOf(chevron).role).toBeUndefined();
       expect(propsOf(chevron).color).toBe("text-weaker");
     }
+    // A leading step reads in the trail's own muted ink, never the hint tone below it:
+    // `.qg-breadcrumbs` set `--qg-text-muted` #969696 (`styles.css:389-396`) and its
+    // links inherited it (`:398-408`), which is this window's `text-weak`.
+    for (const link of [analytics!, models!]) {
+      expect(propsOf(allOf(link, "text")[0]!).color).toBe("text-weak");
+    }
     // The step the page is on is text at full strength, as `[aria-current="page"]` was
     // (`styles.css:410-412`).
     expect(propsOf(current!).role).toBeUndefined();
