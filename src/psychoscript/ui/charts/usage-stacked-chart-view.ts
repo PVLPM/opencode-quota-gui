@@ -22,16 +22,22 @@
  * the plot, each carrying v1.4.0's whole-bucket accessible name. A box reports the
  * pointer's arrival and departure and a press (`opencode.d.ts:939-940`), which is
  * the entering, leaving and activating a button answered; what it does not report is
- * focus arriving, so a press is what inspects a bucket from the keyboard — a Tab
- * reaches the column and Enter or Space opens its reading. For the same reason a
- * badge's emphasis comes from the pointer and from the pin, not from focus, and
- * 1.4.0's click-anywhere-on-the-document that dropped a pin has no host event to
- * answer: a press on the plot or on the pinned badge itself clears it.
+ * focus arriving, so a press is what inspects a bucket from the keyboard. For the
+ * same reason a badge's emphasis comes from the pointer and from the pin, not from
+ * focus, and 1.4.0's click-anywhere-on-the-document that dropped a pin has no host
+ * event to answer: a press on the plot or on the pinned badge itself clears it.
+ *
+ * The keyboard contract is `focusGroup`'s, one group per set of controls
+ * (`opencode.d.ts:1307-1311`): a Tab stop reaches the plot's buckets or the legend
+ * and then stops, the arrow keys move between the controls inside, Home and End go
+ * to the ends, and Space — or Return, in a `list` — presses the focused one. So a
+ * Tab, three arrows and a Space inspect a bucket, and no node of this chart takes a
+ * key of its own.
  *
  * v1.4.0 had no arrow-key walk on this chart: `nextInspectionIndex`
  * (`src/ui/chart-inspection.ts:56`) was the Session chart's and the Usage window's,
- * and `UsageChart` had no `onKeyDown` at all, so the tab stops above are the whole
- * of the keyboard contract and the frame answers no key.
+ * and `UsageChart` had no `onKeyDown` at all. The arrows here are the host's
+ * movement inside a group, not an inspection order this module computes.
  *
  * The tooltip is one surface over the plot rather than a floating `<output>` the
  * chart positions itself: `tooltip-layout.ts` measured the DOM to flip and clamp,
@@ -228,24 +234,36 @@ export function createUsageStackedChartView(
         ),
       );
     }
-    return ui.box(CHART_OVERLAY, { key: `${model.key}-hits` }, [
-      ui.col({ key: `${model.key}-insets`, w: "full", h: "full" }, [
-        ui.box({ key: "above-plot", w: "full", h: percent(shares.top) }),
-        ui.row(
-          { key: "plot-band", w: "full", h: percent((plot.height / model.size.height) * 100) },
-          [
-            ui.box({ key: "left-axis", w: percent(shares.left) }),
-            ui.row(
-              { w: percent((plot.width / model.size.width) * 100), h: "full", gap: 0 },
-              { key: `${model.key}-columns` },
-              columns,
-            ),
-            ui.box({ key: "right-axis", w: percent(shares.right) }),
-          ],
-        ),
-        ui.box({ key: "below-plot", w: "full", h: percent(shares.bottom) }),
-      ]),
-    ]);
+    return ui.frame(
+      CHART_OVERLAY,
+      // The buckets are one focus group, because pressing a focused control is the
+      // host's `focusGroup` and only a frame sets it (`opencode.d.ts:1307-1311`).
+      // 1.4.0's `<div class="qg-chart__hits">` held one `<button>` per bucket, each its
+      // own Tab stop (`74e8fcfd:src/ui/components/usage-chart.tsx:455-490`); the host
+      // has no role for a row of buttons, and `list` is the role that makes Return press
+      // a stop as well as Space (`opencode.d.ts:1308-1311`), so this is a list of
+      // bucket controls: one Tab stop for the plot, the arrow keys between buckets,
+      // Space or Return inspecting the focused one.
+      { key: `${model.key}-hits`, role: "list", focusGroup: true },
+      [
+        ui.col({ key: `${model.key}-insets`, w: "full", h: "full" }, [
+          ui.box({ key: "above-plot", w: "full", h: percent(shares.top) }),
+          ui.row(
+            { key: "plot-band", w: "full", h: percent((plot.height / model.size.height) * 100) },
+            [
+              ui.box({ key: "left-axis", w: percent(shares.left) }),
+              ui.row(
+                { w: percent((plot.width / model.size.width) * 100), h: "full", gap: 0 },
+                { key: `${model.key}-columns` },
+                columns,
+              ),
+              ui.box({ key: "right-axis", w: percent(shares.right) }),
+            ],
+          ),
+          ui.box({ key: "below-plot", w: "full", h: percent(shares.bottom) }),
+        ]),
+      ],
+    );
   };
 
   /**

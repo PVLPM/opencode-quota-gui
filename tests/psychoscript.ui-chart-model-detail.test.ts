@@ -214,9 +214,18 @@ function texts(node: unknown): string[] {
   return allOf(node, "text").map((rendered) => String(rendered.args[0]));
 }
 
-/** The trail's own row: the named group that holds the steps and its chevrons. */
+/**
+ * The trail's own node: the named set that holds the steps and its chevrons.
+ *
+ * A trail the page answers navigation for is a frame with `focusGroup` — the one node
+ * that takes one (`opencode.d.ts:1307-1311`) — and a trail drawn as text is a plain
+ * row, so both kinds are searched.
+ */
 function trailOf(tree: unknown): RenderedNode {
-  const trail = allOf(tree, "row").find((node) => propsOf(node).label === "Breadcrumb");
+  const trail = descendants(tree).find(
+    (node) =>
+      (node.kind === "row" || node.kind === "frame") && propsOf(node).label === "Breadcrumb",
+  );
   expect(trail).toBeDefined();
   return trail!;
 }
@@ -461,6 +470,13 @@ describe("the model detail chart's render", () => {
     }
     expect(propsOf(analytics!).label).toBe("Analytics");
     expect(propsOf(models!).label).toBe("Models");
+    // The links are one focus group on the trail's frame — the only node that takes
+    // one (`opencode.d.ts:1307-1311`): one Tab stop for the trail, the arrow keys
+    // between the links, Space or Return following the focused one.
+    const trail = trailOf(tree);
+    expect(trail.kind).toBe("frame");
+    expect(propsOf(trail).role).toBe("list");
+    expect(propsOf(trail).focusGroup).toBe(true);
     // A press hands the page the target the step names — the page and the range, never a
     // URL: a host link's href is reported back to the plugin, not to the page
     // (`opencode.d.ts:562-566`).
@@ -509,6 +525,9 @@ describe("the model detail chart's render", () => {
       expect(propsOf(step).focusable).toBeUndefined();
       expect(propsOf(step).onPress).toBeUndefined();
     }
+    // And with nothing pressable there is no group to be one Tab stop for.
+    expect(trailOf(tree).kind).toBe("row");
+    expect(propsOf(trailOf(tree)).focusGroup).toBeUndefined();
     view.dispose();
   });
 

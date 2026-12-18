@@ -733,6 +733,14 @@ describe("the Analytics range chart's surface", () => {
       expect(props.label).toBe(reading.ariaLabel);
       expect(props.focusable).toBe(true);
     });
+    // The buckets are one focus group on a frame, which is the only node that takes
+    // one (`opencode.d.ts:1307-1311`): one Tab stop for the plot, the arrow keys
+    // between the columns, and Space or Return pressing the focused one. Without it
+    // the boxes above were reachable and no key pressed them.
+    const group = descendants(tree).find((node) => propsOf(node).key === `${model.key}-hits`)!;
+    expect(group.kind).toBe("frame");
+    expect(propsOf(group).role).toBe("list");
+    expect(propsOf(group).focusGroup).toBe(true);
     // The figure is one image, fitted proportionally, named like its `<svg>` was.
     const figure = surfaceProps(tree);
     expect(figure.fit).toBe("contain");
@@ -1220,11 +1228,12 @@ describe("the Analytics range chart's emphasis", () => {
     view.dispose();
   });
 
-  it("reaches the legend badges from the keyboard, as 1.4.0's buttons were", () => {
+  it("gives the legend badges one focus group, so a key presses the focused one", () => {
     const images = fakeImages();
     const { view } = viewFor(images);
     const model = modelOf(usageOf(DAILY), IST);
-    const badges = allOf(view.render(model), "row").filter((rendered) =>
+    const tree = view.render(model);
+    const badges = allOf(tree, "row").filter((rendered) =>
       String(propsOf(rendered).label ?? "").startsWith("Highlight "),
     );
 
@@ -1240,6 +1249,16 @@ describe("the Analytics range chart's emphasis", () => {
       // The pin still reports itself as pressed, as `aria-pressed` did.
       expect(props.onPress).toBeTypeOf("function");
     }
+
+    // A role and a focus flag make a control reachable; pressing it is `focusGroup`'s,
+    // and only a frame takes one (`opencode.d.ts:1307-1311`). The legend is that frame:
+    // one Tab stop, the arrow keys between the badges, Space or Return pressing the
+    // focused one. 1.4.0's `<ul class="qg-legend">` was the list this keeps
+    // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-304`).
+    const legend = descendants(tree).find((node) => propsOf(node).key === `${model.key}-legend`)!;
+    expect(legend.kind).toBe("frame");
+    expect(propsOf(legend).role).toBe("list");
+    expect(propsOf(legend).focusGroup).toBe(true);
     view.dispose();
   });
 

@@ -29,8 +29,11 @@
  * Models list — the grouping it was showing. The two leading steps are separate
  * pressable, focusable nodes with `role` `link` (`opencode.d.ts:154`, `:698-700`,
  * `:929-930`, `:934`) that hand that target to the page's `onNavigate`, which is the
- * one place the routes exist. The step the page is on carries no target and reads as
- * plain text, as 1.4.0's `aria-current="page"` step did (`src/ui/styles.css:410-412`).
+ * one place the routes exist: one Tab stop for the trail, the arrow keys between its
+ * links and Space or Return following the focused one, the keyboard model a frame's
+ * `focusGroup` gives a set of controls (`opencode.d.ts:1307-1311`). The step the page
+ * is on carries no target and reads as plain text, as 1.4.0's `aria-current="page"`
+ * step did (`src/ui/styles.css:410-412`).
  * The panel wiring that answers `onNavigate` comes with the panel; a page that
  * supplies no handler draws the trail as text rather than as links nothing answers.
  */
@@ -275,6 +278,12 @@ function stepNode(
  * (`74e8fcfd:src/ui/views/model.tsx:79-89`), and the host has no `aria-hidden` in its
  * role list to carry that (`opencode.d.ts:154`), so the chevron stays outside the
  * node that is pressable and reads in the trail's own quiet ink.
+ *
+ * A trail with links is a frame with `focusGroup`, because pressing a focused control
+ * is the host's `focusGroup` and only a frame sets it (`opencode.d.ts:1307-1311`):
+ * one Tab stop for the whole trail, the arrow keys moving between the links, and
+ * Space — or Return, the list's second key — following the focused step. A trail the
+ * page draws as text has nothing to press, so it stays a plain row.
  */
 function trailNode(
   crumbs: readonly DetailCrumb[],
@@ -287,7 +296,15 @@ function trailNode(
     }
     items.push(stepNode(crumb, onNavigate));
   }
-  return ui.row(TRAIL_ROW, { key: "breadcrumbs", role: "group", label: "Breadcrumb" }, items);
+  const linked = onNavigate !== undefined && crumbs.some((crumb) => crumb.target !== undefined);
+  const naming = { key: "breadcrumbs", label: "Breadcrumb" };
+  return linked
+    ? ui.frame(
+        { ...TRAIL_ROW, direction: "row" },
+        { ...naming, role: "list", focusGroup: true },
+        items,
+      )
+    : ui.row(TRAIL_ROW, { ...naming, role: "group" }, items);
 }
 
 /**

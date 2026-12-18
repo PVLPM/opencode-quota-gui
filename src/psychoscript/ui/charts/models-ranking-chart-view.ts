@@ -23,16 +23,22 @@
  * carrying v1.4.0's whole-bucket name. A box reports the pointer's arrival and
  * departure and a press (`opencode.d.ts:939-940`), which is the entering, leaving
  * and activating a button answered; what it does not report is focus arriving, so a
- * press is what inspects a bucket from the keyboard — a Tab reaches the column and
- * Enter or Space opens its reading. For the same reason a badge's emphasis comes
- * from the pointer and from the pin, not from focus, and 1.4.0's click-anywhere
- * that dropped a pin has no host event to answer: a press on the plot or on the
- * pinned badge itself clears it.
+ * press is what inspects a bucket from the keyboard. For the same reason a badge's
+ * emphasis comes from the pointer and from the pin, not from focus, and 1.4.0's
+ * click-anywhere that dropped a pin has no host event to answer: a press on the plot
+ * or on the pinned badge itself clears it.
+ *
+ * The keyboard contract is `focusGroup`'s, one group per set of controls
+ * (`opencode.d.ts:1307-1311`): a Tab stop reaches the buckets or the legend and then
+ * stops, the arrow keys move between the controls inside, Home and End go to the
+ * ends, typing moves to the first control whose label starts with it, and Space — or
+ * Return, in a `list` — presses the focused one. So a Tab, a few arrows and a Space
+ * inspect a bucket, and no node of this chart takes a key of its own.
  *
  * v1.4.0 had no arrow-key walk on this chart: `nextInspectionIndex`
  * (`src/ui/chart-inspection.ts:56`) was the Session chart's and the Usage window's,
- * and `ModelUsageChart` had no `onKeyDown` at all, so the tab stops above are the
- * whole of the keyboard contract and the frame answers no key.
+ * and `ModelUsageChart` had no `onKeyDown` at all. The arrows here are the host's
+ * movement inside a group, not an inspection order this module computes.
  *
  * One thing v1.4.0 gave a screen reader is gone, and this is the trade. Beside the
  * plot it kept an `sr-only` table (`74e8fcfd:src/ui/components/model-usage-chart.tsx:693-727`):
@@ -364,16 +370,24 @@ export function createModelUsageChartView(
    * and below, its two axis columns beside, and one column per bucket between them.
    * `grow` is the host's share of a stack's free space, so the five weights divide the
    * figure's box exactly and no measurement of the fitted image is needed.
+   *
+   * The columns are one focus group, because pressing a focused control is the host's
+   * `focusGroup` and only a frame sets it (`opencode.d.ts:1307-1311`). 1.4.0's
+   * container was already a list — `<ul class="qg-chart__hits" aria-label="${title}
+   * buckets">` of `<li tabIndex={0}>`s
+   * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:591-614`) — so the role and the
+   * name are 1.4.0's own, and the group adds one Tab stop for the row, the arrow keys
+   * between the buckets, and Space or Return pressing the focused one.
    */
   const hitColumns = (model: ModelUsageChartModel): UiNode => {
     const plot = model.geometry.plot;
     const columns = model.readings.map((reading, index) => hitSlot(reading, index, hits));
-    return ui.box(
+    return ui.frame(
       CHART_OVERLAY,
-      // The one group the buckets live in, named as v1.4.0 named it
+      // The one list the buckets live in, named as v1.4.0 named it
       // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:592-596`): it is what a reader
       // lands in, and it says which chart's buckets they are.
-      { key: `${model.key}-hits`, role: "group", label: `${model.title} buckets` },
+      { key: `${model.key}-hits`, role: "list", focusGroup: true, label: `${model.title} buckets` },
       [
         ui.col({ key: `${model.key}-insets`, w: "full", h: "full", align: "stretch" }, [
           ui.box({ key: "above-plot", grow: plot.top }),

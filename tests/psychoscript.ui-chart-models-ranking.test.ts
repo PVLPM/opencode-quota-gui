@@ -1231,10 +1231,15 @@ describe("the Models page's chart surface", () => {
       // read as nothing.
       expect(props.role).toBe("button");
     });
-    // The buckets live in one named group, as v1.4.0's `<div aria-label="${title}
-    // buckets">` did (`model-usage-chart.tsx:593`).
+    // The buckets live in one named list, as v1.4.0's `<ul class="qg-chart__hits"
+    // aria-label="${title} buckets">` did (`model-usage-chart.tsx:591-595`) — and as
+    // one focus group, which is the only way a key presses the focused bucket
+    // (`opencode.d.ts:1307-1311`): one Tab stop for the row, the arrow keys between
+    // the buckets, Space or Return inspecting the focused one.
     const group = descendants(tree).find((node) => propsOf(node).key === `${model.key}-hits`)!;
-    expect(propsOf(group).role).toBe("group");
+    expect(group.kind).toBe("frame");
+    expect(propsOf(group).role).toBe("list");
+    expect(propsOf(group).focusGroup).toBe(true);
     expect(propsOf(group).label).toBe(`${model.title} buckets`);
     // The figure is one image, fitted proportionally and named like its `<svg>` was.
     const figure = surfaceProps(tree);

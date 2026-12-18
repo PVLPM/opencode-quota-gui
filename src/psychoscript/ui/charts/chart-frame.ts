@@ -359,9 +359,7 @@ function legendEntry(item: ChartLegendItem): UiNode {
     // a control, so it says it is one and takes focus. Neither follows from its
     // handlers — a role is declared (`opencode.d.ts:154`, `:698`) and focus is opt-in
     // (`opencode.d.ts:929-930`) — and without them a badge with a press, a name and a
-    // pin was read as a plain row and skipped by Tab. Space pressing a focused control
-    // is a frame's `focusGroup` (`opencode.d.ts:1303-1310`), which this legend does
-    // not set; the stop is what makes the entry itself reachable and named.
+    // pin was read as a plain row and skipped by Tab.
     ...(control ? { role: "button" as Role, focusable: true } : {}),
     ...(item.onPress === undefined ? {} : { onPress: item.onPress }),
     ...(item.onHover === undefined ? {} : { onHover: item.onHover }),
@@ -390,14 +388,26 @@ function legendEntry(item: ChartLegendItem): UiNode {
   ]);
 }
 
-/** The legend under a plot: one entry per series, in the chart's own order. */
+/**
+ * The legend under a plot: one entry per series, in the chart's own order.
+ *
+ * 1.4.0's legend was a `<ul class="qg-legend">` of `<li>`s, each holding a
+ * `<button aria-pressed>` (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-304`),
+ * so the list role is 1.4.0's own. What it does not answer there is the keyboard:
+ * a role and a `focusable` flag name a control and make it reachable, but pressing
+ * a focused control is the host's `focusGroup`, which only a frame sets
+ * (`opencode.d.ts:1307-1311`). A legend with controls is therefore that frame, and
+ * its keyboard model is the one `focusGroup` documents: one Tab stop for the whole
+ * legend, the arrow keys moving between the badges, Space pressing the focused one
+ * and — because the role is `list` — Return pressing it too.
+ */
 export function legendNode(key: string, items: readonly ChartLegendItem[]): UiNode | null {
   if (items.length === 0) return null;
-  return ui.row(
-    LEGEND,
-    { key, role: "list" },
-    items.map((item) => legendEntry(item)),
-  );
+  const entries = items.map((item) => legendEntry(item));
+  const control = items.some((item) => item.onPress !== undefined || item.onHover !== undefined);
+  return control
+    ? ui.frame({ ...LEGEND, direction: "row" }, { key, role: "list", focusGroup: true }, entries)
+    : ui.row(LEGEND, { key, role: "list" }, entries);
 }
 
 /**
