@@ -75,7 +75,7 @@ The server does not fall back to another port if the configured one is busy.
 
 ## OpenCode 1
 
-This package requires OpenCode `>=2.6.0 <3`. The Psychoscript GUI folder ships in **2.x**, the next major release, and the owner's bump is the precondition for it: this tree is 1.4.0 and installs the server plugin without the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
+This package requires OpenCode `>=2.6.4 <3`. The Psychoscript GUI folder ships in **2.x**, the next major release, and the owner's bump is the precondition for it: this tree is 1.4.0 and installs the server plugin without the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
 
 ## Rolling back
 

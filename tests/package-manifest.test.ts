@@ -212,8 +212,8 @@ describe("package manifest compatibility", () => {
   });
 
   it("keeps the Psychoscript SDK pinned and bounds the server peer to tested hosts", () => {
-    expect(pkg.peerDependencies?.["@opencode/plugin"]).toBe(">=2.6.0 <3");
-    expect(pkg.devDependencies?.["@opencode/plugin"]).toBe("2.6.0");
+    expect(pkg.peerDependencies?.["@opencode/plugin"]).toBe(">=2.6.4 <3");
+    expect(pkg.devDependencies?.["@opencode/plugin"]).toBe("2.6.4");
     for (const dependencies of [
       pkg.dependencies,
       pkg.devDependencies,
@@ -226,7 +226,7 @@ describe("package manifest compatibility", () => {
     expect(readme).toContain("Node.js `22.13+` or `23.4+`");
     // The same peer range, ceiling included, in every document that states it.
     for (const document of versionSupportDocs) {
-      expect(document).toContain("`>=2.6.0 <3`");
+      expect(document).toContain("`>=2.6.4 <3`");
     }
     expect(readme).not.toContain("OpenCode `>= 1.4.3`");
     expect(pkg.engines).not.toHaveProperty("opencode");
@@ -235,8 +235,8 @@ describe("package manifest compatibility", () => {
   it("keeps the TypeScript 7 toolchain explicit without peer suppressions", () => {
     expect(tsconfig.compilerOptions?.types).toEqual(["node"]);
     expect(typescriptValidator).toContain('const EXPECTED_TYPESCRIPT_VERSION = "7.0.2";');
-    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_SDK_VERSION = "2.6.0";');
-    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_PEER_VERSION = ">=2.6.0 <3";');
+    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_SDK_VERSION = "2.6.4";');
+    expect(typescriptValidator).toContain('const EXPECTED_PLUGIN_PEER_VERSION = ">=2.6.4 <3";');
     expect(typescriptValidator).not.toMatch(/@opentui|bun-ffi-structs|Known unmet peer/);
     expect(typescriptValidator).not.toMatch(/TypeScript v4 freeze|\^5\.9/);
     expect(pkg.pnpm?.peerDependencyRules).toBeUndefined();

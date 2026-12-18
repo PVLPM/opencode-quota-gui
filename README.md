@@ -15,7 +15,7 @@ Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI ad
 
 The GUI described on this page ships in **2.x**, the next major release of this package; this tree builds and verifies it at **1.4.0**, and the version bump is what publishes it. In **Quota & Usage** you get the panel's Quota, Usage, Analytics, Models and Settings tabs, and OpenCode Settings includes the plugin's **Quota & analytics** page. The session header carries a quota strip: one mark per provider, each opening the panel for that session.
 
-That release requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). The range this tree declares is `>=2.6.0 <3` for `@opencode/plugin`.
+That release requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). The range this tree declares is `>=2.6.4 <3` for `@opencode/plugin`.
 
 The panel draws these views from one shared answer, so a frame that is already
 reading never starts a second request: the quotas above, the Usage tab's account
@@ -82,7 +82,7 @@ The browser dashboard default follows the OpenCode host version, and this packag
 
 `true` forces web access on and `false` keeps it off. Then open <http://localhost:4144/quota>. The first page may show an empty dashboard until OpenCode has loaded the plugin and discovered a provider account. The path and platform overrides are in [Configuration](docs/readme/configuration.md#web-dashboard).
 
-Requirements: OpenCode `>=2.6.0 <3` and Node.js `22.13+` or `23.4+`. The GUI is a Psychoscript plugin folder that OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load from this package, and it ships in **2.x**: this tree is 1.4.0, and that major bump is the precondition for installing the folder. This package does not support OpenCode 1 or OpenCode Desktop 2.5 and older; pin `opencode-quota-gui@1` on those hosts. See [OpenCode version support](#opencode-version-support).
+Requirements: OpenCode `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`. The GUI is a Psychoscript plugin folder that OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load from this package, and it ships in **2.x**: this tree is 1.4.0, and that major bump is the precondition for installing the folder. This package does not support OpenCode 1 or OpenCode Desktop 2.5 and older; pin `opencode-quota-gui@1` on those hosts. See [OpenCode version support](#opencode-version-support).
 
 ## Psychoscript panel
 
@@ -291,7 +291,7 @@ Use the upstream project if you want its terminal surfaces. Use this project if 
 
 OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load this package's `./gui-experimental` entry as a Psychoscript plugin folder: `plugin.toml` plus the CommonJS `init.js` the host runs itself. **2.x is the release that carries that folder.** This tree is **1.4.0**: it builds and verifies the folder, but the owner's major bump is the precondition for publishing it, so an install of 1.4.0 does not load the GUI.
 
-OpenCode Desktop 2.5 and older only load the dropped Electron GUI bundle, so 2.x does not appear there. Users on those hosts should pin `opencode-quota-gui@1`. The ranges this tree declares are `@opencode/plugin` `>=2.6.0 <3` and Node.js `22.13+` or `23.4+`, and they do not change with that bump.
+OpenCode Desktop 2.5 and older only load the dropped Electron GUI bundle, so 2.x does not appear there. Users on those hosts should pin `opencode-quota-gui@1`. The ranges this tree declares are `@opencode/plugin` `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`, and they do not change with that bump.
 
 ## Support
 

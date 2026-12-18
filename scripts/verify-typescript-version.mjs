@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 const EXPECTED_TYPESCRIPT_VERSION = "7.0.2";
-// The Psychoscript GUI builds against the 2.6.0 SDK; the server peer range
+// The Psychoscript GUI builds against the 2.6.4 SDK; the server peer range
 // starts at the first host that loads the `./gui-experimental` plugin folder.
-const EXPECTED_PLUGIN_SDK_VERSION = "2.6.0";
-const EXPECTED_PLUGIN_PEER_VERSION = ">=2.6.0 <3";
+const EXPECTED_PLUGIN_SDK_VERSION = "2.6.4";
+const EXPECTED_PLUGIN_PEER_VERSION = ">=2.6.4 <3";
 const PLUGIN_PACKAGE = "@opencode/plugin";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));

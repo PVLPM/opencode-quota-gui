@@ -61,7 +61,7 @@ A fresh setup works with defaults. The browser dashboard is off by default on ev
 
 ## Requirements
 
-- OpenCode `>=2.6.0 <3`, which is what this tree declares. The Psychoscript GUI folder ships in **2.x**, the next major release: the owner's version bump is the precondition, so an install of 1.4.0 loads the server plugin and not the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. This package does not support OpenCode 1.
+- OpenCode `>=2.6.4 <3`, which is what this tree declares. The Psychoscript GUI folder ships in **2.x**, the next major release: the owner's version bump is the precondition, so an install of 1.4.0 loads the server plugin and not the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. This package does not support OpenCode 1.
 - Node.js `22.13+` (or `23.4+` on Node 23), whether you run the package with `npx` or from a local checkout.
 
 ## Local checkout (development)

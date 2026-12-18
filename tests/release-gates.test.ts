@@ -155,7 +155,7 @@ describe("v4 release gates", () => {
     const typescript = run(typescriptScript);
     expect(typescript.status).toBe(0);
     expect(typescript.stdout).toContain(
-      "TypeScript 7.0.2 and @opencode/plugin 2.6.0 (peer >=2.6.0 <3) lock entries verified",
+      "TypeScript 7.0.2 and @opencode/plugin 2.6.4 (peer >=2.6.4 <3) lock entries verified",
     );
 
     const historyRepo = path.join(tempDir, "clean-history");
