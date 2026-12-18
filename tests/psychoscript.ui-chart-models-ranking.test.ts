@@ -625,6 +625,10 @@ describe("the Models page's chart model", () => {
     // chrome's `text-muted` (`opencode.d.ts:24`) is another scale, and a tooltip is
     // not chrome.
     expect(first.details[0]?.trailing?.color).toBe("text-weak");
+    // A priced figure keeps the row's own size; only `Unpriced` is a point smaller,
+    // as 1.4.0 set it with `.qg-model-tooltip__cost[data-cost-status="unpriced"]`
+    // (`src/ui/styles.css:2048-2050`).
+    expect(first.details[0]?.trailing?.size).toBeUndefined();
     expect(first.details[0]?.trailing?.title).toBe(
       costValueTitle(tokens, first.details[0]?.label ?? ""),
     );
@@ -635,6 +639,17 @@ describe("the Models page's chart model", () => {
     expect(first.details.at(-1)?.title).toBe(costValueTitle(estimate));
     // The aggregate's own row is one figure, so it has no second column.
     expect(first.details.at(-1)?.trailing).toBeUndefined();
+    // The third bucket mixes priced and unpriced: its unpriced row prints the word at
+    // 11 px, and every other row in the same tooltip stays at 12.
+    const mixed = model.readings[2]!;
+    const unpriced = mixed.details.filter((detail) => detail.trailing?.value === "Unpriced");
+    expect(unpriced.length).toBeGreaterThan(0);
+    for (const detail of unpriced) expect(detail.trailing?.size).toBe(11);
+    const priced = mixed.details.filter(
+      (detail) => detail.trailing !== undefined && detail.trailing.value !== "Unpriced",
+    );
+    expect(priced.length).toBeGreaterThan(0);
+    for (const detail of priced) expect(detail.trailing?.size).toBeUndefined();
     // The button's own name restates the whole bucket, range and all
     // (`model-usage-chart.tsx:222-243`). Each row reads "count tokens, cost", verbatim:
     // a reader hears no column, so the unit is part of the sentence.
@@ -1499,6 +1514,22 @@ describe("the Models page's chart surface", () => {
     // (`src/ui/styles.css:2041`); `text-muted` is the chrome's scale.
     expect(propsOf(trailing[0]!).color).toBe("text-weak");
     expect(propsOf(trailing[0]!).help).toBe(twoColumn[0]!.trailing!.title);
+    // Both columns are the row's 12 here, and a row that prints `Unpriced` takes the
+    // 11 1.4.0 gave that one word (`src/ui/styles.css:2048-2050`). The third bucket
+    // is the one that carries both kinds of row.
+    expect(propsOf(trailing[0]!).size).toBe(12);
+    hoverOf(hitColumns(view.render(model))[2]!)({ kind: "hover", entered: true });
+    const mixed = model.readings[2]!;
+    const mixedBody = childrenOf(allOf(view.render(model), "tooltip")[0]!)[1];
+    const mixedTrailing = allOf(mixedBody, "text").filter(
+      (node) => propsOf(node).key === "trailing",
+    );
+    const columns = mixed.details.filter((detail) => detail.trailing !== undefined);
+    expect(mixedTrailing.map((node) => propsOf(node).size)).toEqual(
+      columns.map((detail) => (detail.trailing!.value === "Unpriced" ? 11 : 12)),
+    );
+    expect(columns.some((detail) => detail.trailing!.value === "Unpriced")).toBe(true);
+    expect(columns.some((detail) => detail.trailing!.value !== "Unpriced")).toBe(true);
     // The count is its own column too, at full ink, titled with its own unit. The head
     // row's total comes first and the aggregate's footer last, and neither has a second
     // column.

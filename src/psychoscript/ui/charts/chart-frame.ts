@@ -199,6 +199,15 @@ export interface ChartDetail {
     value: string;
     /** The column's ink; the text ink when unset. */
     color?: Color;
+    /**
+     * The column's own type size, in points; the row's when unset.
+     *
+     * 1.4.0 shrank the column for the one word longer than any estimate it holds:
+     * `.qg-model-tooltip__cost[data-cost-status="unpriced"]` set `font-size: 11px`
+     * (`74e8fcfd:src/ui/styles.css:2048-2050`) so `Unpriced` fit its 320 px card
+     * beside a count at the full 12. Only that word takes it.
+     */
+    size?: number;
     /** The column's own explanation, as its hover title. */
     title?: string;
   };
@@ -591,13 +600,18 @@ export function tooltipLines(
           key: "value",
           ...(detail.title === undefined ? {} : { help: detail.title }),
         }),
-        // The second column keeps its own ink and its own help, so a muted estimate
-        // stays muted beside a count read in the text ink (`styles.css:2029-2049`).
+        // The second column keeps its own ink, size and help, so a muted estimate
+        // stays muted beside a count read in the text ink, and the one word longer
+        // than an estimate keeps the size 1.4.0 gave it (`styles.css:2029-2050`).
         detail.trailing === undefined
           ? null
           : ui.text(
               detail.trailing.value,
-              { ...VALUE, color: detail.trailing.color ?? "text-strong" },
+              {
+                ...VALUE,
+                color: detail.trailing.color ?? "text-strong",
+                ...(detail.trailing.size === undefined ? {} : { size: detail.trailing.size }),
+              },
               {
                 key: "trailing",
                 ...(detail.trailing.title === undefined ? {} : { help: detail.trailing.title }),

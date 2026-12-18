@@ -465,6 +465,7 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
       const tokens = entry.buckets[bucketIndex];
       if (tokens === undefined || !(tokens.total > 0)) return [];
       const label = labelFor(entry);
+      const cost = formatCostText(tokens);
       return [
         {
           key: `bucket-${bucketIndex}-series-${seriesIndex}`,
@@ -479,8 +480,12 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
           value: formatExactCount(tokens.total),
           title: `${formatExactCount(tokens.total)} tokens`,
           trailing: {
-            value: formatCostText(tokens),
+            value: cost,
             color: "text-weak" as Color,
+            // `Unpriced` is the one word longer than any estimate the column holds,
+            // and 1.4.0 set it a point smaller so the row still fits its 320 px card
+            // (`src/ui/styles.css:2048-2050`). Every other figure keeps the row's 12.
+            ...(cost === "Unpriced" ? { size: 11 } : {}),
             title: costValueTitle(tokens, label),
           },
           swatch: { fill: asColor(inkFor(seriesIndex)) },
