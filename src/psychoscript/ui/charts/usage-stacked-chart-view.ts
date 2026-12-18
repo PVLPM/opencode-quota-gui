@@ -235,6 +235,10 @@ export function createUsageStackedChartView(
             // chart-wide click did (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`).
             onPress: () => {
               clearPinned();
+              // The press also dismisses an open explanation: 1.4.0's tooltip hid when
+              // the pointer left its trigger, and a press inside the plot is the plot's
+              // own departure from the strip (`estimate.tsx:29-46`).
+              figureControls.close();
               inspect(index);
             },
           },

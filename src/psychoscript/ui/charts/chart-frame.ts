@@ -335,6 +335,17 @@ export interface ChartFigureControls {
   opened(): string | undefined;
   /** A press on a figure's stop: open its explanation, or close the open one. */
   toggle(key: string): void;
+  /**
+   * Closes whatever is open, which is every path that takes the pointer away.
+   *
+   * 1.4.0's tooltip hid on pointer leave and on blur
+   * (`74e8fcfd:src/ui/components/estimate.tsx:29-46`), and `helpOpen` here holds one
+   * open whatever the pointer does (`opencode.d.ts:705-709`), so every departure the
+   * host does report closes it explicitly: the strip's own hover leaving, the press on
+   * the plot that already dismisses the pin, and Escape on the strip
+   * (`keys`/`onKey`, `opencode.d.ts:1313-1321`).
+   */
+  close(): void;
 }
 
 /** The state a view keeps for those controls, and what its `dispose` does with it. */
@@ -372,6 +383,11 @@ export function createFigureState(fire: () => void): ChartFigureState {
     opened: () => opened?.key,
     toggle(key: string): void {
       opened = opened?.key === key ? undefined : { version: drawn, key };
+      fire();
+    },
+    close(): void {
+      if (opened === undefined) return;
+      opened = undefined;
       fire();
     },
     forget(): void {
@@ -443,10 +459,29 @@ export function figuresNode(
 ): UiNode | null {
   if (figures.length === 0) return null;
   const cells = figures.map((figure) => figureNode(figure, controls));
-  const explained = controls !== undefined && figures.some((figure) => figure.title !== undefined);
-  return explained
-    ? ui.frame({ ...FIGURES, direction: "row" }, { key, role: "list", focusGroup: true }, cells)
-    : ui.row(FIGURES, { key, role: "group" }, cells);
+  // A strip with nothing to press is a plain row, since a group of one non-control has
+  // nothing to move between.
+  if (controls === undefined || !figures.some((figure) => figure.title !== undefined)) {
+    return ui.row(FIGURES, { key, role: "group" }, cells);
+  }
+  // The strip takes the two departures the host does report, because `helpOpen` holds
+  // the explanation open through the pointer leaving it: its own hover leaving, and
+  // Escape while the strip or its stop has focus (`keys`/`onKey`, `opencode.d.ts:1313-1321`).
+  // 1.4.0 hid the same tooltip on pointer leave and on blur, having no key of its own.
+  return ui.frame(
+    { ...FIGURES, direction: "row" },
+    {
+      key,
+      role: "list",
+      focusGroup: true,
+      keys: ["Escape"],
+      onKey: () => controls.close(),
+      onHover: (event: UiEvent) => {
+        if (event.entered === false) controls.close();
+      },
+    },
+    cells,
+  );
 }
 
 /**

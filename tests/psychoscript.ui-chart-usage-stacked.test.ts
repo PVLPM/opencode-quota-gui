@@ -280,6 +280,50 @@ function figureCells(
   });
 }
 
+/**
+ * The figure strip: the focus group over the summary cells.
+ *
+ * It is a plain row until a figure explains itself and a frame then, so both kinds
+ * are searched (`opencode.d.ts:1307-1311`).
+ */
+function stripOf(node: unknown, chartKey: string): RenderedNode {
+  const strip = descendants(node).find(
+    (rendered) =>
+      (rendered.kind === "row" || rendered.kind === "frame") &&
+      propsOf(rendered).key === `${chartKey}-figures`,
+  );
+  expect(strip).toBeDefined();
+  return strip!;
+}
+
+/** The stop that explains a figure, by the line key the frame gives it. */
+function stopOf(node: unknown): RenderedNode {
+  const stop = allOf(node, "box").find((rendered) => propsOf(rendered).key === "explained");
+  expect(stop).toBeDefined();
+  return stop!;
+}
+
+/** The value line inside the stop: the line that carries the explanation. */
+function explainedLineOf(node: unknown): RenderedNode {
+  const line = allOf(stopOf(node), "text").find((rendered) => propsOf(rendered).key === "value");
+  expect(line).toBeDefined();
+  return line!;
+}
+
+/** One pointer arrival or departure on a node's own handler. */
+function hoverNode(node: RenderedNode, entered: boolean): void {
+  const onHover = propsOf(node).onHover as ((event: { entered?: boolean }) => void) | undefined;
+  expect(onHover, "the node declares no onHover").toBeTypeOf("function");
+  onHover?.({ entered });
+}
+
+/** One key press on a node's own handler, as the host reports it. */
+function pressKey(node: RenderedNode, keyName: string): void {
+  const onKey = propsOf(node).onKey as ((event: { keyName?: string }) => void) | undefined;
+  expect(onKey, "the node declares no onKey").toBeTypeOf("function");
+  onKey?.({ keyName });
+}
+
 /** One element's attributes, as the document spells them. */
 function attributesOf(part: string, svg: string): Record<string, string>[] {
   const found = new RegExp(`<[a-z]+ data-part="${part}"([^>]*)/?>`, "gu");
@@ -1079,6 +1123,64 @@ describe("the Analytics range chart's surface", () => {
     // And the state is the payload's, not the key's: coming back to the old range does
     // not resurrect the old opening either.
     expect(propsOf(valueLineOf(view.render(daily))).helpOpen).toBeUndefined();
+    view.dispose();
+  });
+
+  it("closes the explanation when the pointer leaves the strip", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+
+    // A press holds the explanation open with `helpOpen` whatever the pointer does
+    // (`opencode.d.ts:705-709`), so 1.4.0's hide-on-leave
+    // (`74e8fcfd:src/ui/components/estimate.tsx:29-46`) has to be a departure the
+    // strip reports itself.
+    (propsOf(stopOf(view.render(model))).onPress as () => void)();
+    const open = view.render(model);
+    expect(propsOf(explainedLineOf(open)).helpOpen).toBe(true);
+
+    // Arriving over the strip is not a departure: only the leave closes it.
+    hoverNode(stripOf(open, model.key), true);
+    expect(propsOf(explainedLineOf(view.render(model))).helpOpen).toBe(true);
+    hoverNode(stripOf(open, model.key), false);
+    expect(propsOf(explainedLineOf(view.render(model))).helpOpen).toBeUndefined();
+    view.dispose();
+  });
+
+  it("closes the explanation when the plot is pressed", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+
+    (propsOf(stopOf(view.render(model))).onPress as () => void)();
+    const open = view.render(model);
+    expect(propsOf(explainedLineOf(open)).helpOpen).toBe(true);
+
+    // The press that dismisses the pin is the same press 1.4.0's chart used to hide
+    // its tooltip (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`), so both
+    // departures happen at once — and the reading the press asks for still opens.
+    const hit = hitColumns(open)[0]!;
+    (propsOf(hit).onPress as () => void)();
+    expect(view.inspected()).toBe(0);
+    expect(propsOf(explainedLineOf(view.render(model))).helpOpen).toBeUndefined();
+    view.dispose();
+  });
+
+  it("closes the explanation on Escape while the strip has focus", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+
+    (propsOf(stopOf(view.render(model))).onPress as () => void)();
+    const open = view.render(model);
+    expect(propsOf(explainedLineOf(open)).helpOpen).toBe(true);
+
+    // The frame takes no key but Escape (`opencode.d.ts:1313-1321`), so the arrows the
+    // `focusGroup` moves with are still the host's and only the dismissal is ours.
+    const strip = stripOf(open, model.key);
+    expect(propsOf(strip).keys).toEqual(["Escape"]);
+    pressKey(strip, "Escape");
+    expect(propsOf(explainedLineOf(view.render(model))).helpOpen).toBeUndefined();
     view.dispose();
   });
 

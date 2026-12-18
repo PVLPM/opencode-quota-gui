@@ -1367,6 +1367,16 @@ describe("the Models page's chart surface", () => {
     // The same press closes it, so one key both opens and dismisses the explanation.
     (propsOf(stopOf(view.render(model))).onPress as () => void)();
     expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBeUndefined();
+
+    // A press on the plot closes it too: the plot is where the reader went next, and
+    // 1.4.0 hid the same tooltip when the pointer left its trigger
+    // (`74e8fcfd:src/ui/components/estimate.tsx:29-46`). The press keeps its own job,
+    // which is inspecting the bucket it landed in.
+    (propsOf(stopOf(view.render(model))).onPress as () => void)();
+    expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBe(true);
+    (propsOf(hitColumns(view.render(model))[0]!).onPress as () => void)();
+    expect(view.inspected()).toBe(0);
+    expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBeUndefined();
     view.dispose();
   });
 

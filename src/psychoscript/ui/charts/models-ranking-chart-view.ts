@@ -169,6 +169,14 @@ interface HitControls {
   inspected(): number | undefined;
   /** Drops a pinned badge, which a press on the plot does on its way in. */
   clearPinned(): void;
+  /**
+   * Closes an open explanation, which the same press does.
+   *
+   * 1.4.0's tooltip hid on the pointer leaving its trigger, and that press is the
+   * plot's own departure from the strip: the frame cannot see a press inside its body,
+   * so the view that draws the hit columns closes the explanation beside the pin.
+   */
+  closeExplanation(): void;
 }
 
 /**
@@ -198,6 +206,7 @@ function hitSlot(reading: ModelBucketReading, index: number, controls: HitContro
       },
       onPress: () => {
         controls.clearPinned();
+        controls.closeExplanation();
         controls.inspect(index);
       },
     },
@@ -361,6 +370,7 @@ export function createModelUsageChartView(
     inspect,
     inspected: () => active,
     clearPinned,
+    closeExplanation: () => figures.close(),
   };
   const badges: BadgeControls = {
     emphasis: emphasisOf,
