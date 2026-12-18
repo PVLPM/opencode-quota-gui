@@ -135,7 +135,7 @@ export interface GuiData {
   /**
    * The reconnect generation (`./lifecycle.ts`): the panel's reconnect-epoch
    * stale rule reads it, as 1.4.0's shell did
-   * (`74e8fcfd:src/native/panel-state.ts:235-240`, `:259-261`).
+   * (`74e8fcfd:src/native/panel-state.ts:235-240`, `:260-261`).
    */
   reconnectEpoch(): number;
   /** Re-reads everything once, on the user's behalf; no timer is involved. */

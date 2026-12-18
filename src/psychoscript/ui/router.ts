@@ -256,8 +256,11 @@ export interface RouteReads {
    */
   ensure(visible: boolean): void;
   /**
-   * The answers the drawn route's own body is built from, without the two the
-   * panel's chrome draws on every route.
+   * The answers the drawn route's own body is built from.
+   *
+   * A chrome answer is listed only on a route whose body draws it too: the
+   * Usage body and the Analytics level's projects list are the home answer's,
+   * so those two routes list it beside how every route's chrome reads it.
    *
    * It is the same decision `ensure` makes, read rather than acted on: the
    * panel's memo versions the body on it and its topbar asks those answers
@@ -291,10 +294,12 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
    * The answers one route's own body draws.
    *
    * Two further answers belong to the panel's chrome and are drawn on every
-   * route: the settings file the masthead's Web mark comes from, and the home
-   * answer the status line reports. They are listed with the route's own so a
-   * hidden panel starts neither, and they are kept out of this list because no
-   * route's body is built from them.
+   * route: the settings file the masthead's Web mark comes from, and the health
+   * answer the build badge reports. `readSet` lists those for every route; they
+   * are not repeated here. The home answer is chrome too — the status line
+   * reports it on every route — but the Usage body and the Analytics level's
+   * projects list also draw it (`panel.ts:1410`, `:583`), so those routes list
+   * it here: the stale mark follows the answer their body actually draws.
    */
   function answerSet(): readonly TopicRead<unknown>[] {
     const route = router.route();
@@ -302,8 +307,8 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
       case "quota":
         return [reads.quota];
       case "analytics":
-        // The grouped answer, beside the projects the chrome's home answer lists.
-        return [reads.groups(options.dimension())];
+        // The grouped answer, beside the projects the home answer lists.
+        return [reads.groups(options.dimension()), reads.home];
       case "models":
         return [reads.groups(RANKING_DIMENSION)];
       case "project":
@@ -311,15 +316,28 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
       case "session":
         // The session's own totals, then the recorded activity its page ends with.
         return [reads.session(route.sessionId), reads.usageActivity];
+      case "usage":
+        // Usage is the home answer's usage half and nothing else yet.
+        return [reads.home];
       default:
-        // Usage draws the home answer above; the two detail pages draw nothing yet.
+        // The two detail pages draw nothing yet.
         return [];
     }
   }
 
-  /** The reads one route's frame draws: the chrome's three, then the route's own. */
+  /**
+   * The reads one route's frame draws: the chrome's three, then the route's own.
+   *
+   * The home answer can be both — it is the chrome's status line and, on Usage
+   * and Analytics, the body's own — so the list is deduplicated: coverage grows,
+   * the request count does not.
+   */
   function readSet(): readonly TopicRead<unknown>[] {
-    return [reads.health, reads.home, reads.settings, ...answerSet()];
+    const next: TopicRead<unknown>[] = [reads.health, reads.home, reads.settings];
+    for (const read of answerSet()) {
+      if (!next.includes(read)) next.push(read);
+    }
+    return next;
   }
 
   return {
@@ -329,12 +347,13 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
         return;
       }
       // 1.4.0 refreshed health every time the tab became visible, including the
-      // first frame (`74e8fcfd:src/native/panel-state.ts:206-215`). `restart`
-      // only drops the coverage; an answer already on its way is waited for, so
-      // a re-entry starts no second request beside one still open.
+      // first frame (`74e8fcfd:src/native/panel-state.ts:206-215`), but its
+      // `refreshHealth` joined a read already on its way with no follow-up
+      // (`:138-151`). `refresh` is that rule: a visible re-entry during one
+      // read adds no second request once it lands.
       if (!wasVisible) {
         wasVisible = true;
-        reads.health.restart();
+        reads.health.refresh();
       }
       // A new range asks every range-scoped read again. The range is read inside
       // each request, so the cached reads are restarted in place and the `ensure`

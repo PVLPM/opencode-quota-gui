@@ -367,7 +367,7 @@ function modelView(
 ): TemporalModelView {
   const model = group.models[0] as TemporalModelStatus;
   // 1.4.0's `TemporalModelDetail` read the live state, effect and reason at
-  // `now()` (`temporal-status.tsx:289-293`, `:311-327`).
+  // `now()` (`temporal-status.tsx:289-293`, `:309`, `:347-349`).
   const state = temporalModelStateAt(model, nowMs);
   const effect = temporalEffectLabel(state.effect);
   const next = nextChangeLine(model, nowMs, state.state);

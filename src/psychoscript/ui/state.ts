@@ -45,7 +45,7 @@ export interface TopicRead<Result> {
    * than the window's current reconnect epoch is what kept "Data may be stale"
    * up between the stream's return and the fresh numbers
    * (`74e8fcfd:src/ui/view-model.ts:233-241`, `src/ui/routes.tsx:143-155`,
-   * `src/native/panel-state.ts:259-261`).
+   * `src/native/panel-state.ts:260-261`).
    */
   fresh(): number;
   /**
@@ -55,6 +55,16 @@ export interface TopicRead<Result> {
   ensure(): void;
   /** Forces the next `ensure` to read again. */
   restart(): void;
+  /**
+   * Asks again unless a request is already on its way, which is joined with no
+   * follow-up read.
+   *
+   * 1.4.0's `refreshHealth` behaved this way: a visible re-entry, a reconnect
+   * or Retry that arrived during a read added no second request, while one
+   * that arrived with the read at rest refreshed it
+   * (`74e8fcfd:src/native/panel-state.ts:138-151`).
+   */
+  refresh(): void;
   /**
    * Drops a request nothing draws any more, without waiting for its answer.
    *
@@ -207,6 +217,17 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     },
 
     restart() {
+      attempts += 1;
+      startedFor = undefined;
+    },
+
+    refresh() {
+      const epoch = options.epoch();
+      const generation = options.freshEpoch?.() ?? 0;
+      // A request `ensure` would join is the whole read: dropping its coverage
+      // here would make the frame after it settles ask a second time even
+      // though this refresh was already answered.
+      if (inFlight && inFlightEpoch === epoch && inFlightFresh === generation) return;
       attempts += 1;
       startedFor = undefined;
     },

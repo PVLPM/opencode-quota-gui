@@ -1986,10 +1986,50 @@ describe("the topbar's health read", () => {
     expect(harness.countOf("health")).toBe(4);
   });
 
+  it("joins a health read already in flight when the tab returns, with no follow-up", async () => {
+    const harness = createHarness();
+    harness.hold("health");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(harness.countOf("health")).toBe(1);
+
+    // The tab leaves and comes back while the read is still open. 1.4.0's
+    // `refreshHealth` joined it with no follow-up
+    // (`74e8fcfd:src/native/panel-state.ts:138-151`), so the answer that lands
+    // is the one this entry asked for.
+    renderPanel(harness.surface, harness.view, { ...PANEL_PROPS, active: false });
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(harness.countOf("health")).toBe(1);
+
+    harness.release("health");
+    await harness.settleReads();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(1);
+  });
+
+  it("joins a health read already in flight on Retry, with no follow-up", async () => {
+    const harness = createHarness();
+    harness.hold("health");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(harness.countOf("health")).toBe(1);
+
+    // Retry asks for health again (`:285-288`), but the read already open is
+    // the answer: 1.4.0's `refreshHealth` joined it (`:138-151`).
+    harness.surface.retry();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(harness.countOf("health")).toBe(1);
+
+    harness.release("health");
+    await harness.settleReads();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(1);
+  });
+
   it("marks the data stale when the health read failed", async () => {
     const harness = createHarness({}, {}, { failing: ["health"] });
     const tree = await renderPanelSettled(harness);
-    // 1.4.0's topbar asked `healthError()` (`74e8fcfd:src/native/panel.tsx:209`).
+    // 1.4.0's topbar asked `healthError()` (`74e8fcfd:src/native/panel.tsx:207`).
     expect(textsOf(tree)).toContain("Data may be stale");
   });
 });
@@ -2008,7 +2048,7 @@ describe("the topbar's reconnect rule", () => {
     harness.hold("quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     // Before any read lands, settings still belongs to generation 0; 1.4.0
-    // checked settingsStale first (`74e8fcfd:src/native/panel-state.ts:259-261`).
+    // checked settingsStale first (`74e8fcfd:src/native/panel-state.ts:260-261`).
     expect(textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS))).toContain(
       "Display settings may be stale",
     );
@@ -2025,6 +2065,90 @@ describe("the topbar's reconnect rule", () => {
     await harness.settleReads();
     tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
     expect(textsOf(tree)).not.toContain("Data may be stale");
+  });
+});
+
+describe("the stale mark follows the home answer a route draws", () => {
+  it("keeps Usage marked until the home answer after a reconnect lands", async () => {
+    let reconnects = 0;
+    const harness = createHarness({}, {}, { reconnects: () => reconnects });
+    showTab(harness, "usage");
+    let tree = await renderPanelSettled(harness);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+
+    // The stream returns while the Usage body's home answer is held: settings
+    // and health land under the new generation, the home answer does not.
+    reconnects = 1;
+    harness.hold("home");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    // 1.4.0's Usage route reported its own read after a reconnect
+    // (`74e8fcfd:src/ui/routes.tsx:583-587`); the read behind today's body is
+    // the home answer, so its freshness is what the mark follows.
+    expect(textsOf(tree)).toContain("Data may be stale");
+
+    // The answer asked for under the new generation lands: the mark goes.
+    harness.release("home");
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+    // The home answer is chrome as well as this body's: coverage grew, the
+    // request count did not (one for the first frame, one after the reconnect).
+    expect(harness.countOf("home")).toBe(2);
+  });
+
+  it("keeps Analytics marked until the home answer after a reconnect lands", async () => {
+    let reconnects = 0;
+    const harness = createHarness({}, {}, { reconnects: () => reconnects });
+    showTab(harness, "analytics");
+    let tree = await renderPanelSettled(harness);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+
+    // The Analytics level's projects list is the home answer's; the grouped
+    // answer lands under the new generation while home is held.
+    reconnects = 1;
+    harness.hold("home");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    // 1.4.0's Analytics route reported the home payload after a reconnect
+    // (`74e8fcfd:src/ui/routes.tsx:723-731`), `stale` flag included.
+    expect(textsOf(tree)).toContain("Data may be stale");
+
+    harness.release("home");
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+    expect(harness.countOf("home")).toBe(2);
+  });
+
+  it("marks Usage when a home refresh did not land", async () => {
+    const harness = createHarness({}, {}, { failingAfterFirstAnswer: ["home"] });
+    showTab(harness, "usage");
+    let tree = await renderPanelSettled(harness);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+
+    // The kept home answer is what Usage draws; a refresh that did not land
+    // leaves that answer stale (`src/psychoscript/ui/state.ts`).
+    harness.surface.retry();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(tree)).toContain("Data may be stale");
+  });
+
+  it("marks Analytics when a home refresh did not land", async () => {
+    const harness = createHarness({}, {}, { failingAfterFirstAnswer: ["home"] });
+    showTab(harness, "analytics");
+    let tree = await renderPanelSettled(harness);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+
+    harness.surface.retry();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(tree)).toContain("Data may be stale");
   });
 });
 

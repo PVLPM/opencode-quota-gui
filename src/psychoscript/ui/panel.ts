@@ -1164,8 +1164,15 @@ function readStale(surface: Surface, read: TopicRead<unknown>): boolean {
   if (typeof data !== "object" || data === null) return false;
   // SAFETY: every snapshot the window draws declares `stale` as a boolean or
   // `true` (`src/contracts/dashboard.ts`), and an answer that carries none
-  // reads as fresh: the field is additive, so its absence is not a claim.
-  return (data as { readonly stale?: unknown }).stale === true;
+  // reads as fresh: the field is additive, so its absence is not a claim. A
+  // home or project answer flags its `usage` half the same way, and 1.4.0 read
+  // both flags on the Analytics and project routes
+  // (`74e8fcfd:src/ui/routes.tsx:930-931`).
+  const payload = data as { readonly stale?: unknown; readonly usage?: unknown };
+  if (payload.stale === true) return true;
+  const usage = payload.usage;
+  if (typeof usage !== "object" || usage === null) return false;
+  return (usage as { readonly stale?: unknown }).stale === true;
 }
 
 /**
@@ -1204,7 +1211,7 @@ function routeStale(surface: Surface): boolean {
  * A transport that has not reported yet is `"Connecting…"` (`:195`) and one
  * that dropped is `"Reconnecting…"` (`:196`). Settings come next (`:197-201`):
  * 1.4.0's `settingsStale` was a failed read or a reconnect whose answer had not
- * landed (`74e8fcfd:src/native/panel-state.ts:259-261`), and the label said
+ * landed (`74e8fcfd:src/native/panel-state.ts:260-261`), and the label said
  * whether any payload survived it. What is left is `"Data may be stale"`
  * (`:202-210`): the routed answer list's own checks and reconnect epoch
  * (`74e8fcfd:src/ui/routes.tsx:143-155`) and the health read's failure, which
@@ -1238,7 +1245,7 @@ function staleLabel(surface: Surface): string | undefined {
 
 /**
  * 1.4.0's title on the build badge, word for word
- * (`74e8fcfd:src/ui/components/build-info.tsx:19-21`).
+ * (`74e8fcfd:src/ui/components/build-info.tsx:22`).
  */
 const BUILD_BADGE_HELP =
   "This page and the running dashboard come from different builds. Restart OpenCode so both use the same build. Quota data still works.";

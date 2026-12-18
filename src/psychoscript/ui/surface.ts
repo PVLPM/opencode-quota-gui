@@ -168,7 +168,7 @@ export interface Surface {
    * The reconnect generation (`../data/lifecycle.ts`): the topbar keeps its
    * stale mark up until a read started after this number lands, as 1.4.0's
    * `isStaleAfterReconnect` did
-   * (`74e8fcfd:src/ui/view-model.ts:233-241`, `src/native/panel-state.ts:259-261`).
+   * (`74e8fcfd:src/ui/view-model.ts:233-241`, `src/native/panel-state.ts:260-261`).
    */
   reconnectEpoch(): number;
   /**
@@ -412,9 +412,10 @@ export function createSurface(options: SurfaceOptions): Surface {
     retry() {
       options.data.retry();
       // Health has no invalidation topic, so the token bump every retry makes
-      // does not ask for it; 1.4.0's retry refreshed it explicitly
-      // (`74e8fcfd:src/native/panel-state.ts:285-288`).
-      reads.health.restart();
+      // does not ask for it; 1.4.0's retry refreshed it explicitly, joining a
+      // read already on its way (`74e8fcfd:src/native/panel-state.ts:138-151`,
+      // `:285-288`). `refresh` is that rule.
+      reads.health.refresh();
       reads.quota.restart();
       reads.restartRange();
       reads.settings.restart();
