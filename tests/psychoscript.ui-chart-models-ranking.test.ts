@@ -1504,6 +1504,11 @@ describe("the Models page's chart surface", () => {
     // `--qg-text-secondary` (a row's `LABEL`), so the label outranks its mark and not
     // the other way round (`chart-frame.ts`'s `LEGEND_LABEL`).
     expect(propsOf(first[2]!).color).toBe("text-base");
+    // And the entry's own size: `font-size: var(--font-size-small)`
+    // (`74e8fcfd:src/ui/styles.css:1820`), 13 px (`74e8fcfd:src/native/native.css:342`),
+    // not the 11 a hint draws. 13 is the host's default body size as well
+    // (`opencode.d.ts:1401`), so the words stand one point under their own 14-point mark.
+    expect(propsOf(first[2]!).size).toBe(13);
 
     // The aggregate has no provider identity, so it keeps the column and drops the mark
     // (`styles.css:2009-2012`): the labels still start at one edge.

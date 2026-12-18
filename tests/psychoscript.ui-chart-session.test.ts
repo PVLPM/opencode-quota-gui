@@ -1515,6 +1515,11 @@ describe("the session chart's surface", () => {
         (child) => propsOf(child as RenderedNode).key === "label",
       ) as RenderedNode;
       expect(propsOf(label).color).toBe("text-base");
+      // And at the entry's own size, `font-size: var(--font-size-small)`
+      // (`74e8fcfd:src/ui/styles.css:1820`) at 13 px
+      // (`74e8fcfd:src/native/native.css:342`) — one class, so this legend drew beside
+      // the two the frame builds at the same 13, not the 11 a hint draws.
+      expect(propsOf(label).size).toBe(13);
     }
     // A dashed entry is two dashes at the series' ink; a diamond is one rotated box.
     const own = entries.find((entry) => propsOf(entry).key === "legend-own")!;

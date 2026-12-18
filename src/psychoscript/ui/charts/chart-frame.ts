@@ -115,7 +115,7 @@ const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
   textAlign: "center",
 });
 /**
- * A legend entry's label ink.
+ * A legend entry's label: its ink and its size.
  *
  * 1.4.0 coloured the whole entry `--qg-text-secondary` #c7c7c7
  * (`74e8fcfd:src/ui/styles.css:1808-1821`, the colour on `:1818`) and gave the label
@@ -126,9 +126,18 @@ const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
  * token at `:930-933` and draws `text-base` too (`../design.ts`'s `LABEL`). `HINT` is
  * a rank below it (`opencode.d.ts:23`), and the provider mark beside the label is
  * `icon-weak`, so a hint here would leave the mark louder than the words it names.
+ *
+ * The size is the entry's own: `font-size: var(--font-size-small)`
+ * (`74e8fcfd:src/ui/styles.css:1820`), which 1.4.0 defined as 13 px
+ * (`74e8fcfd:src/native/native.css:342`) — an exact length there maps to its points
+ * here, as the note's 14 px line and the model tooltip's 11 px column do. So the words
+ * of all three legends are 13, and not the 11 `HINT` draws them at; 13 is also the
+ * host's own body size — "Font size in points. Defaults to 13" (`opencode.d.ts:1401`)
+ * — which leaves the 14-point mark beside them (`LOGO`) the one step up 1.4.0 gave it.
  */
 export const LEGEND_LABEL: UiTextProps = Object.freeze<UiTextProps>({
   ...HINT,
+  size: 13,
   color: "text-base",
 });
 /**
