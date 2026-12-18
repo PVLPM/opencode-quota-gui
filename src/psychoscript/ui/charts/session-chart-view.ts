@@ -103,16 +103,25 @@ const CROSSHAIR: UiBoxProps = Object.freeze<UiBoxProps>({
   opacity: 0.9,
 });
 
-/** The inspected step's rate point: r 3, ringed in the figure's own paper. */
+/**
+ * The inspected step's rate point: 1.4.0's `r="3"` circle ringed in the figure's
+ * own paper.
+ *
+ * The circle's fill is six points across, and `.qg-chart__rate-point--active` set a
+ * 1.25 stroke centred on that edge (`74e8fcfd:src/ui/styles.css:1420-1423`), so the
+ * ring reached 7.25 across. A host box's border is drawn inside its own bounds, so
+ * the outer circle is what the box has to be: 7.25 wide and tall, with the ring at
+ * its edge and the gold inside it.
+ */
 const ACTIVE_POINT: UiBoxProps = Object.freeze<UiBoxProps>({
-  w: 6,
-  h: 6,
-  radius: 3,
+  w: 7.25,
+  h: 7.25,
+  radius: 3.625,
   borderWidth: 1.25,
 });
 
-/** How far the point's left edge moves to centre it on the rule it sits on. */
-const POINT_RADIUS = 3;
+/** Half the point: how far both edges move to centre it on the rule it sits on. */
+const POINT_RADIUS = 3.625;
 
 /**
  * The legend's own rhythm: `.qg-legend` was a wrapped row with `4px 16px` between
@@ -405,7 +414,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
                   fill: asColor(model.palette.rate),
                   border: asColor(model.palette.surface),
                   // Centres the point on the rule and on its rate's height, since a
-                  // share of the box can only place an edge: the point is six points
+                  // share of the box can only place an edge: the point is 7.25 points
                   // wide and tall, and the rule under it is one point wide.
                   offset: { x: -POINT_RADIUS, y: -POINT_RADIUS },
                 },

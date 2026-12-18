@@ -1350,10 +1350,18 @@ describe("the session chart's surface", () => {
       (rendered) => propsOf(rendered).key === "session-chart-point",
     );
     expect(propsOf(point!).fill).toBe(PALETTE.rate);
-    expect(propsOf(point!).radius).toBe(3);
+    // 1.4.0's `r="3"` circle with a centred 1.25 stroke
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:593`,
+    // `src/ui/styles.css:1420-1423`) reaches 7.25 across, and a host border is drawn
+    // inside the box, so the outer circle is the box: a 7.25 circle with a 1.25 ring.
+    expect(propsOf(point!).w).toBe(7.25);
+    expect(propsOf(point!).h).toBe(7.25);
+    expect(propsOf(point!).radius).toBe(3.625);
+    expect(propsOf(point!).borderWidth).toBe(1.25);
     // Both edges move, not just the left one: a share of the box can only place an
-    // edge, so the point is centred on the rule and on its rate's height.
-    expect(propsOf(point!).offset).toEqual({ x: -3, y: -3 });
+    // edge, so the point is centred on the rule and on its rate's height, and the
+    // offset is the point's own half.
+    expect(propsOf(point!).offset).toEqual({ x: -3.625, y: -3.625 });
     const pointGap = allOf(tree, "box").find(
       (rendered) => propsOf(rendered).key === "session-chart-point-gap",
     );
