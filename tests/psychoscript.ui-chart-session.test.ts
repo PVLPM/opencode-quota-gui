@@ -289,12 +289,9 @@ function surfaceProps(node: unknown): Record<string, unknown> {
   return propsOf(drawn[0]!);
 }
 
-/** The hit slots: the focusable, transparent boxes over the plot. */
+/** The hit slots: the transparent boxes over the plot, one per step. */
 function hitSlots(node: unknown): RenderedNode[] {
-  return allOf(node, "box").filter((rendered) => {
-    const props = propsOf(rendered);
-    return props.focusable === true && props.fill === "#00000000";
-  });
+  return allOf(node, "box").filter((rendered) => propsOf(rendered).fill === "#00000000");
 }
 
 /**
@@ -623,9 +620,7 @@ describe("the session chart's model", () => {
       /Pricing: Opus 5\.6 \(last observed native target, current catalog match\); historical version unknown$/u,
     );
     // An unresolved alias says so instead of inventing a target or a price.
-    expect(model.readings[1]?.ariaLabel).toMatch(
-      /Pricing: not estimated \(unresolved target\)$/u,
-    );
+    expect(model.readings[1]?.ariaLabel).toMatch(/Pricing: not estimated \(unresolved target\)$/u);
     // A step whose model carried no alias says nothing about pricing.
     expect(modelOf().readings[0]?.ariaLabel).not.toContain("Pricing:");
   });
@@ -1078,7 +1073,7 @@ const GOLDEN =
 /* The surface --------------------------------------------------------------- */
 
 describe("the session chart's surface", () => {
-  it("draws one focusable transparent slot per step, named as 1.4.0 named it", () => {
+  it("draws one transparent slot per step, named as 1.4.0 named it, and no tab stop", () => {
     const images = fakeImages();
     const { view } = viewFor(images);
     const model = modelOf();
@@ -1090,7 +1085,10 @@ describe("the session chart's surface", () => {
       const props = propsOf(slots[index]!);
       // 1.4.0's slider `aria-valuetext`: the whole reading of one step.
       expect(props.label).toBe(reading.ariaLabel);
-      expect(props.focusable).toBe(true);
+      // A band is not a control: the plot's frame is the one tab stop, so a
+      // two-hundred-step session is one stop and not two hundred.
+      expect(props.focusable).toBeUndefined();
+      expect(props.onPress).toBeUndefined();
       // The slots tile the plot, so no pointer position is a step of its own.
       expect(props.w).toBe(`${reading.slot.width}%`);
     });
@@ -1229,16 +1227,31 @@ describe("the session chart's surface", () => {
     expect(images.created).toHaveLength(1);
   });
 
-  it("inspects a step on a press, which is the keyboard's way in from its slot", () => {
+  it("keeps the plot one tab stop, named for the step it is inspecting", () => {
     const images = fakeImages();
-    const { view, fires } = viewFor(images);
-    const slot = hitSlots(view.render(inputOf()))[3]!;
-    const onPress = propsOf(slot).onPress as (() => void) | undefined;
+    const { view } = viewFor(images);
+    const model = modelOf();
 
-    expect(onPress).toBeTypeOf("function");
-    onPress?.();
+    // 1.4.0's plot was one focusable slider (`74e8fcfd:src/ui/components/session-chart.tsx:625-646`),
+    // so the plot is one tab stop however many steps it draws into it.
+    const inside = (node: unknown): RenderedNode[] =>
+      descendants(node).filter((rendered) => propsOf(rendered).focusable === true);
+    const frame = plotFrame(view.render(inputOf()));
+    expect(inside(frame)).toEqual([frame]);
+    // Nothing is inspected yet, so the frame wears the surface's own name.
+    expect(propsOf(frame).label).toBe("Inspect session steps");
+
+    // Once a key walks to a step, the frame's name is that step's whole reading --
+    // what the slider's `aria-valuetext` said, since a host has no value text.
+    press(frame, "ArrowRight");
+    const named = plotFrame(view.render(inputOf()));
+    expect(inside(named)).toEqual([named]);
+    expect(propsOf(named).label).toBe(model.readings[1]!.ariaLabel);
+
+    // The pointer still reaches every step from that one tab stop.
+    hover(hitSlots(view.render(inputOf()))[3]!, true);
     expect(view.inspected()).toBe(3);
-    expect(fires).toHaveLength(1);
+    view.dispose();
   });
 
   it("draws the crosshair and the rate point on the inspected step only", () => {

@@ -18,11 +18,20 @@
  * the point it names at every width. Nothing is measured, and nothing is re-decoded.
  *
  * The plot's own keyboard contract is 1.4.0's: the pointer selects the nearest step,
- * leaving the plot clears that selection, focus inspects the current step, and the
- * arrow keys, Home and End walk it (`74e8fcfd:src/ui/chart-inspection.ts:56-71`). A
- * host has no `slider` role (`Role`, `opencode.d.ts:154`), so the plot is a focusable
- * frame that declares those six keys (`keys`/`onKey`, `opencode.d.ts:1313-1320`) and
- * every step is its own tab stop carrying 1.4.0's whole `aria-valuetext` as its name.
+ * leaving the plot clears that selection, and the arrow keys, Home and End walk it
+ * (`74e8fcfd:src/ui/chart-inspection.ts:56-71`). A host has no `slider` role (`Role`,
+ * `opencode.d.ts:154`), so the plot is one focusable frame that declares those six
+ * keys (`keys`/`onKey`, `opencode.d.ts:1316`, `:1321`) and wears the inspected step's
+ * whole `aria-valuetext` as its name. One tab stop, as 1.4.0's slider was: the step
+ * bands over the plot answer the pointer and nothing else, so a session of two
+ * hundred steps is not two hundred tab stops.
+ *
+ * Two of 1.4.0's handlers have no counterpart here, and both are stated rather than
+ * imitated. `onFocus` inspected the current step as the slider took focus
+ * (`74e8fcfd:src/ui/components/session-chart.tsx:643`); a host node reports no focus
+ * event — `UiEventKind` has no `focus` (`opencode.d.ts:220`) and no node prop takes
+ * an `onFocus` (`:1196-1206`) — so the reading opens on the first key or pointer
+ * move instead. `onBlur` cleared the keyboard's index (`:644`) for the same reason.
  *
  * The tooltip is the host's own (`ui.tooltip`, `opencode.d.ts:4301-4400`) rather
  * than a floating `<output>` the chart positions itself: `tooltip-layout.ts` measured
@@ -66,15 +75,21 @@ const ui: UiLibrary = require("@opencode/ui");
  * v1.4.0's inspection surface was `background: transparent` and it said why: the
  * active step is communicated by the crosshair and the tooltip, never by a
  * full-height hover column that could read as a second crosshair
- * (`74e8fcfd:src/ui/styles.css:1294-1324`). A paint with no alpha keeps the box
+ * (`74e8fcfd:src/ui/styles.css:1314-1317`). A paint with no alpha keeps the box
  * hit-testable without drawing anything.
  */
 const HIT_FILL: Color = "#00000000";
 
+/**
+ * One band of the plot, one step, and no tab stop of its own.
+ *
+ * 1.4.0's plot was one focusable slider (`74e8fcfd:src/ui/components/session-chart.tsx:625-646`),
+ * so a slot here is not a control: focus, keys and the frame's name live on the
+ * plot's one frame, and a session of two hundred steps is still one tab stop.
+ */
 const HIT: UiBoxProps = Object.freeze<UiBoxProps>({
   h: "full",
   fill: HIT_FILL,
-  focusable: true,
   cursor: "crosshair",
 });
 
@@ -275,9 +290,11 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
    * The layer the pointer and the keyboard inspect the plot through.
    *
    * Each slot is its own band of the plot — the steps whose nearest step it is — so a
-   * slot's name is the reading the pointer would have selected, and the bands tile the
-   * plot from its left edge to its right. The crosshair and the rate point are the
-   * active state 1.4.0 drew inside the figure, laid over the same band.
+   * pointer anywhere in the plot selects exactly the step 1.4.0's `chartIndexAt`
+   * would have selected, and the bands tile the plot from its left edge to its right.
+   * A band is not focusable: the plot's frame is the one tab stop, and a two-hundred
+   * step session is one stop rather than two hundred. The crosshair and the rate
+   * point are the active state 1.4.0 drew inside the figure, laid over the same band.
    */
   const inspectionLayer = (
     model: SessionChartModel,
@@ -296,9 +313,6 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
               if (active === step.number - 1) inspect(undefined);
             } else inspect(step.number - 1);
           },
-          // A press is the keyboard's way in from a tab stop of its own: a box
-          // reports no focus event, so Enter or Space on the slot inspects it.
-          onPress: () => inspect(step.number - 1),
         },
         [],
       ),
@@ -390,7 +404,11 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
           ...chartFigureBox(model.size),
           key: `${model.key}-plot`,
           role: "group",
-          label: SURFACE_LABEL,
+          // 1.4.0's slider carried `aria-label="Inspect session steps"` plus an
+          // `aria-valuetext` of the inspected step (`session-chart.tsx:629-634`). A
+          // host node has one name and no value text, so the name is the step's
+          // whole reading once there is one, and the surface's own name before.
+          label: reading === undefined ? SURFACE_LABEL : reading.ariaLabel,
           focusable: true,
           keys: [...WALK_KEYS],
           onKey: (event: UiEvent) => keyAt(model.readings.length, event.keyName),
