@@ -601,15 +601,25 @@ describe("the Models page's chart model", () => {
       ),
       "API-equivalent total",
     ]);
-    // A row holds the exact count and the estimate, and the ink the bar was drawn in.
-    expect(first.details[0]?.value).toBe(
-      `${formatExactCount(ranked[0]!.buckets[0]!.total)} · ${formatCostText(ranked[0]!.buckets[0]!)}`,
+    // A row holds the exact count and the estimate in two columns, each with its own
+    // figure: 1.4.0's four-column grid (`model-usage-chart.tsx:640-663`).
+    const tokens = ranked[0]!.buckets[0]!;
+    expect(first.details[0]?.value).toBe(formatExactCount(tokens.total));
+    expect(first.details[0]?.title).toBe(`${formatExactCount(tokens.total)} tokens`);
+    expect(first.details[0]?.trailing?.value).toBe(formatCostText(tokens));
+    // The count reads in the text ink and the estimate in the muted one
+    // (`src/ui/styles.css:2029-2049`), each titled with its own explanation.
+    expect(first.details[0]?.trailing?.color).toBe("text-weak");
+    expect(first.details[0]?.trailing?.title).toBe(
+      costValueTitle(tokens, first.details[0]?.label ?? ""),
     );
     expect(first.details[0]?.swatch?.fill).toBe(
       ranked[0]!.kind === "other" ? PALETTE.other : PALETTE.ranks[0],
     );
     expect(first.details.at(-1)?.value).toBe(formatCostText(estimate));
     expect(first.details.at(-1)?.title).toBe(costValueTitle(estimate));
+    // The aggregate's own row is one figure, so it has no second column.
+    expect(first.details.at(-1)?.trailing).toBeUndefined();
     // The button's own name restates the whole bucket, range and all
     // (`model-usage-chart.tsx:229-243`).
     expect(first.ariaLabel.startsWith("Inspect ")).toBe(true);
@@ -1315,6 +1325,25 @@ describe("the Models page's chart surface", () => {
       reading.details.filter((detail) => detail.swatch !== undefined).length,
     );
     expect(propsOf(swatches[0]!).fill).toBe(reading.details[0]?.swatch?.fill);
+    // A row's two figures are two columns, not one string: the count in the text ink and
+    // the estimate in the muted one, each with its own title, as 1.4.0's four-column grid
+    // had them (`model-usage-chart.tsx:640-663`, `src/ui/styles.css:2029-2049`).
+    const twoColumn = reading.details.filter((detail) => detail.trailing !== undefined);
+    expect(twoColumn.length).toBeGreaterThan(0);
+    const trailing = allOf(body, "text").filter((node) => propsOf(node).key === "trailing");
+    expect(trailing.map((node) => String(node.args[0]))).toEqual(
+      twoColumn.map((detail) => detail.trailing!.value),
+    );
+    expect(propsOf(trailing[0]!).color).toBe("text-weak");
+    expect(propsOf(trailing[0]!).help).toBe(twoColumn[0]!.trailing!.title);
+    // The count is its own column too, at full ink, titled with its own unit. The head
+    // row's total comes first and the aggregate's footer last, and neither has a second
+    // column.
+    const values = allOf(body, "text").filter((node) => propsOf(node).key === "value");
+    expect(values).toHaveLength(twoColumn.length + 2);
+    expect(propsOf(values[1]!).color).toBe("text-strong");
+    expect(String(values[1]!.args[0])).toBe(twoColumn[0]!.value);
+    expect(propsOf(values[1]!).help).toBe(twoColumn[0]!.title);
     // The tooltip cost a node, not a decode.
     expect(images.created).toHaveLength(1);
     view.dispose();

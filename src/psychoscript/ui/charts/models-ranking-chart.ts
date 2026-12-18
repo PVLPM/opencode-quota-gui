@@ -454,14 +454,22 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
     const rows = ranked.flatMap((entry, seriesIndex) => {
       const tokens = entry.buckets[bucketIndex];
       if (tokens === undefined || !(tokens.total > 0)) return [];
+      const label = labelFor(entry);
       return [
         {
           key: `bucket-${bucketIndex}-series-${seriesIndex}`,
-          label: labelFor(entry),
-          // v1.4.0 printed the exact count and the estimate in two columns of one
-          // row (`model-usage-chart.tsx:640-663`); a tooltip line holds one figure,
-          // so the two travel together and the row keeps its swatch.
-          value: `${formatExactCount(tokens.total)} · ${formatCostText(tokens)}`,
+          label,
+          // v1.4.0 printed the exact count and the estimate in two right-aligned
+          // columns of one row (`model-usage-chart.tsx:640-663`): the count in the
+          // text ink titled with its own unit, the estimate muted with its own
+          // qualification (`src/ui/styles.css:2029-2049`).
+          value: formatExactCount(tokens.total),
+          title: `${formatExactCount(tokens.total)} tokens`,
+          trailing: {
+            value: formatCostText(tokens),
+            color: "text-weak" as Color,
+            title: costValueTitle(tokens, label),
+          },
           swatch: { fill: asColor(inkFor(seriesIndex)) },
         },
       ];
@@ -609,7 +617,7 @@ function defaultFigures(totals: AnalyticsGroupSnapshot["totals"] | undefined): C
  * A part that formats to nothing is dropped rather than read as an empty comma.
  */
 function bucketLabel(
-  rows: readonly { label: string; value: string }[],
+  rows: readonly ChartDetail[],
   boundary: AnalyticsBucketBoundary,
   unit: "hour" | "day",
   zone: ZoneOffset,
@@ -618,7 +626,10 @@ function bucketLabel(
   return [
     bucketRange(boundary.startMs, boundary.endMs, unit, zone, " to "),
     `total ${formatExactCount(estimate.total)} tokens`,
-    ...rows.map((row) => `${row.label} ${row.value}`),
+    ...rows.map(
+      (row) =>
+        `${row.label} ${row.value}${row.trailing === undefined ? "" : ` · ${row.trailing.value}`}`,
+    ),
     `API-equivalent total ${formatCostText(estimate)}`,
   ]
     .filter((part) => part.length > 0)

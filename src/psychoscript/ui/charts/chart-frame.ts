@@ -179,6 +179,25 @@ export interface ChartDetail {
    * not billed spend. A row that prints one figure and holds another says so here.
    */
   title?: string;
+  /**
+   * A second figure in its own column after `value`.
+   *
+   * v1.4.0's model tooltip row was a four-column grid — swatch, label, the exact
+   * count, the estimate (`74e8fcfd:src/ui/styles.css:2023-2050`,
+   * `model-usage-chart.tsx:640-663`) — with the two figures right-aligned in
+   * separate columns, so a column of counts and a column of costs could be read
+   * down. The count took the text ink and the estimate the muted one, and each
+   * carried its own title. Two figures in one string (`"1,000 · ≈ $0.00"`) put the
+   * cost in the count's ink and left a reader nothing to compare across rows, so a
+   * row may carry the second column whole: its figure, its ink and its help.
+   */
+  trailing?: {
+    value: string;
+    /** The column's ink; the text ink when unset. */
+    color?: Color;
+    /** The column's own explanation, as its hover title. */
+    title?: string;
+  };
 }
 
 /** One legend entry: a swatch — and, by provider, a mark beside it — and its figures. */
@@ -506,6 +525,18 @@ export function tooltipLines(
           key: "value",
           ...(detail.title === undefined ? {} : { help: detail.title }),
         }),
+        // The second column keeps its own ink and its own help, so a muted estimate
+        // stays muted beside a count read in the text ink (`styles.css:2029-2049`).
+        detail.trailing === undefined
+          ? null
+          : ui.text(
+              detail.trailing.value,
+              { ...VALUE, color: detail.trailing.color ?? "text-strong" },
+              {
+                key: "trailing",
+                ...(detail.trailing.title === undefined ? {} : { help: detail.trailing.title }),
+              },
+            ),
       ]),
     );
   }
