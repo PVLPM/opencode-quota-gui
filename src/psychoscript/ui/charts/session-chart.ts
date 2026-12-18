@@ -212,6 +212,16 @@ export interface SessionChartModel {
   zone: ZoneOffset;
   /** Where every line, point, mark and tick sits: the figure's only input. */
   geometry: SessionChartGeometry;
+  /**
+   * Whether the chart draws the session-tree series at all.
+   *
+   * 1.4.0's `showsTree()`: the main variant of a session that has descendants
+   * (`74e8fcfd:src/ui/components/session-chart.tsx:105`). The focus variant is one
+   * session with no tree, and its tree cumulative equals its own, so without this
+   * gate an orange area would be painted under the teal one; 1.4.0 gated the tree
+   * area, its line and its lone point on it (`:481`, `:494`, `:509-511`).
+   */
+  showsTree: boolean;
   /** One reading per plotted step, in the axis' own order. */
   readings: readonly SessionStepReading[];
   /** The model and effort switches, at the step each was first seen. */
@@ -671,6 +681,7 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
     palette: input.palette,
     zone: input.zone,
     geometry,
+    showsTree,
     readings,
     transitions,
     inputs,
@@ -792,8 +803,9 @@ function stepText(input: {
  *
  * The draw order is 1.4.0's own (`74e8fcfd:src/ui/components/session-chart.tsx:420-620`):
  * the axis titles, then the left axis' grid and figures, the right axis' tick marks
- * and figures, the compaction rules, the three areas, the three lines, the lone
- * points, the rate, the marks, the step numbers and the Steps title.
+ * and figures, the compaction rules, the areas, the lines, the lone points, the
+ * rate, the marks, the step numbers and the Steps title. The tree area, the tree
+ * line and the tree point are the main variant's alone (`model.showsTree`).
  */
 export function renderSessionSvg(model: SessionChartModel): string {
   const { size, geometry, palette } = model;
@@ -811,6 +823,16 @@ export function renderSessionSvg(model: SessionChartModel): string {
     own: palette.own,
     tree: palette.tree,
   };
+  /**
+   * Whether this variant draws a series' mark at all.
+   *
+   * The tree series is the main variant's, and only when the session has
+   * descendants: 1.4.0 wrapped its area, line and lone point in
+   * `<Show when={showsTree() && …}>` (`74e8fcfd:src/ui/components/session-chart.tsx:481`,
+   * `:494`, `:509-511`). A focus chart's tree cumulative equals its own, so the
+   * ungated marks would be a second area in the tree's ink under the own one.
+   */
+  const draws = (key: keyof typeof series): boolean => key !== "tree" || model.showsTree;
 
   parts.push(
     axisFigure({
@@ -897,7 +919,7 @@ export function renderSessionSvg(model: SessionChartModel): string {
     ["context", geometry.context.areaPath, 0.14],
   ];
   for (const [key, path, opacity] of areas) {
-    if (path.length === 0) continue;
+    if (!draws(key) || path.length === 0) continue;
     parts.push(
       svgElement("path", [
         ["data-part", "area"],
@@ -916,7 +938,7 @@ export function renderSessionSvg(model: SessionChartModel): string {
     ["context", geometry.context.linePath, "none"],
   ];
   for (const [key, path, dash] of lines) {
-    if (path.length === 0) continue;
+    if (!draws(key) || path.length === 0) continue;
     parts.push(
       svgElement("path", [
         ["data-part", "line"],
@@ -940,6 +962,7 @@ export function renderSessionSvg(model: SessionChartModel): string {
     ["own", 2.5],
   ];
   for (const [key, radius] of lonePoints) {
+    if (!draws(key)) continue;
     const points = geometry[key].points;
     if (points.length !== 1) continue;
     const only = points[0]!;

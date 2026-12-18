@@ -744,9 +744,10 @@ describe("the session chart's figure", () => {
   });
 
   it("marks a lone measurement with a point, at each series' own radius", () => {
-    const model = modelOf(
-      snapshotOf({ steps: [ROOT_STEPS[0]!], nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
-    );
+    // The tree point is the main variant's, and only over a session that has a
+    // descendant: 1.4.0 gated it on `showsTree() && tree.points.length === 1`
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:509-511`).
+    const model = modelOf(snapshotOf({ steps: [ROOT_STEPS[0]!], compactionMarkers: [] }));
     const svg = chart.renderSessionSvg(model);
     const points = attributesOf("point", svg);
 
@@ -759,6 +760,38 @@ describe("the session chart's figure", () => {
     expect(Number(points[1]?.cx)).toBeCloseTo(only.x, 2);
     expect(Number(points[1]?.cy)).toBeCloseTo(only.y, 2);
     expect(points[1]?.fill).toBe(PALETTE.context);
+    // A session with no descendant has no tree series, so its lone measurement
+    // carries two points, not three.
+    const alone = modelOf(
+      snapshotOf({ steps: [ROOT_STEPS[0]!], nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
+    );
+    expect(
+      attributesOf("point", chart.renderSessionSvg(alone)).map((point) => point["data-series"]),
+    ).toEqual(["context", "own"]);
+  });
+
+  it("draws no tree series on the focus chart, which has no session tree", () => {
+    // 1.4.0 gated the tree area, its line and its lone point on `showsTree()`
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:105`, `:481`, `:494`,
+    // `:509-511`). In the focus variant the tree cumulative equals the own one, so an
+    // ungated mark is the tree's orange painted under the own area.
+    const focus = modelOf(snapshotOf(), { variant: "focus" });
+    const svg = chart.renderSessionSvg(focus);
+
+    expect(focus.showsTree).toBe(false);
+    expect(modelOf().showsTree).toBe(true);
+    expect(marked("area", "data-series", "tree", svg)).toHaveLength(0);
+    expect(marked("line", "data-series", "tree", svg)).toHaveLength(0);
+    // The own series is still drawn: the gate falls on the tree alone.
+    expect(marked("area", "data-series", "own", svg)).toHaveLength(1);
+    // One step, and still no orange point in the focus variant.
+    const lone = modelOf(
+      snapshotOf({ steps: [ROOT_STEPS[0]!], nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
+      { variant: "focus" },
+    );
+    expect(
+      attributesOf("point", chart.renderSessionSvg(lone)).map((point) => point["data-series"]),
+    ).toEqual(["context", "own"]);
   });
 
   it("puts both axes, their ticks and the titles in the figure", () => {
@@ -904,9 +937,9 @@ describe("the session chart's figure", () => {
  * A golden rather than an assertion per element, because what the picture looks like
  * is the contract: a coordinate, an ink or an attribute that moves shows up as one
  * line of the diff instead of passing every count in the file. The fixture is the
- * smallest that still draws both axes with their titles, all three areas, the solid
- * context line and the dashed cumulative one, the rate line, a prompt mark, two step
- * numbers and the Steps title.
+ * smallest that still draws both axes with their titles, the two areas and two lines
+ * of a focus chart, which has no tree series to draw, the rate line, a prompt mark,
+ * two step numbers and the Steps title.
  */
 function GOLDEN_MODEL(): SessionChartModel {
   const steps = [stepOf(ROOT, 0, { inputMarker: true }), stepOf(ROOT, 1)];
@@ -930,77 +963,77 @@ function GOLDEN_MODEL(): SessionChartModel {
 }
 
 const GOLDEN =
-  '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="240" viewBox="0 0 ' +
-  '900 240" role="img" aria-label="Step series for ses_root: focus-session contex' +
-  "t on the left axis and cumulative consumption for this session on the right ax" +
-  "is, plus Cache rate from 0 to 100 percent of the plot height, over 2 completed" +
-  ' steps."><text data-part="axis-title" data-axis="context" x="52" y="22" text-a' +
-  'nchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif' +
-  '" style="font-variant-numeric: tabular-nums" fill="#51a2ffff" font-weight="550' +
-  '" letter-spacing="0.06em">Context tokens</text><text data-part="axis-title" da' +
-  'ta-axis="cumulative" x="844" y="22" text-anchor="end" font-size="10" font-fami' +
-  'ly="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular' +
-  '-nums" fill="#969696ff" font-weight="550" letter-spacing="0.06em">Cumulative t' +
-  'okens</text><line data-part="grid" x1="52" x2="844" y1="206" y2="206" stroke="' +
-  '#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="context" x="44"' +
-  ' y="209" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-u' +
-  'i, sans-serif" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">0</' +
-  'text><line data-part="grid" x1="52" x2="844" y1="163" y2="163" stroke="#ffffff' +
-  '14" stroke-width="1"/><text data-part="axis" data-axis="context" x="44" y="166' +
-  '" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
-  '-serif" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">1.0k</text' +
-  '><line data-part="grid" x1="52" x2="844" y1="120" y2="120" stroke="#ffffff14" ' +
-  'stroke-width="1"/><text data-part="axis" data-axis="context" x="44" y="123" te' +
-  'xt-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans-ser' +
-  'if" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">2.0k</text><li' +
-  'ne data-part="grid" x1="52" x2="844" y1="77" y2="77" stroke="#ffffff14" stroke' +
-  '-width="1"/><text data-part="axis" data-axis="context" x="44" y="80" text-anch' +
-  'or="end" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" sty' +
-  'le="font-variant-numeric: tabular-nums" fill="#51a2ffff">3.0k</text><line data' +
-  '-part="grid" x1="52" x2="844" y1="34" y2="34" stroke="#ffffff14" stroke-width=' +
-  '"1"/><text data-part="axis" data-axis="context" x="44" y="37" text-anchor="end' +
-  '" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="fon' +
-  't-variant-numeric: tabular-nums" fill="#51a2ffff">4.0k</text><line data-part="' +
-  'tick-mark" x1="844" x2="848" y1="206" y2="206" stroke="#ffffff14" stroke-width' +
-  '="1"/><text data-part="axis" data-axis="cumulative" x="852" y="209" text-ancho' +
-  'r="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" st' +
-  'yle="font-variant-numeric: tabular-nums" fill="#969696ff">0</text><line data-p' +
-  'art="tick-mark" x1="844" x2="848" y1="120" y2="120" stroke="#ffffff14" stroke-' +
-  'width="1"/><text data-part="axis" data-axis="cumulative" x="852" y="123" text-' +
-  'anchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-seri' +
-  'f" style="font-variant-numeric: tabular-nums" fill="#969696ff">5.0k</text><lin' +
-  'e data-part="tick-mark" x1="844" x2="848" y1="34" y2="34" stroke="#ffffff14" s' +
-  'troke-width="1"/><text data-part="axis" data-axis="cumulative" x="852" y="37" ' +
-  'text-anchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
-  '-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">10.0k</tex' +
-  't><path data-part="area" data-series="tree" d="M 52.00 132.04 C 316.00 105.95 ' +
-  '580.00 79.87 844.00 53.78 L 844.00 206.00 L 52.00 206.00 Z" fill="#ff8904ff" f' +
-  'ill-opacity="0.1" stroke="none"/><path data-part="area" data-series="own" d="M' +
-  " 52.00 132.04 C 316.00 105.95 580.00 79.87 844.00 53.78 L 844.00 206.00 L 52.0" +
-  '0 206.00 Z" fill="#00d5beff" fill-opacity="0.07" stroke="none"/><path data-par' +
-  't="area" data-series="context" d="M 52.00 59.80 C 316.00 56.22 580.00 52.63 84' +
-  '4.00 49.05 L 844.00 206.00 L 52.00 206.00 Z" fill="#51a2ffff" fill-opacity="0.' +
-  '14" stroke="none"/><path data-part="line" data-series="tree" d="M 52.00 132.04' +
-  ' C 316.00 105.95 580.00 79.87 844.00 53.78" fill="none" stroke="#ff8904ff" str' +
-  'oke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray=' +
-  '"6 3"/><path data-part="line" data-series="own" d="M 52.00 132.04 C 316.00 105' +
-  '.95 580.00 79.87 844.00 53.78" fill="none" stroke="#00d5beff" stroke-width="1"' +
-  ' stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 3"/><path ' +
-  'data-part="line" data-series="context" d="M 52.00 59.80 C 316.00 56.22 580.00 ' +
-  '52.63 844.00 49.05" fill="none" stroke="#51a2ffff" stroke-width="1" stroke-lin' +
-  'ecap="round" stroke-linejoin="round"/><path data-part="rate-line" d="M 52.00 5' +
-  '4.24 L 844.00 52.85" fill="none" stroke="#ffb900ff" stroke-width="1.5" stroke-' +
-  'linecap="round" stroke-linejoin="round"/><path data-part="transition" data-kin' +
-  'd="input" d="M 48.5 44 h 7 v 7 h -7 Z" fill="#d4d4d4ff" stroke="none"/><text d' +
-  'ata-part="axis" data-axis="steps" x="52" y="222" text-anchor="middle" font-siz' +
-  'e="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-' +
-  'numeric: tabular-nums" fill="#969696ff">1</text><text data-part="axis" data-ax' +
-  'is="steps" x="844" y="222" text-anchor="middle" font-size="10" font-family="ui' +
-  '-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums"' +
-  ' fill="#969696ff">2</text><text data-part="axis-title" data-axis="steps" x="52' +
-  '" y="236" text-anchor="start" font-size="9" font-family="ui-sans-serif, system' +
-  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff" f' +
-  'ont-weight="550" letter-spacing="0.02em">Steps</text></svg>';
+  '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="240" viewBox' +
+  '="0 0 900 240" role="img" aria-label="Step series for ses_root: focus-se' +
+  "ssion context on the left axis and cumulative consumption for this sessi" +
+  "on on the right axis, plus Cache rate from 0 to 100 percent of the plot " +
+  'height, over 2 completed steps."><text data-part="axis-title" data-axis=' +
+  '"context" x="52" y="22" text-anchor="start" font-size="10" font-family="' +
+  'ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabul' +
+  'ar-nums" fill="#51a2ffff" font-weight="550" letter-spacing="0.06em">Cont' +
+  'ext tokens</text><text data-part="axis-title" data-axis="cumulative" x="' +
+  '844" y="22" text-anchor="end" font-size="10" font-family="ui-sans-serif,' +
+  ' system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill=' +
+  '"#969696ff" font-weight="550" letter-spacing="0.06em">Cumulative tokens<' +
+  '/text><line data-part="grid" x1="52" x2="844" y1="206" y2="206" stroke="' +
+  '#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="context" ' +
+  'x="44" y="209" text-anchor="end" font-size="10" font-family="ui-sans-ser' +
+  'if, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fi' +
+  'll="#51a2ffff">0</text><line data-part="grid" x1="52" x2="844" y1="163" ' +
+  'y2="163" stroke="#ffffff14" stroke-width="1"/><text data-part="axis" dat' +
+  'a-axis="context" x="44" y="166" text-anchor="end" font-size="10" font-fa' +
+  'mily="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric:' +
+  ' tabular-nums" fill="#51a2ffff">1.0k</text><line data-part="grid" x1="52' +
+  '" x2="844" y1="120" y2="120" stroke="#ffffff14" stroke-width="1"/><text ' +
+  'data-part="axis" data-axis="context" x="44" y="123" text-anchor="end" fo' +
+  'nt-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="f' +
+  'ont-variant-numeric: tabular-nums" fill="#51a2ffff">2.0k</text><line dat' +
+  'a-part="grid" x1="52" x2="844" y1="77" y2="77" stroke="#ffffff14" stroke' +
+  '-width="1"/><text data-part="axis" data-axis="context" x="44" y="80" tex' +
+  't-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, san' +
+  's-serif" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">3.0' +
+  'k</text><line data-part="grid" x1="52" x2="844" y1="34" y2="34" stroke="' +
+  '#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="context" ' +
+  'x="44" y="37" text-anchor="end" font-size="10" font-family="ui-sans-seri' +
+  'f, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fil' +
+  'l="#51a2ffff">4.0k</text><line data-part="tick-mark" x1="844" x2="848" y' +
+  '1="206" y2="206" stroke="#ffffff14" stroke-width="1"/><text data-part="a' +
+  'xis" data-axis="cumulative" x="852" y="209" text-anchor="start" font-siz' +
+  'e="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-va' +
+  'riant-numeric: tabular-nums" fill="#969696ff">0</text><line data-part="t' +
+  'ick-mark" x1="844" x2="848" y1="120" y2="120" stroke="#ffffff14" stroke-' +
+  'width="1"/><text data-part="axis" data-axis="cumulative" x="852" y="123"' +
+  ' text-anchor="start" font-size="10" font-family="ui-sans-serif, system-u' +
+  'i, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696f' +
+  'f">5.0k</text><line data-part="tick-mark" x1="844" x2="848" y1="34" y2="' +
+  '34" stroke="#ffffff14" stroke-width="1"/><text data-part="axis" data-axi' +
+  's="cumulative" x="852" y="37" text-anchor="start" font-size="10" font-fa' +
+  'mily="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric:' +
+  ' tabular-nums" fill="#969696ff">10.0k</text><path data-part="area" data-' +
+  'series="own" d="M 52.00 132.04 C 316.00 105.95 580.00 79.87 844.00 53.78' +
+  ' L 844.00 206.00 L 52.00 206.00 Z" fill="#00d5beff" fill-opacity="0.07" ' +
+  'stroke="none"/><path data-part="area" data-series="context" d="M 52.00 5' +
+  "9.80 C 316.00 56.22 580.00 52.63 844.00 49.05 L 844.00 206.00 L 52.00 20" +
+  '6.00 Z" fill="#51a2ffff" fill-opacity="0.14" stroke="none"/><path data-p' +
+  'art="line" data-series="own" d="M 52.00 132.04 C 316.00 105.95 580.00 79' +
+  '.87 844.00 53.78" fill="none" stroke="#00d5beff" stroke-width="1" stroke' +
+  '-linecap="round" stroke-linejoin="round" stroke-dasharray="6 3"/><path d' +
+  'ata-part="line" data-series="context" d="M 52.00 59.80 C 316.00 56.22 58' +
+  '0.00 52.63 844.00 49.05" fill="none" stroke="#51a2ffff" stroke-width="1"' +
+  ' stroke-linecap="round" stroke-linejoin="round"/><path data-part="rate-l' +
+  'ine" d="M 52.00 54.24 L 844.00 52.85" fill="none" stroke="#ffb900ff" str' +
+  'oke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path da' +
+  'ta-part="transition" data-kind="input" d="M 48.5 44 h 7 v 7 h -7 Z" fill' +
+  '="#d4d4d4ff" stroke="none"/><text data-part="axis" data-axis="steps" x="' +
+  '52" y="222" text-anchor="middle" font-size="10" font-family="ui-sans-ser' +
+  'if, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fi' +
+  'll="#969696ff">1</text><text data-part="axis" data-axis="steps" x="844" ' +
+  'y="222" text-anchor="middle" font-size="10" font-family="ui-sans-serif, ' +
+  'system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="' +
+  '#969696ff">2</text><text data-part="axis-title" data-axis="steps" x="52"' +
+  ' y="236" text-anchor="start" font-size="9" font-family="ui-sans-serif, s' +
+  'ystem-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#' +
+  '969696ff" font-weight="550" letter-spacing="0.02em">Steps</text></svg>';
 
 /* The surface --------------------------------------------------------------- */
 
