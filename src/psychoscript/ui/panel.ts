@@ -1583,7 +1583,7 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   // The Usage plots are the one chart-bearing view wired so far. A theme change
   // moves their palette, and the pointer and keyboard move the crosshair and
   // the readout; neither is a read, so neither reaches the list above
-  // (`./charts/usage-step-chart-view.ts:555-602`).
+  // (`./charts/usage-step-chart-view.ts:555-607`).
   if (route.name === "usage") {
     const charts = surface.charts;
     parts.push(charts === undefined ? "" : `${charts.version()}:${charts.interaction()}`);
