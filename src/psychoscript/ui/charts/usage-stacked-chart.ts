@@ -395,7 +395,7 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
   }));
 
   // 1.4.0 captioned the range's end when the axis could not label its last bucket
-  // (`74e8fcfd:src/ui/components/usage-chart.tsx:259-266`), hourly or daily.
+  // (`74e8fcfd:src/ui/components/usage-chart.tsx:256-265`), hourly or daily.
   const last = usage.buckets.at(-1);
   const caption =
     last === undefined

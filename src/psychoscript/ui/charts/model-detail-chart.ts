@@ -27,7 +27,7 @@
  * step carries instead is where the reader is going, in the dashboard's own
  * vocabulary: a {@link ModelDetailTarget} naming the page, its range and — for the
  * Models list — the grouping it was showing. The two leading steps are separate
- * pressable, focusable nodes with `role` `link` (`opencode.d.ts:154`, `:698-700`,
+ * pressable, focusable nodes with `role` `link` (`opencode.d.ts:154`, `:819`, `:821`,
  * `:929-930`, `:934`) that hand that target to the page's `onNavigate`, which is the
  * one place the routes exist: one Tab stop for the trail, the arrow keys between its
  * links and Space or Return following the focused one, the keyboard model a frame's

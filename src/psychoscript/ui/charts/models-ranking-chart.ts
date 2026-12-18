@@ -321,7 +321,7 @@ const OTHER_TITLE =
  * includes.
  *
  * A bucket is half-open, but its printed end is not a duration claim
- * (`74e8fcfd:src/ui/format.ts:225-235`): `endMs - 1` keeps a completed local day on
+ * (`74e8fcfd:src/ui/format.ts:228-231`): `endMs - 1` keeps a completed local day on
  * one date, and subtracting one millisecond is DST-aware without changing the
  * boundary the caller supplied.
  */
@@ -333,9 +333,9 @@ export function lastIncludedMs(startMs: number, endMs: number): number {
  * A range caption's own figure: the final bucket's last included instant, dated.
  *
  * v1.4.0 captioned a range the axis could not finish labelling with that bucket's
- * *inclusive* end — `formatBucketEnd` (`74e8fcfd:src/ui/format.ts:237-245`) — and
+ * *inclusive* end — `formatBucketEnd` (`74e8fcfd:src/ui/format.ts:234-241`) — and
  * both of its charts called that same function whatever the unit
- * (`usage-chart.tsx:259-266` for the range chart, `model-usage-chart.tsx:238-245`
+ * (`usage-chart.tsx:256-265` for the range chart, `model-usage-chart.tsx:236-245`
  * for the Models one). Both charts here read the answer from this one function, so
  * the two cannot caption the same range at different minutes: an hourly range ends
  * at `09:59`, never at the next hour's boundary.
