@@ -122,4 +122,30 @@ describe("the surface's chart workspace", () => {
     expect(changed.listeners()).toBe(0);
     expect(createSurface(surfaceOptions({ images: fakeImages() as never })).charts).toBeUndefined();
   });
+
+  it("survives a theme that throws at setup, with no chart and nothing subscribed", () => {
+    // A host whose `Theme` answers no token at all: the first build throws, and
+    // the window still comes up — panel, strip, settings page — with no chart in
+    // it, rather than with a palette the theme never answered for.
+    const { theme, changed } = createFakeTheme({});
+    const frames = createFrames();
+
+    const surface = createSurface(
+      surfaceOptions({
+        theme: theme as never,
+        images: fakeImages() as never,
+        signal: frames.signal,
+      }),
+    );
+
+    expect(surface.charts).toBeUndefined();
+    // The rest of the window is there: the reads the panel draws from were built.
+    expect(surface.reads.settings).toBeDefined();
+    expect(surface.reads.home).toBeDefined();
+    // And the attempt left no subscriber behind for a dispose to have to release.
+    expect(changed.listeners()).toBe(0);
+    surface.dispose();
+    expect(changed.listeners()).toBe(0);
+    expect(frames.count()).toBe(0);
+  });
 });

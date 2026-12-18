@@ -7,9 +7,14 @@
  * `Theme.Changed` is the signal harness the data layer's tests use, so a change is
  * fired synchronously and no frame is waited on.
  *
- * The answers are 1.4.0's own dark values (`74e8fcfd:src/ui/styles.css:17-25`),
- * which keeps a test's arithmetic — the mixed stage, above all — readable against
- * the stylesheet.
+ * The answers are 1.4.0's own dark values (`74e8fcfd:src/ui/styles.css:17-25`)
+ * for seven of the ten. The other three were never hexes in that block: 1.4.0 drew
+ * its grids in the host's `--border-weaker-base` (`:1276`, `:1506`), and named
+ * `--qg-warning` and `--qg-success` as the host's `--icon-warning-base` and
+ * `--icon-success-base` (`:31`, `:34`). So `border-weak`, `status-success` and
+ * `status-warning` carry stand-in values here — plausible inks for the fake, not
+ * 1.4.0's. The seven that do come from the stylesheet keep a test's arithmetic —
+ * the mixed stage, above all — readable against it.
  */
 import { createSignalHarness } from "./psychoscript-signals.js";
 

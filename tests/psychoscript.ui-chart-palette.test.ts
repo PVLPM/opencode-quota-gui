@@ -28,6 +28,43 @@ import { A_THEME, createFakeTheme, themeAnswers } from "./helpers/psychoscript-t
  * the test fires itself.
  */
 
+/**
+ * Every leaf of a palette, as the path to it and the value it holds.
+ *
+ * A palette is frozen and nested two deep — `models.ranks` is five inks, a
+ * category map is five more — so the fields a digest must notice are read off the
+ * palette object rather than listed by hand: a field added to a palette and
+ * forgotten by the digest then fails here instead of leaving a figure stale.
+ */
+function leavesOf(node: unknown, path: readonly string[] = []): [string[], string][] {
+  if (typeof node === "string") return [[[...path], node]];
+  if (Array.isArray(node)) {
+    return node.flatMap((item, index) => leavesOf(item, [...path, String(index)]));
+  }
+  if (typeof node === "object" && node !== null) {
+    return Object.entries(node).flatMap(([key, value]) => leavesOf(value, [...path, key]));
+  }
+  throw new Error(`a palette holds inks, not a ${typeof node}`);
+}
+
+/** A copy of `node` with the one leaf at `path` replaced by `value`. */
+function withLeaf(node: unknown, path: readonly string[], value: string): unknown {
+  if (path.length === 0) return value;
+  const [head, ...rest] = path;
+  if (Array.isArray(node)) {
+    return node.map((item, index) => (String(index) === head ? withLeaf(item, rest, value) : item));
+  }
+  const record = node as Record<string, unknown>;
+  return { ...record, [head]: withLeaf(record[head], rest, value) };
+}
+
+/** The palette service over a test theme, which every lifecycle test needs. */
+function paletteService(options: Parameters<typeof createChartPalette>[0]) {
+  const palettes = createChartPalette(options);
+  if (palettes === undefined) throw new Error("the test theme built no palette");
+  return palettes;
+}
+
 describe("the chart palette", () => {
   it("resolves every field from the 1.4.0 variable it stands for", () => {
     const { theme } = createFakeTheme(themeAnswers());
@@ -99,7 +136,8 @@ describe("the chart palette", () => {
 
     buildChartPalette((token) => theme.Resolve(token));
 
-    // Ten tokens, ten answers: `text-weak` alone inks seven fields.
+    // Ten tokens, ten answers: `text-weak` alone inks five fields — the axis ink
+    // of all three plots, the ranking's `axisText` and its `other`.
     expect(asked).toHaveLength(10);
     expect(new Set(asked).size).toBe(10);
   });
@@ -127,45 +165,19 @@ describe("the palette digest", () => {
 
   it("covers every field, literals included", () => {
     const base = chartPaletteDigest(palette);
-    /** One variant per field family: the digest has to notice each of them. */
-    const variants: readonly [string, ChartPalettes][] = [
-      ["usageStep.stage", { ...palette, usageStep: { ...palette.usageStep, stage: "#000000ff" } }],
-      ["usageStep.line", { ...palette, usageStep: { ...palette.usageStep, line: "#000000ff" } }],
-      ["usageStep.reset", { ...palette, usageStep: { ...palette.usageStep, reset: "#000000ff" } }],
-      [
-        "usageStacked.categories",
-        {
-          ...palette,
-          usageStacked: {
-            ...palette.usageStacked,
-            categories: { ...palette.usageStacked.categories, cacheWrite: "#000000ff" },
-          },
-        },
-      ],
-      [
-        "usageStacked.rate",
-        { ...palette, usageStacked: { ...palette.usageStacked, rate: "#000000ff" } },
-      ],
-      [
-        "models.ranks",
-        {
-          ...palette,
-          models: { ...palette.models, ranks: ["#000000ff", ...palette.models.ranks] },
-        },
-      ],
-      ["models.other", { ...palette, models: { ...palette.models, other: "#000000ff" } }],
-      ["models.costQuiet", { ...palette, models: { ...palette.models, costQuiet: "#000000ff" } }],
-      ["models.highlight", { ...palette, models: { ...palette.models, highlight: "#000000ff" } }],
-      ["session.tree", { ...palette, session: { ...palette.session, tree: "#000000ff" } }],
-      [
-        "session.markerText",
-        { ...palette, session: { ...palette.session, markerText: "#000000ff" } },
-      ],
-      ["session.surface", { ...palette, session: { ...palette.session, surface: "#000000ff" } }],
-    ];
+    const leaves = leavesOf(palette);
 
-    for (const [field, variant] of variants) {
-      expect(chartPaletteDigest(variant), field).not.toBe(base);
+    // The walk reached all four palettes, not just the first one it met.
+    expect(new Set(leaves.map(([path]) => path[0]))).toEqual(
+      new Set(["usageStep", "usageStacked", "models", "session"]),
+    );
+
+    // One field at a time, each named by its own path when the digest misses it:
+    // every ink the palette holds is part of the snapshot's name.
+    for (const [path, ink] of leaves) {
+      const other = ink === "#000000ff" ? "#ffffffff" : "#000000ff";
+      const variant = withLeaf(palette, path, other) as ChartPalettes;
+      expect(chartPaletteDigest(variant), path.join(".")).not.toBe(base);
     }
   });
 });
@@ -176,7 +188,7 @@ describe("the chart palette's theme lifecycle", () => {
     const { theme, changed, asked } = createFakeTheme(table);
     const fire = vi.fn(() => undefined);
 
-    const palettes = createChartPalette({ theme, fire });
+    const palettes = paletteService({ theme, fire });
 
     // The setup resolves one snapshot and asks for no frame: nothing has moved.
     expect(asked).toHaveLength(10);
@@ -214,7 +226,7 @@ describe("the chart palette's theme lifecycle", () => {
     const table = themeAnswers();
     const { theme, changed } = createFakeTheme(table);
     const fire = vi.fn(() => undefined);
-    const palettes = createChartPalette({ theme, fire });
+    const palettes = paletteService({ theme, fire });
     const before = palettes.digest();
 
     // A theme the host cannot resolve from: the figure keeps the inks a reader
