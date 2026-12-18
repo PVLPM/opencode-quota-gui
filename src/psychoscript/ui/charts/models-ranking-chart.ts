@@ -68,6 +68,7 @@ import {
   formatTokenCount,
 } from "../../../ui/format-no-intl.js";
 import {
+  API_EQUIVALENT_TOOLTIP,
   type CostBearingTokens,
   combineEstimates,
   costValueTitle,
@@ -587,6 +588,22 @@ export function buildModelsRankingChartModel(input: ModelUsageChartInput): Model
 }
 
 /**
+ * The estimate's whole explanation, as one figure's title.
+ *
+ * v1.4.0 carried two explanations beside the same figure: a `CostInfo` — the Models
+ * family's one sentence, "API-equivalent estimate based on model pricing. Not actual
+ * billed spend." (`74e8fcfd:src/ui/components/cost-estimate.tsx:11-31`,
+ * `src/ui/model-analytics.ts:21-22`), reachable from an info affordance with an
+ * `sr-only` name — and `costValueTitle` on the value itself, which says what *this*
+ * total is and what it leaves out (`74e8fcfd:src/ui/summary-items.tsx:19-27`,
+ * `views/models.tsx:78-93`). A figure has one title here, so the two read as one
+ * sentence: the shared explanation, then this total's own.
+ */
+export function apiEquivalentFigureTitle(tokens: CostBearingTokens): string {
+  return `${API_EQUIVALENT_TOOLTIP} ${costValueTitle(tokens)}`;
+}
+
+/**
  * The Models page's own two figures, as v1.4.0's summary strip carried them
  * (`74e8fcfd:src/ui/views/models.tsx:97-113`): the range's tokens, then the estimate
  * with the note that says what an estimate is.
@@ -604,7 +621,7 @@ function defaultFigures(totals: AnalyticsGroupSnapshot["totals"] | undefined): C
       key: "cost",
       label: "API-equivalent estimate",
       value: formatCostText(totals),
-      title: costValueTitle(totals),
+      title: apiEquivalentFigureTitle(totals),
     },
   ];
 }

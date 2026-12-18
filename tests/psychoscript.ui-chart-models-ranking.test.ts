@@ -37,6 +37,7 @@ import {
   formatTokenCount,
 } from "../src/ui/format.js";
 import {
+  API_EQUIVALENT_TOOLTIP,
   combineEstimates,
   costValueTitle,
   disambiguatedIdentityLabel,
@@ -729,7 +730,11 @@ describe("the Models page's chart model", () => {
       "API-equivalent estimate",
     ]);
     expect(model.figures[0]?.emphasis).toBe("primary");
-    expect(model.figures[1]?.title).toBe(costValueTitle(snapshotOf().totals));
+    // The estimate's figure carries what v1.4.0's `CostInfo` said as well as what this
+    // total is (`74e8fcfd:src/ui/views/models.tsx:78-93`,
+    // `components/cost-estimate.tsx:15-31`): a figure has one title.
+    expect(model.figures[1]?.title).toContain(API_EQUIVALENT_TOOLTIP);
+    expect(model.figures[1]?.title).toContain(costValueTitle(snapshotOf().totals));
 
     const replaced = modelOf(snapshotOf(), {
       figures: [{ key: "sessions", label: "Sessions", value: "3" }],

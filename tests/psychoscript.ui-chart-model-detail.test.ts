@@ -22,6 +22,7 @@ import { formatExactCount } from "../src/shared/number-format.js";
 import { cacheHitRate } from "../src/ui/chart-geometry.js";
 import { formatPercentExact } from "../src/ui/format.js";
 import {
+  API_EQUIVALENT_TOOLTIP,
   costValueTitle,
   formatCostText,
   identityLabel,
@@ -305,7 +306,11 @@ describe("the model detail chart's model", () => {
     expect(model.chart.figures[0]?.value).toBe(formatExactCount(SNAPSHOT.totals.total));
     expect(model.chart.figures[0]?.emphasis).toBe("primary");
     expect(model.chart.figures[1]?.value).toBe(formatCostText(SNAPSHOT.totals));
-    expect(model.chart.figures[1]?.title).toBe(costValueTitle(SNAPSHOT.totals));
+    // The strip's estimate row carried a `CostInfo` in v1.4.0
+    // (`74e8fcfd:src/ui/summary-items.tsx:19-27`), and this figure keeps both parts of
+    // what it said: the shared explanation, then this total's own.
+    expect(model.chart.figures[1]?.title).toContain(API_EQUIVALENT_TOOLTIP);
+    expect(model.chart.figures[1]?.title).toContain(costValueTitle(SNAPSHOT.totals));
     expect(model.chart.figures[2]?.value).toBe(formatExactCount(SNAPSHOT.sessionCount));
     expect(model.chart.figures[3]?.value).toBe(formatPercentExact(rate));
   });

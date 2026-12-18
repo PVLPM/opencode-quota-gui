@@ -45,15 +45,11 @@ import type { ZoneOffset } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
 import { cacheHitRate } from "../../../ui/chart-geometry.js";
 import { formatPercentExact } from "../../../ui/format-no-intl.js";
-import {
-  costValueTitle,
-  formatCostText,
-  identityLabel,
-  usageTitle,
-} from "../../../ui/model-analytics.js";
+import { formatCostText, identityLabel, usageTitle } from "../../../ui/model-analytics.js";
 import { HINT, TITLE } from "../design.js";
 import type { ChartFigure } from "./chart-frame.js";
 import {
+  apiEquivalentFigureTitle,
   buildModelUsageChartModel,
   type ModelUsageChartModel,
   type ModelUsageChartPalette,
@@ -213,7 +209,10 @@ function detailFigures(snapshot: AnalyticsGroupSnapshot): ChartFigure[] {
       key: "cost",
       label: "API-equivalent estimate",
       value: formatCostText(snapshot.totals),
-      title: costValueTitle(snapshot.totals),
+      // The shared Analytics strip's own estimate row carried a `CostInfo` beside it
+      // (`74e8fcfd:src/ui/summary-items.tsx:19-27`), so the detail page's figure says
+      // what the estimate is as well as what this total is.
+      title: apiEquivalentFigureTitle(snapshot.totals),
     },
     {
       key: "sessions",
