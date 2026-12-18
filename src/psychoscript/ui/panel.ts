@@ -844,7 +844,7 @@ function sessionSection(
   const snapshot = read.data();
   // The project this page returns to: the level it was opened from, or — for a
   // link that named only the session — the one its own answer names, which is
-  // where 1.4.0's breadcrumb read it from (`session.tsx:186`).
+  // where 1.4.0's breadcrumb read it from (`session.tsx:182`).
   const projectId = route.projectId ?? snapshot?.projectId;
   const parts: (UiNode | null)[] =
     projectId === undefined ? [] : [backRow(surface, view, "Back to project", "back-project")];
@@ -1049,9 +1049,9 @@ function retryButton(surface: Surface, view: View): UiNode {
  * One section icon of v1.4.0's topbar (`74e8fcfd:src/native/panel.tsx:228-269`).
  *
  * 1.4.0 marked the section a route is in on the button itself: Quota carried
- * `aria-current="page"` when the route was its own (`:241-247`), and Analytics
+ * `aria-current="page"` when the route was its own (`:236`), and Analytics
  * carried `data-section-active` whenever the route belonged to its group
- * (`:255-258`). Contract 1.21 has no `aria-current` — `Role` is the whole of what
+ * (`:251`). Contract 1.21 has no `aria-current` — `Role` is the whole of what
  * a node may say it is (`opencode.d.ts:154`) — so the section travels as
  * `ui.iconButton`'s `pressed` state (`opencode.d.ts:2301-2381`), which is what a
  * button has for "this is the one in force".
@@ -1078,7 +1078,7 @@ function navIcon(
   });
 }
 
-/** The two sections the topbar switches between (`74e8fcfd:src/native/panel.tsx:261`, `:274`). */
+/** The two sections the topbar switches between (`74e8fcfd:src/native/panel.tsx:240`, `:255`). */
 const QUOTA_SECTION: Route = { name: "quota" };
 const ANALYTICS_SECTION: Route = { name: "analytics" };
 
@@ -1086,7 +1086,7 @@ const ANALYTICS_SECTION: Route = { name: "analytics" };
  * The peer row of the section the route is in.
  *
  * 1.4.0 drew Analytics|Models for every analytics-group route and Quota|Usage
- * for the two quota-group ones (`74e8fcfd:src/native/panel.tsx:184-206`);
+ * for the two quota-group ones (`74e8fcfd:src/native/panel.tsx:300-327`);
  * anything else drew no row at all, which is the one arm left here — no route
  * this panel reaches stands outside those two groups.
  */

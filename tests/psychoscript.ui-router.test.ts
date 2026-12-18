@@ -182,7 +182,7 @@ describe("the panel's route", () => {
     expect(rig.router.range()).toBe("30d");
 
     // Off the Usage route there is nothing to change, which is what 1.4.0's own
-    // selector being drawn only there came to (`panel.tsx:217-236`).
+    // selector being drawn only there came to (`panel.tsx:336-354`).
     rig.router.setUsageRange("7d");
     expect(rig.router.usageRange()).toBe("current");
     expect(rig.router.route()).toEqual({ name: "quota" });
@@ -218,7 +218,7 @@ describe("the panel's route", () => {
     const rig = createRig();
     rig.router.open({ name: "session", sessionId: "ses_1" });
     // The page links back to the project its own answer names
-    // (`74e8fcfd:src/ui/views/session.tsx:186`), which no route carries here yet.
+    // (`74e8fcfd:src/ui/views/session.tsx:182`), which no route carries here yet.
     expect(rig.router.backTarget()).toBeUndefined();
   });
 });

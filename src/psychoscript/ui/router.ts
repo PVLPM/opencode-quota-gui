@@ -76,9 +76,13 @@ export type Route =
    * (`74e8fcfd:src/ui/views/session.tsx:177-190`). It is absent for a session
    * reached from a link that named only the session; that page then links back to
    * the project its own answer names, as 1.4.0's breadcrumb did
-   * (`:186`, `props.snapshot.projectId`). `individual` opens the session's own
-   * analytics instead of a project root's tree chart — 1.4.0's `?view=individual`
-   * (`routing.ts:141-144`).
+   * (`:182`, `props.snapshot.projectId`).
+   *
+   * `individual` is held for the individual view: 1.4.0 parsed `?view=individual`
+   * into it and drew that session's own analytics instead of a project root's
+   * tree chart (`routing.ts:141-144`). No panel control produces the flag yet and
+   * nothing reads it — `sessionSection` draws a session the one way — so it
+   * travels with the place and waits for the view that will draw it.
    */
   | {
       readonly name: "session";

@@ -1555,8 +1555,8 @@ describe("the panel's navigation", () => {
     const icons = nodesOf(tree, "iconButton").map(iconButtonProps);
     expect(icons.map((icon) => icon.label)).toEqual(["Quota", "Analytics"]);
     // 1.4.0 marked the section a route is in on the button itself: `aria-current`
-    // for Quota (`:241-247`), `data-section-active` for the analytics group
-    // (`:255-258`). Contract 1.21 carries that as a button's `pressed` state.
+    // for Quota (`:236`), `data-section-active` for the analytics group
+    // (`:251`). Contract 1.21 carries that as a button's `pressed` state.
     expect(icons[0]?.pressed).toBe(true);
     expect(icons[1]?.pressed).toBe(false);
 
@@ -1637,7 +1637,7 @@ describe("the panel's navigation", () => {
     showTab(harness, "analytics");
     const analytics = await renderPanelSettled(harness);
     const range = controlOf(analytics, "range");
-    // 1.4.0 named the control "Time range" (`74e8fcfd:src/native/panel.tsx:241`).
+    // 1.4.0 named the control "Time range" (`74e8fcfd:src/native/panel.tsx:359`).
     expect(range.label).toBe("Time range");
     expect(range.value).toBe("7d");
     pick(analytics, "range", "30d");
