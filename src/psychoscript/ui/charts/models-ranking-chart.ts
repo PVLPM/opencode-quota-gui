@@ -472,16 +472,15 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
           // v1.4.0 printed the exact count and the estimate in two right-aligned
           // columns of one row (`model-usage-chart.tsx:640-663`): the count in the
           // text ink titled with its own unit, the estimate muted with its own
-          // qualification (`src/ui/styles.css:2029-2049`). The estimate's ink is
-          // `--qg-text-muted` (`:2041`), which is the ink the legend's provider mark
-          // uses too (`:2003-2007`), so both take the host's `text-muted`: the one
-          // token for `--qg-text-muted` (`opencode.d.ts:24`), which a host without a
-          // separate chrome scale resolves to `text-weak` anyway.
+          // qualification (`src/ui/styles.css:2029-2049`). The estimate's ink was
+          // `--qg-text-muted`, #969696 (`:2041`), which is this window's `text-weak`:
+          // the body's quiet secondary text. `text-muted` is the chrome's own scale
+          // (`opencode.d.ts:24`) and a tooltip is not chrome.
           value: formatExactCount(tokens.total),
           title: `${formatExactCount(tokens.total)} tokens`,
           trailing: {
             value: formatCostText(tokens),
-            color: "text-muted" as Color,
+            color: "text-weak" as Color,
             title: costValueTitle(tokens, label),
           },
           swatch: { fill: asColor(inkFor(seriesIndex)) },

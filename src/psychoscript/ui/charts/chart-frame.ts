@@ -94,11 +94,15 @@ const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
 /**
  * A provider's own mark in a legend entry.
  *
- * 1.4.0 drew it beside the swatch, 14 px in the chrome's muted ink
- * (`74e8fcfd:src/ui/styles.css:2003-2007`): the swatch carries the series' colour,
- * the mark says which provider the series is, and a reader needs both.
+ * 1.4.0 drew it beside the swatch, 14 px (`74e8fcfd:src/ui/styles.css:2003-2007`):
+ * the swatch carries the series' colour, the mark says which provider the series is,
+ * and a reader needs both. Its ink was quieter than the label's (`:1818`), so it is
+ * the icon ink and not `text-muted` — that token is the chrome's text scale
+ * (`opencode.d.ts:24`), which reads louder than the label beside it. A 14 px provider
+ * mark takes `icon-base` everywhere else in this window
+ * (`./session-header.ts:71`, `./panel.ts:147`).
  */
-const LOGO: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "text-muted" });
+const LOGO: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-base" });
 /**
  * The empty gutter a by-provider entry keeps where a mark would sit.
  *
