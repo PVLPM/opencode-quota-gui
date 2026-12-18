@@ -105,6 +105,77 @@ export function axisFigureAttributes(fill: string): readonly SvgAttribute[] {
 }
 
 /**
+ * One grid line across the plot.
+ *
+ * Both charts draw their grid the way 1.4.0's `.qg-chart__grid-line` was drawn
+ * (`74e8fcfd:src/ui/styles.css:1273-1276`): one chart unit wide, in the theme's
+ * weakest border ink, from the plot's left edge to its right.
+ */
+export function gridLine(input: {
+  x1: number;
+  x2: number;
+  y1: number;
+  y2: number;
+  ink: string;
+}): string {
+  return svgElement("line", [
+    ["data-part", "grid"],
+    ["x1", svgNumber(input.x1)],
+    ["x2", svgNumber(input.x2)],
+    ["y1", svgNumber(input.y1)],
+    ["y2", svgNumber(input.y2)],
+    ["stroke", input.ink],
+    ["stroke-width", 1],
+  ]);
+}
+
+/**
+ * One axis figure: a count or a label set at a point, anchored, in the axis type.
+ *
+ * `part` is the chart's own marker (`axis`, `axis-title`) and `axis` says which of
+ * the two axes the figure belongs to, which is what a test reads the picture back
+ * by. `extra` carries type an axis title adds to the axis' own: weight and
+ * letter spacing, as `.qg-chart__axis-title` set them
+ * (`74e8fcfd:src/ui/styles.css:1473-1479`).
+ */
+export function axisFigure(input: {
+  part: string;
+  axis?: string;
+  x: number;
+  y: number;
+  anchor: "start" | "middle" | "end";
+  fill: string;
+  content: string;
+  extra?: readonly SvgAttribute[];
+}): string {
+  return svgElement(
+    "text",
+    [
+      ["data-part", input.part],
+      ["data-axis", input.axis],
+      ["x", svgNumber(input.x)],
+      ["y", svgNumber(input.y)],
+      ["text-anchor", input.anchor],
+      ...axisFigureAttributes(input.fill),
+      ...(input.extra ?? []),
+    ],
+    input.content,
+  );
+}
+
+/**
+ * A resolved colour as the `Color` a node prop takes.
+ *
+ * `Theme.Resolve` answers `#RRGGBBAA` for the theme in use (`opencode.d.ts:10163`)
+ * and types its answer `string`; a hex string *is* a `Color` (`HexColor`,
+ * `opencode.d.ts:343`), so a swatch can be painted with the exact ink the figure
+ * was drawn with rather than a token that resolves to something near it.
+ */
+export function asColor(value: string): Color {
+  return value as Color;
+}
+
+/**
  * The figure, wrapped in the document an image cache decodes.
  *
  * The `width` and `height` are the chart's own units, so an aspect-preserving fit
@@ -274,15 +345,17 @@ export function offsetSpansFingerprint(
  */
 export interface SvgChartImages {
   /**
-   * The image for `key`, decoded from `svg` only when the chart holds none.
+   * The image for `key`, decoded from what `svg` returns only when the chart holds
+   * none for it.
    *
-   * `null` means there is nothing to draw: either the figure is empty (`svg` is
-   * `null`, so no document is handed over at all), or the cache refused the
-   * document. A refusal is not cached — the next frame asks again — because a
-   * remembered refusal would leave the plot blank for as long as the payload
-   * lives.
+   * `svg` is asked only on a miss, because building a figure's document is work a
+   * frame that already has the image must not repeat. `null` means there is nothing
+   * to draw: either the figure is empty — no document is handed over at all — or
+   * the cache refused it. A refusal is not cached — the next frame asks again —
+   * because a remembered refusal would leave the plot blank for as long as the
+   * payload lives.
    */
-  image(key: string, svg: string | null): ImageId | null;
+  image(key: string, svg: () => string | null): ImageId | null;
   /** Whether an image is held for `key`: a figure to draw, not one to build. */
   holds(key: string): boolean;
   /**
@@ -312,8 +385,9 @@ export function createSvgChartImages(images: ImagesService): SvgChartImages {
     image(key, svg) {
       const existing = held.get(key);
       if (existing !== undefined) return existing;
-      if (svg === null) return null;
-      const decoded = images.FromSvg(svg);
+      const document = svg();
+      if (document === null) return null;
+      const decoded = images.FromSvg(document);
       if (decoded === null) return null;
       held.set(key, decoded);
       return decoded;

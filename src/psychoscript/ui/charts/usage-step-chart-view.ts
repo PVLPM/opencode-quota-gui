@@ -317,7 +317,7 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
     const chart = buildUsageStepChart(input);
     // The figure is only decoded once it is known to be drawable: a window with no
     // reading draws an empty stage, which needs no image at all.
-    shown = images.image(version, chart.empty ? null : chart.svg);
+    shown = images.image(version, () => (chart.empty ? null : chart.svg));
     // The frame that draws the new image is the first one that no longer draws the
     // old one, so the old one is freed here and not before.
     images.retain([version]);

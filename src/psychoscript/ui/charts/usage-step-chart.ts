@@ -45,7 +45,7 @@ import {
   type UsageStepAxis,
   type UsageStepGeometry,
 } from "../../../ui/usage-step-geometry.js";
-import { axisFigureAttributes, svgDocument, svgElement, svgNumber } from "./svg-chart-surface.js";
+import { axisFigure, gridLine, svgDocument, svgElement, svgNumber } from "./svg-chart-surface.js";
 import { buildUsageChartGrid, usageStepNoun, usageWindowStepRule } from "./zoned-usage-steps.js";
 
 /**
@@ -181,42 +181,28 @@ export function renderUsageStepChartSvg(input: {
 
   for (const tick of percent) {
     parts.push(
-      svgElement("line", [
-        ["data-part", "grid"],
-        ["x1", svgNumber(plot.left)],
-        ["x2", svgNumber(plot.right)],
-        ["y1", svgNumber(tick.y)],
-        ["y2", svgNumber(tick.y)],
-        ["stroke", palette.grid],
-        ["stroke-width", 1],
-      ]),
-      svgElement(
-        "text",
-        [
-          ["data-part", "axis"],
-          ["x", svgNumber(plot.left - 6)],
-          ["y", svgNumber(tick.y + 3)],
-          ["text-anchor", "end"],
-          ...axisFigureAttributes(palette.axisText),
-        ],
-        `${tick.value}%`,
-      ),
+      gridLine({ x1: plot.left, x2: plot.right, y1: tick.y, y2: tick.y, ink: palette.grid }),
+      axisFigure({
+        part: "axis",
+        x: plot.left - 6,
+        y: tick.y + 3,
+        anchor: "end",
+        fill: palette.axisText,
+        content: `${tick.value}%`,
+      }),
     );
   }
 
   for (const tick of time) {
     parts.push(
-      svgElement(
-        "text",
-        [
-          ["data-part", "axis"],
-          ["x", svgNumber(tick.x)],
-          ["y", svgNumber(size.height - 6)],
-          ["text-anchor", "middle"],
-          ...axisFigureAttributes(palette.axisText),
-        ],
-        tick.label,
-      ),
+      axisFigure({
+        part: "axis",
+        x: tick.x,
+        y: size.height - 6,
+        anchor: "middle",
+        fill: palette.axisText,
+        content: tick.label,
+      }),
     );
   }
 

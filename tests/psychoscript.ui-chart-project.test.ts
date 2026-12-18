@@ -68,6 +68,20 @@ const USAGE: Usage = {
   stale: false,
 };
 
+/** The inks the figure is drawn with, resolved for a theme. */
+const PALETTE: Parameters<typeof buildUsageStackedChartModel>[0]["palette"] = {
+  categories: {
+    cacheRead: "#51a2ffff",
+    input: "#a684ffff",
+    reasoning: "#00d5beff",
+    output: "#9ae600ff",
+    cacheWrite: "#00d3f2ff",
+  },
+  rate: "#ffb900ff",
+  grid: "#ffffff14",
+  axisText: "#969696ff",
+};
+
 function root(sessionId: string, title: string, worktreeLabel?: string): ProjectRootRow {
   return {
     sessionId,
@@ -93,12 +107,29 @@ function snapshotOf(roots: ProjectRootRow[]): ProjectSnapshot {
 
 /* The harness --------------------------------------------------------------- */
 
-const HOST_LIBRARY = "@opencode/ui";
+/** `ui.surface`: the props whole, so the figure can be read back. */
+function surface(props: Record<string, unknown>): { kind: string; args: unknown[] } {
+  return { kind: "surface", args: [props] };
+}
+
+const HOST_LIBRARY = { ...hostUi, surface };
 
 let restoreHostLibrary: () => void;
 let buildProjectChartModel: typeof import("../src/psychoscript/ui/charts/project-chart.js").buildProjectChartModel;
 let renderProjectChart: typeof import("../src/psychoscript/ui/charts/project-chart.js").renderProjectChart;
 let buildUsageStackedChartModel: typeof import("../src/psychoscript/ui/charts/usage-stacked-chart.js").buildUsageStackedChartModel;
+/**
+ * The view factory, typed the way its caller sees it.
+ *
+ * A `typeof import(...)` of the view module itself would be a type import of a
+ * module that requires `@opencode/ui` when it loads, and the host library is only
+ * replaced inside `beforeAll` — so the type comes from the one function that takes
+ * a view instead.
+ */
+let createUsageStackedChartView: (options: {
+  images: ImagesService;
+  fire: () => void;
+}) => Parameters<typeof renderProjectChart>[1];
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -106,7 +137,7 @@ beforeAll(async () => {
   };
   const load = loader._load;
   loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
-    if (request === HOST_LIBRARY) return hostUi;
+    if (request === "@opencode/ui") return HOST_LIBRARY;
     return load.call(this, request, parent, isMain);
   };
   restoreHostLibrary = () => {
@@ -117,6 +148,9 @@ beforeAll(async () => {
   ));
   ({ buildUsageStackedChartModel } = await import(
     "../src/psychoscript/ui/charts/usage-stacked-chart.js"
+  ));
+  ({ createUsageStackedChartView } = await import(
+    "../src/psychoscript/ui/charts/usage-stacked-chart-view.js"
   ));
 });
 
@@ -167,19 +201,28 @@ function textsOf(node: unknown, found: string[] = []): string[] {
 describe("the project chart's model", () => {
   it("draws the Analytics chart over the project's own usage", () => {
     const snapshot = snapshotOf([root("ses_1", "Plan the atlas", "atlas")]);
-    const model = buildProjectChartModel({ snapshot, zone: IST });
-    const analytics = buildUsageStackedChartModel({ usage: snapshot.usage, zone: IST });
+    const model = buildProjectChartModel({ snapshot, zone: IST, palette: PALETTE });
+    const analytics = buildUsageStackedChartModel({
+      usage: snapshot.usage,
+      zone: IST,
+      palette: PALETTE,
+    });
 
-    expect(model.chart.columns).toEqual(analytics.columns);
+    // The same figure, bar for bar: the page adds a head and one figure, not a plot.
+    expect(model.chart.geometry.bars).toEqual(analytics.geometry.bars);
+    expect(model.chart.geometry.ticks).toEqual(analytics.geometry.ticks);
+    expect(model.chart.geometry.labelIndexes).toEqual(analytics.geometry.labelIndexes);
+    expect(model.chart.geometry.slot).toBe(analytics.geometry.slot);
+    expect(model.chart.geometry.barWidth).toBe(analytics.geometry.barWidth);
+    expect(model.chart.readings).toEqual(analytics.readings);
     expect(model.chart.legend).toEqual(analytics.legend);
-    expect(model.chart.leftTicks).toEqual(analytics.leftTicks);
     expect(model.chart.title).toBe(analytics.title);
     expect(model.chart.key).toBe("project-chart-usage");
   });
 
   it("adds the project's session count after the two shared figures", () => {
     const snapshot = snapshotOf([root("ses_1", "Plan the atlas")]);
-    const model = buildProjectChartModel({ snapshot, zone: IST });
+    const model = buildProjectChartModel({ snapshot, zone: IST, palette: PALETTE });
 
     expect(model.chart.figures.map((figure) => figure.label)).toEqual([
       "Total tokens",
@@ -193,6 +236,7 @@ describe("the project chart's model", () => {
       buildProjectChartModel({
         snapshot: { ...snapshot, usage: { ...USAGE, buckets: [] } },
         zone: IST,
+        palette: PALETTE,
       }).chart.empty,
     ).toBe("No activity in this range.");
   });
@@ -201,12 +245,14 @@ describe("the project chart's model", () => {
     const shared = buildProjectChartModel({
       snapshot: snapshotOf([root("ses_1", "One", "atlas"), root("ses_2", "Two", "atlas")]),
       zone: IST,
+      palette: PALETTE,
     });
     expect(shared.worktree).toBe("atlas");
 
     const split = buildProjectChartModel({
       snapshot: snapshotOf([root("ses_1", "One", "atlas"), root("ses_2", "Two", "atlas-old")]),
       zone: IST,
+      palette: PALETTE,
     });
     expect(split.worktree).toBeUndefined();
 
@@ -214,6 +260,7 @@ describe("the project chart's model", () => {
     const absent = buildProjectChartModel({
       snapshot: snapshotOf([root("ses_1", "One"), root("ses_2", "Two")]),
       zone: IST,
+      palette: PALETTE,
     });
     expect(absent.worktree).toBeUndefined();
 
@@ -221,6 +268,7 @@ describe("the project chart's model", () => {
     const partial = buildProjectChartModel({
       snapshot: snapshotOf([root("ses_1", "One", "atlas"), root("ses_2", "Two")]),
       zone: IST,
+      palette: PALETTE,
     });
     expect(partial.worktree).toBe("atlas");
   });
@@ -229,6 +277,7 @@ describe("the project chart's model", () => {
     const model = buildProjectChartModel({
       snapshot: snapshotOf([root("ses_1", "One")]),
       zone: IST,
+      palette: PALETTE,
     });
 
     expect(model.projectId).toBe("prj_atlas");
@@ -239,11 +288,26 @@ describe("the project chart's model", () => {
 
 /* Render -------------------------------------------------------------------- */
 
+/** A view over a fake image cache: the render's only way to draw a figure. */
+function viewFor(): Parameters<typeof renderProjectChart>[1] {
+  let next = 0;
+  return createUsageStackedChartView({
+    images: {
+      FromSvg: () => {
+        next += 1;
+        return { id: next };
+      },
+      Release: () => undefined,
+    } as unknown as ImagesService,
+    fire: () => undefined,
+  });
+}
+
 describe("the project chart's render", () => {
   it("draws the project's head above the Analytics plot", () => {
     const snapshot = snapshotOf([root("ses_1", "One", "atlas")]);
-    const model = buildProjectChartModel({ snapshot, zone: IST });
-    const tree = renderProjectChart(model);
+    const model = buildProjectChartModel({ snapshot, zone: IST, palette: PALETTE });
+    const tree = renderProjectChart(model, viewFor());
     const texts = textsOf(tree);
 
     expect(texts).toContain("atlas");
@@ -251,8 +315,10 @@ describe("the project chart's render", () => {
     expect(texts).toContain("Total tokens");
     expect(texts).toContain(formatExactCount(snapshot.totals.sessionCount));
     expect(texts).toContain(model.chart.title);
-    // The plot, its legend and one tooltip per bucket are the Analytics chart's.
-    expect(nodesOf(tree, "tooltip")).toHaveLength(model.chart.columns.length);
+    // The plot, its legend and one tooltip over the figure are the Analytics
+    // chart's: one image, and one focusable column per bucket.
+    expect(nodesOf(tree, "surface")).toHaveLength(1);
+    expect(nodesOf(tree, "tooltip")).toHaveLength(1);
     for (const entry of model.chart.legend) expect(texts).toContain(entry.label);
   });
 
@@ -260,8 +326,9 @@ describe("the project chart's render", () => {
     const model = buildProjectChartModel({
       snapshot: snapshotOf([root("ses_1", "One", "atlas"), root("ses_2", "Two", "old")]),
       zone: IST,
+      palette: PALETTE,
     });
-    const texts = textsOf(renderProjectChart(model));
+    const texts = textsOf(renderProjectChart(model, viewFor()));
 
     expect(texts).toContain("atlas");
     expect(texts).not.toContain("Worktree");

@@ -296,18 +296,19 @@ export function columnNode(column: ChartColumn): UiNode {
 }
 
 /**
- * A trigger and the lines the tooltip shows over it.
+ * The lines a tooltip shows: the head row, then one per detail.
  *
- * The head row is the tooltip's title — the bucket and its exact total — and
- * each detail is one label/figure line, which is exactly what 1.4.0's
- * `<output>` carried (`74e8fcfd:src/ui/components/usage-chart.tsx:498`).
+ * The head row is the tooltip's title — the bucket and its exact total — and each
+ * detail is one label/figure line, which is exactly what 1.4.0's `<output>`
+ * carried (`74e8fcfd:src/ui/components/usage-chart.tsx:498`). A chart that opens
+ * one tooltip over its whole plot (the Analytics range chart) builds the same
+ * lines, so the rows are written once.
  */
-export function tooltipNode(
+export function tooltipLines(
   key: string,
-  trigger: UiNode,
   head: ChartDetail | undefined,
   details: readonly ChartDetail[],
-): UiNode {
+): (UiNode | null)[] {
   const lines: (UiNode | null)[] = [];
   if (head !== undefined) {
     lines.push(
@@ -325,9 +326,25 @@ export function tooltipNode(
       ]),
     );
   }
+  return lines;
+}
+
+/**
+ * A trigger and the lines the tooltip shows over it.
+ *
+ * The head row is the tooltip's title — the bucket and its exact total — and
+ * each detail is one label/figure line, which is exactly what 1.4.0's
+ * `<output>` carried (`74e8fcfd:src/ui/components/usage-chart.tsx:498`).
+ */
+export function tooltipNode(
+  key: string,
+  trigger: UiNode,
+  head: ChartDetail | undefined,
+  details: readonly ChartDetail[],
+): UiNode {
   return ui.tooltip({ key, side: "top", align: "center" }, [
     trigger,
-    ui.col(PREVIEW_CARD, { key: `${key}-body` }, lines),
+    ui.col(PREVIEW_CARD, { key: `${key}-body` }, tooltipLines(key, head, details)),
   ]);
 }
 

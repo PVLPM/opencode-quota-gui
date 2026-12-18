@@ -15,15 +15,16 @@
  * because it is a presentation decision that lived in that file, not in a shared
  * helper that outlived it.
  */
-import type { ProjectSnapshot } from "../../../contracts/dashboard.js";
+import type { ProjectSnapshot, UtcOffsetSpan } from "../../../contracts/dashboard.js";
 import type { ZoneOffset } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
 import { HINT, TITLE } from "../design.js";
 import {
   buildUsageStackedChartModel,
-  renderUsageStackedChart,
   type UsageStackedChartModel,
+  type UsageStackedChartPalette,
 } from "./usage-stacked-chart.js";
+import type { UsageStackedChartView } from "./usage-stacked-chart-view.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
@@ -51,6 +52,10 @@ export interface ProjectChartInput {
   snapshot: ProjectSnapshot;
   /** The zone the payload dates its buckets in: `offsetFromSpans(snapshot.usage.utcOffsets)`. */
   zone: ZoneOffset;
+  /** The payload's own offset table, when it has one: the exact zone source. */
+  utcOffsets?: readonly UtcOffsetSpan[];
+  /** The inks the figure is drawn with, resolved for the theme in use. */
+  palette: UsageStackedChartPalette;
 }
 
 /**
@@ -81,6 +86,8 @@ export function buildProjectChartModel(input: ProjectChartInput): ProjectChartMo
     chart: buildUsageStackedChartModel({
       usage: snapshot.usage,
       zone: input.zone,
+      ...(input.utcOffsets === undefined ? {} : { utcOffsets: input.utcOffsets }),
+      palette: input.palette,
       key: "project-chart-usage",
       figures: [
         {
@@ -99,9 +106,10 @@ export function buildProjectChartModel(input: ProjectChartInput): ProjectChartMo
  *
  * The head is one row — the name, then the worktree label under its own word —
  * so the two read as one heading on a narrow panel and as a labelled pair on a
- * wide one.
+ * wide one. The chart is one image per payload, so it is drawn through the view
+ * that holds it (`./usage-stacked-chart-view.ts`).
  */
-export function renderProjectChart(model: ProjectChartModel): UiNode {
+export function renderProjectChart(model: ProjectChartModel, view: UsageStackedChartView): UiNode {
   const head: (UiNode | null)[] = [
     ui.text(model.name, TITLE, { key: "name", role: "heading", grow: 1, truncate: true }),
   ];
@@ -111,6 +119,6 @@ export function renderProjectChart(model: ProjectChartModel): UiNode {
   }
   return ui.col(PAGE, { key: model.key }, [
     ui.row(HEAD, { key: `${model.key}-head` }, head),
-    renderUsageStackedChart(model.chart),
+    view.render(model.chart),
   ]);
 }

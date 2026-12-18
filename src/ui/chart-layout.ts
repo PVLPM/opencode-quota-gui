@@ -1,16 +1,23 @@
 import { createSignal, onCleanup, onMount } from "solid-js";
 import type { ChartSize, PlotRect } from "./chart-geometry";
+import { plotInsetShares, slotShares } from "./plot-rect";
 
-/** Plot window as percentages, shared by the usage and per-model charts. */
+/**
+ * Plot window as percentages, shared by the usage and per-model charts.
+ *
+ * The shares are `plotInsetShares`, which the Psychoscript window lays a node out
+ * with too: one arithmetic, written as CSS here and as host lengths there.
+ */
 export function plotInsetStyle(
   plot: PlotRect,
   size: ChartSize,
 ): { top: string; bottom: string; left: string; right: string } {
+  const shares = plotInsetShares(plot, size);
   return {
-    top: `${(plot.top / size.height) * 100}%`,
-    bottom: `${((size.height - plot.bottom) / size.height) * 100}%`,
-    left: `${(plot.left / size.width) * 100}%`,
-    right: `${((size.width - plot.right) / size.width) * 100}%`,
+    top: `${shares.top}%`,
+    bottom: `${shares.bottom}%`,
+    left: `${shares.left}%`,
+    right: `${shares.right}%`,
   };
 }
 
@@ -20,9 +27,10 @@ export function slotHitStyle(
   slotX: number,
   slot: number,
 ): { left: string; width: string } {
+  const shares = slotShares(plot, slotX, slot);
   return {
-    left: `${((slotX - plot.left) / plot.width) * 100}%`,
-    width: `${(Math.max(slot, 1) / plot.width) * 100}%`,
+    left: `${shares.left}%`,
+    width: `${shares.width}%`,
   };
 }
 

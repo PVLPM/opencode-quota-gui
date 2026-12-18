@@ -247,10 +247,19 @@ describe("the chart's images", () => {
   it("decodes a figure once and hands the same image back", () => {
     const images = fakeImages();
     const surface = createSvgChartImages(images.service);
+    let asked = 0;
 
-    expect(surface.image("payload", "<svg/>")).toEqual({ id: 1 });
+    expect(
+      surface.image("payload", () => {
+        asked += 1;
+        return "<svg/>";
+      }),
+    ).toEqual({ id: 1 });
     expect(surface.holds("payload")).toBe(true);
-    expect(surface.image("payload", "<svg/>")).toEqual({ id: 1 });
+    // The document is asked for only on a miss: a frame that has the image must not
+    // rebuild the figure it already draws.
+    expect(surface.image("payload", () => "<svg id='rebuilt'/>")).toEqual({ id: 1 });
+    expect(asked).toBe(1);
     expect(images.created).toEqual(["<svg/>"]);
     expect(surface.holds("other")).toBe(false);
   });
@@ -260,7 +269,7 @@ describe("the chart's images", () => {
     const surface = createSvgChartImages(images.service);
 
     // An empty plot draws its own empty state: no document, no image, no decode.
-    expect(surface.image("payload", null)).toBeNull();
+    expect(surface.image("payload", () => null)).toBeNull();
     expect(surface.holds("payload")).toBe(false);
     expect(images.order).toEqual([]);
   });
@@ -272,9 +281,9 @@ describe("the chart's images", () => {
     // `Images.FromSvg` answers `null` when it will not take the document
     // (`opencode.d.ts:10687`). Caching that would leave the plot blank for as
     // long as the payload lived.
-    expect(surface.image("payload", "<svg/>")).toBeNull();
+    expect(surface.image("payload", () => "<svg/>")).toBeNull();
     expect(surface.holds("payload")).toBe(false);
-    expect(surface.image("payload", "<svg/>")).toEqual({ id: 1 });
+    expect(surface.image("payload", () => "<svg/>")).toEqual({ id: 1 });
     expect(images.created).toHaveLength(2);
   });
 
@@ -282,8 +291,8 @@ describe("the chart's images", () => {
     const images = fakeImages();
     const surface = createSvgChartImages(images.service);
 
-    surface.image("a", "<svg id='a'/>");
-    expect(surface.image("b", "<svg id='b'/>")).toEqual({ id: 2 });
+    surface.image("a", () => "<svg id='a'/>");
+    expect(surface.image("b", () => "<svg id='b'/>")).toEqual({ id: 2 });
     surface.retain(["b"]);
 
     // The frame that draws the new image is the first that no longer draws the
@@ -298,8 +307,8 @@ describe("the chart's images", () => {
     const images = fakeImages();
     const surface = createSvgChartImages(images.service);
 
-    surface.image("quiet", "<svg id='quiet'/>");
-    surface.image("emphasised", "<svg id='emphasised'/>");
+    surface.image("quiet", () => "<svg id='quiet'/>");
+    surface.image("emphasised", () => "<svg id='emphasised'/>");
     // A chart may hold two figures of the same payload — the quiet one and the one
     // with a series emphasised — because they are swapped on a pointer's edges.
     surface.retain(["quiet", "emphasised"]);
@@ -307,7 +316,7 @@ describe("the chart's images", () => {
 
     // The emphasis moved to a third series: the two drawn figures stay, and the one
     // that is no longer drawn goes — after its replacement exists.
-    surface.image("another", "<svg id='another'/>");
+    surface.image("another", () => "<svg id='another'/>");
     surface.retain(["quiet", "another"]);
     expect(images.released).toEqual([{ id: 2 }]);
   });
@@ -316,8 +325,8 @@ describe("the chart's images", () => {
     const images = fakeImages();
     const surface = createSvgChartImages(images.service);
 
-    surface.image("a", "<svg id='a'/>");
-    surface.image("b", "<svg id='b'/>");
+    surface.image("a", () => "<svg id='a'/>");
+    surface.image("b", () => "<svg id='b'/>");
     surface.dispose();
 
     expect(images.released).toEqual([{ id: 1 }, { id: 2 }]);
@@ -333,9 +342,9 @@ describe("the chart's images", () => {
     const images = fakeImages();
     const surface = createSvgChartImages(images.service);
 
-    surface.image("payload", "<svg/>");
+    surface.image("payload", () => "<svg/>");
     surface.retain(["payload"]);
-    surface.image("payload", "<svg/>");
+    surface.image("payload", () => "<svg/>");
     surface.retain(["payload"]);
     surface.dispose();
 
