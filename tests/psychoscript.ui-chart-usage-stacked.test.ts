@@ -957,7 +957,7 @@ describe("the Analytics range chart's surface", () => {
 
     // The figure's value carries the whole qualification as its hover title, which
     // is where a host figure puts what 1.4.0's `EstimateInfo` popover said
-    // (`chart-frame.ts:110-113`, `:220`).
+    // (`chart-frame.ts:111-123`, `:256-277`).
     const valued = allOf(view.render(model), "text").filter(
       (rendered) => String(rendered.args[0]) === cost?.value,
     );

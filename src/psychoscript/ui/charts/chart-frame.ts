@@ -107,7 +107,19 @@ export interface ChartFigure {
   value: string;
   /** The leading numbers read at full strength; the rest stay quiet. */
   emphasis?: "primary" | "secondary";
-  /** The exact figure behind an abbreviated one, as a hover title. */
+  /**
+   * What the figure cannot say in its own line: its exact value, or why it is what
+   * it is.
+   *
+   * v1.4.0 kept two things out of a cell's words and in its hover: the exact value
+   * behind an abbreviated one (`74e8fcfd:src/ui/components/chart-shell.tsx:21-22`),
+   * and the estimate's whole qualification, which travelled in an `EstimateInfo`
+   * beside the figure (`74e8fcfd:src/ui/components/estimate.tsx:30-46`,
+   * `usage-chart.tsx:214-219`). Here they are one slot, so a title may explain a
+   * figure printed in full — the API-equivalent estimate is not abbreviated, it is
+   * estimated — and it is the value's hover text as well as the name of the figure's
+   * keyboard stop (`opencode.d.ts:702`, `:928-929`).
+   */
   title?: string;
   /** A qualification that belongs beside the figure, never in it. */
   note?: string;

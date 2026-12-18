@@ -514,9 +514,16 @@ function bucketLabel(
  * This is v1.4.0's `estimateExplanation` verbatim
  * (`74e8fcfd:src/ui/components/estimate.tsx:10-28`), which travelled in an
  * `EstimateInfo` popover beside the figure it qualified (`estimate.tsx:30-46`,
- * `74e8fcfd:src/ui/components/usage-chart.tsx:217`). A host figure carries a hover
- * title instead of an info affordance, so the same words are the figure's `title`
- * (`chart-frame.ts:110-113`, `:220`) and nothing is claimed twice.
+ * `74e8fcfd:src/ui/components/usage-chart.tsx:214-219`). A host figure carries a
+ * hover title instead of an info affordance, so the same words are the figure's
+ * `title` (`chart-frame.ts:111-123`) and reach the keyboard as its stop's name
+ * (`chart-frame.ts:256-277`), claiming nothing twice.
+ *
+ * The Models summary's `estimateNoteTitle` is a different sentence over a different
+ * surface (`src/ui/model-analytics.ts:269-286`): it cites model pricing rather than
+ * list prices, lists unpriced tokens before unknown ones, has no all-priced
+ * sentence, and adds the recorded-cost and upper-bound notes, which the Analytics
+ * range total does not carry.
  *
  * The wording is written here rather than imported because 1.4.0's own module is a
  * Solid component: importing it would pull the window's DOM and `Intl` formatters
