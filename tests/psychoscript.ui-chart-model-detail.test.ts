@@ -495,11 +495,13 @@ describe("the model detail chart's render", () => {
       { page: "analytics", range: SNAPSHOT.range },
       { page: "models", range: SNAPSHOT.range, group: "model" },
     ]);
-    // The chevrons are decoration outside the pressable nodes, in the trail's quiet ink:
+    // The chevrons are decoration outside the pressable nodes, in the trail's own ink:
     // the host's role list has no `aria-hidden` to carry that (`opencode.d.ts:154`).
+    // They were spans inside `.qg-breadcrumbs`, which set `--qg-text-muted` #969696
+    // (`styles.css:394`), so they inherited the trail's ink and not a tone below it.
     for (const chevron of [firstChevron!, secondChevron!]) {
       expect(propsOf(chevron).role).toBeUndefined();
-      expect(propsOf(chevron).color).toBe("text-weaker");
+      expect(propsOf(chevron).color).toBe("text-weak");
     }
     // A leading step reads in the trail's own muted ink, never the hint tone below it:
     // `.qg-breadcrumbs` set `--qg-text-muted` #969696 (`styles.css:389-396`) and its

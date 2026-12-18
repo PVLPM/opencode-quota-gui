@@ -49,7 +49,7 @@ import { formatExactCount } from "../../../shared/number-format.js";
 import { cacheHitRate } from "../../../ui/chart-geometry.js";
 import { formatPercentExact } from "../../../ui/format-no-intl.js";
 import { formatCostText, identityLabel, usageTitle } from "../../../ui/model-analytics.js";
-import { HINT, TITLE } from "../design.js";
+import { TITLE } from "../design.js";
 import type { ChartFigure } from "./chart-frame.js";
 import {
   API_EQUIVALENT_FIGURE_NAME,
@@ -69,8 +69,17 @@ const TRAIL_ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center
 const TRAIL: UiTextProps = Object.freeze<UiTextProps>({ size: 11 });
 /** A step that leads somewhere: a link's own ink, and the pointer a link shows. */
 const TRAIL_LINK: UiBoxProps = Object.freeze<UiBoxProps>({ cursor: "pointer" });
-/** The chevron between two steps is decoration: the trail's own name is the label. */
-const TRAIL_SEPARATOR = "›";
+/**
+ * The chevron between two steps is decoration: the trail's own name is the label.
+ *
+ * It is drawn in the trail's own ink, which is `--qg-text-muted` #969696
+ * (`74e8fcfd:src/ui/styles.css:394`), not the hint tone below it: 1.4.0's chevrons were
+ * spans inside `.qg-breadcrumbs` and inherited the trail's colour like the steps beside
+ * them. A hint `ui.text` would ink them `text-weaker`, one step quieter than the row
+ * they divide.
+ */
+const TRAIL_SEPARATOR: UiTextProps = Object.freeze<UiTextProps>({ ...TRAIL, color: "text-weak" });
+const TRAIL_SEPARATOR_TEXT = "›";
 
 /**
  * Where a trail step leads: a page of the dashboard, with the range it is shown at.
@@ -305,7 +314,7 @@ function trailNode(
   const items: UiNode[] = [];
   for (const crumb of crumbs) {
     if (items.length > 0) {
-      items.push(ui.text(TRAIL_SEPARATOR, HINT, { key: `separator-${crumb.key}` }));
+      items.push(ui.text(TRAIL_SEPARATOR_TEXT, TRAIL_SEPARATOR, { key: `separator-${crumb.key}` }));
     }
     items.push(stepNode(crumb, onNavigate));
   }
