@@ -2,6 +2,14 @@
  * The dashboard panel: quota, usage, grouped analytics, the model ranking and
  * the project › session › activity drilldown in the session side region.
  *
+ * Navigation is the two peer rows v1.4.0 drew, in the order it drew them: a
+ * topbar of section icons — Quota, Analytics — then the row belonging to the
+ * section the route is in, Quota|Usage or Analytics|Models
+ * (`74e8fcfd:src/native/panel.tsx:228-299`), and the Analytics range beside it
+ * only on the routes that range scopes (`74e8fcfd:src/ui/routing.ts:206-215`).
+ * The place itself, both ranges and the walk back are `./router.ts`; this module
+ * renders what they say and nothing else.
+ *
  * The body scrolls in one column, and every list that grows without a bound — a
  * provider's rows, the range's buckets, a grouped level's rows, a project's root
  * sessions, a session's tree, a card's models — is a virtual list inside it, so
@@ -11,12 +19,12 @@
  * answer says so instead of leaving the pane blank.
  */
 import type {
-  AnalyticsDimension,
   HomeSnapshot,
   QuotaSnapshot,
   SettingsSnapshot,
   UtcOffsetSpan,
 } from "../../contracts/dashboard.js";
+import { RANGE_KEYS, type RangeKey } from "../../contracts/ranges.js";
 import {
   formatBucketTick,
   formatTimestampMinutes,
@@ -25,7 +33,6 @@ import {
 import { pluralize } from "../../shared/number-format.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
-import { detailRow, displaySection, percentModeRow, visibilityList } from "./controls.js";
 import {
   CARD_HEAD,
   DETAIL,
@@ -66,43 +73,39 @@ import {
   usageView,
 } from "./model.js";
 import { clampRingPercent } from "./percent.js";
-import {
-  ANALYTICS_DIMENSIONS,
-  BREAKDOWN_SORTS,
-  DASHBOARD_RANGES,
-  DIMENSION_TITLES,
-  PANEL_TABS,
-  type PanelTab,
-  RANGE_TITLES,
-  SORT_TITLES,
-} from "./state.js";
-import { PANEL_ID, type Surface } from "./surface.js";
+import { analyticsTabOf, RANKING_DIMENSION, type Route, routeUsesRange } from "./router.js";
+import { ANALYTICS_DIMENSIONS, BREAKDOWN_SORTS, DIMENSION_TITLES, SORT_TITLES } from "./state.js";
+import type { Surface } from "./surface.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
-const TAB_LABELS: Readonly<Record<PanelTab, string>> = Object.freeze({
-  quota: "Quota",
-  usage: "Usage",
-  analytics: "Analytics",
-  models: "Models",
-  settings: "Visibility",
+/**
+ * The Quota group's two peers, in v1.4.0's order and with its own words
+ * (`74e8fcfd:src/ui/components/analytics-tabs.tsx:81-93`).
+ *
+ * Each row's `label` is what 1.4.0 put on the `<nav>` around it — "Quota views"
+ * (`:80`) and "Analytics views" (`:47`) — because `ui.segmented`'s own `label`
+ * is the accessible name of the control the nav used to be
+ * (`opencode.d.ts:3487-3565`).
+ */
+const QUOTA_TAB_ITEMS: UiSegmentedItem[] = [
+  { id: "quota", icon: "status", label: "Quota" },
+  { id: "usage", icon: "waveform", label: "Usage" },
+];
+
+const ANALYTICS_TAB_ITEMS: UiSegmentedItem[] = [
+  { id: "analytics", icon: "window-analytics", label: "Analytics" },
+  { id: "models", icon: "models", label: "Models" },
+];
+
+const RANGE_TITLES: Readonly<Record<RangeKey, string>> = Object.freeze({
+  "24h": "24 hours",
+  "7d": "7 days",
+  "30d": "30 days",
+  lifetime: "Lifetime",
 });
 
-const TAB_ICONS: Readonly<Record<PanelTab, string>> = Object.freeze({
-  quota: "status",
-  usage: "waveform",
-  analytics: "window-analytics",
-  models: "models",
-  settings: "sliders",
-});
-
-const TAB_ITEMS: UiSegmentedItem[] = PANEL_TABS.map((tab) => ({
-  id: tab,
-  icon: TAB_ICONS[tab],
-  label: TAB_LABELS[tab],
-}));
-
-const RANGE_ITEMS: UiSegmentedItem[] = DASHBOARD_RANGES.map((range) => ({
+const RANGE_ITEMS: UiSegmentedItem[] = RANGE_KEYS.map((range) => ({
   id: range,
   icon: "outline-rotate-clockwise",
   label: RANGE_TITLES[range],
@@ -120,26 +123,10 @@ const SORT_ITEMS: UiSegmentedItem[] = BREAKDOWN_SORTS.map((sort) => ({
   label: SORT_TITLES[sort],
 }));
 
-/** The dimension the Models tab ranks: models, whatever the Analytics tab groups by. */
-const RANKING_DIMENSION: AnalyticsDimension = "model";
 /** The one dimension a press on a grouped row discloses: the opposite of its own. */
 const OPEN_GLYPH = "chevron-down";
 const CLOSED_GLYPH = "chevron-right";
 const BACK_ICON = "arrow-left";
-
-/**
- * The panel's own settings-row ids.
- *
- * The settings page owns the ids its search entries name, and the host scrolls
- * to those; the panel draws the same controls in the session side region, so it
- * names its rows apart from them. One id on two mounted rows would make a
- * search result scroll to whichever surface drew first.
- */
-const PANEL_ROW_ID = Object.freeze({
-  percentMode: `${PANEL_ID}.percentDisplayMode`,
-  detail: `${PANEL_ID}.accountingDetail`,
-  visibility: `${PANEL_ID}.visibility`,
-});
 
 const TOP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, grow: 1 });
 const HEAD: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, pad: 10, pb: 4 });
@@ -307,7 +294,6 @@ function quotaSection(surface: Surface, view: View, narrow: boolean, version: st
   // The tab draws the quota answer, which is the same read the header strip
   // takes, so opening it costs no request of its own.
   const read = surface.reads.quota;
-  read.ensure();
   const failure = read.failure();
   const snapshot = read.data();
   const settings = surface.reads.settings.data();
@@ -421,41 +407,6 @@ function usageSection(usage: UsageView, version: string): UiNode {
   ]);
 }
 
-/* Visibility and display --------------------------------------------------- */
-
-function panelSettingsSection(surface: Surface, view: View, settings: SettingsSnapshot): UiNode {
-  return ui.col(STACK, [
-    ui.text(`Settings file: ${settings.pathLabel}`, NOTE, { selectable: true }),
-    displaySection([
-      percentModeRow(surface, view, settings, PANEL_ROW_ID.percentMode),
-      detailRow(surface, view, settings, PANEL_ROW_ID.detail),
-    ]),
-    visibilityList(
-      surface,
-      view,
-      settings,
-      "Providers",
-      "A hidden provider keeps its card in settings and stops drawing a strip mark.",
-      PANEL_ROW_ID.visibility,
-    ),
-    ui.row(DETAIL_LINE, [
-      ui.text("Alerts, providers and the web dashboard live on the settings page.", NOTE, {
-        grow: 1,
-      }),
-      ui.button({
-        key: "settings-page",
-        text: "Open settings",
-        icon: "settings-gear",
-        variant: "outline",
-        size: "small",
-        onPress: view.Handler(() => {
-          surface.openSettings();
-        }),
-      }),
-    ]),
-  ]);
-}
-
 /* Grouped analytics and the drilldown ------------------------------------- */
 
 /**
@@ -486,7 +437,15 @@ function totalLines(totals: readonly AmountView[], key: string): UiNode {
   );
 }
 
-/** The row that walks one level back, at the top of every drilldown level. */
+/**
+ * The row that walks one level back, at the top of every drilldown level.
+ *
+ * 1.4.0 drew the same walk as breadcrumbs: the project page's first crumb linked
+ * Analytics (`74e8fcfd:src/ui/views/project.tsx:58-64`) and the session page's
+ * second one linked its project (`74e8fcfd:src/ui/views/session.tsx:177-190`).
+ * A press asks the router for the place that walk lands on, which is the same
+ * pair the crumbs named.
+ */
 function backRow(surface: Surface, view: View, label: string, key: string): UiNode {
   return ui.row(LINE, [
     ui.button({
@@ -496,7 +455,7 @@ function backRow(surface: Surface, view: View, label: string, key: string): UiNo
       variant: "ghost",
       size: "small",
       onPress: view.Handler(() => {
-        surface.drilldownBack();
+        surface.router.back();
       }),
     }),
   ]);
@@ -602,7 +561,6 @@ function analyticsControls(surface: Surface, view: View, withDimension: boolean)
 /** The Analytics tab's first level: the grouped answer and the projects it covers. */
 function analyticsSection(surface: Surface, view: View, version: string): UiNode {
   const read = surface.reads.groups(surface.state.dimension);
-  read.ensure();
   // The projects list below is the home answer's; its own section reports that
   // read, so this level does not restate the quota status above it.
   const data = surface.reads.home.data();
@@ -681,7 +639,7 @@ function projectsSection(
           role: "button",
           label: `${row.name}: ${row.tokens} tokens. Open this project.`,
           onPress: view.Handler(() => {
-            surface.openProject(row.key);
+            surface.router.open({ name: "project", projectId: row.key });
           }),
         },
         [ui.text(row.name, LABEL, { grow: 1, truncate: true }), ui.text(row.tokens, VALUE_LINE)],
@@ -693,7 +651,6 @@ function projectsSection(
 /** The Models tab: the same answer ranked, one figure-pair per model. */
 function rankingSection(surface: Surface, view: View, version: string): UiNode {
   const read = surface.reads.groups(RANKING_DIMENSION);
-  read.ensure();
   const parts: (UiNode | null)[] = [analyticsControls(surface, view, false)];
   const failure = read.failure();
   if (failure !== undefined)
@@ -753,12 +710,9 @@ function rankingSection(surface: Surface, view: View, version: string): UiNode {
 /* The drilldown's project and session levels --------------------------------- */
 
 /** The open project: its summary, the range's usage and the roots under it. */
-function projectSection(surface: Surface, view: View, version: string): UiNode {
-  const projectId = surface.state.drilldown.projectId;
+function projectSection(surface: Surface, view: View, version: string, projectId: string): UiNode {
   const parts: (UiNode | null)[] = [backRow(surface, view, "Back to Analytics", "back-projects")];
-  if (projectId === undefined) return ui.col(STACK, parts);
   const read = surface.reads.project(projectId);
-  read.ensure();
   const failure = read.failure();
   if (failure !== undefined)
     parts.push(failureNotice(view, surface, failure.message, "project-failed"));
@@ -815,7 +769,14 @@ function projectSection(surface: Surface, view: View, version: string): UiNode {
               root.tokens
             } tokens. Open this session.`,
             onPress: view.Handler(() => {
-              surface.openSession(root.sessionId);
+              // A root row opens that session's page inside the project it
+              // belongs to, which is the level its own back row returns to
+              // (`74e8fcfd:src/ui/views/session.tsx:177-190`).
+              surface.router.open({
+                name: "session",
+                sessionId: root.sessionId,
+                projectId,
+              });
             }),
           },
           [
@@ -872,16 +833,23 @@ function sessionNodeNode(surface: Surface, view: View, node: SessionNodeView): U
 }
 
 /** The open session: its own totals, the tree under it and the activity read. */
-function sessionSection(surface: Surface, view: View, version: string): UiNode {
-  const sessionId = surface.state.drilldown.sessionId;
-  const parts: (UiNode | null)[] = [backRow(surface, view, "Back to project", "back-project")];
-  if (sessionId === undefined) return ui.col(STACK, parts);
-  const read = surface.reads.session(sessionId);
-  read.ensure();
+function sessionSection(
+  surface: Surface,
+  view: View,
+  version: string,
+  route: Extract<Route, { name: "session" }>,
+): UiNode {
+  const read = surface.reads.session(route.sessionId);
   const failure = read.failure();
+  const snapshot = read.data();
+  // The project this page returns to: the level it was opened from, or — for a
+  // link that named only the session — the one its own answer names, which is
+  // where 1.4.0's breadcrumb read it from (`session.tsx:186`).
+  const projectId = route.projectId ?? snapshot?.projectId;
+  const parts: (UiNode | null)[] =
+    projectId === undefined ? [] : [backRow(surface, view, "Back to project", "back-project")];
   if (failure !== undefined)
     parts.push(failureNotice(view, surface, failure.message, "session-failed"));
-  const snapshot = read.data();
   if (snapshot === undefined) {
     parts.push(
       failure === undefined
@@ -931,7 +899,6 @@ function sessionSection(surface: Surface, view: View, version: string): UiNode {
 /** The session level's usage activity: what the range recorded, per account. */
 function activitySection(surface: Surface, view: View, version: string): UiNode {
   const read = surface.reads.usageActivity;
-  read.ensure();
   const parts: (UiNode | null)[] = [
     ui.text("Usage activity", TITLE, { role: "heading" }),
     ui.text(
@@ -1078,12 +1045,102 @@ function retryButton(surface: Surface, view: View): UiNode {
   });
 }
 
+/**
+ * One section icon of v1.4.0's topbar (`74e8fcfd:src/native/panel.tsx:228-269`).
+ *
+ * 1.4.0 marked the section a route is in on the button itself: Quota carried
+ * `aria-current="page"` when the route was its own (`:241-247`), and Analytics
+ * carried `data-section-active` whenever the route belonged to its group
+ * (`:255-258`). Contract 1.21 has no `aria-current` — `Role` is the whole of what
+ * a node may say it is (`opencode.d.ts:154`) — so the section travels as
+ * `ui.iconButton`'s `pressed` state (`opencode.d.ts:2301-2381`), which is what a
+ * button has for "this is the one in force".
+ */
+function navIcon(
+  surface: Surface,
+  view: View,
+  icon: string,
+  label: string,
+  target: Route,
+  active: boolean,
+): UiNode {
+  return ui.iconButton({
+    key: `nav-${label.toLowerCase()}`,
+    icon,
+    label,
+    help: label,
+    variant: "ghost",
+    size: "small",
+    pressed: active,
+    onPress: view.Handler(() => {
+      surface.router.open(target);
+    }),
+  });
+}
+
+/** The two sections the topbar switches between (`74e8fcfd:src/native/panel.tsx:261`, `:274`). */
+const QUOTA_SECTION: Route = { name: "quota" };
+const ANALYTICS_SECTION: Route = { name: "analytics" };
+
+/**
+ * The peer row of the section the route is in.
+ *
+ * 1.4.0 drew Analytics|Models for every analytics-group route and Quota|Usage
+ * for the two quota-group ones (`74e8fcfd:src/native/panel.tsx:184-206`);
+ * anything else drew no row at all, which is the one arm left here — no route
+ * this panel reaches stands outside those two groups.
+ */
+function groupTabs(surface: Surface, view: View, route: Route): UiNode | null {
+  const analytics = analyticsTabOf(route);
+  if (analytics !== undefined) {
+    return ui.segmented({
+      key: "analytics-tabs",
+      label: "Analytics views",
+      items: ANALYTICS_TAB_ITEMS,
+      value: analytics,
+      onChange: view.Handler((event) => {
+        // Both hrefs were absolute: the Analytics row leaves the drilldown for
+        // its first level (`74e8fcfd:src/ui/components/analytics-tabs.tsx:49-53`).
+        if (event.value === "analytics") surface.router.open(ANALYTICS_SECTION);
+        if (event.value === "models") surface.router.open({ name: "models" });
+      }),
+    });
+  }
+  if (route.name !== "quota" && route.name !== "usage") return null;
+  return ui.segmented({
+    key: "quota-tabs",
+    label: "Quota views",
+    items: QUOTA_TAB_ITEMS,
+    value: route.name,
+    onChange: view.Handler((event) => {
+      if (event.value === "quota") surface.router.open(QUOTA_SECTION);
+      // The Usage href carried the usage range the tab already had, and the
+      // `current` default when the route was not the Usage one
+      // (`74e8fcfd:src/ui/components/analytics-tabs.tsx:88-91`).
+      if (event.value === "usage") {
+        surface.router.open({ name: "usage", usageRange: surface.router.usageRange() });
+      }
+    }),
+  });
+}
+
 function masthead(surface: Surface, view: View): UiNode {
   const settings = surface.reads.settings.data();
   const write = surface.state.write;
+  const route = surface.router.route();
   return ui.col(HEAD, [
     ui.row(PANEL_HEAD, [
-      ui.icon("sliders", CARD_MARK, { color: "icon-strong" }),
+      // The topbar's own order: Quota, Analytics, then the actions
+      // (`74e8fcfd:src/native/panel.tsx:228-299`).
+      navIcon(surface, view, "status", "Quota", QUOTA_SECTION, route.name === "quota"),
+      navIcon(
+        surface,
+        view,
+        "window-analytics",
+        "Analytics",
+        ANALYTICS_SECTION,
+        analyticsTabOf(route) !== undefined,
+      ),
       ui.text("Quota & Usage", TITLE, { grow: 1, truncate: true, role: "heading" }),
       settings?.values["dashboard.enabled"] === true
         ? ui.pill({ key: "web", text: "Web", icon: "globe", tone: "accent" })
@@ -1098,6 +1155,10 @@ function masthead(surface: Surface, view: View): UiNode {
           surface.retry();
         }),
       }),
+      // 1.4.0's gear opened the host's settings page rather than a route
+      // (`74e8fcfd:src/native/panel.tsx:283-291`, wired to
+      // `ctx.layout.settings(SETTINGS_PAGE_ID)` at
+      // `74e8fcfd:src/native/gui.tsx:95`), which is what this button does.
       ui.button({
         key: "open-settings",
         text: "Settings",
@@ -1109,15 +1170,7 @@ function masthead(surface: Surface, view: View): UiNode {
         }),
       }),
     ]),
-    ui.segmented({
-      key: "tabs",
-      items: TAB_ITEMS,
-      value: surface.state.tab,
-      onChange: view.Handler((event) => {
-        const tab = PANEL_TABS.find((candidate) => candidate === event.value);
-        if (tab !== undefined) surface.selectTab(tab);
-      }),
-    }),
+    groupTabs(surface, view, route),
     // Both halves of the write state are drawn: a change in flight says so, and
     // the outcome replaces it. A status nothing draws is a status the window
     // tracks for no one.
@@ -1128,107 +1181,106 @@ function masthead(surface: Surface, view: View): UiNode {
 
 function body(surface: Surface, view: View, narrow: boolean, version: string): UiNode {
   const status = statusLine(surface, view);
-  const settings = surface.reads.settings.data();
-  const tab = surface.state.tab;
+  const route = surface.router.route();
 
-  // The visibility tab needs the settings file, not the quota answer, so it
-  // stays usable while a quota read is still in flight or has failed.
-  if (tab === "settings") {
-    return ui.col(STACK, [
+  // Every route draws its own answer; the home answer is the status line's and
+  // the Analytics level's projects list, so no route waits for it to arrive.
+  switch (route.name) {
+    case "analytics":
+      return analyticsSection(surface, view, version);
+    case "models":
+      return rankingSection(surface, view, version);
+    case "project":
+      return projectSection(surface, view, version, route.projectId);
+    case "session":
+      return sessionSection(surface, view, version, route);
+    case "usage":
+      // Usage is what the home answer lists — the range's buckets — and nothing
+      // else on the panel draws it; a Quota tab that waited for it showed a
+      // loader for an answer it does not read.
+      return usageBody(surface, status, version);
+    case "model":
+    case "provider":
+      // W5 draws these pages; no control in this panel reaches them
+      // (`./router.ts`), so there is no page here to draw and nothing invented
+      // to stand in for one. The status line is what every route's frame opens
+      // with.
+      return ui.col(STACK, [status]);
+    default:
+      return ui.col(STACK, [status, quotaSection(surface, view, narrow, version)]);
+  }
+}
+
+/** The Usage tab: the home answer's buckets, or the read that has not landed. */
+function usageBody(surface: Surface, status: UiNode | null, version: string): UiNode {
+  const data = surface.reads.home.data();
+  if (data === undefined) {
+    return ui.col(SECTION, [
       status,
-      settings === undefined
-        ? ui.col(MESSAGE, [ui.text("Settings are not loaded yet.", NOTE)])
-        : panelSettingsSection(surface, view, settings),
+      surface.reads.home.failure() === undefined
+        ? ui.loader({ key: "loading", role: "status", label: "Reading quota…" })
+        : null,
     ]);
   }
-  // Analytics, Models and the drilldown read their own answers; the home answer
-  // is only what the Analytics level lists projects from, so neither waits for
-  // it to arrive before drawing.
-  if (tab === "analytics") {
-    const level = surface.state.drilldown.level;
-    if (level === "project") return projectSection(surface, view, version);
-    if (level === "session") return sessionSection(surface, view, version);
-    return analyticsSection(surface, view, version);
-  }
-  if (tab === "models") return rankingSection(surface, view, version);
-  // Usage is what the home answer lists — the range's buckets — and nothing
-  // else on the panel still draws it; a Quota tab that waited for it showed a
-  // loader for an answer it does not read.
-  if (tab === "usage") {
-    const data = surface.reads.home.data();
-    if (data === undefined) {
-      return ui.col(SECTION, [
-        status,
-        surface.reads.home.failure() === undefined
-          ? ui.loader({ key: "loading", role: "status", label: "Reading quota…" })
-          : null,
-      ]);
-    }
-    return ui.col(STACK, [
-      status,
-      usageSection(usageView(data.usage, dateLabelOf(surface, data.usage.utcOffsets)), version),
-    ]);
-  }
-  return ui.col(STACK, [status, quotaSection(surface, view, narrow, version)]);
+  return ui.col(STACK, [
+    status,
+    usageSection(usageView(data.usage, dateLabelOf(surface, data.usage.utcOffsets)), version),
+  ]);
 }
 
 /**
  * The version the panel's body memo rebuilds on.
  *
- * It covers the reads the open tab and the drilldown level actually draw, and
- * no others. A version that also carried the grouped answer behind Models, the
- * ranking behind Analytics, or a session answer the open tab does not show,
- * rebuilt the Quota, Usage and Settings bodies on every session-activity event
- * — `sessions.changed` bumps `analytics` and `drilldown` — while nothing they
- * draw had changed. Only a read a render asks for is created (`ensure` is what
- * requests), so leaving one out cannot start work either.
+ * It covers the reads the drawn route actually draws, and no others. A version
+ * that also carried the grouped answer behind Models, the ranking behind
+ * Analytics, or a session answer another route holds, rebuilt the Quota and
+ * Usage bodies on every session-activity event — `sessions.changed` bumps
+ * `analytics` and `drilldown` — while nothing they draw had changed. Only a read
+ * a render asks for is created (`ensure` is what requests), so leaving one out
+ * cannot start work either.
  *
- * The split, level by level:
+ * The split, route by route:
  * - every body opens with the status line, which is the home answer's;
  * - the Quota cards are the quota answer's and follow the settings answer's
- *   display preferences; the Settings body is that answer, plus the visibility
- *   list, which switches the quota answer's cards;
+ *   display preferences;
  * - Analytics at the project list draws its grouped answer and the projects the
  *   home answer lists; a level below draws its own project or session answer,
- *   and both end with the recorded activity;
- * - Models draws its ranking.
+ *   and the session one ends with the recorded activity;
+ * - Models draws its ranking;
+ * - Usage draws the home answer and nothing of its own.
  */
 export function panelVersion(surface: Surface, narrow: boolean): string {
   const state = surface.state;
-  const drilldown = state.drilldown;
+  const route = surface.router.route();
   const reads = surface.reads;
   const parts: string[] = [reads.home.version()];
-  if (state.tab === "quota") {
-    parts.push(reads.quota.version(), reads.settings.version());
-  } else if (state.tab === "settings") {
-    parts.push(reads.settings.version(), reads.quota.version());
-  } else if (state.tab === "analytics") {
-    if (drilldown.level === "session") {
-      if (drilldown.sessionId !== undefined) {
-        parts.push(reads.session(drilldown.sessionId).version());
-      }
-      parts.push(reads.usageActivity.version());
-    } else if (drilldown.level === "project") {
-      if (drilldown.projectId !== undefined) {
-        parts.push(reads.project(drilldown.projectId).version());
-      }
-      parts.push(reads.usageActivity.version());
-    } else {
+  switch (route.name) {
+    case "quota":
+      parts.push(reads.quota.version(), reads.settings.version());
+      break;
+    case "analytics":
       parts.push(reads.groups(state.dimension).version());
-    }
-  } else if (state.tab === "models") {
-    parts.push(reads.groups(RANKING_DIMENSION).version());
+      break;
+    case "models":
+      parts.push(reads.groups(RANKING_DIMENSION).version());
+      break;
+    case "project":
+      parts.push(reads.project(route.projectId).version());
+      break;
+    case "session":
+      parts.push(reads.session(route.sessionId).version(), reads.usageActivity.version());
+      break;
+    default:
+      // Usage is the home answer above; the two detail pages draw no answer yet.
+      break;
   }
   parts.push(
-    state.tab,
-    state.range,
+    // The place, both ranges, and what the panels' own controls chose: the
+    // dimension, the order, the rows a press opened and the outcome of every
+    // write. `touch` moves the last of those, and no read reports any of them.
+    surface.router.version(),
     state.dimension,
     state.sort,
-    drilldown.level,
-    drilldown.projectId ?? "",
-    drilldown.sessionId ?? "",
-    // The rows a press opened and the outcome of every write: `touch` moves it,
-    // and no read reports either.
     String(state.revision),
     narrow ? "narrow" : "wide",
   );
@@ -1236,29 +1288,37 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
 }
 
 export function renderPanel(surface: Surface, view: View, props: PanelProps): UiNode {
-  surface.reads.home.ensure();
-  surface.reads.settings.ensure();
+  // Every read this frame draws was started by the route it draws, and only
+  // while the host is showing the tab (`1.4.0:src/ui/routes.tsx:158`).
+  surface.ensureReads(props.active);
 
   const narrow = props.placement === "mobile" || props.width < 340;
   const version = panelVersion(surface, narrow);
+  const route = surface.router.route();
+
+  // Only the routes the Analytics range scopes draw its selector, which is the
+  // rule 1.4.0 applied to the same control (`74e8fcfd:src/ui/routing.ts:235-237`).
+  // The Usage tab's own range selector belongs to that tab and arrives with it.
+  const rangeBar = routeUsesRange(route)
+    ? ui.row(RANGE_BAR, [
+        ui.segmented({
+          key: "range",
+          label: "Time range",
+          items: RANGE_ITEMS,
+          value: surface.router.range(),
+          onChange: view.Handler((event) => {
+            const range = RANGE_KEYS.find((candidate) => candidate === event.value);
+            if (range !== undefined) surface.router.setRange(range);
+          }),
+        }),
+      ])
+    : null;
 
   return ui.col(TOP, [
     masthead(surface, view),
-    surface.state.tab === "settings"
-      ? null
-      : ui.row(RANGE_BAR, [
-          ui.segmented({
-            key: "range",
-            items: RANGE_ITEMS,
-            value: surface.state.range,
-            onChange: view.Handler((event) => {
-              const range = DASHBOARD_RANGES.find((candidate) => candidate === event.value);
-              if (range !== undefined) surface.setRange(range);
-            }),
-          }),
-        ]),
-    ui.col(PANEL_BODY, { key: `body-${surface.state.tab}` }, [
-      view.Memo(`panel-${surface.state.tab}`, version, () => body(surface, view, narrow, version)),
+    rangeBar,
+    ui.col(PANEL_BODY, { key: `body-${route.name}` }, [
+      view.Memo(`panel-${route.name}`, version, () => body(surface, view, narrow, version)),
     ]),
   ]);
 }

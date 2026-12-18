@@ -1,0 +1,324 @@
+/**
+ * The panel's place, the walk back out of it, and the two ranges it keeps.
+ *
+ * v1.4.0's Desktop panel had no address bar and kept no history: a route was
+ * window-local presentation state, parsed with the shared routing contract so
+ * the same links, breadcrumbs and range rules stayed meaningful
+ * (`74e8fcfd:src/native/navigation.ts:4-24`). This module is that place in
+ * native form — one route, the drilldown walk back that 1.4.0 drew as
+ * breadcrumbs, and the two range vocabularies the routes are scoped by. Nothing
+ * here draws: `panel.ts` renders from the route, and `createRouteReads` below is
+ * the one place that decides what a drawn route asks the server for.
+ *
+ * The two ranges are separate on purpose, and 1.4.0 kept them apart twice over.
+ * Analytics, Models and both detail pages share one `RangeKey`
+ * (`74e8fcfd:src/ui/routing.ts:206-215`), while Usage owns a `UsageRangeKey` that
+ * lives on its own route (`:20`) and is parsed from the same `range` query
+ * without ever rewriting the remembered Analytics range (`:98-107`) — selecting
+ * a history range is not selecting an analytics one.
+ */
+import type { AnalyticsDimension, AnalyticsEntityIdentity } from "../../contracts/dashboard.js";
+import { DEFAULT_RANGE_KEY, type RangeKey } from "../../contracts/ranges.js";
+import type { UsageRangeKey } from "../../contracts/usage.js";
+import type { SurfaceReads, TopicRead } from "./state.js";
+
+/**
+ * The range the panel opens on: `DEFAULT_RANGE_KEY`, which is what 1.4.0's
+ * window started with (`74e8fcfd:src/native/navigation.ts:13-15`).
+ */
+const DEFAULT_RANGE: RangeKey = DEFAULT_RANGE_KEY;
+
+/**
+ * The usage range a route opens on.
+ *
+ * 1.4.0 parsed `/usage` with `isUsageRangeKey(requested) ? requested : "current"`
+ * (`74e8fcfd:src/ui/routing.ts:106`), and its own Quota|Usage tabs fell back to
+ * the same key (`74e8fcfd:src/ui/components/analytics-tabs.tsx:88-91`).
+ */
+const DEFAULT_USAGE_RANGE: UsageRangeKey = "current";
+
+/**
+ * Where the panel stands.
+ *
+ * The names and the ids are 1.4.0's own route set (`74e8fcfd:src/ui/routing.ts:17-29`),
+ * minus the two arms this panel never had: 1.4.0's `home` is the Quota tab here,
+ * and `not-found` only existed because a browser could be handed a path. Its
+ * `settings` arm was the standalone web dashboard's — the Desktop gear opened the
+ * host's settings page instead (`74e8fcfd:src/native/panel.tsx:283-291`).
+ */
+export type Route =
+  /** The Quota tab: the quota answer's cards. */
+  | { readonly name: "quota" }
+  /** The Usage tab, with the history range it reads (`74e8fcfd:src/ui/routing.ts:19-20`). */
+  | { readonly name: "usage"; readonly usageRange: UsageRangeKey }
+  /** The Analytics tab at its first level: the grouped answer and its projects. */
+  | { readonly name: "analytics" }
+  /**
+   * The Models tab.
+   *
+   * 1.4.0 carried its grouping on this route (`routing.ts:22`, `:112-114`); this
+   * panel's Models tab ranks one fixed dimension and offers an order instead,
+   * which is the tab's own control rather than a place. The grouping returns
+   * with the Models rework.
+   */
+  | { readonly name: "models" }
+  /** One model's detail page. W5 draws it; no control reaches it yet. */
+  | { readonly name: "model"; readonly identity: AnalyticsEntityIdentity }
+  /** One provider's detail page. W5 draws it; no control reaches it yet. */
+  | { readonly name: "provider"; readonly identity: AnalyticsEntityIdentity }
+  /** One project's level: its usage and the roots under it (`routing.ts:25`). */
+  | { readonly name: "project"; readonly projectId: string }
+  /**
+   * One session's page (`routing.ts:26-27`).
+   *
+   * `projectId` is the project it was opened from — the level a back press
+   * returns to, and the id 1.4.0's breadcrumb linked with
+   * (`74e8fcfd:src/ui/views/session.tsx:177-190`). It is absent for a session
+   * reached from a link that named only the session; that page then links back to
+   * the project its own answer names, as 1.4.0's breadcrumb did
+   * (`:186`, `props.snapshot.projectId`). `individual` opens the session's own
+   * analytics instead of a project root's tree chart — 1.4.0's `?view=individual`
+   * (`routing.ts:141-144`).
+   */
+  | {
+      readonly name: "session";
+      readonly sessionId: string;
+      readonly projectId?: string;
+      readonly individual?: boolean;
+    };
+
+/** A route's stable identity, for "is this the same place" and for a version. */
+export function routeKey(route: Route): string {
+  switch (route.name) {
+    case "usage":
+      return `usage:${route.usageRange}`;
+    case "project":
+      return `project:${route.projectId}`;
+    case "session":
+      return `session:${route.sessionId}${route.individual === true ? ":individual" : ""}${
+        route.projectId === undefined ? "" : `:${route.projectId}`
+      }`;
+    case "model":
+      return `model:${identityKey(route.identity)}`;
+    case "provider":
+      return `provider:${identityKey(route.identity)}`;
+    default:
+      return route.name;
+  }
+}
+
+/** One entity identity as a key: 1.4.0's `known` id, or the unknown kind itself. */
+function identityKey(identity: AnalyticsEntityIdentity): string {
+  return identity.kind === "known" ? identity.id : "unknown";
+}
+
+/**
+ * The Analytics | Models peer tab a route belongs to, if any.
+ *
+ * It is 1.4.0's `analyticsTabForRoute` (`74e8fcfd:src/ui/navigation-model.ts:12-18`),
+ * arm for arm: the detail pages belong to Models, and the drilldown's two levels
+ * belong to Analytics. A route it answers nothing for is in the Quota group.
+ */
+export function analyticsTabOf(route: Route): "analytics" | "models" | undefined {
+  switch (route.name) {
+    case "models":
+    case "model":
+    case "provider":
+      return "models";
+    case "analytics":
+    case "project":
+    case "session":
+      return "analytics";
+    default:
+      return undefined;
+  }
+}
+
+/** Whether a route's data is scoped by the Analytics range (`74e8fcfd:src/ui/routing.ts:206-215`). */
+export function routeUsesRange(route: Route): boolean {
+  return (
+    route.name === "analytics" ||
+    route.name === "models" ||
+    route.name === "model" ||
+    route.name === "provider" ||
+    route.name === "project"
+  );
+}
+
+/** The panel's route, its two ranges, and the walk back along the drilldown. */
+export interface Router {
+  route(): Route;
+  /** The Analytics range: 1.4.0's `Location.range` (`74e8fcfd:src/ui/routing.ts:31-34`). */
+  range(): RangeKey;
+  /**
+   * The Usage tab's own range: the route's, or the one it would open on.
+   *
+   * Off `/usage`, 1.4.0's tabs carried the current route's `usageRange` and fell
+   * back to `current` (`74e8fcfd:src/ui/components/analytics-tabs.tsx:88-91`).
+   */
+  usageRange(): UsageRangeKey;
+  /** Moves with the route and with either range, so a memo can rebuild on it. */
+  version(): string;
+  /** Goes to `next`; the place the panel already stands in is not a move. */
+  open(next: Route): void;
+  setRange(next: RangeKey): void;
+  /** Changes the Usage route's range. Off that route there is nothing to change. */
+  setUsageRange(next: UsageRangeKey): void;
+  /** The place a back press walks to, or nothing at the top of the drilldown. */
+  backTarget(): Route | undefined;
+  /** Walks one level back, as 1.4.0's breadcrumbs did. */
+  back(): void;
+}
+
+export interface RouterOptions {
+  /**
+   * Every change to the route or a range: the surface's own revision and
+   * redraw, so the frame that draws the new place is the next one.
+   */
+  readonly touch: () => void;
+}
+
+/**
+ * The place a back press walks to.
+ *
+ * 1.4.0's project page opened with an `Analytics › <project>` breadcrumb
+ * (`74e8fcfd:src/ui/views/project.tsx:58-64`), and its session page carried the
+ * same first crumb and then the project's own
+ * (`74e8fcfd:src/ui/views/session.tsx:177-190`). A session link that named only
+ * the session has neither a project level to return to nor a snapshot yet, so it
+ * has no back target of its own.
+ */
+function backTargetOf(route: Route): Route | undefined {
+  if (route.name === "session") {
+    return route.projectId === undefined
+      ? undefined
+      : { name: "project", projectId: route.projectId };
+  }
+  if (route.name === "project") return { name: "analytics" };
+  return undefined;
+}
+
+export function createRouter(options: RouterOptions): Router {
+  let route: Route = { name: "quota" };
+  let range: RangeKey = DEFAULT_RANGE;
+
+  const open = (next: Route): void => {
+    if (routeKey(next) === routeKey(route)) return;
+    route = next;
+    options.touch();
+  };
+
+  return {
+    route: () => route,
+    range: () => range,
+    usageRange: () => (route.name === "usage" ? route.usageRange : DEFAULT_USAGE_RANGE),
+    version: () => `${routeKey(route)}|${range}`,
+
+    open,
+
+    setRange(next) {
+      if (next === range) return;
+      range = next;
+      options.touch();
+    },
+
+    setUsageRange(next) {
+      if (route.name !== "usage" || route.usageRange === next) return;
+      route = { name: "usage", usageRange: next };
+      options.touch();
+    },
+
+    backTarget: () => backTargetOf(route),
+
+    back() {
+      const target = backTargetOf(route);
+      if (target !== undefined) open(target);
+    },
+  };
+}
+
+/** The dimension the Models tab ranks: models, whatever the Analytics tab groups by. */
+export const RANKING_DIMENSION: AnalyticsDimension = "model";
+
+/** What a drawn route asks the server for. */
+export interface RouteReads {
+  /**
+   * Starts the reads the drawn route asks for, once per frame.
+   *
+   * `visible` is the panel tab's own state (`opencode.d.ts:7404-7411`): v1.4.0
+   * gated every route's read on it — `routeEnabled` (`74e8fcfd:src/ui/routes.tsx:158`)
+   * opened each route's own effect (`:376`) — so a tab the host is not showing
+   * asks for nothing.
+   */
+  ensure(visible: boolean): void;
+}
+
+export interface RouteReadsOptions {
+  readonly reads: SurfaceReads;
+  readonly router: Router;
+  /**
+   * The dimension the Analytics level groups by. It is the tab's own control
+   * rather than a place, so the router does not hold it; the read it picks is
+   * still this route's, and swapping it is a route change as far as the reads go.
+   */
+  readonly dimension: () => AnalyticsDimension;
+}
+
+export function createRouteReads(options: RouteReadsOptions): RouteReads {
+  const { reads, router } = options;
+  /** The range the reads below were last started for. */
+  let askedRange: RangeKey | undefined;
+  /** The reads the last frame asked for. */
+  let live: readonly TopicRead<unknown>[] = [];
+
+  /**
+   * The reads one route's frame draws.
+   *
+   * Two answers belong to the panel's own chrome and are drawn on every route:
+   * the settings file the masthead's Web mark comes from, and the home answer the
+   * status line reports. They are listed with the route's own so a hidden panel
+   * starts neither.
+   */
+  function readSet(): readonly TopicRead<unknown>[] {
+    const chrome: readonly TopicRead<unknown>[] = [reads.home, reads.settings];
+    const route = router.route();
+    switch (route.name) {
+      case "quota":
+        return [...chrome, reads.quota];
+      case "analytics":
+        // The grouped answer, beside the projects the chrome's home answer lists.
+        return [...chrome, reads.groups(options.dimension())];
+      case "models":
+        return [...chrome, reads.groups(RANKING_DIMENSION)];
+      case "project":
+        return [...chrome, reads.project(route.projectId)];
+      case "session":
+        // The session's own totals, then the recorded activity its page ends with.
+        return [...chrome, reads.session(route.sessionId), reads.usageActivity];
+      default:
+        // Usage draws the home answer above; the two detail pages draw nothing yet.
+        return chrome;
+    }
+  }
+
+  return {
+    ensure(visible) {
+      if (!visible) return;
+      // A new range asks every range-scoped read again. The range is read inside
+      // each request, so the cached reads are restarted in place and the `ensure`
+      // below is what sends them.
+      const range = router.range();
+      if (askedRange !== undefined && askedRange !== range) reads.restartRange();
+      askedRange = range;
+
+      const next = readSet();
+      // A route change abandons what the place the panel left behind was still
+      // waiting for: that answer belongs to a view nothing draws any more.
+      for (const read of live) {
+        if (!next.includes(read)) read.abandon();
+      }
+      live = next;
+      for (const read of next) read.ensure();
+    },
+  };
+}

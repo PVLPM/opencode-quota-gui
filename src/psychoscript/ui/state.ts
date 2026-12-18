@@ -5,10 +5,11 @@
  * read starts when the topics it covers moved since the last one, its per-key
  * cache keeps everything a frame asked for (so a frame can never make the next
  * one ask again), and a settle asks the window to draw again instead of a timer
- * asking the server again. And the state a view keeps — the selected tab, the
- * range, the dimension, which rows are open, how far down the drilldown walked —
+ * asking the server again. And the state a view keeps — the dimension it groups
+ * by, the order it ranks in, which rows are open, the outcome of the last write —
  * lives here, in the setup closure that outlives every mount, so closing and
- * reopening the panel shows the same view instead of a fresh one.
+ * reopening the panel shows the same view instead of a fresh one. The place the
+ * panel stands in, and the two ranges its routes are read by, are `./router.ts`.
  */
 import type {
   AnalyticsDimension,
@@ -43,6 +44,15 @@ export interface TopicRead<Result> {
   ensure(): void;
   /** Forces the next `ensure` to read again. */
   restart(): void;
+  /**
+   * Drops a request nothing draws any more, without waiting for its answer.
+   *
+   * It is what a route change does to the reads the place the panel left behind
+   * was still waiting for: the answer is not the next route's to draw, so its
+   * settle finds a newer request and neither draws nor asks for a redraw, and the
+   * read is idle again for the frame that draws it next.
+   */
+  abandon(): void;
   /** A `view.Memo` version covering the read's topics and its own attempts. */
   version(): string;
 }
@@ -162,15 +172,27 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
       startedFor = undefined;
     },
 
+    abandon() {
+      // Only a request that has never answered is dropped: a settled read keeps
+      // its answer *and* its `startedFor`, so coming back to it costs no request
+      // — the one duplicate the read's own bookkeeping could otherwise allow.
+      if (!inFlight || status === "ready" || status === "failed") return;
+      // The generation is the whole abort this seam has. `Server.RpcAsync` takes
+      // no signal (`opencode.d.ts:9887`, `ServerRequestOptions` `:8253-8273`), so
+      // a request already sent cannot be called back; a newer generation is what
+      // makes its answer unreadable when it lands.
+      request += 1;
+      inFlight = false;
+      inFlightEpoch = undefined;
+      startedFor = undefined;
+      status = "idle";
+    },
+
     version() {
       return `${options.tokens.version(options.topics)}#${attempts}`;
     },
   };
 }
-
-/** The panel's tabs, in strip order. */
-export const PANEL_TABS = ["quota", "usage", "analytics", "models", "settings"] as const;
-export type PanelTab = (typeof PANEL_TABS)[number];
 
 /**
  * The dimensions a grouped analytics answer splits the same steps by, in the
@@ -195,37 +217,6 @@ export const SORT_TITLES: Readonly<Record<BreakdownSort, string>> = Object.freez
   tokens: "Tokens",
 });
 
-/** The drilldown's levels, in the order a press walks them. */
-export type DrilldownLevel = "projects" | "project" | "session";
-
-/**
- * Where the Analytics tab's drilldown stands. It is the one part of this state
- * that is a place rather than a control: the project list, one project, or one
- * session inside it, with the ids a render needs and nothing derived.
- */
-export interface DrilldownState {
-  level: DrilldownLevel;
-  /** The open project, at the project level and below. */
-  projectId?: string;
-  /** The open session, at the session level. */
-  sessionId?: string;
-}
-
-/** The dashboard's ranges. The keys are the contract's; the list is local. */
-export const DASHBOARD_RANGES = [
-  "24h",
-  "7d",
-  "30d",
-  "lifetime",
-] as const satisfies readonly RangeKey[];
-export const RANGE_TITLES: Readonly<Record<RangeKey, string>> = Object.freeze({
-  "24h": "24 hours",
-  "7d": "7 days",
-  "30d": "30 days",
-  lifetime: "Lifetime",
-});
-export const DEFAULT_RANGE: RangeKey = "7d";
-
 /** The outcome of the last settings or visibility write. */
 export interface WriteState {
   status: "idle" | "saving" | "failed";
@@ -234,14 +225,10 @@ export interface WriteState {
 
 /** Everything a view keeps between two mounts, for the window's lifetime. */
 export interface ViewState {
-  tab: PanelTab;
-  range: RangeKey;
   /** The dimension the Analytics tab groups the same steps by. */
   dimension: AnalyticsDimension;
   /** How the Analytics and Models rankings order one level. */
   sort: BreakdownSort;
-  /** Where the Analytics tab's drilldown stands. */
-  drilldown: DrilldownState;
   /** Row keys whose detail lines are open. */
   expanded: Record<string, true>;
   write: WriteState;
@@ -256,11 +243,8 @@ export interface ViewState {
 
 export function createViewState(): ViewState {
   return {
-    tab: "quota",
-    range: DEFAULT_RANGE,
     dimension: DEFAULT_DIMENSION,
     sort: "cost",
-    drilldown: { level: "projects" },
     expanded: {},
     write: { status: "idle" },
     revision: 0,

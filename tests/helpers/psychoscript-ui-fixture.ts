@@ -43,6 +43,7 @@ export const text = element("text");
 export const icon = element("icon");
 export const pill = element("pill");
 export const button = element("button");
+export const iconButton = element("iconButton");
 export const loader = element("loader");
 export const segmented = element("segmented");
 export const tooltip = element("tooltip");

@@ -14,15 +14,14 @@
  * cache and never a service of its own.
  */
 import type { AnalyticsDimension, UtcOffsetSpan } from "../../contracts/dashboard.js";
-import type { RangeKey } from "../../contracts/ranges.js";
 import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
 import type { GuiData } from "../data/index.js";
 import { type ChartPalettes, createChartPalette } from "./charts/chart-palette.js";
+import { createRouteReads, createRouter, type RouteReads, type Router } from "./router.js";
 import {
   createSurfaceReads,
   createViewState,
-  type PanelTab,
   type SettingsPatch,
   type SurfaceReads,
   type ViewState,
@@ -63,6 +62,17 @@ export interface ChartWorkspace {
 export interface Surface {
   readonly reads: SurfaceReads;
   readonly state: ViewState;
+  /**
+   * Where the panel stands, which two ranges its routes are read by, and the
+   * walk back along the drilldown (`./router.ts`).
+   *
+   * It is a place rather than a control, which is why it is not part of
+   * `state`: 1.4.0's Desktop window kept its route beside the reads that route
+   * asked for (`74e8fcfd:src/native/navigation.ts:4-11`).
+   */
+  readonly router: Router;
+  /** Starts the reads the drawn route asks for, and none while the panel is hidden. */
+  ensureReads(visible: boolean): void;
   readonly layout: LayoutService;
   readonly tabs: TabsService;
   /** The host's sessions, when it exposes them: `revealPanel` needs one to open. */
@@ -110,18 +120,10 @@ export interface Surface {
    * made for `ui.titlebarItem` only (`opencode.d.ts:7713`).
    */
   onFire(listener: () => void): () => void;
-  selectTab(tab: PanelTab): void;
-  setRange(range: RangeKey): void;
   /** The dimension the Analytics tab groups the same steps by. */
   setDimension(dimension: AnalyticsDimension): void;
   /** The order the Analytics and Models rankings use at one level. */
   setSort(sort: BreakdownSort): void;
-  /** Opens one project's drilldown level. */
-  openProject(projectId: string): void;
-  /** Opens one session inside the open project. */
-  openSession(sessionId: string): void;
-  /** Walks one level back: a session to its project, a project to the list. */
-  drilldownBack(): void;
   toggleDetail(key: string): void;
   /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
   retry(): void;
@@ -214,7 +216,15 @@ export function createSurface(options: SurfaceOptions): Surface {
     options.theme === undefined || options.images === undefined
       ? undefined
       : createChartWorkspace(options.theme, options.images, fire);
-  const reads = createSurfaceReads(options.data, fire, () => state.range);
+  // The place the panel stands in, and the two ranges it reads by. It is created
+  // before the reads because every request is made for the range it holds.
+  const router = createRouter({ touch });
+  const reads = createSurfaceReads(options.data, fire, () => router.range());
+  const routeReads: RouteReads = createRouteReads({
+    reads,
+    router,
+    dimension: () => state.dimension,
+  });
   /** One report per window: a server that never sends a table is one fact. */
   let reportedMissingZone = false;
   const zoneOf: Surface["zoneOf"] = (utcOffsets) => {
@@ -268,6 +278,8 @@ export function createSurface(options: SurfaceOptions): Surface {
   const surface: Surface = {
     reads,
     state,
+    router,
+    ensureReads: (visible) => routeReads.ensure(visible),
     layout: options.layout,
     tabs: options.tabs,
     sessions: options.sessions,
@@ -283,19 +295,6 @@ export function createSurface(options: SurfaceOptions): Surface {
       };
     },
 
-    selectTab(tab) {
-      if (state.tab === tab) return;
-      state.tab = tab;
-      touch();
-    },
-
-    setRange(range) {
-      if (state.range === range) return;
-      state.range = range;
-      reads.restartRange();
-      touch();
-    },
-
     setDimension(dimension) {
       if (state.dimension === dimension) return;
       state.dimension = dimension;
@@ -306,32 +305,6 @@ export function createSurface(options: SurfaceOptions): Surface {
       if (state.sort === sort) return;
       state.sort = sort;
       touch();
-    },
-
-    openProject(projectId) {
-      if (state.drilldown.level === "project" && state.drilldown.projectId === projectId) return;
-      state.drilldown = { level: "project", projectId };
-      touch();
-    },
-
-    openSession(sessionId) {
-      const { projectId } = state.drilldown;
-      if (projectId === undefined) return;
-      if (state.drilldown.level === "session" && state.drilldown.sessionId === sessionId) return;
-      state.drilldown = { level: "session", projectId, sessionId };
-      touch();
-    },
-
-    drilldownBack() {
-      if (state.drilldown.level === "session") {
-        state.drilldown = { level: "project", projectId: state.drilldown.projectId };
-        touch();
-        return;
-      }
-      if (state.drilldown.level === "project") {
-        state.drilldown = { level: "projects" };
-        touch();
-      }
     },
 
     toggleDetail(key) {

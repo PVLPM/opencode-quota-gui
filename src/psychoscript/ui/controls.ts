@@ -1,12 +1,12 @@
 /**
- * The controls the panel's Visibility tab and the settings page share.
+ * The display and visibility controls the settings page draws.
  *
- * Both surfaces write the same settings file through the same write path, so
- * the rows are built once here. The ids are not shared: the settings page owns
- * the search-entry ids (`CONTROL_IDS`, the ones `SETTINGS_ENTRIES` names, which
- * is where the host scrolls a search result), and the panel draws the same
- * controls in a different surface under ids of its own, so two mounted
- * surfaces never carry one id between them.
+ * Every one of them writes the same settings file through the same write path,
+ * and each carries the id its search entry names (`CONTROL_IDS`, the ids
+ * `SETTINGS_ENTRIES` names, which is where the host scrolls a search result).
+ * The page is the only surface that draws them, as it was in 1.4.0
+ * (`74e8fcfd:src/ui/views/settings.tsx:361-410`), so no id here can be carried
+ * by two mounted rows.
  */
 import type { JsonValue, SettingsSnapshot } from "../../contracts/dashboard.js";
 import { pluralize } from "../../shared/number-format.js";
@@ -75,15 +75,10 @@ export function patchSegmented(
 }
 
 /** Whether a percent counts what is used or what is left. */
-export function percentModeRow(
-  surface: Surface,
-  view: View,
-  settings: SettingsSnapshot,
-  id: string = CONTROL_IDS.percentMode,
-): UiNode {
+export function percentModeRow(surface: Surface, view: View, settings: SettingsSnapshot): UiNode {
   return ui.settingsRow(
     {
-      id,
+      id: CONTROL_IDS.percentMode,
       title: "Percent shown",
       description: "Whether a quota percentage counts what is used or what is left.",
     },
@@ -126,15 +121,10 @@ export function displaySection(rows: readonly UiNode[]): UiNode {
 }
 
 /** Whether a row lists every token category or only its total. */
-export function detailRow(
-  surface: Surface,
-  view: View,
-  settings: SettingsSnapshot,
-  id: string = CONTROL_IDS.detail,
-): UiNode {
+export function detailRow(surface: Surface, view: View, settings: SettingsSnapshot): UiNode {
   return ui.settingsRow(
     {
-      id,
+      id: CONTROL_IDS.detail,
       title: "Accounting detail",
       description: "Every token category per row, or the total only.",
     },
@@ -170,10 +160,9 @@ function visibilitySummary(
 /**
  * One switch per provider card, under the row this list's search entry names.
  *
- * `sectionId` is the row the host scrolls to when settings search reveals the
+ * That row is what the host scrolls to when settings search reveals the
  * visibility entry, so it is a row itself: the per-card rows below it are
- * `<sectionId>.<cardId>`, which no entry names. The panel draws this same list
- * under ids of its own, so it passes its own section id.
+ * `<CONTROL_IDS.visibility>.<cardId>`, which no entry names.
  */
 export function visibilityList(
   surface: Surface,
@@ -181,7 +170,6 @@ export function visibilityList(
   settings: SettingsSnapshot,
   title: string,
   note: string,
-  sectionId: string = CONTROL_IDS.visibility,
 ): UiNode {
   // The cards to switch are the quota answer's, the same read the tab and the
   // header strip draw: the home answer's own `providers` is the empty set the
@@ -213,7 +201,7 @@ export function visibilityList(
       ui.settingsRow(
         {
           key: "visibility-section",
-          id: sectionId,
+          id: CONTROL_IDS.visibility,
           title,
           description: visibilitySummary(
             cards.length,
@@ -228,7 +216,7 @@ export function visibilityList(
         ui.settingsRow(
           {
             key: `visible-${card.cardId}`,
-            id: `${sectionId}.${card.cardId}`,
+            id: `${CONTROL_IDS.visibility}.${card.cardId}`,
             title: card.providerLabel,
             ...(card.accounts === undefined ? {} : { description: card.accounts }),
           },

@@ -467,6 +467,7 @@ function createHarness(
   const refusedAfterAnswer = new Set(options.failingAfterFirstAnswer ?? []);
   const answered = new Set<string>();
   const panels: { panelId: string; sessionId?: string }[] = [];
+  const settingsPages: string[] = [];
   const warnings: string[] = [];
   let redraws = 0;
 
@@ -535,7 +536,9 @@ function createHarness(
           ...(panelOptions?.sessionId === undefined ? {} : { sessionId: panelOptions.sessionId }),
         });
       },
-      OpenSettings: () => {},
+      OpenSettings: (pageId: string) => {
+        settingsPages.push(pageId);
+      },
     },
     tabs: { Open: () => {} },
     sessions: {
@@ -588,6 +591,10 @@ function createHarness(
     /** Every panel the surface opened, in order, with the session it named. */
     panels(): { panelId: string; sessionId?: string }[] {
       return [...panels];
+    },
+    /** Every settings page the surface asked the host to open. */
+    settingsPages(): string[] {
+      return [...settingsPages];
     },
     /** Every line the surface asked the plugin console to record. */
     warnings(): string[] {
@@ -696,6 +703,29 @@ const PANEL_PROPS = {
 
 /* The panel's loading state ------------------------------------------------- */
 
+/**
+ * One press on the panel's own navigation, in the words of the row it presses.
+ *
+ * The four routes below are the ones the topbar's section icons and the two peer
+ * rows open (`src/psychoscript/ui/panel.ts`), so a test that walks the panel
+ * walks it the way a reader does — and a test that changes what those presses
+ * open changes the route it asserts here.
+ */
+function showTab(
+  harness: ReturnType<typeof createHarness>,
+  tab: "quota" | "usage" | "analytics" | "models",
+): void {
+  if (tab === "quota") harness.surface.router.open({ name: "quota" });
+  if (tab === "analytics") harness.surface.router.open({ name: "analytics" });
+  if (tab === "models") harness.surface.router.open({ name: "models" });
+  // The Usage row carries the usage range the tab already had, and `current`
+  // when the route was not the Usage one — 1.4.0's own href
+  // (`74e8fcfd:src/ui/components/analytics-tabs.tsx:88-91`).
+  if (tab === "usage") {
+    harness.surface.router.open({ name: "usage", usageRange: harness.surface.router.usageRange() });
+  }
+}
+
 describe("the panel while the first read is in flight", () => {
   it("announces the read once, through the loader that already says so", () => {
     const harness = createHarness();
@@ -787,7 +817,7 @@ describe("the panel's memo version", () => {
 describe("the panel's memo version and what it covers", () => {
   it("leaves the Quota body alone when only session activity moved", () => {
     const harness = createHarness();
-    harness.surface.selectTab("quota");
+    showTab(harness, "quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     const quota = harness.view.versionOf("panel-quota");
     expect(quota).toBeTruthy();
@@ -801,7 +831,7 @@ describe("the panel's memo version and what it covers", () => {
 
     // The Analytics body follows the same event, so the version is not simply
     // blind to it: it covers what each tab draws, and nothing more.
-    harness.surface.selectTab("analytics");
+    showTab(harness, "analytics");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     const analytics = harness.view.versionOf("panel-analytics");
     harness.tokens.invalidate({ topic: "sessions.changed", at: 2 });
@@ -809,26 +839,30 @@ describe("the panel's memo version and what it covers", () => {
     expect(harness.view.versionOf("panel-analytics")).not.toBe(analytics);
   });
 
-  it("covers a session answer only while the drilldown shows it", () => {
+  it("covers the answers the drawn route draws, and no other place's", () => {
     const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
-    harness.surface.selectTab("quota");
-    harness.surface.openProject("proj_1");
-    harness.surface.openSession("ses_root");
+    const reads = harness.surface.reads;
+
+    // The session route draws the session's own answer and the activity read
+    // its page ends with.
+    harness.surface.router.open({ name: "session", sessionId: "ses_root", projectId: "proj_1" });
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    const session = panelVersion(harness.surface, false);
+    expect(session).toContain(reads.session("ses_root").version());
+    expect(session).toContain(reads.usageActivity.version());
+    // No grouped answer is drawn there, so none is in the version.
+    expect(session).not.toContain(reads.groups("provider").version());
 
-    // The drilldown stands on a session, and the Quota tab draws none of it, so
-    // its answer is not in the version this body rebuilds on.
-    const quota = panelVersion(harness.surface, false);
-    expect(quota).not.toContain(harness.surface.reads.session("ses_root").version());
-    expect(quota).not.toContain(harness.surface.reads.project("proj_1").version());
-    expect(quota).not.toContain(harness.surface.reads.usageActivity.version());
-    expect(quota).not.toContain(harness.surface.reads.groups("provider").version());
+    // Models draws its ranking and nothing of the drilldown's.
+    showTab(harness, "models");
+    const models = panelVersion(harness.surface, false);
+    expect(models).toContain(reads.groups("model").version());
+    expect(models).not.toContain(reads.usageActivity.version());
 
-    // On the tab that draws it, the session's own answer is in it.
-    harness.surface.selectTab("analytics");
+    // Analytics at its first level draws the grouped answer instead.
+    showTab(harness, "analytics");
     const analytics = panelVersion(harness.surface, false);
-    expect(analytics).toContain(harness.surface.reads.session("ses_root").version());
-    expect(analytics).toContain(harness.surface.reads.usageActivity.version());
+    expect(analytics).toContain(reads.groups("provider").version());
   });
 });
 
@@ -845,7 +879,7 @@ describe("the panel's memo version and what it covers", () => {
  * reader of a failed refresh sees.
  */
 async function renderQuotaAfterFailedRefresh(harness: ReturnType<typeof createHarness>) {
-  harness.surface.selectTab("quota");
+  showTab(harness, "quota");
   renderPanel(harness.surface, harness.view, PANEL_PROPS);
   await harness.settleReads();
   harness.surface.retry();
@@ -939,7 +973,7 @@ describe("the Quota tab's read states", () => {
     ];
     for (const [enabledProviders, message] of branches) {
       const harness = createHarness({}, {}, { quota: noCardQuota(enabledProviders) });
-      harness.surface.selectTab("quota");
+      showTab(harness, "quota");
       renderPanel(harness.surface, harness.view, PANEL_PROPS);
       await harness.settleReads();
       const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
@@ -963,7 +997,7 @@ describe("the Quota tab's read states", () => {
       // list although the answer is neither empty nor stale.
       { visibility: { hiddenCards: ["github-copilot", "openai"], hiddenRows: [] } },
     );
-    harness.surface.selectTab("quota");
+    showTab(harness, "quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
@@ -981,7 +1015,7 @@ describe("the Quota tab's read states", () => {
 
   it("announces the read it is waiting for, before any answer lands", () => {
     const harness = createHarness();
-    harness.surface.selectTab("quota");
+    showTab(harness, "quota");
     const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
 
     const loaders = nodesOf(tree, "loader");
@@ -1028,7 +1062,7 @@ describe("the dates the panel draws", () => {
         quota: { utcOffsets: AHEAD_ONE_HOUR },
       },
     );
-    harness.surface.selectTab("quota");
+    showTab(harness, "quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
@@ -1053,7 +1087,7 @@ describe("the dates the panel draws", () => {
         },
       },
     );
-    harness.surface.selectTab("quota");
+    showTab(harness, "quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
@@ -1063,7 +1097,7 @@ describe("the dates the panel draws", () => {
 
   it("labels a usage bucket as v1.4.0's chart did, in the payload's zone", async () => {
     const harness = createHarness({ usage: usageWithTable() });
-    harness.surface.selectTab("usage");
+    showTab(harness, "usage");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
@@ -1112,7 +1146,7 @@ describe("the dates the panel draws", () => {
         },
       },
     );
-    harness.surface.selectTab("quota");
+    showTab(harness, "quota");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
 
@@ -1135,7 +1169,7 @@ describe("the dates the panel draws", () => {
       {},
       { windowOffset: 7200 },
     );
-    harness.surface.selectTab("usage");
+    showTab(harness, "usage");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     // Three frames: one report, because a server that never sends a table is one fact.
@@ -1387,24 +1421,28 @@ describe("the settings page's search entries", () => {
     expectEveryEntryRevealed(await render(harness));
   });
 
-  it("names the panel's own visibility rows apart from the settings entries", async () => {
+  it("draws none of those rows itself, so the page owns every id", async () => {
+    // Visibility and display lived on the settings page and nowhere else in
+    // 1.4.0 (`74e8fcfd:src/ui/views/settings.tsx:361-410`); the panel's own
+    // Visibility tab is gone, and with it the second set of row ids.
     const harness = createHarness();
-    harness.surface.selectTab("settings");
-    renderPanel(harness.surface, harness.view, PANEL_PROPS);
-    await harness.settleReads();
-    renderPanel(harness.surface, harness.view, PANEL_PROPS);
-    // The ids the panel's Visibility tab carries, before the page draws any.
-    const panelIds = hostUi.recordedSettingsRowIds();
-    expect(panelIds.length).toBeGreaterThan(0);
+    for (const tab of ["quota", "usage", "analytics", "models"] as const) {
+      showTab(harness, tab);
+      renderPanel(harness.surface, harness.view, PANEL_PROPS);
+      await harness.settleReads();
+      renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    }
+    expect(hostUi.recordedSettingsRowIds()).toEqual([]);
 
+    // The page draws every entry's row, and no row is drawn twice.
+    const rendered = new Set<string>();
     renderSettingsPage(harness.surface, harness.view);
     await harness.settleReads();
-    renderSettingsPage(harness.surface, harness.view);
-
-    // One id belongs to one surface: a search result scrolls to the page's row
-    // and not to whichever of the two mounted first.
-    const entryIds = new Set(settingsEntries.map((entry) => entry.id));
-    expect(panelIds.filter((id) => entryIds.has(id))).toEqual([]);
+    for (const id of hostUi.recordedSettingsRowIds()) {
+      expect(rendered.has(id), `row ${id} drawn twice`).toBe(false);
+      rendered.add(id);
+    }
+    expectEveryEntryRevealed(rendered);
   });
 
   it("says why the provider list is empty, failed and empty being different facts", async () => {
@@ -1440,6 +1478,213 @@ describe("the settings page's search entries", () => {
   });
 });
 
+/* The panel's navigation ---------------------------------------------------- */
+
+/** The props an `ui.iconButton` drew with. */
+interface IconButtonProps {
+  readonly label?: string;
+  readonly pressed?: boolean;
+  readonly onPress?: () => void;
+}
+
+function iconButtonProps(node: FakeNode): IconButtonProps {
+  return node.args[0] as IconButtonProps;
+}
+
+/** The props a `ui.segmented` drew with: its items, its pick and its name. */
+interface SegmentedProps {
+  readonly key?: string;
+  readonly label?: string;
+  readonly value?: string;
+  readonly items?: { readonly id: string; readonly label: string }[];
+  readonly onChange?: (event: { value?: string }) => void;
+}
+
+function segmentedProps(node: FakeNode): SegmentedProps {
+  return node.args[0] as SegmentedProps;
+}
+
+/** The segmented control with a key, from a rendered tree. */
+function controlOf(tree: unknown, key: string): SegmentedProps {
+  const node = nodesOf(tree, "segmented").find(
+    (candidate) => segmentedProps(candidate).key === key,
+  );
+  if (node === undefined) throw new Error(`no segmented control keyed "${key}" in the tree`);
+  return segmentedProps(node);
+}
+
+/** Picks one item of a segmented control, as a press on it does. */
+function pick(tree: unknown, key: string, value: string): void {
+  controlOf(tree, key).onChange?.({ value });
+}
+
+/** Presses the icon button whose accessible name is `label`. */
+function pressIcon(tree: unknown, label: string): void {
+  const node = nodesOf(tree, "iconButton").find(
+    (candidate) => iconButtonProps(candidate).label === label,
+  );
+  if (node === undefined) throw new Error(`no icon button named "${label}"`);
+  iconButtonProps(node).onPress?.();
+}
+
+/** Whether a tree draws a control keyed `key`. */
+function hasControl(tree: unknown, key: string): boolean {
+  return nodesOf(tree, "segmented").some((node) => segmentedProps(node).key === key);
+}
+
+describe("the panel's navigation", () => {
+  it("puts the two section icons and the section's peer row in 1.4.0's order", async () => {
+    const harness = createHarness();
+    const tree = await renderPanelSettled(harness);
+
+    // The topbar's brand nav: Quota, then Analytics (`74e8fcfd:src/native/panel.tsx:228-269`).
+    const icons = nodesOf(tree, "iconButton").map(iconButtonProps);
+    expect(icons.map((icon) => icon.label)).toEqual(["Quota", "Analytics"]);
+    // 1.4.0 marked the section a route is in on the button itself: `aria-current`
+    // for Quota (`:241-247`), `data-section-active` for the analytics group
+    // (`:255-258`). Contract 1.21 carries that as a button's `pressed` state.
+    expect(icons[0]?.pressed).toBe(true);
+    expect(icons[1]?.pressed).toBe(false);
+
+    // The Quota group's own peers, named as 1.4.0's `<nav>` was
+    // (`74e8fcfd:src/ui/components/analytics-tabs.tsx:80`).
+    const quotaTabs = controlOf(tree, "quota-tabs");
+    expect(quotaTabs.label).toBe("Quota views");
+    expect(quotaTabs.items?.map((item) => item.label)).toEqual(["Quota", "Usage"]);
+    expect(quotaTabs.value).toBe("quota");
+    expect(hasControl(tree, "analytics-tabs")).toBe(false);
+  });
+
+  it("switches groups from an icon, and shows that group's peer row", async () => {
+    const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
+    const quota = await renderPanelSettled(harness);
+
+    pressIcon(quota, "Analytics");
+    expect(harness.surface.router.route()).toEqual({ name: "analytics" });
+    const analytics = await renderPanelSettled(harness);
+
+    const icons = nodesOf(analytics, "iconButton").map(iconButtonProps);
+    expect(icons[0]?.pressed).toBe(false);
+    expect(icons[1]?.pressed).toBe(true);
+    // 1.4.0's Analytics row, in its own words and order
+    // (`74e8fcfd:src/ui/components/analytics-tabs.tsx:40-66`).
+    const analyticsTabs = controlOf(analytics, "analytics-tabs");
+    expect(analyticsTabs.label).toBe("Analytics views");
+    expect(analyticsTabs.items?.map((item) => item.label)).toEqual(["Analytics", "Models"]);
+    expect(analyticsTabs.value).toBe("analytics");
+    expect(hasControl(analytics, "quota-tabs")).toBe(false);
+
+    // And back, from the group's own first icon: Quota is one press away.
+    pressIcon(analytics, "Quota");
+    expect(harness.surface.router.route()).toEqual({ name: "quota" });
+  });
+
+  it("switches the peer row's routes, and keeps the Usage range on its own route", async () => {
+    const harness = createHarness();
+    const quota = await renderPanelSettled(harness);
+
+    pick(quota, "quota-tabs", "usage");
+    // `/usage` without a range read `current` (`74e8fcfd:src/ui/routing.ts:106`).
+    expect(harness.surface.router.route()).toEqual({ name: "usage", usageRange: "current" });
+    const usage = await renderPanelSettled(harness);
+    expect(controlOf(usage, "quota-tabs").value).toBe("usage");
+
+    // The Usage range belongs to that route and no other: off it, 1.4.0's own
+    // Usage href fell back to `current`
+    // (`74e8fcfd:src/ui/components/analytics-tabs.tsx:88-91`), so leaving the
+    // tab and coming back opens it at the start of its own vocabulary again.
+    harness.surface.router.setUsageRange("30d");
+    expect(harness.surface.router.usageRange()).toBe("30d");
+    const remembered = await renderPanelSettled(harness);
+    pick(remembered, "quota-tabs", "quota");
+    expect(harness.surface.router.route()).toEqual({ name: "quota" });
+    expect(harness.surface.router.usageRange()).toBe("current");
+    const back = await renderPanelSettled(harness);
+    pick(back, "quota-tabs", "usage");
+    expect(harness.surface.router.route()).toEqual({ name: "usage", usageRange: "current" });
+
+    // The Analytics row opens its own two, and says which one it is on.
+    showTab(harness, "analytics");
+    const row = await renderPanelSettled(harness);
+    pick(row, "analytics-tabs", "models");
+    expect(harness.surface.router.route()).toEqual({ name: "models" });
+    const models = await renderPanelSettled(harness);
+    expect(controlOf(models, "analytics-tabs").value).toBe("models");
+  });
+
+  it("draws the Analytics range only where it scopes the route", async () => {
+    const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
+    // Quota and Usage are not range-scoped, so neither draws the selector
+    // (`74e8fcfd:src/ui/routing.ts:235-237`).
+    expect(hasControl(await renderPanelSettled(harness), "range")).toBe(false);
+    showTab(harness, "usage");
+    expect(hasControl(await renderPanelSettled(harness), "range")).toBe(false);
+
+    showTab(harness, "analytics");
+    const analytics = await renderPanelSettled(harness);
+    const range = controlOf(analytics, "range");
+    // 1.4.0 named the control "Time range" (`74e8fcfd:src/native/panel.tsx:241`).
+    expect(range.label).toBe("Time range");
+    expect(range.value).toBe("7d");
+    pick(analytics, "range", "30d");
+    expect(harness.surface.router.range()).toBe("30d");
+
+    // And the project level keeps it, as `routeUsesRange` did for `project`.
+    harness.surface.router.open({ name: "project", projectId: "proj_1" });
+    const project = await renderPanelSettled(harness);
+    expect(controlOf(project, "range").value).toBe("30d");
+  });
+
+  it("opens the settings page from the topbar, as the gear did", async () => {
+    const harness = createHarness();
+    const tree = await renderPanelSettled(harness);
+    // 1.4.0's gear called the host's own `onOpenSettings`
+    // (`74e8fcfd:src/native/panel.tsx:283-291`), which opened the settings page
+    // the plugin registered (`74e8fcfd:src/native/gui.tsx:95`).
+    const settingsButton = nodesOf(tree, "button").find(
+      (node) => (node.args[0] as { text?: string }).text === "Settings",
+    );
+    expect(settingsButton).toBeDefined();
+    (settingsButton?.args[0] as { onPress: () => void }).onPress();
+    expect(harness.settingsPages()).toEqual(["opencode-quota-gui"]);
+    // Not a route: the panel stays where it was.
+    expect(harness.surface.router.route()).toEqual({ name: "quota" });
+  });
+
+  it("reaches neither detail page, and draws no page for them", async () => {
+    // Every door the panel has, from every place it can stand: the two section
+    // icons and both peer rows.
+    const opened = new Set<string>();
+    for (const tab of ["quota", "usage", "analytics", "models"] as const) {
+      const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
+      showTab(harness, tab);
+      const tree = await renderPanelSettled(harness);
+      for (const icon of nodesOf(tree, "iconButton").map(iconButtonProps)) {
+        if (icon.label === "Quota") opened.add("quota");
+        if (icon.label === "Analytics") opened.add("analytics");
+      }
+      // The two peer rows are the doors that name a route; the range, dimension
+      // and order controls beside them pick a value, not a place.
+      for (const key of ["quota-tabs", "analytics-tabs"]) {
+        if (!hasControl(tree, key)) continue;
+        for (const item of controlOf(tree, key).items ?? []) opened.add(item.id);
+      }
+    }
+    // The routes those doors open are the panel's own four; the project and the
+    // session are the drilldown's, and neither detail page is a door's.
+    expect([...opened].sort()).toEqual(["analytics", "models", "quota", "usage"]);
+
+    // A detail route draws the frame and no page: nothing invented stands in for
+    // the view W5 brings.
+    const harness = createHarness();
+    harness.surface.router.open({ name: "provider", identity: { kind: "known", id: "anthropic" } });
+    const detail = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(nodesOf(detail, "virtualList")).toEqual([]);
+    expect(nodesOf(detail, "loader")).toEqual([]);
+    expect(textsOf(detail)).toEqual(["Quota & Usage"]);
+  });
+});
+
 /* Analytics, Models and the drilldown -------------------------------------- */
 
 /**
@@ -1451,7 +1696,7 @@ describe("the settings page's search entries", () => {
  * waits on time; a settle is an awaited promise and a frame is a call.
  */
 async function renderPanelSettled(harness: ReturnType<typeof createHarness>) {
-  const key = () => `panel-${harness.surface.state.tab}`;
+  const key = () => `panel-${harness.surface.router.route().name}`;
   let tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
   for (let pass = 0; pass < 6; pass += 1) {
     const before = harness.view.versionOf(key());
@@ -1470,7 +1715,7 @@ describe("the Analytics and Models tabs", () => {
     const quotaTab = await renderPanelSettled(harness);
     expect(textsOf(quotaTab)).toContain("Monthly");
 
-    harness.surface.selectTab("analytics");
+    showTab(harness, "analytics");
     const analytics = await renderPanelSettled(harness);
     expect(shapeOf(analytics)).not.toBe(shapeOf(quotaTab));
 
@@ -1485,7 +1730,7 @@ describe("the Analytics and Models tabs", () => {
     // A child is drawn only once its parent row is open.
     expect(texts).not.toContain("gpt-5");
 
-    harness.surface.selectTab("models");
+    showTab(harness, "models");
     const models = await renderPanelSettled(harness);
     expect(shapeOf(models)).not.toBe(shapeOf(analytics));
     expect(harness.requests()).toContain('groups:{"range":"7d","dimension":"model"}');
@@ -1494,7 +1739,7 @@ describe("the Analytics and Models tabs", () => {
 
   it("orders the ranking by the state's own sort", async () => {
     const harness = createHarness();
-    harness.surface.selectTab("models");
+    showTab(harness, "models");
     const cost = await renderPanelSettled(harness);
     const byCost = textsOf(cost);
     // claude-sonnet costs $4 against gpt-5's $0.40, so cost ranks it first.
@@ -1509,7 +1754,7 @@ describe("the Analytics and Models tabs", () => {
 
   it("draws a grouped row's children only while it is open, and the version says so", async () => {
     const harness = createHarness();
-    harness.surface.selectTab("analytics");
+    showTab(harness, "analytics");
     const closed = await renderPanelSettled(harness);
     const closedVersion = harness.view.versionOf("panel-analytics");
     const closedBuilds = harness.view.buildCount("panel-analytics");
@@ -1533,12 +1778,12 @@ describe("the Analytics and Models tabs", () => {
 describe("the project › session › activity drilldown", () => {
   it("walks the levels, reads what each one draws, and the back path restores it", async () => {
     const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
-    harness.surface.selectTab("analytics");
+    showTab(harness, "analytics");
     const overview = await renderPanelSettled(harness);
-    expect(harness.surface.state.drilldown.level).toBe("projects");
+    expect(harness.surface.router.route()).toEqual({ name: "analytics" });
 
     press(overview, "Open this project");
-    expect(harness.surface.state.drilldown).toEqual({ level: "project", projectId: "proj_1" });
+    expect(harness.surface.router.route()).toEqual({ name: "project", projectId: "proj_1" });
     const project = await renderPanelSettled(harness);
     expect(harness.requests()).toContain('project:{"projectId":"proj_1","range":"7d"}');
     const projectTexts = textsOf(project);
@@ -1547,10 +1792,10 @@ describe("the project › session › activity drilldown", () => {
     expect(projectTexts).not.toContain("Usage activity");
 
     press(project, "Open this session");
-    expect(harness.surface.state.drilldown).toEqual({
-      level: "session",
-      projectId: "proj_1",
+    expect(harness.surface.router.route()).toEqual({
+      name: "session",
       sessionId: "ses_root",
+      projectId: "proj_1",
     });
     const session = await renderPanelSettled(harness);
     expect(harness.requests()).toContain('session:{"sessionId":"ses_root"}');
@@ -1561,39 +1806,39 @@ describe("the project › session › activity drilldown", () => {
     // The recorded activity is the account's, named as such.
     expect(sessionTexts).toContain("Recorded for this card, over the range.");
 
-    harness.surface.drilldownBack();
-    expect(harness.surface.state.drilldown).toEqual({ level: "project", projectId: "proj_1" });
+    harness.surface.router.back();
+    expect(harness.surface.router.route()).toEqual({ name: "project", projectId: "proj_1" });
     const backTexts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
     expect(backTexts).toContain("Root session");
     expect(backTexts).not.toContain("Usage activity");
     // The cached project answer is the one drawn, so going back re-reads nothing.
     expect(harness.countOf("project")).toBe(1);
 
-    harness.surface.drilldownBack();
-    expect(harness.surface.state.drilldown).toEqual({ level: "projects" });
+    harness.surface.router.back();
+    expect(harness.surface.router.route()).toEqual({ name: "analytics" });
     expect(textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS))).toContain("Projects");
   });
 
   it("re-reads each level's answer when the range changes", async () => {
     const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
-    harness.surface.selectTab("analytics");
+    showTab(harness, "analytics");
     await renderPanelSettled(harness);
     harness.forgetRequests();
-    harness.surface.setRange("30d");
+    harness.surface.router.setRange("30d");
     await renderPanelSettled(harness);
     expect(harness.requests()).toContain('groups:{"range":"30d","dimension":"provider"}');
 
-    harness.surface.openProject("proj_1");
+    harness.surface.router.open({ name: "project", projectId: "proj_1" });
     await renderPanelSettled(harness);
     harness.forgetRequests();
-    harness.surface.setRange("7d");
+    harness.surface.router.setRange("7d");
     await renderPanelSettled(harness);
     expect(harness.requests()).toContain('project:{"projectId":"proj_1","range":"7d"}');
 
-    harness.surface.openSession("ses_root");
+    harness.surface.router.open({ name: "session", sessionId: "ses_root", projectId: "proj_1" });
     await renderPanelSettled(harness);
     harness.forgetRequests();
-    harness.surface.setRange("24h");
+    harness.surface.router.setRange("24h");
     await renderPanelSettled(harness);
     expect(harness.requests()).toContain('usageActivity:{"range":"24h"}');
   });
@@ -1602,7 +1847,7 @@ describe("the project › session › activity drilldown", () => {
 describe("the new reads' topics", () => {
   it("refreshes a grouped, project or activity answer only on activity", async () => {
     const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
-    harness.surface.selectTab("analytics");
+    showTab(harness, "analytics");
     await renderPanelSettled(harness);
     expect(harness.countOf("groups")).toBe(1);
 
@@ -1624,7 +1869,7 @@ describe("the new reads' topics", () => {
     expect(harness.countOf("groups")).toBe(1);
 
     // The project level's answer follows the same rule on its own read.
-    harness.surface.openProject("proj_1");
+    harness.surface.router.open({ name: "project", projectId: "proj_1" });
     await renderPanelSettled(harness);
     harness.forgetRequests();
     await renderPanelSettled(harness);
@@ -1634,7 +1879,7 @@ describe("the new reads' topics", () => {
     expect(harness.countOf("project")).toBe(1);
 
     // And so does the recorded activity the session level ends with.
-    harness.surface.openSession("ses_root");
+    harness.surface.router.open({ name: "session", sessionId: "ses_root", projectId: "proj_1" });
     await renderPanelSettled(harness);
     harness.forgetRequests();
     harness.tokens.invalidate({ topic: "settings.changed", at: 5 });

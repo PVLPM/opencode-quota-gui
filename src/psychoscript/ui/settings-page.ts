@@ -6,9 +6,10 @@
  * by its id. Every entry below names a `ui.settingsRow` this page draws — a
  * test asserts it, because an entry whose id no row carries reveals nothing.
  *
- * It is also the only surface that carries those ids: the panel's Visibility
- * tab draws the same controls under ids of its own, so a search result scrolls
- * here rather than to whichever of the two drew first.
+ * It is also the only surface that carries those ids, and the only one that
+ * draws the controls: 1.4.0 kept display and visibility on this page and nowhere
+ * else (`74e8fcfd:src/ui/views/settings.tsx:361-410`), so the panel draws none of
+ * them and a search result has nowhere else to land.
  */
 import type { JsonValue, SettingsSnapshot } from "../../contracts/dashboard.js";
 import {
