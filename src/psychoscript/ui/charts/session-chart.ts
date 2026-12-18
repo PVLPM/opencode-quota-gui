@@ -123,7 +123,11 @@ export interface SessionChartPalette {
   context: string;
   /** `--qg-chart-own`: the own-cumulative area and its dashed line. */
   own: string;
-  /** `--qg-chart-total`: the tree-cumulative area and its dashed line. */
+  /**
+   * `--qg-chart-total`: the tree-cumulative area and its dashed line. 1.4.0 set that
+   * variable to a fixed orange, `#ff8904` (`74e8fcfd:src/ui/styles.css:57`), which is
+   * the ink the note and the figure's name call orange.
+   */
   tree: string;
   /** `--qg-chart-rate`: the cache-rate line and its points. */
   rate: string;
@@ -691,7 +695,7 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
     legend,
     ...(trailingTree > 0
       ? {
-          note: `Descendants added ${formatExactCount(trailingTree)} tokens after the last main session step; the Session tree line ends there. Tree total tokens in the summary is the final total.`,
+          note: `Descendants added ${formatExactCount(trailingTree)} tokens after the last main session step; the orange Session tree line ends there. Tree total tokens in the summary is the final total.`,
         }
       : {}),
     ...(geometry.stepCount === 0
@@ -720,7 +724,7 @@ function figureLabel(
       : "for this session";
   const trailing =
     trailingTree > 0
-      ? " The Session tree line ends at the last step shown; descendants that ran later are counted only in the final tree total in the summary."
+      ? " The orange Session tree line ends at the last step shown; descendants that ran later are counted only in the final tree total in the summary."
       : "";
   return (
     `Step series for ${snapshot.focusSessionId}: ${variant === "main" ? "main-session" : "focus-session"} ` +

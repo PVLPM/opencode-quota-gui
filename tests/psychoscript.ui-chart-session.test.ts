@@ -708,6 +708,11 @@ describe("the session chart's model", () => {
     expect(model.note).toContain(formatExactCount(missed));
     expect(model.note).toContain("Session tree line ends there");
     expect(model.label).toContain("descendants that ran later");
+    // Both sentences name the line's ink, as 1.4.0's did: the tree series was a fixed
+    // orange (`74e8fcfd:src/ui/styles.css:57`), and the note said so
+    // (`src/ui/components/session-chart.tsx:404`, `:823-830`).
+    expect(model.note).toContain("the orange Session tree line ends there");
+    expect(model.label).toContain("The orange Session tree line ends at the last step shown");
     // The final step's reading reports the final tree total, and says why.
     expect(model.readings.at(-1)?.series).toEqual(
       expect.arrayContaining([
