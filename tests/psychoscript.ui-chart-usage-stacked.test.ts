@@ -986,7 +986,7 @@ describe("the Analytics range chart's surface", () => {
     // `sr-only` name (`74e8fcfd:src/ui/components/estimate.tsx:30-46`). A `help`
     // tooltip opens under the pointer only (`opencode.d.ts:702`) and the host reports
     // no focus event to open it on (`opencode.d.ts:220`), so the explanation is the
-    // Tab stop's own name (`opencode.d.ts:928-929`) and the value stays printed.
+    // Tab stop's own name (`opencode.d.ts:929-930`) and the value stays printed.
     const stops = explained(view.render(model));
     expect(stops).toHaveLength(1);
     expect(propsOf(stops[0]!).label).toBe(`${cost?.label}. ${cost?.title}`);
@@ -1226,7 +1226,7 @@ describe("the Analytics range chart's emphasis", () => {
       const props = propsOf(badge);
       // 1.4.0's badge was a `<button aria-pressed>` (`74e8fcfd:src/ui/styles.css:1838-1851`):
       // a control, so a reader is told it is one and a Tab reaches it. The host's focus
-      // is opt-in and its role is declared, not inferred (`opencode.d.ts:928-929`,
+      // is opt-in and its role is declared, not inferred (`opencode.d.ts:929-930`,
       // `:154`), so a badge with a press and a pin but neither is pointer-only.
       expect(props.role).toBe("button");
       expect(props.focusable).toBe(true);

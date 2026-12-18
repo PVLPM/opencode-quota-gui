@@ -118,7 +118,7 @@ export interface ChartFigure {
    * `usage-chart.tsx:214-219`). Here they are one slot, so a title may explain a
    * figure printed in full — the API-equivalent estimate is not abbreviated, it is
    * estimated — and it is the value's hover text as well as the name of the figure's
-   * keyboard stop (`opencode.d.ts:702`, `:928-929`).
+   * keyboard stop (`opencode.d.ts:702`, `:929-930`).
    */
   title?: string;
   /** A qualification that belongs beside the figure, never in it. */
@@ -268,7 +268,7 @@ function figureNode(figure: ChartFigure): UiNode {
     // — `UiEventKind` lists none (`opencode.d.ts:220`), and `helpOpen` is a value the
     // frame sets rather than something focus can drive (`opencode.d.ts:706-709`) —
     // so the name carries the explanation, on a box that takes focus
-    // (`opencode.d.ts:928-929`).
+    // (`opencode.d.ts:929-930`).
     figure.title === undefined
       ? value
       : ui.box(
@@ -305,12 +305,13 @@ function legendEntry(item: ChartLegendItem): UiNode {
   const control = item.onPress !== undefined || item.onHover !== undefined;
   const interaction: UiBoxProps = {
     // 1.4.0's badge was a `<button aria-pressed>`
-    // (`74e8fcfd:src/ui/styles.css:1838-1851`), so an entry that answers the pointer
-    // says it is a control and takes focus. Neither is inferred from the handlers: a
-    // role is declared (`opencode.d.ts:154`) and focus is opt-in
-    // (`opencode.d.ts:928-929`), and a focusable control is pressed on Space as the
-    // pointer presses it (`opencode.d.ts:1303-1310`) — which is how the keyboard pins
-    // a category, and how 1.4.0's badge emphasised one on focus.
+    // (`74e8fcfd:src/ui/styles.css:1838-1851`): an entry that answers the pointer is
+    // a control, so it says it is one and takes focus. Neither follows from its
+    // handlers — a role is declared (`opencode.d.ts:154`, `:698`) and focus is opt-in
+    // (`opencode.d.ts:929-930`) — and without them a badge with a press, a name and a
+    // pin was read as a plain row and skipped by Tab. Space pressing a focused control
+    // is a frame's `focusGroup` (`opencode.d.ts:1303-1310`), which this legend does
+    // not set; the stop is what makes the entry itself reachable and named.
     ...(control ? { role: "button" as Role, focusable: true } : {}),
     ...(item.onPress === undefined ? {} : { onPress: item.onPress }),
     ...(item.onHover === undefined ? {} : { onHover: item.onHover }),
