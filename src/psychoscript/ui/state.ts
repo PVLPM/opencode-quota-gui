@@ -49,8 +49,10 @@ export interface TopicRead<Result> {
    *
    * It is what a route change does to the reads the place the panel left behind
    * was still waiting for: the answer is not the next route's to draw, so its
-   * settle finds a newer request and neither draws nor asks for a redraw, and the
-   * read is idle again for the frame that draws it next.
+   * settle finds a newer request and neither draws nor asks for a redraw. A read
+   * that had already answered keeps that answer and asks for nothing when the
+   * route comes back; one that had never answered is idle again for the frame
+   * that draws it next.
    */
   abandon(): void;
   /** A `view.Memo` version covering the read's topics and its own attempts. */
@@ -173,17 +175,22 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     },
 
     abandon() {
-      // Only a request that has never answered is dropped: a settled read keeps
-      // its answer *and* its `startedFor`, so coming back to it costs no request
-      // — the one duplicate the read's own bookkeeping could otherwise allow.
-      if (!inFlight || status === "ready" || status === "failed") return;
+      // Nothing in flight is nothing to drop.
+      if (!inFlight) return;
       // The generation is the whole abort this seam has. `Server.RpcAsync` takes
       // no signal (`opencode.d.ts:9887`, `ServerRequestOptions` `:8253-8273`), so
       // a request already sent cannot be called back; a newer generation is what
-      // makes its answer unreadable when it lands.
+      // makes its answer unreadable when it lands, so it neither stores nor
+      // asks for a redraw.
       request += 1;
       inFlight = false;
       inFlightEpoch = undefined;
+      // A read that has answered keeps its answer *and* its `startedFor` — a
+      // refetch is dropped here, not the data under it, so coming back to the
+      // route costs no request while what it holds is current. A read that has
+      // never answered drops both: its answer is not the next frame's to draw,
+      // and the frame that draws it next asks again.
+      if (settled()) return;
       startedFor = undefined;
       status = "idle";
     },

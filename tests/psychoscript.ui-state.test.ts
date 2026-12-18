@@ -240,6 +240,63 @@ describe("a read across a server switch", () => {
   });
 });
 
+describe("a read a route change abandons", () => {
+  it("drops an in-flight refetch and keeps the answer it already has", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.status()).toBe("ready");
+    expect(rig.redraws()).toBe(1);
+
+    // A token moves while the panel still draws this read: the answer stays
+    // drawable and a refetch starts beside it — `status` stays "ready"
+    // (`src/psychoscript/ui/state.ts:122`).
+    rig.tokens.bumpAll();
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    expect(quota.status()).toBe("ready");
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+
+    // The route moves away, so the refetch nothing draws any more is dropped.
+    quota.abandon();
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_B);
+    // Its answer belongs to no view now: the settle finds a newer generation, so
+    // it neither stores the answer nor asks for a redraw.
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+    expect(quota.status()).toBe("ready");
+    expect(rig.redraws()).toBe(1);
+
+    // Coming back costs no request: the read still holds a current answer, and
+    // the dropped request's topics are what its `startedFor` already covers.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    expect(quota.status()).toBe("ready");
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+  });
+
+  it("still drops a request that never answered, so the next frame asks again", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    expect(quota.status()).toBe("loading");
+
+    quota.abandon();
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.data()).toBeUndefined();
+    expect(quota.status()).toBe("idle");
+    expect(rig.redraws()).toBe(0);
+
+    // Nothing has answered, so the next frame that draws the read asks again.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_B);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(quota.status()).toBe("ready");
+    expect(rig.redraws()).toBe(1);
+  });
+});
+
 describe("the per-key read cache", () => {
   it("keeps every session a frame asked for, so the next frame requests none", async () => {
     const rig = createRig();
