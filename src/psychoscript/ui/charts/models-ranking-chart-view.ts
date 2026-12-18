@@ -207,6 +207,7 @@ function legendBadge(item: ModelChartLegendItem, controls: BadgeControls): Chart
     selected: controls.pinned() === item.seriesKey,
     ...(item.value === undefined ? {} : { value: item.value }),
     ...(item.logoKey === undefined ? {} : { logoKey: item.logoKey }),
+    ...(item.logoGutter === undefined ? {} : { logoGutter: item.logoGutter }),
     ...(item.help === undefined ? {} : { help: item.help }),
     ...(item.ariaLabel === undefined ? {} : { ariaLabel: item.ariaLabel }),
     onHover: (event: UiEvent) => {

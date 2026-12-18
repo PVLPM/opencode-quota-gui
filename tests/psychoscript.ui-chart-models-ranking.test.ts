@@ -572,8 +572,14 @@ describe("the Models page's chart model", () => {
     expect(model.dimension).toBe("provider");
     expect(model.legend[0]?.logoKey).toBe(resolveProviderPresentation("anthropic").logoKey);
     expect(model.legend[1]?.logoKey).toBe(resolveProviderPresentation("openai").logoKey);
-    // The aggregate has no identity, so it keeps the swatch.
+    // The aggregate has no provider identity, so it keeps the mark's column empty
+    // rather than doing without it (`model-usage-chart.tsx:299-301`).
     expect(model.legend.at(-1)?.logoKey).toBeUndefined();
+    expect(model.legend.at(-1)?.logoGutter).toBe(true);
+    // Nothing else takes the gutter: an entity with a mark draws the mark.
+    expect(model.legend.filter((entry) => entry.logoGutter === true)).toHaveLength(1);
+    // A model grouping has no mark column at all, so nothing reserves it.
+    expect(modelOf().legend.some((entry) => entry.logoGutter === true)).toBe(false);
     expect(model.title).toBe("Usage by provider");
   });
 
@@ -1177,6 +1183,65 @@ describe("the Models page's chart surface", () => {
     expect(figure.image).toEqual({ id: 1 });
     expect(figure.label).toBe(model.label);
     expect(figure.label).toContain("Stacked token usage by model, with API-equivalent cost");
+    view.dispose();
+  });
+
+  it("draws a badge's swatch and its provider's mark, and keeps Other's empty gutter", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(
+      snapshotOf({
+        dimension: "provider",
+        series: [
+          entity("anthropic", OPUS_BUCKETS),
+          entity("openai", CODEX_BUCKETS),
+          other(OTHER_BUCKETS),
+        ],
+      }),
+    );
+    // The row the frame drew for one entry, found by the key the legend gave it.
+    const badgeOf = (tree: unknown, index: number) =>
+      allOf(tree, "row").find((node) =>
+        node.args.some(
+          (arg) => (arg as { key?: unknown } | undefined)?.key === model.legend[index]!.key,
+        ),
+      )!;
+    const tree = view.render(model);
+
+    // 1.4.0 drew both marks, the swatch first (`model-usage-chart.tsx:290-302`): the
+    // swatch is the series' own ink and the mark says which provider it is.
+    const first = childrenOf(badgeOf(tree, 0));
+    expect(propsOf(first[0]!).key).toBe("swatch");
+    expect(propsOf(first[0]!).fill).toBe(model.legend[0]!.fill);
+    expect(first[1]!.kind).toBe("icon");
+    expect(first[1]!.args[0]).toBe(resolveProviderPresentation("anthropic").logoKey);
+    // 14 px in the chrome's muted ink (`74e8fcfd:src/ui/styles.css:2003-2007`).
+    expect(propsOf(first[1]!).size).toBe(14);
+    expect(propsOf(first[1]!).color).toBe("text-muted");
+    expect(propsOf(first[2]!).key).toBe("label");
+
+    // The aggregate has no provider identity, so it keeps the column and drops the mark
+    // (`styles.css:2009-2012`): the labels still start at one edge.
+    const aggregate = childrenOf(badgeOf(tree, model.legend.length - 1));
+    expect(propsOf(aggregate[1]!).key).toBe("mark-gutter");
+    expect(aggregate[1]!.kind).toBe("box");
+    expect(propsOf(aggregate[1]!).w).toBe(14);
+    expect(propsOf(aggregate[1]!).h).toBe(14);
+    expect(propsOf(aggregate[1]!).fill).toBeUndefined();
+
+    // A model grouping has no mark column at all: neither an icon nor a gutter.
+    const byModel = modelOf();
+    const modelBadge = childrenOf(
+      allOf(view.render(byModel), "row").find((node) =>
+        node.args.some(
+          (arg) => (arg as { key?: unknown } | undefined)?.key === byModel.legend[0]!.key,
+        ),
+      )!,
+    );
+    // A model grouping has no mark column at all: the slot stays empty rather than
+    // holding a gutter, so the label follows the swatch directly.
+    expect(modelBadge[1]).toBeNull();
+    expect(propsOf(modelBadge[2]!).key).toBe("label");
     view.dispose();
   });
 

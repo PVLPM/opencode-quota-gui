@@ -508,6 +508,10 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
       // The button's own name, as 1.4.0 spelled it (`model-usage-chart.tsx:211`).
       ariaLabel: `Highlight ${labelFor(entry)}, ${formatExactCount(entry.tokens.total)} tokens`,
       ...(logoKey === undefined ? {} : { logoKey }),
+      // A by-provider aggregate has no mark of its own, so it keeps the column: 1.4.0
+      // drew an empty 14 px box there (`model-usage-chart.tsx:299-301`,
+      // `src/ui/styles.css:2009-2012`) and every label started at one edge.
+      ...(logoKey === undefined && dimension === "provider" ? { logoGutter: true } : {}),
       ...(entry.kind === "other" ? { help: OTHER_TITLE } : {}),
     };
   });

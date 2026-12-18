@@ -91,7 +91,22 @@ const TICK_TEXT: UiTextProps = Object.freeze<UiTextProps>({
   noWrap: true,
   textAlign: "center",
 });
-const MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 12, color: "icon-base" });
+/**
+ * A provider's own mark in a legend entry.
+ *
+ * 1.4.0 drew it beside the swatch, 14 px in the chrome's muted ink
+ * (`74e8fcfd:src/ui/styles.css:2003-2007`): the swatch carries the series' colour,
+ * the mark says which provider the series is, and a reader needs both.
+ */
+const LOGO: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "text-muted" });
+/**
+ * The empty gutter a by-provider entry keeps where a mark would sit.
+ *
+ * The chart-only Other aggregate has no provider identity, so 1.4.0 drew an empty
+ * 14 px box in the mark's place (`74e8fcfd:src/ui/styles.css:2009-2012`): every
+ * label then starts at the same edge, whether its row has a mark or not.
+ */
+const LOGO_GUTTER: UiBoxProps = Object.freeze<UiBoxProps>({ w: 14, h: 14 });
 const EMPTY: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 4,
   pad: 8,
@@ -166,15 +181,22 @@ export interface ChartDetail {
   title?: string;
 }
 
-/** One legend entry: a swatch — or a provider's own mark — and its figures. */
+/** One legend entry: a swatch — and, by provider, a mark beside it — and its figures. */
 export interface ChartLegendItem {
   key: string;
   label: string;
   value?: string;
-  /** The swatch's ink; a provider entry draws `logoKey` instead. */
+  /** The swatch's ink, which every entry draws. */
   fill: Color;
   /** A provider's logo key, as `resolveProviderPresentation` names it. */
   logoKey?: string;
+  /**
+   * Keeps the mark's column when the entry is by provider and has no mark of its
+   * own, as 1.4.0's `qg-legend__logo--empty` did for the Other aggregate
+   * (`74e8fcfd:src/ui/styles.css:2009-2012`). A chart that is not grouped by
+   * provider has no mark column at all, and leaves this off.
+   */
+  logoGutter?: boolean;
   /**
    * What a hover on the entry says, when the label cannot say it.
    *
@@ -300,7 +322,16 @@ export function figuresNode(key: string, figures: readonly ChartFigure[]): UiNod
   );
 }
 
-/** One legend entry: its swatch (or logo), its label and its figure. */
+/**
+ * One legend entry: its swatch, a provider's mark beside it, then its figures.
+ *
+ * The two marks are separate clues and 1.4.0 drew both
+ * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:290-302`): the swatch is the
+ * series' own colour, which is what the bar is painted with, and the mark says
+ * which provider the series is. A swatch *or* a mark would answer only one of those
+ * questions, and a by-provider aggregate that has no mark keeps the empty gutter so
+ * the labels stay in one column.
+ */
 function legendEntry(item: ChartLegendItem): UiNode {
   const control = item.onPress !== undefined || item.onHover !== undefined;
   const interaction: UiBoxProps = {
@@ -323,9 +354,14 @@ function legendEntry(item: ChartLegendItem): UiNode {
     ...(item.framed === true ? { border: "border-weak" as Color } : {}),
   };
   return ui.row(control ? LEGEND_CONTROL : LEGEND_ENTRY, { key: item.key, ...interaction }, [
-    item.logoKey === undefined
-      ? ui.box(SWATCH, { key: "swatch", fill: item.fill })
-      : ui.icon(item.logoKey, MARK, { key: "mark" }),
+    // The swatch always: it is the ink the series is drawn with.
+    ui.box(SWATCH, { key: "swatch", fill: item.fill }),
+    // Then the provider's mark, or the empty column that keeps the labels aligned.
+    item.logoKey !== undefined
+      ? ui.icon(item.logoKey, LOGO, { key: "mark" })
+      : item.logoGutter === true
+        ? ui.box(LOGO_GUTTER, { key: "mark-gutter" })
+        : null,
     ui.text(item.label, HINT, {
       key: "label",
       truncate: true,
@@ -611,4 +647,4 @@ export function axisTitles(key: string, left: string, right: string | undefined)
   ]);
 }
 
-export { AXIS_ROW, PLOT, TICK_TEXT, MARK };
+export { AXIS_ROW, PLOT, TICK_TEXT };
