@@ -216,13 +216,16 @@ function legendMark(entry: SessionLegendEntry): UiNode {
     case "hollow-square":
       return ui.box({ ...MARK, key: "swatch", border: entry.fill, borderWidth: 1.25 }, []);
     case "filled-square":
-      // `.qg-legend__mark--input` painted the 8-point glyph's background and its border
-      // the same `--qg-text-secondary` (`74e8fcfd:src/ui/styles.css:1444-1450`,
-      // `:1461-1464`), so the ring and the fill were one ink and the mark reads as the
-      // filled square alone. A border is not drawn for it: in that one ink it changes
-      // nothing where the host paints it inside the box, and widens the mark by 2.5
-      // points where the host paints it outside. 1.4.0 declared no radius for the mark,
-      // and this window's 1 point is its own; it is left as it was.
+      // `.qg-legend__mark` was an 8-point box with a 1.25-point border
+      // (`74e8fcfd:src/ui/styles.css:1444-1450`) and `.qg-legend__mark--input` painted
+      // its background the same `--qg-text-secondary` (`:1461-1464`). The reset made
+      // every box `border-box` (`74e8fcfd:src/ui/base.css:32-37`), so that border was
+      // drawn inside the 8 points and the glyph still filled all 8: the ring and the
+      // fill were one ink, and the mark reads as the filled square alone. A border is
+      // not drawn for it here — in that one ink it changes nothing where the host paints
+      // it inside the box, and widens the mark by 2.5 points where the host paints it
+      // outside. 1.4.0 declared no radius for the mark, and this window's 1 point is
+      // its own; it is left as it was.
       return ui.box({ ...MARK, key: "swatch", radius: 1, fill: entry.fill }, []);
     default:
       return ui.box({ ...SWATCH, key: "swatch", fill: entry.fill }, []);
