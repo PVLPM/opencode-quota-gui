@@ -137,6 +137,28 @@ export const PANEL_HEAD: UiBoxProps = Object.freeze<UiBoxProps>({
   align: "center",
 });
 
+/**
+ * The topbar's stale mark and the retry beside it.
+ *
+ * v1.4.0 laid the two in one inline row that wrapped
+ * (`74e8fcfd:src/native/native.css:557-562`), the mark's own line at the
+ * header's muted size with a little padding around it (`styles.css:705-712`).
+ */
+export const STALE_GROUP: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+  align: "center",
+  wrap: true,
+});
+
+/** The stale mark's line: muted, and only as wide as its words. */
+export const STALE_TEXT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 11,
+  color: "text-weak",
+  px: 4,
+  py: 2,
+  wrap: true,
+});
+
 /** A titled section inside the panel. */
 export const SECTION: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 6,

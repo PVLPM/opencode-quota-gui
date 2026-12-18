@@ -245,6 +245,15 @@ export interface ViewState {
   sort: BreakdownSort;
   /** Row keys whose detail lines are open. */
   expanded: Record<string, true>;
+  /**
+   * The provider whose peak/off-peak detail the Quota topbar has pinned open.
+   *
+   * One key, because 1.4.0's disclosures closed the one that was already open
+   * when another opened (`74e8fcfd:src/ui/components/interactive-popover.tsx:155-166`),
+   * and it lives here because a render cannot hold state that has to outlive the
+   * frame that drew the press (`opencode.d.ts:419-433`).
+   */
+  temporalOpen?: string;
   write: WriteState;
   /**
    * Bumped by every change to this state. A memo rebuilds only when its version

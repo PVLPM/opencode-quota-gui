@@ -46,6 +46,8 @@ import {
   PRESSABLE,
   SECTION,
   STACK,
+  STALE_GROUP,
+  STALE_TEXT,
   SUBTITLE,
   severityColor,
   TITLE,
@@ -74,8 +76,15 @@ import {
 } from "./model.js";
 import { clampRingPercent } from "./percent.js";
 import { analyticsTabOf, RANKING_DIMENSION, type Route, routeUsesRange } from "./router.js";
-import { ANALYTICS_DIMENSIONS, BREAKDOWN_SORTS, DIMENSION_TITLES, SORT_TITLES } from "./state.js";
+import {
+  ANALYTICS_DIMENSIONS,
+  BREAKDOWN_SORTS,
+  DIMENSION_TITLES,
+  SORT_TITLES,
+  type TopicRead,
+} from "./state.js";
 import type { Surface } from "./surface.js";
+import { temporalStripNode } from "./temporal-strip.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
@@ -1129,12 +1138,141 @@ function groupTabs(surface: Surface, view: View, route: Route): UiNode | null {
   });
 }
 
+/* The topbar's stale mark --------------------------------------------------- */
+
+/**
+ * Whether the answer a read holds may be out of date.
+ *
+ * Every answer this window draws carries the same reading of the attempt that
+ * did not land (`./state.ts`); a snapshot's own `stale` flag is the server's,
+ * and only some answers carry it — a session answer has none — so the flag is
+ * read defensively rather than typed per snapshot.
+ */
+function readStale(read: TopicRead<unknown>): boolean {
+  if (read.failure() !== undefined) return true;
+  const data = read.data();
+  if (typeof data !== "object" || data === null) return false;
+  // SAFETY: every snapshot the window draws declares `stale` as a boolean or
+  // `true` (`src/contracts/dashboard.ts`), and an answer that carries none
+  // reads as fresh: the field is additive, so its absence is not a claim.
+  return (data as { readonly stale?: unknown }).stale === true;
+}
+
+/**
+ * The reads the drawn route's body is built from, and no others.
+ *
+ * It is the router's own answer list (`RouteReads.answer`, `./router.ts`) —
+ * the same decision `ensure` acts on — so `panelVersion`, which versions the
+ * body on it, and the stale mark, which asks those answers whether they may be
+ * out of date, cannot come to differ about what a route draws.
+ */
+function routeAnswerReads(surface: Surface): readonly TopicRead<unknown>[] {
+  return surface.routeReads.answer();
+}
+
+/**
+ * Whether what the routed answer says may be out of date.
+ *
+ * v1.4.0's shell asked its route container for this (`routeStale`), so the one
+ * report covered the routed payload's own staleness and a read that failed with
+ * an answer already on screen (`74e8fcfd:src/ui/routes.tsx:138-155`,
+ * `:414-419`), and it asked its own quota read separately
+ * (`74e8fcfd:src/native/panel.tsx:206`). Both are the same question here, and
+ * the quota read is asked on every route because the shell's was.
+ */
+function routeStale(surface: Surface): boolean {
+  if (readStale(surface.reads.quota)) return true;
+  return routeAnswerReads(surface).some(readStale);
+}
+
+/**
+ * What the topbar says when what the panel shows may be out of date:
+ * v1.4.0's own order, conditions and words
+ * (`74e8fcfd:src/native/panel.tsx:194-212`).
+ *
+ * A transport that has not reported yet is `"Connecting…"` (`:195`) and one
+ * that dropped is `"Reconnecting…"` (`:196`) — the two names this window's
+ * `connected()` carries. A settings read that failed says whether any payload
+ * survived it (`:197-201`), which is the failure half of 1.4.0's
+ * `settingsStale()` (`74e8fcfd:src/native/panel-state.ts:260-261`); its other
+ * half — a reconnect whose settings answer has not landed — is a freshness
+ * epoch this window does not keep, and nothing here invents one. What is left
+ * is `"Data may be stale"` (`:202-210`), asked of the answers this window can
+ * see: the routed payload and the shell's own quota read. The other two
+ * disjuncts there — a host epoch (`panel-state.ts:275`) and a health read
+ * (`:259`), which this window never makes — have no counterpart, so no reading
+ * of them is made up.
+ */
+function staleLabel(surface: Surface): string | undefined {
+  const connected = surface.connected();
+  if (connected === undefined) return "Connecting…";
+  if (connected === false) return "Reconnecting…";
+  const settings = surface.reads.settings;
+  if (settings.failure() !== undefined) {
+    return settings.data() === undefined
+      ? "Display settings unavailable"
+      : "Display settings may be stale";
+  }
+  if (routeStale(surface)) return "Data may be stale";
+  return undefined;
+}
+
+/**
+ * The topbar's stale mark and its retry, as 1.4.0 drew the pair
+ * (`74e8fcfd:src/native/panel.tsx:264-281`).
+ *
+ * The mark is one muted line in a polite live region (`:267`), which contract
+ * 1.21 carries as `role: "status"` (`opencode.d.ts:154`) — the role the panel's
+ * loader and its stale pills already announce themselves with. The button is
+ * named by 1.4.0's own sentence (`:274`), reads "Retry" (`:277`), and presses
+ * `panel.retry()` (`:275`): this surface's `retry()`, the one mechanism the
+ * masthead's `Refresh` and the body's route retries press as well. A transport
+ * that is still opening has nothing to retry, so the button travels with the
+ * mark only once the host has reported a connection (`:270`).
+ *
+ * 1.4.0 also drew `BuildMismatchStatus` beside this pair (`:263`, from
+ * `74e8fcfd:src/ui/components/build-info.tsx:16-28`). The window has no build
+ * stamp of its own to compare a server's against — `BUILD_IDENTITY`
+ * (`src/contracts/build-identity.ts:7-15`) reads `"unknown"` because only the
+ * web bundle defines the literal (`vite.ui.config.mjs:169`), and the
+ * Psychoscript build does not (`vite.psychoscript.config.mjs:84-102`) — and
+ * `buildMismatchMessage` answers nothing for a window with no stamp
+ * (`74e8fcfd:src/ui/view-model.ts:25-28`). So that badge has no reading here.
+ */
+function staleGroup(surface: Surface, view: View): UiNode | null {
+  const label = staleLabel(surface);
+  if (label === undefined) return null;
+  return ui.row(STALE_GROUP, { key: "stale" }, [
+    ui.text(label, STALE_TEXT, { key: "stale-label", role: "status" }),
+    // `panel.connection() !== "connecting"` (`74e8fcfd:src/native/panel.tsx:270`):
+    // nothing reported yet is the one state with nothing to retry.
+    surface.connected() === undefined
+      ? null
+      : ui.button({
+          key: "stale-retry",
+          text: "Retry",
+          label: "Retry dashboard data",
+          variant: "ghost",
+          size: "small",
+          onPress: view.Handler(() => {
+            surface.retry();
+          }),
+        }),
+  ]);
+}
+
 function masthead(surface: Surface, view: View): UiNode {
   const settings = surface.reads.settings.data();
   const write = surface.state.write;
   const route = surface.router.route();
   return ui.col(HEAD, [
-    ui.row(PANEL_HEAD, [
+    // One Tab stop for the topbar's whole set of controls, its arrow keys
+    // moving between them and Space pressing the focused one: `focusGroup` is
+    // the contract's roving tabindex, and a frame is the node that carries it
+    // (`opencode.d.ts:1307-1311`). The set is the two section icons and the
+    // three actions v1.4.0 put around them (`74e8fcfd:src/native/panel.tsx:228-299`);
+    // left ungrouped, each of them was a Tab stop of its own.
+    ui.frame({ ...PANEL_HEAD, direction: "row", key: "topbar", focusGroup: true }, [
       // The topbar's own order: Quota, Analytics, then the actions
       // (`74e8fcfd:src/native/panel.tsx:228-299`).
       navIcon(surface, view, "status", "Quota", QUOTA_SECTION, route.name === "quota"),
@@ -1160,6 +1298,9 @@ function masthead(surface: Surface, view: View): UiNode {
           surface.retry();
         }),
       }),
+      // The stale mark sits where 1.4.0's did: after the actions it followed,
+      // before the gear (`74e8fcfd:src/native/panel.tsx:263-291`).
+      staleGroup(surface, view),
       // 1.4.0's gear opened the host's settings page rather than a route
       // (`74e8fcfd:src/native/panel.tsx:283-291`, wired to
       // `ctx.layout.settings(SETTINGS_PAGE_ID)` at
@@ -1175,7 +1316,16 @@ function masthead(surface: Surface, view: View): UiNode {
         }),
       }),
     ]),
-    groupTabs(surface, view, route),
+    // The second header's row: the section's tabs on the left, and 1.4.0's
+    // peak/off-peak strip at the end of the same row, on the Quota route only
+    // (`74e8fcfd:src/native/panel.tsx:300-335`).
+    route.name === "quota"
+      ? ui.row({ key: "tabs-with-strip", gap: 8, align: "center", wrap: true }, [
+          groupTabs(surface, view, route),
+          ui.spacer(),
+          temporalStripNode(surface, view),
+        ])
+      : groupTabs(surface, view, route),
     // Both halves of the write state are drawn: a change in flight says so, and
     // the outcome replaces it. A status nothing draws is a status the window
     // tracks for no one.
@@ -1259,26 +1409,13 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   const route = surface.router.route();
   const reads = surface.reads;
   const parts: string[] = [reads.home.version()];
-  switch (route.name) {
-    case "quota":
-      parts.push(reads.quota.version(), reads.settings.version());
-      break;
-    case "analytics":
-      parts.push(reads.groups(state.dimension).version());
-      break;
-    case "models":
-      parts.push(reads.groups(RANKING_DIMENSION).version());
-      break;
-    case "project":
-      parts.push(reads.project(route.projectId).version());
-      break;
-    case "session":
-      parts.push(reads.session(route.sessionId).version(), reads.usageActivity.version());
-      break;
-    default:
-      // Usage is the home answer above; the two detail pages draw no answer yet.
-      break;
-  }
+  // The drawn route's own answers, from the one list the stale mark asks too
+  // (`routeAnswerReads`).
+  for (const read of routeAnswerReads(surface)) parts.push(read.version());
+  // The Quota cards follow the settings answer's display preferences and the
+  // lists its eye toggles write, so that answer is part of what the tab draws
+  // even though no route's answer is the settings one.
+  if (route.name === "quota") parts.push(reads.settings.version());
   parts.push(
     // The place, both ranges, and what the panels' own controls chose: the
     // dimension, the order, the rows a press opened and the outcome of every

@@ -255,6 +255,16 @@ export interface RouteReads {
    * asks for nothing.
    */
   ensure(visible: boolean): void;
+  /**
+   * The answers the drawn route's own body is built from, without the two the
+   * panel's chrome draws on every route.
+   *
+   * It is the same decision `ensure` makes, read rather than acted on: the
+   * panel's memo versions the body on it and its topbar asks those answers
+   * whether they may be out of date, so neither keeps a list of its own that
+   * could come to disagree with what the route actually draws.
+   */
+  answer(): readonly TopicRead<unknown>[];
 }
 
 export interface RouteReadsOptions {
@@ -276,33 +286,38 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
   let live: readonly TopicRead<unknown>[] = [];
 
   /**
-   * The reads one route's frame draws.
+   * The answers one route's own body draws.
    *
-   * Two answers belong to the panel's own chrome and are drawn on every route:
-   * the settings file the masthead's Web mark comes from, and the home answer the
-   * status line reports. They are listed with the route's own so a hidden panel
-   * starts neither.
+   * Two further answers belong to the panel's chrome and are drawn on every
+   * route: the settings file the masthead's Web mark comes from, and the home
+   * answer the status line reports. They are listed with the route's own so a
+   * hidden panel starts neither, and they are kept out of this list because no
+   * route's body is built from them.
    */
-  function readSet(): readonly TopicRead<unknown>[] {
-    const chrome: readonly TopicRead<unknown>[] = [reads.home, reads.settings];
+  function answerSet(): readonly TopicRead<unknown>[] {
     const route = router.route();
     switch (route.name) {
       case "quota":
-        return [...chrome, reads.quota];
+        return [reads.quota];
       case "analytics":
         // The grouped answer, beside the projects the chrome's home answer lists.
-        return [...chrome, reads.groups(options.dimension())];
+        return [reads.groups(options.dimension())];
       case "models":
-        return [...chrome, reads.groups(RANKING_DIMENSION)];
+        return [reads.groups(RANKING_DIMENSION)];
       case "project":
-        return [...chrome, reads.project(route.projectId)];
+        return [reads.project(route.projectId)];
       case "session":
         // The session's own totals, then the recorded activity its page ends with.
-        return [...chrome, reads.session(route.sessionId), reads.usageActivity];
+        return [reads.session(route.sessionId), reads.usageActivity];
       default:
         // Usage draws the home answer above; the two detail pages draw nothing yet.
-        return chrome;
+        return [];
     }
+  }
+
+  /** The reads one route's frame draws: the chrome's two, then the route's own. */
+  function readSet(): readonly TopicRead<unknown>[] {
+    return [reads.home, reads.settings, ...answerSet()];
   }
 
   return {
@@ -324,5 +339,7 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
       live = next;
       for (const read of next) read.ensure();
     },
+
+    answer: answerSet,
   };
 }

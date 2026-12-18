@@ -989,6 +989,24 @@ export interface TemporalChipView {
   lines: readonly TemporalLineView[];
 }
 
+/**
+ * A provider's own name and mark, as every peak/off-peak surface draws them.
+ *
+ * v1.4.0 resolved the mark through its provider catalog and kept the payload's
+ * name only where the catalog had none
+ * (`74e8fcfd:src/ui/components/temporal-status.tsx:49-53`).
+ */
+export function temporalProviderIdentity(provider: TemporalProviderStatus): {
+  label: string;
+  logoKey: string;
+} {
+  const presentation = resolveProviderPresentation(provider.providerId);
+  return {
+    label: presentation.label === provider.providerId ? provider.providerLabel : presentation.label,
+    logoKey: presentation.logoKey,
+  };
+}
+
 export function temporalChips(
   status: TemporalStatusSnapshot | undefined,
   overrides: Readonly<Record<string, boolean>> | undefined,
@@ -1001,9 +1019,7 @@ export function temporalChips(
     // way the old dashboard's own switch did.
     const override = overrides?.[provider.providerId];
     if (typeof override === "boolean" ? !override : !provider.discovered) continue;
-    const presentation = resolveProviderPresentation(provider.providerId);
-    const label =
-      presentation.label === provider.providerId ? provider.providerLabel : presentation.label;
+    const { label } = temporalProviderIdentity(provider);
     const phase = temporalPhaseLabel(provider.phase);
     const lines = provider.models.map((model) => ({
       key: model.modelId,

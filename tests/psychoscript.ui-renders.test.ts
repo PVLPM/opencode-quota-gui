@@ -34,6 +34,7 @@ import type {
   SessionSnapshot,
   SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
+import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
 import type { UsageActivitySnapshot } from "../src/contracts/usage.js";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
 import { createDataTokens } from "../src/psychoscript/data/tokens.js";
@@ -462,6 +463,12 @@ function createHarness(
     /** `System.UtcOffset`: the fallback a payload without a table falls back to. */
     readonly windowOffset?: number;
     readonly quota?: Partial<QuotaSnapshot>;
+    /**
+     * The event connection as the host reports it: `undefined` before the first
+     * value, `false` after a drop. Absent means the window is live, which is
+     * the state every other case draws.
+     */
+    readonly connected?: () => boolean | undefined;
   } = {},
 ) {
   const tokens = createDataTokens();
@@ -532,6 +539,7 @@ function createHarness(
       viewers: {},
       notifications: {},
       onCacheObserver: () => () => {},
+      connected: options.connected ?? (() => true),
       retry: () => {},
       dispose: () => {},
     } as unknown as Parameters<typeof createSurface>[0]["data"],
@@ -1712,6 +1720,104 @@ describe("the panel's navigation", () => {
   });
 });
 
+/* The topbar's stale mark ---------------------------------------------------- */
+
+/** The topbar's retry, by the name v1.4.0 gave it (`panel.tsx:274`). */
+function staleRetryOf(tree: unknown): FakeNode | undefined {
+  return nodesOf(tree, "button").find(
+    (node) => (node.args[0] as { label?: string }).label === "Retry dashboard data",
+  );
+}
+
+/** The topbar itself: the one frame that is the panel's focus group. */
+function topbarOf(tree: unknown): FakeNode | undefined {
+  return nodesOf(tree, "frame").find((node) => (node.args[0] as { key?: string }).key === "topbar");
+}
+
+describe("the topbar's stale mark", () => {
+  it("names the transport while it is not live, and offers no retry while it opens", async () => {
+    let connection: boolean | undefined;
+    const harness = createHarness({}, {}, { connected: () => connection });
+
+    const opening = await renderPanelSettled(harness);
+    // `panel.tsx:195`: a transport that has not reported yet says it is
+    // connecting, and 1.4.0 drew no retry beside that word (`:270`) — there is
+    // nothing to retry while the stream is still opening.
+    expect(textsOf(opening)).toContain("Connecting…");
+    expect(staleRetryOf(opening)).toBeUndefined();
+
+    connection = false;
+    const dropped = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    // `:196`: a dropped transport says so, and the retry appears with it.
+    expect(textsOf(dropped)).toContain("Reconnecting…");
+    expect(textsOf(dropped)).not.toContain("Connecting…");
+    expect(staleRetryOf(dropped)).toBeDefined();
+
+    connection = true;
+    const live = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    // `:264`: the group is drawn only while there is something to say, so a
+    // live connection with no failed read draws neither word nor button.
+    expect(textsOf(live)).not.toContain("Reconnecting…");
+    expect(staleRetryOf(live)).toBeUndefined();
+  });
+
+  it("says which settings read failed, and whether an answer survived it", async () => {
+    // The first settings read failed: there is no payload to keep.
+    const failed = createHarness({}, {}, { failing: ["settings"] });
+    const unavailable = await renderPanelSettled(failed);
+    // `panel.tsx:198-199`.
+    expect(textsOf(unavailable)).toContain("Display settings unavailable");
+    expect(staleRetryOf(unavailable)).toBeDefined();
+
+    // A later failure keeps the answer it had, and the mark says so (`:200`).
+    const stale = createHarness({}, {}, { failingAfterFirstAnswer: ["settings"] });
+    renderPanel(stale.surface, stale.view, PANEL_PROPS);
+    await stale.settleReads();
+    stale.surface.retry();
+    renderPanel(stale.surface, stale.view, PANEL_PROPS);
+    await stale.settleReads();
+    const kept = renderPanel(stale.surface, stale.view, PANEL_PROPS);
+    expect(textsOf(kept)).toContain("Display settings may be stale");
+  });
+
+  it("says the routed answer may be stale when a refresh did not land", async () => {
+    const harness = createHarness({}, {}, { failingAfterFirstAnswer: ["quota"] });
+    const tree = await renderQuotaAfterFailedRefresh(harness);
+
+    // `panel.tsx:202-210`: 1.4.0's route reported its own payload
+    // (`src/ui/routes.tsx:414-419`) and the shell asked its quota read too
+    // (`:206`). Both are the same two questions here, so the mark appears for
+    // either.
+    expect(textsOf(tree)).toContain("Data may be stale");
+    expect(staleRetryOf(tree)).toBeDefined();
+  });
+
+  it("presses the panel's one retry, inside the topbar's single focus group", async () => {
+    const harness = createHarness({}, {}, { connected: () => false });
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    const tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    const retry = staleRetryOf(tree);
+    expect(retry).toBeDefined();
+    const topbar = topbarOf(tree);
+    // One Tab stop for the set, arrow keys between its controls: `focusGroup`
+    // is the contract's roving tabindex (`opencode.d.ts:1307-1311`), and the
+    // frame is the node that carries it.
+    expect((topbar?.args[0] as { focusGroup?: boolean }).focusGroup).toBe(true);
+    expect(nodesOf(topbar, "button")).toContain(retry);
+
+    // `panel.tsx:275` asks `panel.retry()`, which is this surface's own: one
+    // mechanism, the same one the masthead's Refresh presses.
+    harness.forgetRequests();
+    (retry?.args[0] as { onPress: () => void }).onPress();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("quota")).toBe(1);
+    expect(harness.countOf("home")).toBe(1);
+  });
+});
+
 /* Analytics, Models and the drilldown -------------------------------------- */
 
 /**
@@ -2048,5 +2154,221 @@ describe("the session header's peak/off-peak strip", () => {
     expect(harness.surface.router.route()).toEqual({ name: "session", sessionId: "ses_pill" });
     expect(harness.openedTabs()).toEqual([{ sessionId: "ses_pill", focus: true }]);
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_pill" }]);
+  });
+});
+
+/* The Quota topbar's peak/off-peak strip ------------------------------------ */
+
+/** The strip's root: the labelled group 1.4.0's fieldset was (`temporal-status.tsx:477`). */
+function stripOf(tree: unknown): FakeNode | undefined {
+  return nodesOf(tree, "frame").find(
+    (node) => (node.args[0] as { label?: unknown }).label === "Temporal pricing status",
+  );
+}
+
+/** Every phase group's key, in the order the strip draws them. */
+function stripGroupKeys(tree: unknown): string[] {
+  const strip = stripOf(tree);
+  if (strip === undefined) return [];
+  return nodesOf(strip, "row")
+    .map((node) => String((node.args[0] as { key?: unknown }).key ?? ""))
+    .filter((key) => key.startsWith("temporal-group-"));
+}
+
+/** One chip, by the exact name 1.4.0 gave its trigger (`temporal-status.tsx:436`). */
+function chipNamed(tree: unknown, name: string): FakeNode {
+  const strip = stripOf(tree);
+  if (strip === undefined) throw new Error("no peak/off-peak strip in the rendered tree");
+  const chip = nodesOf(strip, "row").find(
+    (node) => (node.args[1] as { label?: unknown } | undefined)?.label === name,
+  );
+  if (chip === undefined) throw new Error(`no chip named "${name}" in the strip`);
+  return chip;
+}
+
+/** One chip's disclosure, by the anchor key its tooltip carries. */
+function chipTooltip(tree: unknown, providerId: string): FakeNode {
+  const tooltip = nodesOf(tree, "tooltip").find(
+    (node) => (node.args[0] as { key?: unknown }).key === `tip-temporal|${providerId}`,
+  );
+  if (tooltip === undefined) throw new Error(`no chip tooltip for "${providerId}"`);
+  return tooltip;
+}
+
+function tooltipOpen(tooltip: FakeNode): unknown {
+  return (tooltip.args[0] as { open?: unknown }).open;
+}
+
+describe("the Quota topbar's peak/off-peak strip", () => {
+  it("draws the discovered providers grouped by phase, on the Quota route only", async () => {
+    const harness = createHarness();
+    const quota = await renderPanelSettled(harness);
+
+    // 1.4.0's order (`temporal-status.tsx:451`): Peak, Off-peak, Mixed, Unknown.
+    // The fixture carries one discovered provider in each of the first two, so
+    // those are the two groups and each holds its own chip (`:467-473`).
+    expect(stripGroupKeys(quota)).toEqual(["temporal-group-peak", "temporal-group-offpeak"]);
+    // The trigger's name is 1.4.0's sentence, word for word (`:436`), and the
+    // press is what opens the detail (`:431-449`).
+    const openai = chipNamed(quota, "OpenAI: Peak. Show peak and off-peak details.");
+    expect((openai.args[1] as { onPress?: unknown }).onPress).toBeTypeOf("function");
+    chipNamed(quota, "Z.ai: Off-peak. Show peak and off-peak details.");
+
+    // 1.4.0 mounted the strip inside its home route only
+    // (`74e8fcfd:src/native/panel.tsx:328-335`), and no answer means nothing to
+    // draw: it asked `homeSnapshot()?.temporal`.
+    for (const tab of ["analytics", "models", "usage"] as const) {
+      showTab(harness, tab);
+      const tree = await renderPanelSettled(harness);
+      expect(stripOf(tree)).toBeUndefined();
+    }
+
+    const failed = createHarness({}, {}, { failing: ["quota"] });
+    const noAnswer = await renderPanelSettled(failed);
+    expect(stripOf(noAnswer)).toBeUndefined();
+  });
+
+  it("honours the visibility override, and says when no account was discovered", async () => {
+    const hidden = createHarness(
+      {},
+      { values: { "dashboard.temporalProviderOverrides": { openai: false } } },
+    );
+    // 1.4.0 filtered by override first and discovery second (`:462-466`).
+    expect(stripGroupKeys(await renderPanelSettled(hidden))).toEqual(["temporal-group-offpeak"]);
+
+    const undiscovered: TemporalProviderStatus = {
+      providerId: "deepseek",
+      providerLabel: "DeepSeek",
+      discovered: false,
+      phase: "unknown",
+      models: [],
+      holidays: [],
+    };
+    const shown = createHarness(
+      {},
+      { values: { "dashboard.temporalProviderOverrides": { deepseek: true } } },
+      {
+        quota: {
+          temporal: {
+            generatedAtMs: 1_700_000_000_000,
+            snapshot: { revision: "pinned-1", generatedAtMs: 1_700_000_000_000 },
+            providers: [undiscovered],
+          },
+        },
+      },
+    );
+    const tree = await renderPanelSettled(shown);
+    // An explicit on wins over discovery (`:462-466`), and the opened body then
+    // says the account was never found (`:383-385`).
+    expect(stripGroupKeys(tree)).toEqual(["temporal-group-unknown"]);
+    chipNamed(tree, "DeepSeek: Unknown. Show peak and off-peak details.");
+    expect(textsOf(tree)).toContain("No account discovered for this provider yet.");
+  });
+
+  it("pins one chip's detail open, closes it on the second press or Escape, and forgets it off-route", async () => {
+    const harness = createHarness();
+    let tree = await renderPanelSettled(harness);
+    expect(tooltipOpen(chipTooltip(tree, "openai"))).toBe(false);
+
+    press(tree, "OpenAI: Peak.");
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(tooltipOpen(chipTooltip(tree, "openai"))).toBe(true);
+    expect(tooltipOpen(chipTooltip(tree, "zai"))).toBe(false);
+
+    // 1.4.0's popover pinned on a press and closed on the next one
+    // (`src/ui/components/interactive-popover.tsx:161-181`).
+    press(tree, "OpenAI: Peak.");
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(tooltipOpen(chipTooltip(tree, "openai"))).toBe(false);
+
+    // Escape was the other key that closed it (`:161-181`), and the strip is the
+    // focus group that carries it (`opencode.d.ts:1307-1313`).
+    press(tree, "Z.ai: Off-peak.");
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(tooltipOpen(chipTooltip(tree, "zai"))).toBe(true);
+    const onKey = (stripOf(tree)?.args[0] as { onKey?: () => void } | undefined)?.onKey;
+    expect(onKey).toBeTypeOf("function");
+    onKey?.();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(tooltipOpen(chipTooltip(tree, "zai"))).toBe(false);
+
+    // The pin belongs to the Quota route: leaving it forgets what was open, so
+    // the strip comes back closed.
+    press(tree, "OpenAI: Peak.");
+    harness.surface.router.open({ name: "models" });
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    harness.surface.router.open({ name: "quota" });
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(tooltipOpen(chipTooltip(tree, "openai"))).toBe(false);
+  });
+
+  it("reads the detail's own times from the answer's instant, and formats them without Intl", async () => {
+    const harness = createHarness();
+    const quota = await renderPanelSettled(harness);
+    // The fixture's OpenAI model changes one hour after the quota answer's own
+    // `generatedAtMs`; the countdown is read there and never from a clock
+    // (`temporal-status.tsx:43-44`, `src/contracts/temporal.ts:79-80`).
+    expect(textsOf(chipTooltip(quota, "openai"))).toContain("Next change in 1h");
+    // The model ids and phases are the payload's own (`:305-308`, `:324-327`).
+    const openai = textsOf(chipTooltip(quota, "openai"));
+    expect(openai).toContain("gpt-5");
+
+    const provider: TemporalProviderStatus = {
+      providerId: "zai",
+      providerLabel: "Z.ai",
+      discovered: true,
+      phase: "peak",
+      models: [
+        {
+          modelId: "glm-4.6",
+          state: "peak",
+          intervals: [],
+          weekly: {
+            timeZone: "UTC",
+            utcOffsetMinutes: 0,
+            basePhase: "offpeak",
+            windows: [
+              {
+                days: ["mon", "tue", "wed", "thu", "fri"],
+                startMinute: 300,
+                endMinute: 780,
+                phase: "peak",
+              },
+            ],
+          },
+        },
+      ],
+      holidays: [
+        {
+          jurisdiction: "US",
+          id: "thanksgiving",
+          localStart: "2023-11-20",
+          localEnd: "2023-11-22",
+          startMs: Date.UTC(2023, 10, 20),
+          endMs: Date.UTC(2023, 10, 22),
+        },
+      ],
+    };
+    const scheduled = createHarness(
+      {},
+      {},
+      {
+        quota: {
+          temporal: {
+            generatedAtMs: 1_700_000_000_000,
+            snapshot: { revision: "pinned-1", generatedAtMs: 1_700_000_000_000 },
+            providers: [provider],
+          },
+        },
+      },
+    );
+    const texts = textsOf(chipTooltip(await renderPanelSettled(scheduled), "zai"));
+    // 1.4.0's weekly line is `"{phase}: {days} · {ranges}"` (`:246-248`), and the
+    // range is the Intl-free form's own (`src/shared/date-format.ts:176-179`).
+    expect(texts).toContain("Peak: Mon–Fri · 5:00–13:00");
+    // `:406` names which of the two holiday titles applies, and the value is the
+    // holiday's own dates (`:558-568`).
+    expect(texts).toContain("Next Holiday:");
+    expect(texts).toContain("20/11/2023–21/11/2023");
   });
 });

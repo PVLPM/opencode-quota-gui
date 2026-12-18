@@ -71,6 +71,11 @@ export interface Surface {
    * asked for (`74e8fcfd:src/native/navigation.ts:4-11`).
    */
   readonly router: Router;
+  /**
+   * What the drawn route asks the server for: the same list `ensureReads` acts
+   * on, read by the panel's memo and by its stale mark (`./router.ts`).
+   */
+  readonly routeReads: RouteReads;
   /** Starts the reads the drawn route asks for, and none while the panel is hidden. */
   ensureReads(visible: boolean): void;
   readonly layout: LayoutService;
@@ -125,6 +130,22 @@ export interface Surface {
   /** The order the Analytics and Models rankings use at one level. */
   setSort(sort: BreakdownSort): void;
   toggleDetail(key: string): void;
+  /**
+   * Pins open one provider's peak/off-peak detail in the Quota strip, or closes
+   * it with `undefined` (`./state.ts`, `./temporal-strip.ts`).
+   */
+  setTemporalOpen(providerId: string | undefined): void;
+  /**
+   * The event connection as the host last reported it, or nothing before the
+   * first value (`./data/lifecycle.ts`).
+   *
+   * The panel's topbar is its one reader: it names the transport while it is
+   * not live and hides its retry while it is still opening
+   * (`74e8fcfd:src/native/panel.tsx:195-196`, `:270`). It is a reading rather
+   * than a listener so a render stays free of side effects — the data layer
+   * asks for the frame each edge owes.
+   */
+  connected(): boolean | undefined;
   /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
   retry(): void;
   /** Writes one settings patch and remembers the outcome. */
@@ -232,8 +253,16 @@ export function createSurface(options: SurfaceOptions): Surface {
       ? undefined
       : createChartWorkspace(options.theme, options.images, fire);
   // The place the panel stands in, and the two ranges it reads by. It is created
-  // before the reads because every request is made for the range it holds.
-  const router = createRouter({ touch });
+  // before the reads because every request is made for the range it holds. A
+  // move off the Quota route takes the strip's pinned detail with it, as 1.4.0's
+  // `Show` unmounted the chips and the disclosure each kept
+  // (`74e8fcfd:src/native/panel.tsx:328-335`).
+  const router = createRouter({
+    touch: () => {
+      if (router.route().name !== "quota") state.temporalOpen = undefined;
+      touch();
+    },
+  });
   const reads = createSurfaceReads(options.data, fire, () => router.range());
   const routeReads: RouteReads = createRouteReads({
     reads,
@@ -294,6 +323,7 @@ export function createSurface(options: SurfaceOptions): Surface {
     reads,
     state,
     router,
+    routeReads,
     ensureReads: (visible) => routeReads.ensure(visible),
     layout: options.layout,
     tabs: options.tabs,
@@ -327,6 +357,14 @@ export function createSurface(options: SurfaceOptions): Surface {
       else state.expanded[key] = true;
       touch();
     },
+
+    setTemporalOpen(providerId) {
+      if (state.temporalOpen === providerId) return;
+      state.temporalOpen = providerId;
+      touch();
+    },
+
+    connected: () => options.data.connected(),
 
     retry() {
       options.data.retry();
