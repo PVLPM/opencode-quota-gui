@@ -1,28 +1,54 @@
 /**
- * The session chart: one session's steps as per-series tracks of sized boxes.
+ * The session chart's figure: v1.4.0's step series, drawn as one SVG.
  *
  * v1.4.0 drew one shared chart (`74e8fcfd:src/ui/components/session-chart.tsx`).
  * The main variant plotted the orchestrator's own steps with four series: context
- * on a left axis, own cumulative and tree cumulative on one shared right axis,
- * and the token-weighted cache rate on a fixed 0–100% scale, plus compaction
- * markers, model/effort transitions and prompt markers. The focus variant is one
- * session's individual chart, with no descendants at all
- * (`74e8fcfd:src/ui/views/session.tsx:135-140`, `focusSessionSnapshot`). Its summary carried the tree
- * total, the own total and the two observed gap metrics, and its aside carried
- * the step counts and the compaction count.
+ * on a left axis, own cumulative and tree cumulative on one shared right axis, and
+ * the token-weighted cache rate on a fixed 0–100% scale, plus compaction markers,
+ * model/effort transitions and prompt markers. The focus variant is one session's
+ * individual chart, with no descendants at all
+ * (`74e8fcfd:src/ui/views/session.tsx:135-140`, `focusSessionSnapshot`).
  *
- * The derivation is reused whole: `buildSessionChartGeometry` builds the four
- * series, the ticks, the label stride, the compaction positions and the cache
- * rates (`src/ui/chart-geometry.ts:644`), `stepTimings` and `sessionGapMetrics`
- * own the observed idle/reuse gaps (`src/ui/session-gaps.ts:132`, `:186`), and
- * `modelTransitions` owns the recorded switches (`src/ui/session-timing.ts:18`).
+ * The host draws no line, path or circle node (`opencode.d.ts:11446-11610`), so
+ * the same figure is serialized once and handed over as an image
+ * (`Images.FromSvg`, `opencode.d.ts:10687`); what a pointer or the keyboard does
+ * to it — a crosshair, a tooltip, an inspected step — is a node over the surface
+ * (`./session-chart-view.ts`).
  *
- * What changes is only the ink: `UiLibrary` has no line, path, circle or marker
- * node (`opencode.d.ts:11446-11610`), so each series becomes its own track — a row
- * of boxes whose heights are shares of that series' own axis
- * (`opencode.d.ts:355`) — and a marker becomes a small box in the marker row at
- * its step. Each step's tooltip is the host's own `ui.tooltip`
- * (`opencode.d.ts:11548`), carrying the lines 1.4.0's `<output>` carried.
+ * The geometry is not reimplemented. `buildSessionChartGeometry` builds the four
+ * series, their axes, the ticks, the label stride, the compaction positions and
+ * the cache rates (`src/ui/chart-geometry.ts:571`), `stepTimings` and
+ * `sessionGapMetrics` own the observed idle/reuse gaps (`src/ui/session-gaps.ts:132`,
+ * `:186`), and `modelTransitions` owns the recorded switches
+ * (`src/ui/session-timing.ts:18`).
+ *
+ * Every element is the one 1.4.0's stylesheet described, carried as attributes
+ * because a rasterized SVG has no stylesheet to read:
+ *
+ * | element | 1.4.0 | here |
+ * |---|---|---|
+ * | grid line | `styles.css:1273-1276` | `data-part="grid"`, `stroke-width` 1 |
+ * | axis figure | `styles.css:1288-1292` | `data-part="axis"`, 10 px, tabular |
+ * | axis title | `styles.css:1473-1479` | `data-part="axis-title"`, 550, `0.06em` |
+ * | context ink | `styles.css:1497-1500` | `data-axis="context"`, the context ink |
+ * | right axis ink | `styles.css:1502-1506` | `data-axis="cumulative"`, muted |
+ * | tick mark | `styles.css:1508-1511` | `data-part="tick-mark"`, 4 units wide |
+ * | compaction | `styles.css:1466-1470` | `data-part="marker"`, dashed `3 3` |
+ * | area | `styles.css:1510-1527` | `data-part="area"`, its own fill opacity |
+ * | line | `styles.css:1529-1554` | `data-part="line"`, both cumulatives dashed |
+ * | lone point | `styles.css:1556-1566` | `data-part="point"`, r 3.5–4.5 |
+ * | rate line | `styles.css:1374-1381`, `:1404-1407` | `data-part="rate-line"`, 1.5 |
+ * | rate point | `styles.css:1383-1386` | `data-part="rate-point"`, r 2.5 |
+ * | model change | `styles.css:1418-1421` | `data-kind="model"`, a filled diamond |
+ * | effort change | `styles.css:1430-1434` | `data-kind="effort"`, a hollow square |
+ * | prompt marker | `styles.css:1436-1441` | `data-kind="input"`, a filled square |
+ * | steps title | `styles.css:1508-1512` | 9 px, `0.02em`, no upper case |
+ *
+ * Dates and counts come from the window's own formatters: `formatTimestamp` reads
+ * the payload's offset table (`src/shared/date-format.ts`), and `formatExactCount`
+ * groups the digits (`src/shared/number-format.ts:45`). v1.4.0's formatters in
+ * `src/ui/format.ts` took an IANA zone name and called `toLocaleString`, which the
+ * window's VM does not have.
  */
 import type { SessionSnapshot, StepPoint } from "../../../contracts/dashboard.js";
 import {
@@ -32,7 +58,12 @@ import {
   type ZoneOffset,
 } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
-import { buildSessionChartGeometry, DEFAULT_SESSION_SIZE } from "../../../ui/chart-geometry.js";
+import {
+  buildSessionChartGeometry,
+  type ChartSize,
+  DEFAULT_SESSION_SIZE,
+  type SessionChartGeometry,
+} from "../../../ui/chart-geometry.js";
 import {
   formatElapsed,
   formatModelIdentity,
@@ -48,118 +79,150 @@ import {
   stepTimings,
 } from "../../../ui/session-gaps.js";
 import { focusSessionSnapshot } from "../../../ui/session-scope.js";
-import { modelTransitions } from "../../../ui/session-timing.js";
-import { HINT, SECTION } from "../design.js";
+import { type ModelTransition, modelTransitions } from "../../../ui/session-timing.js";
+import type { ChartDetail, ChartFigure } from "./chart-frame.js";
 import {
-  type ChartDetail,
-  type ChartFigure,
-  type ChartLegendItem,
-  chartFrame,
-  percentSize,
-  type StripCell,
-  sharePercent,
-  TICK_TEXT,
-  tooltipNode,
-} from "./chart-frame.js";
+  AXIS_FONT_FAMILY,
+  AXIS_TITLE_TYPE,
+  asColor,
+  axisFigure,
+  gridLine,
+  svgDocument,
+  svgElement,
+  svgNumber,
+} from "./svg-chart-surface.js";
 
-const ui: UiLibrary = require("@opencode/ui");
-
-/** A track's height: one series' plot, a quarter of a shared 260-unit chart. */
-const TRACK_HEIGHT = 52;
-/** The marker row above the tracks: small enough to read as an annotation. */
-const MARKER_HEIGHT = 10;
-const TRACK_ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "end" });
-const TRACK_LABEL: UiTextProps = Object.freeze<UiTextProps>({
+/**
+ * The Steps title's type: `9px` and `0.02em`, and no `text-transform`
+ * (`.qg-chart__axis-title--steps`, `74e8fcfd:src/ui/styles.css:1495-1499`).
+ *
+ * It is written as its own element rather than through `axisFigure` because the
+ * axis figure's size is a fixed attribute: an element cannot carry `font-size`
+ * twice, and this title is the one that is not 10 px.
+ */
+const STEPS_TITLE_TYPE = Object.freeze({
   size: 9,
-  color: "text-weak",
-  w: 132,
-  truncate: true,
-  noWrap: true,
-});
-const TRACK_SCALE: UiTextProps = Object.freeze<UiTextProps>({
-  size: 9,
-  color: "text-weaker",
-  w: 48,
-  noWrap: true,
-  textAlign: "end",
-});
-const TRACK: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, align: "end" });
-const CELL: UiBoxProps = Object.freeze<UiBoxProps>({
-  grow: 1,
-  h: TRACK_HEIGHT,
-  justify: "end",
-  gap: 0,
-  minW: 0,
-});
-const MARKER_ROW: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 0,
-  h: MARKER_HEIGHT,
-  align: "end",
+  tracking: "0.02em",
 });
 
-/** The four series' ink: one categorical token each, in v1.4.0's own order. */
-const CONTEXT_INK: Color = "avatar-blue";
-const OWN_INK: Color = "avatar-orange";
-const TREE_INK: Color = "avatar-cyan";
-const RATE_INK: Color = "avatar-green";
-/** A marker's ink: a compaction, and each recorded switch. */
-const COMPACTION_INK: Color = "status-warning";
-const MODEL_INK: Color = "avatar-purple";
-const EFFORT_INK: Color = "avatar-yellow";
-const INPUT_INK: Color = "surface-4";
+/** The size 1.4.0 gave the chart at a desktop width (`chart-geometry.ts:427`). */
+export const SESSION_CHART_SIZE: ChartSize = DEFAULT_SESSION_SIZE;
 
-/** One cell of a track: a bar at this step's own value, or a gap. */
-export interface SessionTrackCell extends StripCell {
-  /** The step this cell belongs to, `0`-based. */
-  stepIndex: number;
+/**
+ * The inks the figure draws with, resolved by the caller for the theme in use.
+ *
+ * An SVG cannot read the window's theme, so the colours arrive as `#RRGGBBAA`
+ * strings (`Theme.Resolve`, `opencode.d.ts:10163`). 1.4.0 named them as fixed CSS
+ * variables (`src/ui/styles.css:54-57`: blue context, gold rate, turquoise own,
+ * orange tree) and the two neutral inks as app tokens; a plugin has no style
+ * sheet, so the caller resolves the app's tokens into the same seven roles.
+ */
+export interface SessionChartPalette {
+  /** `--qg-chart-context`: the context area, its line and the left axis' own ink. */
+  context: string;
+  /** `--qg-chart-own`: the own-cumulative area and its dashed line. */
+  own: string;
+  /** `--qg-chart-total`: the tree-cumulative area and its dashed line. */
+  tree: string;
+  /** `--qg-chart-rate`: the cache-rate line and its points. */
+  rate: string;
+  /** `--border-weaker-base`: the plot's grid lines and the right axis' tick marks. */
+  grid: string;
+  /** `--qg-text-muted`: the right axis' figures, both other titles and the marks. */
+  axisText: string;
+  /** `--qg-text-secondary`: the transition diamonds, the prompt squares, compaction. */
+  markerText: string;
+  /** `--qg-surface-raised`: the paper an effort change's hollow square is cut out of. */
+  surface: string;
 }
 
-/** One series' track: its cells, its own axis ceiling and its printed scale. */
-export interface SessionTrack {
-  key: "context" | "own" | "tree" | "rate";
+/** One step, as the plot presents it: its marks, its slots and its whole reading. */
+export interface SessionStepReading {
+  key: string;
+  /** The 1-based step number, which is also what the axis prints. */
+  number: number;
+  /** The axis tick under this step, or nothing when the stride skips it. */
+  tick: string;
+  /** The step's position across the plot, as a share of the plot's own width. */
+  xPct: number;
+  /**
+   * The band whose every point is nearer this step than any other, as shares of
+   * the plot's width.
+   *
+   * v1.4.0 mapped a pointer's x to the nearest step over the whole plot
+   * (`chartIndexAt`, `src/ui/chart-inspection.ts:74-85`); a band that stops at the
+   * midpoint between two step positions is that same rule, per step, so a hit slot
+   * names the step the pointer would have selected.
+   */
+  slot: { left: number; width: number };
+  /** The cache rate over the plot's height, `0`–`100`; `null` when it is unknown. */
+  ratePct: number | null;
+  /**
+   * The step's whole reading in one sentence.
+   *
+   * It is v1.4.0's own `aria-valuetext` on the inspection slider
+   * (`74e8fcfd:src/ui/components/session-chart.tsx:242-268`, `stepText`), which is
+   * what a reader hears for a step: the number, when it happened, every series'
+   * exact figure, the prompt marker, the rate and the message's own timing.
+   */
+  ariaLabel: string;
+  /** The tooltip's head: `Step N`, and the model when the session used more than one. */
+  head: ChartDetail;
+  /** A switch recorded at this step, in the head, once the chart shows models. */
+  headNote?: string;
+  /** Context, both cumulatives, the rate, and this step's own details. */
+  series: ChartDetail[];
+  /** Late descendant traffic, and the compaction that opens this step. */
+  seriesNotes: string[];
+  /** When the message was created, completed, how long it took and what it waited. */
+  timing: ChartDetail[];
+}
+
+/** One legend entry: v1.4.0's swatch or mark, and the words beside it. */
+export interface SessionLegendEntry {
+  key: string;
   label: string;
   fill: Color;
-  /** The track's own ceiling as v1.4.0's axis printed it. */
-  scaleText: string;
-  cells: SessionTrackCell[];
-}
-
-/** One step's tooltip: its head and the lines 1.4.0's `<output>` carried. */
-export interface SessionStep {
-  key: string;
-  /** The axis tick, when the stride labels this step. */
-  label: string;
-  /** The bar's accessible name: everything the tooltip says, in one sentence. */
-  ariaLabel: string;
-  head: ChartDetail;
-  details: ChartDetail[];
-}
-
-/** One step's markers, in the annotation row above the tracks. */
-export interface SessionMarkerCell {
-  key: string;
-  marks: { key: string; fill: Color; label: string }[];
+  /**
+   * The mark's shape, as 1.4.0's stylesheet drew it: a filled swatch for a series
+   * that is a line of one weight, a dashed rule for the two cumulative curves, and
+   * the three marker glyphs (`74e8fcfd:src/ui/styles.css:1808-1851`, `:1444-1463`).
+   */
+  mark: "swatch" | "dashed" | "diamond" | "hollow-square" | "filled-square";
 }
 
 export interface SessionChartModel {
   key: string;
-  title: string;
-  variant: "main" | "focus";
-  figures: ChartFigure[];
-  /** The aside's own counts: steps (own), steps (tree) and compactions. */
-  totals: { key: string; label: string; value: string }[];
-  legend: ChartLegendItem[];
-  tracks: SessionTrack[];
-  /** One cell per step: the markers that sit at it. */
-  markers: SessionMarkerCell[];
-  steps: SessionStep[];
   /**
-   * A qualification the plot cannot show.
+   * What a rebuild turns on: the payload, the variant, the size, the resolved inks
+   * and the device scale.
    *
-   * There is no axis caption: `stepLabelIndexes` always keeps the final step's
-   * tick (`src/ui/chart-geometry.ts:214-250`), so v1.4.0's `axisRangeCaption`
-   * could never produce one for a step axis.
+   * The zone is deliberately absent. No tick in this figure is dated — the axis is
+   * the step number — so a zone that changes moves the tooltip's text and the
+   * accessible names, which are nodes over the image, and not the drawing.
    */
+  version: string;
+  title: string;
+  /** The figure's accessible name, as 1.4.0's `<svg role="img">` carried it. */
+  label: string;
+  variant: "main" | "focus";
+  size: ChartSize;
+  palette: SessionChartPalette;
+  /** The zone the tooltip's timestamps are dated in. */
+  zone: ZoneOffset;
+  /** Where every line, point, mark and tick sits: the figure's only input. */
+  geometry: SessionChartGeometry;
+  /** One reading per plotted step, in the axis' own order. */
+  readings: readonly SessionStepReading[];
+  /** The model and effort switches, at the step each was first seen. */
+  transitions: readonly ModelTransition[];
+  /** The step indexes whose message was the user's (or the parent agent's). */
+  inputs: readonly number[];
+  figures: readonly ChartFigure[];
+  /** The aside's own counts: steps (own), steps (tree) and compactions. */
+  totals: readonly { key: string; label: string; value: string }[];
+  legend: readonly SessionLegendEntry[];
+  /** A qualification the plot cannot show. */
   note?: string;
   empty?: string;
 }
@@ -168,9 +231,22 @@ export interface SessionChartInput {
   snapshot: SessionSnapshot;
   /** The zone the payload dates its steps in: `offsetFromSpans(snapshot.utcOffsets)`. */
   zone: ZoneOffset;
+  palette: SessionChartPalette;
   /** `main` is the project's session chart; `focus` is one session's own. */
   variant?: "main" | "focus";
   title?: string;
+  /** The chart's own units; defaults to 1.4.0's desktop size. */
+  size?: ChartSize;
+  /** The model's identity in the tree; a page can name its own. */
+  key?: string;
+  /**
+   * The raster density the host will draw the figure at, when a caller knows it.
+   *
+   * Contract 1.21 exposes no device scale, so the figure is drawn in chart units
+   * and the surface scales it; a caller whose raster density differs keys its own
+   * rebuild through this rather than through a second chart.
+   */
+  deviceScale?: number;
 }
 
 /** `1.2M` for an axis, but a small value keeps its own digits. */
@@ -179,6 +255,18 @@ function axisToken(value: number): string {
   if (value === 0) return "0";
   if (Math.abs(value) < 100) return Number(value.toPrecision(3)).toString();
   return formatTokenCount(value);
+}
+
+function valueText(value: number | undefined): string {
+  return value === undefined ? "—" : formatExactCount(value);
+}
+
+/** Whether the focused session is the project's root, which names its own prompts. */
+function isRootOf(snapshot: SessionSnapshot): boolean {
+  return (
+    snapshot.nodes.find((node) => node.sessionId === snapshot.focusSessionId)?.parentId ===
+    undefined
+  );
 }
 
 function gapFigure(key: string, label: string, gap: SessionGap | null): ChartFigure {
@@ -194,23 +282,71 @@ function gapFigure(key: string, label: string, gap: SessionGap | null): ChartFig
   };
 }
 
+/** The digest's modulus: a prime below `2^31`, so every fold stays an exact integer. */
+const DIGEST_MODULUS = 2_147_483_647;
+
+function fold(digest: number, value: number): number {
+  const safe = Number.isFinite(value) ? Math.round(value) : 0;
+  return (digest * 31 + (safe % DIGEST_MODULUS) + DIGEST_MODULUS) % DIGEST_MODULUS;
+}
+
+/**
+ * A digest of everything the figure is drawn from, so a frame that changes nothing
+ * keeps the image it has.
+ *
+ * Every number below is read back out of the drawing, not counted: two payloads
+ * with the same step count and different measurements draw different lines, and a
+ * key that only counted steps would leave a stale figure on screen.
+ */
+function figureDigest(
+  geometry: SessionChartGeometry,
+  readings: readonly SessionStepReading[],
+  transitions: readonly ModelTransition[],
+  inputs: readonly number[],
+): number {
+  let digest = geometry.stepCount;
+  digest = fold(digest, geometry.hasDescendants ? 1 : 0);
+  digest = fold(digest, geometry.context.scaleMax);
+  digest = fold(digest, geometry.tree.scaleMax);
+  for (const [index, reading] of readings.entries()) {
+    digest = fold(digest, geometry.contextValues[index] ?? 0);
+    digest = fold(digest, geometry.ownCumulativeValues[index] ?? 0);
+    digest = fold(digest, geometry.treeCumulativeValues[index] ?? 0);
+    digest = fold(digest, reading.ratePct ?? -1);
+    digest = fold(digest, reading.tick.length > 0 ? 1 : 0);
+  }
+  for (const marker of geometry.compaction) {
+    digest = fold(digest, marker.stepIndex);
+    digest = fold(digest, marker.atMs);
+  }
+  for (const change of transitions) {
+    digest = fold(digest, change.stepIndex);
+    digest = fold(digest, change.kind === "model" ? 1 : 2);
+  }
+  for (const index of inputs) digest = fold(digest, index);
+  return digest;
+}
+
 /**
  * The session chart's data.
  *
- * Pure: the geometry, the timings, the gaps and the transitions all come from
- * the shared helpers v1.4.0 used, and no clock is read.
+ * Pure: the geometry, the timings, the gaps and the transitions all come from the
+ * shared helpers v1.4.0 used, and no clock is read.
  */
 export function buildSessionChartModel(input: SessionChartInput): SessionChartModel {
   const variant = input.variant ?? "main";
   const chartSnapshot = variant === "main" ? input.snapshot : focusSessionSnapshot(input.snapshot);
-  const geometry = buildSessionChartGeometry(chartSnapshot, DEFAULT_SESSION_SIZE);
+  const size = input.size ?? SESSION_CHART_SIZE;
+  const geometry = buildSessionChartGeometry(chartSnapshot, size);
+  const plot = geometry.plot;
   const steps = chartSnapshot.steps.filter(
     (step) => step.sessionId === chartSnapshot.focusSessionId,
   );
   const showsTree = variant === "main" && geometry.hasDescendants;
   const timings = stepTimings(steps);
   const transitions = modelTransitions(steps, chartSnapshot.focusSessionId);
-  const transitionAt = (index: number) => transitions.find((entry) => entry.stepIndex === index);
+  const transitionAt = (index: number): ModelTransition | undefined =>
+    transitions.find((entry) => entry.stepIndex === index);
   const gaps = sessionGapMetrics({ ...chartSnapshot, steps });
   const labelIndexes = new Set(geometry.labelIndexes);
   const own = chartSnapshot.ownSummary;
@@ -218,6 +354,7 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
   const compactionCount = chartSnapshot.compactionMarkers.filter(
     (marker) => marker.sessionId === chartSnapshot.focusSessionId,
   ).length;
+  const inputs = steps.flatMap((step, index) => (step.inputMarker === true ? [index] : []));
   const multiDay = (() => {
     const first = steps[0];
     const last = steps.at(-1);
@@ -239,184 +376,176 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
       ? formatTimestamp(timing.completedAtMs, input.zone)
       : formatTimeOnly(timing.completedAtMs, input.zone);
 
-  const isMain = (): boolean => variant === "main";
-  const contextLabel = isMain() ? "Context · Main session" : "Context";
-  const ownLabel = isMain() ? "Cumulative · Main session" : "Cumulative";
-  const rateLabel = isMain() ? "Cache Rate · Main session" : "Cache Rate";
+  const isMain = variant === "main";
+  const contextLabel = isMain ? "Context · Main session" : "Context";
+  const ownLabel = isMain ? "Cumulative · Main session" : "Cumulative";
+  const rateLabel = isMain ? "Cache Rate · Main session" : "Cache Rate";
   const treeLabel = "Cumulative · Session tree";
-  const inputLabel = isMain() || isRoot(chartSnapshot) ? "User prompt" : "Orchestrator message";
-
-  const contextMax = geometry.context.scaleMax;
-  const cumulativeMax = geometry.tree.scaleMax;
-
-  /** One series' track: a bar per step at that step's share of `max`. */
-  const track = (
-    key: SessionTrack["key"],
-    label: string,
-    fill: Color,
-    max: number,
-    scaleText: string,
-    valueAt: (index: number) => number | null,
-  ): SessionTrack => ({
-    key,
-    label,
-    fill,
-    scaleText,
-    cells: steps.map((step, index) => {
-      const value = valueAt(index);
-      return {
-        key: `step-${index}-${key}`,
-        stepIndex: index,
-        fill,
-        label:
-          value === null
-            ? `${label}, step ${index + 1}: ${SESSION_GAP_LABELS.unavailable}`
-            : `${label}, step ${index + 1}: ${formatExactCount(value)}`,
-        ...(value === null ? {} : { heightPct: sharePercent(value, max) }),
-      };
-    }),
-  });
-
-  const tracks: SessionTrack[] = [
-    track("context", contextLabel, CONTEXT_INK, contextMax, axisToken(contextMax), (index) => {
-      const value = geometry.contextValues[index];
-      return value === undefined ? null : value;
-    }),
-    track("own", ownLabel, OWN_INK, cumulativeMax, axisToken(cumulativeMax), (index) => {
-      const value = geometry.ownCumulativeValues[index];
-      return value === undefined ? null : value;
-    }),
-  ];
-  if (showsTree) {
-    tracks.push(
-      track("tree", treeLabel, TREE_INK, cumulativeMax, axisToken(cumulativeMax), (index) => {
-        const value = geometry.treeCumulativeValues[index];
-        return value === undefined ? null : value;
-      }),
-    );
-  }
-  tracks.push(
-    track("rate", rateLabel, RATE_INK, 100, "100%", (index) => geometry.cache.rates[index] ?? null),
-  );
-
-  const markerCells: SessionMarkerCell[] = steps.map((step, index) => {
-    const marks: SessionMarkerCell["marks"] = [];
-    const compactions = geometry.compaction.filter((marker) => marker.stepIndex === index);
-    if (compactions.length > 0) {
-      marks.push({
-        key: `mark-${index}-compaction`,
-        fill: COMPACTION_INK,
-        label: `Compaction at ${formatTimeOnly(compactions[0]!.atMs, input.zone)}`,
-      });
+  const inputLabel = isMain || isRootOf(chartSnapshot) ? "User prompt" : "Orchestrator message";
+  /** Distinct model identities; a single-model chart omits the per-step line. */
+  const modelIdentities = (() => {
+    const seen = new Set<string>();
+    for (const step of steps) {
+      if (step.model === undefined) continue;
+      seen.add(formatModelIdentity(step.model));
     }
-    const change = transitionAt(index);
-    if (change !== undefined) {
-      marks.push({
-        key: `mark-${index}-${change.kind}`,
-        fill: change.kind === "model" ? MODEL_INK : EFFORT_INK,
-        label:
-          change.kind === "model"
-            ? `Model changed from ${formatModelIdentity(change.from)} to ${formatModelIdentity(change.to)}`
-            : `Effort changed from ${formatModelIdentity(change.from)} to ${formatModelIdentity(change.to)}`,
-      });
-    }
-    if (step.inputMarker === true) {
-      marks.push({ key: `mark-${index}-input`, fill: INPUT_INK, label: inputLabel });
-    }
-    return { key: `markers-${index}`, marks };
-  });
+    return [...seen];
+  })();
+  const showsModel = modelIdentities.length > 1;
+  const trailingTree = showsTree
+    ? Math.max(0, tree.total - (geometry.treeCumulativeValues.at(-1) ?? 0))
+    : 0;
+  const stepX = geometry.stepX;
+  /** A step's own share of the plot's width, and the band nearer it than any other. */
+  const xPctOf = (index: number): number => ((stepX(index) - plot.left) / plot.width) * 100;
+  const slotOf = (index: number): { left: number; width: number } => {
+    if (geometry.stepCount <= 1) return { left: 0, width: 100 };
+    const left = stepX(index - 0.5);
+    const right = stepX(index + 0.5);
+    return {
+      left: ((left - plot.left) / plot.width) * 100,
+      width: ((right - left) / plot.width) * 100,
+    };
+  };
 
-  const stepNodes: SessionStep[] = steps.map((step, index) => {
+  const readings: SessionStepReading[] = steps.map((step, index) => {
     const timing = timings[index];
     const change = transitionAt(index);
-    const details: ChartDetail[] = [
-      detail(`step-${index}-context`, contextLabel, valueText(geometry.contextValues[index])),
-      detail(`step-${index}-own`, ownLabel, valueText(geometry.ownCumulativeValues[index])),
+    const rate = geometry.cache.rates[index] ?? null;
+    const compactions = geometry.compaction.filter((marker) => marker.stepIndex === index);
+    const identity = showsModel && step.model !== undefined ? formatModelIdentity(step.model) : "";
+
+    const series: ChartDetail[] = [
+      {
+        key: `step-${index}-context`,
+        label: contextLabel,
+        value: valueText(geometry.contextValues[index]),
+        swatch: { fill: asColor(input.palette.context) },
+      },
+      {
+        key: `step-${index}-own`,
+        label: ownLabel,
+        value: valueText(geometry.ownCumulativeValues[index]),
+        swatch: { fill: asColor(input.palette.own) },
+      },
     ];
     if (showsTree) {
-      details.push(
-        detail(`step-${index}-tree`, treeLabel, valueText(geometry.treeCumulativeValues[index])),
-      );
+      series.push({
+        key: `step-${index}-tree`,
+        label: treeLabel,
+        value: valueText(geometry.treeCumulativeValues[index]),
+        swatch: { fill: asColor(input.palette.tree) },
+      });
     }
-    const rate = geometry.cache.rates[index] ?? null;
-    details.push(
-      detail(
-        `step-${index}-rate`,
-        rateLabel,
-        rate === null ? SESSION_GAP_LABELS.unavailable : formatPercentExact(rate),
-      ),
-    );
+    series.push({
+      key: `step-${index}-rate`,
+      label: rateLabel,
+      value: rate === null ? SESSION_GAP_LABELS.unavailable : formatPercentExact(rate),
+      swatch: { fill: asColor(input.palette.rate) },
+    });
+    // A stored 0 with an unknown counter is missing data, not a measured zero.
     if (step.cacheReadUnknown !== true) {
-      details.push(
-        detail(
-          `step-${index}-cache-read`,
-          SESSION_GAP_LABELS.cacheReadTokens,
-          formatExactCount(step.stack.cacheRead),
-        ),
-      );
+      series.push({
+        key: `step-${index}-cache-read`,
+        label: SESSION_GAP_LABELS.cacheReadTokens,
+        value: formatExactCount(step.stack.cacheRead),
+      });
     }
     if (step.inputMarker === true) {
-      details.push(detail(`step-${index}-input`, "Input", inputLabel));
+      series.push({
+        key: `step-${index}-input`,
+        label: "Input",
+        value: inputLabel,
+        swatch: { fill: asColor(input.palette.markerText) },
+      });
     }
-    if (change !== undefined) {
-      details.push(
-        detail(
-          `step-${index}-change`,
-          change.kind === "model" ? "Model changed" : "Effort changed",
-          `${formatModelIdentity(change.from)} → ${formatModelIdentity(change.to)}`,
-        ),
+    const seriesNotes: string[] = [];
+    if (trailingTree > 0 && index === steps.length - 1) {
+      series.push({
+        key: `step-${index}-tree-total`,
+        label: "Session tree total",
+        value: formatExactCount(tree.total),
+      });
+      seriesNotes.push("Descendants ran later; the tree line ends at this step.");
+    }
+    if (compactions.length > 0) {
+      seriesNotes.push(
+        `Compaction ${compactions
+          .map((marker) =>
+            multiDay
+              ? formatTimestamp(marker.atMs, input.zone)
+              : formatTimeOnly(marker.atMs, input.zone),
+          )
+          .join(", ")}`,
       );
     }
+
+    const timingRows: ChartDetail[] = [];
     if (timing !== undefined) {
       if (timing.createdAtMs !== undefined) {
-        details.push(
-          detail(`step-${index}-created`, SESSION_GAP_LABELS.messageCreated, createdText(timing)),
-        );
+        timingRows.push({
+          key: `step-${index}-created`,
+          label: SESSION_GAP_LABELS.messageCreated,
+          value: createdText(timing),
+        });
       }
-      details.push(
-        detail(
-          `step-${index}-completed`,
-          SESSION_GAP_LABELS.messageCompleted,
-          completedText(timing),
-        ),
-      );
+      timingRows.push({
+        key: `step-${index}-completed`,
+        label: SESSION_GAP_LABELS.messageCompleted,
+        value: completedText(timing),
+      });
       if (timing.durationMs !== undefined) {
-        details.push(
-          detail(
-            `step-${index}-duration`,
-            SESSION_GAP_LABELS.messageDuration,
-            formatElapsed(timing.durationMs),
-          ),
-        );
+        timingRows.push({
+          key: `step-${index}-duration`,
+          label: SESSION_GAP_LABELS.messageDuration,
+          value: formatElapsed(timing.durationMs),
+        });
       }
       if (timing.overlap) {
-        details.push(
-          detail(
-            `step-${index}-overlap`,
-            SESSION_GAP_LABELS.overlapsPrevious,
-            timing.overlapMs === undefined ? "Yes" : formatElapsed(timing.overlapMs),
-          ),
-        );
+        timingRows.push({
+          key: `step-${index}-overlap`,
+          label: SESSION_GAP_LABELS.overlapsPrevious,
+          value: timing.overlapMs === undefined ? "Yes" : formatElapsed(timing.overlapMs),
+        });
       } else if (timing.idleMs !== undefined) {
-        details.push(
-          detail(
-            `step-${index}-idle`,
-            SESSION_GAP_LABELS.idleSincePrevious,
-            formatElapsed(timing.idleMs),
-          ),
-        );
+        timingRows.push({
+          key: `step-${index}-idle`,
+          label: SESSION_GAP_LABELS.idleSincePrevious,
+          value: formatElapsed(timing.idleMs),
+        });
       }
     }
+
     return {
       key: `step-${index}`,
-      label: labelIndexes.has(index) ? String(index + 1) : "",
-      ariaLabel: ariaLabelOf(index, step, details),
-      head: {
-        key: `step-${index}-head`,
-        label: `Step ${index + 1}`,
-        value: formatTimestamp(step.atMs, input.zone),
-      },
-      details,
+      number: index + 1,
+      tick: labelIndexes.has(index) ? String(index + 1) : "",
+      xPct: xPctOf(index),
+      slot: slotOf(index),
+      ratePct: rate === null ? null : Math.min(100, Math.max(0, rate)),
+      ariaLabel: stepText({
+        index,
+        step,
+        zone: input.zone,
+        context: geometry.contextValues[index],
+        own: geometry.ownCumulativeValues[index],
+        tree: geometry.treeCumulativeValues[index],
+        rate,
+        showsTree,
+        ownLabel,
+        inputLabel,
+        timing,
+        change,
+      }),
+      head: { key: `step-${index}-head`, label: `Step ${index + 1}`, value: identity },
+      ...(change === undefined || !showsModel
+        ? {}
+        : {
+            headNote: `${change.kind === "model" ? "Model changed" : "Effort changed"} from ${formatModelIdentity(change.from)} to ${formatModelIdentity(change.to)}`,
+          }),
+      series,
+      seriesNotes,
+      timing: timingRows,
     };
   });
 
@@ -450,7 +579,7 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
   const totals = [
     {
       key: "steps-own",
-      label: isMain() ? "Steps (own)" : "Steps",
+      label: isMain ? "Steps (own)" : "Steps",
       value: formatExactCount(own.stepCount),
     },
   ];
@@ -463,197 +592,470 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
   }
   totals.push({
     key: "compactions",
-    label: isMain() ? "Compactions (focus session)" : "Compactions",
+    label: isMain ? "Compactions (focus session)" : "Compactions",
     value: formatExactCount(compactionCount),
   });
 
-  const legend: ChartLegendItem[] = tracks.map((entry) => ({
-    key: `legend-${entry.key}`,
-    label: entry.label,
-    fill: entry.fill,
-  }));
-  if (markerCells.some((cell) => cell.marks.some((mark) => mark.key.endsWith("-compaction")))) {
+  // 1.4.0's legend carried no press and no emphasis: a plain badge per series, then
+  // one per marker kind the chart actually draws
+  // (`74e8fcfd:src/ui/components/session-chart.tsx:552-612`).
+  const legend: SessionLegendEntry[] = [
+    {
+      key: "legend-context",
+      label: contextLabel,
+      fill: asColor(input.palette.context),
+      mark: "swatch",
+    },
+    { key: "legend-own", label: ownLabel, fill: asColor(input.palette.own), mark: "dashed" },
+  ];
+  if (showsTree) {
     legend.push({
-      key: "legend-compaction",
-      label: "Compaction",
-      fill: COMPACTION_INK,
+      key: "legend-tree",
+      label: treeLabel,
+      fill: asColor(input.palette.tree),
+      mark: "dashed",
     });
   }
+  legend.push({
+    key: "legend-rate",
+    label: rateLabel,
+    fill: asColor(input.palette.rate),
+    mark: "swatch",
+  });
   if (transitions.some((entry) => entry.kind === "model")) {
-    legend.push({ key: "legend-model", label: "Model change", fill: MODEL_INK });
+    legend.push({
+      key: "legend-model",
+      label: "Model change",
+      fill: asColor(input.palette.markerText),
+      mark: "diamond",
+    });
   }
   if (transitions.some((entry) => entry.kind === "effort")) {
-    legend.push({ key: "legend-effort", label: "Effort change", fill: EFFORT_INK });
+    legend.push({
+      key: "legend-effort",
+      label: "Effort change",
+      fill: asColor(input.palette.markerText),
+      mark: "hollow-square",
+    });
   }
-  if (steps.some((step) => step.inputMarker === true)) {
-    legend.push({ key: "legend-input", label: inputLabel, fill: INPUT_INK });
+  if (inputs.length > 0) {
+    legend.push({
+      key: "legend-input",
+      label: inputLabel,
+      fill: asColor(input.palette.markerText),
+      mark: "filled-square",
+    });
   }
 
-  const trailingTree = showsTree
-    ? Math.max(0, tree.total - (geometry.treeCumulativeValues.at(-1) ?? 0))
-    : 0;
-
+  const title = input.title ?? "Usage by step";
   return {
-    key: "session-chart",
-    title: input.title ?? "Usage by step",
+    key: input.key ?? "session-chart",
+    version: [
+      size.width,
+      size.height,
+      size.padding.top,
+      size.padding.right,
+      size.padding.bottom,
+      size.padding.left,
+      Object.values(input.palette).join(","),
+      input.deviceScale ?? 1,
+      variant,
+      chartSnapshot.focusSessionId,
+      chartSnapshot.steps.length,
+      figureDigest(geometry, readings, transitions, inputs),
+    ].join("|"),
+    title,
+    label: figureLabel(chartSnapshot, variant, geometry, trailingTree),
     variant,
+    size,
+    palette: input.palette,
+    zone: input.zone,
+    geometry,
+    readings,
+    transitions,
+    inputs,
     figures,
     totals,
     legend,
-    tracks,
-    markers: markerCells,
-    steps: stepNodes,
     ...(trailingTree > 0
       ? {
-          note: `Descendants added ${formatExactCount(trailingTree)} tokens after the last main session step; the Session tree track ends there, and the tree total in the summary is the final total.`,
+          note: `Descendants added ${formatExactCount(trailingTree)} tokens after the last main session step; the Session tree line ends there. Tree total tokens in the summary is the final total.`,
         }
       : {}),
     ...(geometry.stepCount === 0
-      ? {
-          empty: `No completed steps in the ${variant === "main" ? "main session" : "session"} yet.`,
-        }
+      ? { empty: `No completed steps in the ${isMain ? "main session" : "session"} yet.` }
       : {}),
   };
 }
 
-function detail(key: string, label: string, value: string): ChartDetail {
-  return { key, label, value };
-}
-
-function valueText(value: number | undefined): string {
-  return value === undefined ? "—" : formatExactCount(value);
-}
-
-/** Whether the focused session is the project's root, which names its own prompts. */
-function isRoot(snapshot: SessionSnapshot): boolean {
+/**
+ * The figure's name, as 1.4.0's `<svg role="img">` carried it
+ * (`74e8fcfd:src/ui/components/session-chart.tsx:404-419`).
+ *
+ * It says which session, what each axis draws, how many steps there are, and — when
+ * descendants ran after the last plotted step — that the tree line stops there.
+ */
+function figureLabel(
+  snapshot: SessionSnapshot,
+  variant: "main" | "focus",
+  geometry: SessionChartGeometry,
+  trailingTree: number,
+): string {
+  const count = geometry.stepCount;
+  const series =
+    variant === "main" && geometry.hasDescendants
+      ? "for this session and its session tree"
+      : "for this session";
+  const trailing =
+    trailingTree > 0
+      ? " The Session tree line ends at the last step shown; descendants that ran later are counted only in the final tree total in the summary."
+      : "";
   return (
-    snapshot.nodes.find((node) => node.sessionId === snapshot.focusSessionId)?.parentId ===
-    undefined
-  );
-}
-
-/** The bar's one-sentence name: the step number and every tooltip line. */
-function ariaLabelOf(index: number, step: StepPoint, details: readonly ChartDetail[]): string {
-  return [
-    `Step ${index + 1}`,
-    ...details.map((entry) => `${entry.label} ${entry.value}`),
-    step.inputMarker === true ? "input marker" : "",
-  ]
-    .filter((part) => part.length > 0)
-    .join(", ");
-}
-
-/** The step axis under the tracks: one cell per step, labelled by the stride. */
-function stepTicks(model: SessionChartModel): UiNode {
-  return ui.row({ ...TRACK_ROW, gap: 6 }, { key: `${model.key}-step-ticks` }, [
-    ui.box({ w: 132, key: "axis-gutter" }),
-    ui.row(
-      { gap: 0, cols: Math.max(1, model.steps.length) },
-      { key: "step-numbers", role: "group" },
-      model.steps.map((step) => ui.text(step.label, TICK_TEXT, { key: `tick-${step.key}` })),
-    ),
-    ui.box({ w: 48, key: "axis-gutter-end" }),
-  ]);
-}
-
-/** One track's cells: a labelled box per step, with the primary series' tooltips. */
-function trackRow(track: SessionTrack, model: SessionChartModel): UiNode {
-  const cells = track.cells.map((cell) => {
-    const column = ui.col({ ...CELL, key: cell.key }, { role: "img", label: cell.label }, [
-      cell.heightPct === undefined
-        ? null
-        : ui.box({
-            key: `${cell.key}-bar`,
-            w: percentSize(72),
-            h: percentSize(cell.heightPct),
-            radius: 1,
-            fill: cell.fill,
-          }),
-    ]);
-    // The cumulative series is the plot's primary one: it carries the step's
-    // whole tooltip, which is where v1.4.0's one `<output>` lived.
-    if (track.key !== "own") return column;
-    const step = model.steps[cell.stepIndex];
-    if (step === undefined) return column;
-    return tooltipNode(`tip-${cell.key}`, column, step.head, step.details);
-  });
-  return ui.row(TRACK_ROW, { key: `track-${track.key}` }, [
-    ui.text(track.label, TRACK_LABEL, { key: "label" }),
-    ui.row(
-      { ...TRACK, h: TRACK_HEIGHT, cols: Math.max(1, track.cells.length) },
-      { key: `track-${track.key}-cells`, role: "group" },
-      cells,
-    ),
-    ui.text(track.scaleText, TRACK_SCALE, { key: "scale" }),
-  ]);
-}
-
-/** The marker row: one cell per step, and a small box per marker that sits there. */
-function markerRow(model: SessionChartModel): UiNode {
-  return ui.row({ ...TRACK_ROW, gap: 6 }, { key: "markers" }, [
-    ui.text("Markers", TRACK_LABEL, { key: "label" }),
-    ui.row(
-      { ...MARKER_ROW, cols: Math.max(1, model.markers.length) },
-      { key: "marker-cells", role: "group" },
-      model.markers.map((cell) =>
-        ui.row(
-          { ...MARKER_ROW, key: cell.key, grow: 1, gap: 1 },
-          cell.marks.map((mark) =>
-            ui.box(
-              { key: mark.key, w: 5, h: 5, radius: 1, fill: mark.fill },
-              { role: "img", label: mark.label },
-              [],
-            ),
-          ),
-        ),
-      ),
-    ),
-    ui.box({ w: 48, key: "marker-spacer" }),
-  ]);
-}
-
-/** The aside's counts, one line each, under the plot where the column once sat. */
-function totalsRow(model: SessionChartModel): UiNode {
-  return ui.row(
-    { gap: 14, align: "center", wrap: true },
-    { key: `${model.key}-totals`, role: "group" },
-    model.totals.map((entry) =>
-      ui.row({ gap: 4, align: "center", key: entry.key }, [
-        ui.text(entry.label, HINT, { key: "label" }),
-        ui.text(
-          entry.value,
-          { size: 12, tabular: true, color: "text-strong", noWrap: true },
-          {
-            key: "value",
-          },
-        ),
-      ]),
-    ),
+    `Step series for ${snapshot.focusSessionId}: ${variant === "main" ? "main-session" : "focus-session"} ` +
+    `context on the left axis and cumulative consumption ${series} on the right axis, ` +
+    `plus Cache rate from 0 to 100 percent of the plot height, over ${count} completed ` +
+    `${count === 1 ? "step" : "steps"}.${trailing}`
   );
 }
 
 /**
- * The session chart: the marker row, the tracks, the step axis, then the frame.
+ * 1.4.0's `stepText`: the whole reading of one step, in one sentence.
  *
- * The tracks keep v1.4.0's series order — context, own cumulative, the tree
- * cumulative when the session has descendants, then the cache rate — so the
- * legend, the tooltip and the plot all read the same way.
+ * It is copied sentence for sentence from
+ * `74e8fcfd:src/ui/components/session-chart.tsx:242-268`, including its own choices:
+ * the context row says `Context` even on the main chart whose legend says
+ * `Context · Main session`, and the rate is named `Cache reuse` there, because a
+ * slider's value text is read out on its own.
+ *
+ * One sentence is not here. 1.4.0 appended `modelAliasPricingSummary` for a step
+ * whose model carried a pricing alias; that formatter lives in
+ * `src/ui/components/model-alias-pricing.tsx:68`, which reaches `src/ui/format.ts`
+ * — the locale module the window may not load
+ * (`tests/psychoscript.format-boundary.test.ts:44`). The alias is on the model, not
+ * on this plot, so the sentence stops at the switch.
  */
-export function renderSessionChart(model: SessionChartModel): UiNode {
-  const hasMarkers = model.markers.some((cell) => cell.marks.length > 0);
-  const body = ui.col(SECTION, { key: `${model.key}-body` }, [
-    hasMarkers ? markerRow(model) : null,
-    ...model.tracks.map((track) => trackRow(track, model)),
-    stepTicks(model),
-    totalsRow(model),
-  ]);
-  return chartFrame({
-    key: model.key,
-    title: model.title,
-    figures: model.figures,
-    legend: model.legend,
-    body,
-    ...(model.note === undefined ? {} : { note: model.note }),
-    ...(model.empty === undefined ? {} : { empty: model.empty }),
-  });
+function stepText(input: {
+  index: number;
+  step: StepPoint;
+  zone: ZoneOffset;
+  context: number | undefined;
+  own: number | undefined;
+  tree: number | undefined;
+  rate: number | null;
+  showsTree: boolean;
+  ownLabel: string;
+  inputLabel: string;
+  timing: StepTiming | undefined;
+  change: ModelTransition | undefined;
+}): string {
+  const parts = [
+    `Step ${input.index + 1}`,
+    formatTimestamp(input.step.atMs, input.zone),
+    input.context === undefined ? "Context —" : `Context ${formatExactCount(input.context)}`,
+    `${input.ownLabel} ${formatExactCount(input.own ?? 0)}`,
+  ];
+  if (input.step.inputMarker === true) parts.push(`Input ${input.inputLabel}`);
+  if (input.showsTree) {
+    parts.push(`Cumulative · Session tree ${formatExactCount(input.tree ?? 0)}`);
+  }
+  parts.push(
+    `${SESSION_GAP_LABELS.cacheReuse} ${
+      input.rate === null ? SESSION_GAP_LABELS.unavailable : formatPercentExact(input.rate)
+    }`,
+  );
+  const timing = input.timing;
+  if (timing !== undefined) {
+    if (timing.durationMs !== undefined) {
+      parts.push(`${SESSION_GAP_LABELS.messageDuration} ${formatElapsed(timing.durationMs)}`);
+    }
+    if (timing.overlap) parts.push(SESSION_GAP_LABELS.overlapsPrevious);
+    else if (timing.idleMs !== undefined) {
+      parts.push(`${SESSION_GAP_LABELS.idleSincePrevious} ${formatElapsed(timing.idleMs)}`);
+    }
+  }
+  const change = input.change;
+  if (change !== undefined) {
+    parts.push(
+      `${change.kind === "model" ? "Model changed" : "Effort changed"} from ${formatModelIdentity(change.from)} to ${formatModelIdentity(change.to)}`,
+    );
+  }
+  return parts.join(", ");
+}
+
+/**
+ * The figure, from the model alone.
+ *
+ * It is pure: the same model always produces the same string, which is what lets
+ * the view hold one image until the payload moves. The crosshair, the inspected
+ * step's rate point, the legend and the tooltip are absent by design, because they
+ * are nodes over the surface and move on every pointer and key event.
+ *
+ * The draw order is 1.4.0's own (`74e8fcfd:src/ui/components/session-chart.tsx:420-620`):
+ * the axis titles, then the left axis' grid and figures, the right axis' tick marks
+ * and figures, the compaction rules, the three areas, the three lines, the lone
+ * points, the rate, the marks, the step numbers and the Steps title.
+ */
+export function renderSessionSvg(model: SessionChartModel): string {
+  const { size, geometry, palette } = model;
+  const plot = geometry.plot;
+  // 1.4.0 drew its `<svg>` only while there was a step to plot
+  // (`74e8fcfd:src/ui/components/session-chart.tsx:396-404`); with none, the empty
+  // sentence takes the plot's place and this document holds no element at all.
+  if (model.readings.length === 0) return svgDocument({ size, label: model.label, parts: [] });
+  const parts: string[] = [];
+  // 1.4.0 dropped the repeated word from both headings when the plot was too narrow
+  // for the pair, and kept the full wording in the figure's accessible name.
+  const compact = plot.width < 210;
+  const series = {
+    context: palette.context,
+    own: palette.own,
+    tree: palette.tree,
+  };
+
+  parts.push(
+    axisFigure({
+      part: "axis-title",
+      axis: "context",
+      x: plot.left,
+      y: plot.top - 12,
+      anchor: "start",
+      fill: palette.context,
+      content: compact ? "Context" : "Context tokens",
+      extra: AXIS_TITLE_TYPE,
+    }),
+    axisFigure({
+      part: "axis-title",
+      axis: "cumulative",
+      x: plot.right,
+      y: plot.top - 12,
+      anchor: "end",
+      fill: palette.axisText,
+      content: compact ? "Cumulative" : "Cumulative tokens",
+      extra: AXIS_TITLE_TYPE,
+    }),
+  );
+
+  /**
+   * The right axis' tick mark: four units of the grid's ink pointing away from the
+   * plot, as `.qg-chart__tick-mark` drew it (`74e8fcfd:src/ui/styles.css:1508-1511`).
+   */
+  const tickMark = (from: number, y: number): string =>
+    svgElement("line", [
+      ["data-part", "tick-mark"],
+      ["x1", svgNumber(from)],
+      ["x2", svgNumber(from + 4)],
+      ["y1", svgNumber(y)],
+      ["y2", svgNumber(y)],
+      ["stroke", palette.grid],
+      ["stroke-width", 1],
+    ]);
+
+  /** One tick's figure: the left axis' inside the plot, the right axis' outside it. */
+  const tickFigure = (axis: "context" | "cumulative", at: number, y: number, value: number) =>
+    axisFigure({
+      part: "axis",
+      axis,
+      x: at,
+      y: y + 3,
+      anchor: axis === "context" ? "end" : "start",
+      fill: axis === "context" ? palette.context : palette.axisText,
+      content: axisToken(value),
+    });
+
+  for (const tick of geometry.context.ticks) {
+    parts.push(
+      gridLine({ x1: plot.left, x2: plot.right, y1: tick.y, y2: tick.y, ink: palette.grid }),
+      tickFigure("context", plot.left - 8, tick.y, tick.value),
+    );
+  }
+
+  for (const tick of geometry.cumulativeTicks) {
+    parts.push(
+      tickMark(plot.right, tick.y),
+      tickFigure("cumulative", plot.right + 8, tick.y, tick.value),
+    );
+  }
+
+  for (const marker of geometry.compaction) {
+    parts.push(
+      svgElement("line", [
+        ["data-part", "marker"],
+        ["x1", svgNumber(marker.x)],
+        ["x2", svgNumber(marker.x)],
+        ["y1", svgNumber(plot.top)],
+        ["y2", svgNumber(plot.bottom)],
+        ["stroke", palette.axisText],
+        ["stroke-width", 1],
+        ["stroke-dasharray", "3 3"],
+      ]),
+    );
+  }
+
+  const areas: readonly (readonly [keyof typeof series, string, number])[] = [
+    ["tree", geometry.tree.areaPath, 0.1],
+    ["own", geometry.own.areaPath, 0.07],
+    ["context", geometry.context.areaPath, 0.14],
+  ];
+  for (const [key, path, opacity] of areas) {
+    if (path.length === 0) continue;
+    parts.push(
+      svgElement("path", [
+        ["data-part", "area"],
+        ["data-series", key],
+        ["d", path],
+        ["fill", series[key]],
+        ["fill-opacity", opacity],
+        ["stroke", "none"],
+      ]),
+    );
+  }
+
+  const lines: readonly (readonly [keyof typeof series, string, "none" | "6 3"])[] = [
+    ["tree", geometry.tree.linePath, "6 3"],
+    ["own", geometry.own.linePath, "6 3"],
+    ["context", geometry.context.linePath, "none"],
+  ];
+  for (const [key, path, dash] of lines) {
+    if (path.length === 0) continue;
+    parts.push(
+      svgElement("path", [
+        ["data-part", "line"],
+        ["data-series", key],
+        ["d", path],
+        ["fill", "none"],
+        ["stroke", series[key]],
+        ["stroke-width", 1],
+        ["stroke-linecap", "round"],
+        ["stroke-linejoin", "round"],
+        ["stroke-dasharray", dash === "none" ? undefined : dash],
+      ]),
+    );
+  }
+
+  // A series that measured exactly one step has no line to read, so 1.4.0 drew the
+  // point it is made of, at each series' own radius.
+  const lonePoints: readonly (readonly [keyof typeof series, number])[] = [
+    ["tree", 4.5],
+    ["context", 3.5],
+    ["own", 2.5],
+  ];
+  for (const [key, radius] of lonePoints) {
+    const points = geometry[key].points;
+    if (points.length !== 1) continue;
+    const only = points[0]!;
+    parts.push(
+      svgElement("circle", [
+        ["data-part", "point"],
+        ["data-series", key],
+        ["cx", svgNumber(only.x)],
+        ["cy", svgNumber(only.y)],
+        ["r", radius],
+        ["fill", series[key]],
+      ]),
+    );
+  }
+
+  for (const path of geometry.cache.paths) {
+    parts.push(
+      svgElement("path", [
+        ["data-part", "rate-line"],
+        ["d", path],
+        ["fill", "none"],
+        ["stroke", palette.rate],
+        ["stroke-width", 1.5],
+        ["stroke-linecap", "round"],
+        ["stroke-linejoin", "round"],
+      ]),
+    );
+  }
+  for (const point of geometry.cache.singles) {
+    parts.push(
+      svgElement("circle", [
+        ["data-part", "rate-point"],
+        ["cx", svgNumber(point.x)],
+        ["cy", svgNumber(point.y)],
+        ["r", 2.5],
+        ["fill", palette.rate],
+      ]),
+    );
+  }
+
+  for (const change of model.transitions) {
+    const x = svgNumber(geometry.stepX(change.stepIndex));
+    const top = svgNumber(plot.top + 1);
+    parts.push(
+      change.kind === "model"
+        ? svgElement("path", [
+            ["data-part", "transition"],
+            ["data-kind", "model"],
+            ["d", `M ${x} ${top} l 4 4 l -4 4 l -4 -4 Z`],
+            ["fill", palette.markerText],
+            ["stroke", "none"],
+          ])
+        : svgElement("path", [
+            ["data-part", "transition"],
+            ["data-kind", "effort"],
+            ["d", `M ${svgNumber(geometry.stepX(change.stepIndex) - 3.5)} ${top} h 7 v 7 h -7 Z`],
+            ["fill", palette.surface],
+            ["stroke", palette.markerText],
+            ["stroke-width", 1.25],
+          ]),
+    );
+  }
+
+  // The prompt markers sit one row below the switches, so a step that carries both
+  // shows both (`74e8fcfd:src/ui/components/session-chart.tsx:592-604`).
+  for (const index of model.inputs) {
+    parts.push(
+      svgElement("path", [
+        ["data-part", "transition"],
+        ["data-kind", "input"],
+        [
+          "d",
+          `M ${svgNumber(geometry.stepX(index) - 3.5)} ${svgNumber(plot.top + 10)} h 7 v 7 h -7 Z`,
+        ],
+        ["fill", palette.markerText],
+        ["stroke", "none"],
+      ]),
+    );
+  }
+
+  for (const reading of model.readings) {
+    if (reading.tick.length === 0) continue;
+    parts.push(
+      axisFigure({
+        part: "axis",
+        axis: "steps",
+        x: geometry.stepX(reading.number - 1),
+        y: geometry.axisLabelY,
+        anchor: "middle",
+        fill: palette.axisText,
+        content: reading.tick,
+      }),
+    );
+  }
+
+  // The one axis title that is not 10 px: `axisFigure` sets a size, and an element
+  // cannot carry `font-size` twice, so the Steps title is written out here.
+  parts.push(
+    svgElement(
+      "text",
+      [
+        ["data-part", "axis-title"],
+        ["data-axis", "steps"],
+        ["x", svgNumber(plot.left)],
+        ["y", svgNumber(geometry.viewHeight - 4)],
+        ["text-anchor", "start"],
+        ["font-size", STEPS_TITLE_TYPE.size],
+        ["font-family", AXIS_FONT_FAMILY],
+        ["style", "font-variant-numeric: tabular-nums"],
+        ["fill", palette.axisText],
+        ["font-weight", 550],
+        ["letter-spacing", STEPS_TITLE_TYPE.tracking],
+      ],
+      "Steps",
+    ),
+  );
+
+  return svgDocument({ size, label: model.label, parts });
 }

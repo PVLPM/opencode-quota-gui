@@ -1,16 +1,25 @@
 /**
- * The session chart: model, parity and render, without a DOM.
+ * The session chart: the figure, the slots over it and the step's own reading.
  *
- * The four series, the ticks, the label stride, the compaction positions and the
- * cache rates all come from `buildSessionChartGeometry`, so the test recomputes
- * every track cell's share from that module and compares. The marker row, the
- * tooltip lines and the two gap figures come from the shared session helpers
- * (`stepTimings`, `sessionGapMetrics`, `modelTransitions`), which the fixture
- * drives through real step times rather than stubbed numbers.
+ * Four things are pinned here. First, parity: every line, point, tick and mark is
+ * drawn from the same pure geometry v1.4.0 drew from (`buildSessionChartGeometry`),
+ * so each element is compared against that module's own values, and the whole
+ * document is compared against a golden string for a fixture small enough to read.
+ * Second, the inks and the shapes: v1.4.0 put both axes, their ticks, the axis
+ * titles and the step numbers *inside* its `<svg>`, plus a dashed rule for a
+ * compaction, a diamond for a model change, a hollow square for an effort change and
+ * a filled one for a prompt — so they are inside the document here too, and the
+ * legend names each of those kinds with the same glyph.
+ * Third, the surface: the host draws no lines, so the figure is one image with a
+ * transparent focusable slot per step, each carrying v1.4.0's own whole-step
+ * `aria-valuetext`, and one tooltip whose rows are that step's exact figures,
+ * including the model the step ran on once the session used more than one.
+ * Fourth, the keyboard: the six keys 1.4.0's slider answered walk the same steps
+ * here, and walking never re-decodes the figure.
  *
- * The render is checked through the fake `@opencode/ui`: one tooltip per step on
- * the primary track, sized boxes per cell, marker boxes at their own step, and
- * the legend naming each series and each marker kind that occurs.
+ * The zone is the payload's own (`ZoneOffset`, no `Intl`): the timestamps in the
+ * reading and the compaction note are dated in it, and no tick in the figure is
+ * dated at all, which is why the zone is not part of a rebuild's key.
  */
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -20,10 +29,15 @@ import type {
   StepPoint,
   TokenStack,
 } from "../src/contracts/dashboard.js";
+import type {
+  SessionChartInput,
+  SessionChartModel,
+  SessionChartPalette,
+} from "../src/psychoscript/ui/charts/session-chart.js";
 import type { ZoneOffset } from "../src/shared/date-format.js";
 import { formatExactCount } from "../src/shared/number-format.js";
 import { buildSessionChartGeometry, DEFAULT_SESSION_SIZE } from "../src/ui/chart-geometry.js";
-import { formatTokenCount } from "../src/ui/format.js";
+import { formatPercentExact, formatTokenCount } from "../src/ui/format.js";
 import { SESSION_GAP_LABELS } from "../src/ui/session-gaps.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
@@ -32,8 +46,28 @@ import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 const MINUTE_MS = 60_000;
 const T0 = Date.UTC(2026, 11, 3, 9, 0, 0);
 const UTC: ZoneOffset = () => 0;
+/** +05:30: a zone whose evening is another day, so a timestamp would move. */
+const IST: ZoneOffset = () => 19_800;
 const ROOT = "ses_root";
 const CHILD = "ses_child";
+
+/**
+ * The inks the figure draws with, resolved for a theme.
+ *
+ * 1.4.0 carried them as CSS variables (`src/ui/styles.css:54-57`); an SVG cannot
+ * read the window's theme, so the caller resolves the app's tokens and hands the
+ * `#RRGGBBAA` answers over.
+ */
+const PALETTE: SessionChartPalette = {
+  context: "#51a2ffff",
+  own: "#00d5beff",
+  tree: "#ff8904ff",
+  rate: "#ffb900ff",
+  grid: "#ffffff14",
+  axisText: "#969696ff",
+  markerText: "#d4d4d4ff",
+  surface: "#1e1e1eff",
+};
 
 function tokens(fields: Partial<TokenStack>): TokenStack {
   return {
@@ -155,13 +189,30 @@ function snapshotOf(fields: Partial<SessionSnapshot> = {}): SessionSnapshot {
   };
 }
 
+/** The chart's own input, as the panel's data builds it. */
+function inputOf(
+  snapshot: SessionSnapshot = snapshotOf(),
+  extra: Partial<SessionChartInput> = {},
+): SessionChartInput {
+  return { snapshot, zone: UTC, palette: PALETTE, ...extra };
+}
+
+function modelOf(
+  snapshot: SessionSnapshot = snapshotOf(),
+  extra: Partial<SessionChartInput> = {},
+): SessionChartModel {
+  return chart.buildSessionChartModel(inputOf(snapshot, extra));
+}
+
 /* The harness --------------------------------------------------------------- */
 
-const HOST_LIBRARY = "@opencode/ui";
+/** One node the fake library handed back: its kind and the arguments it took. */
+type RenderedNode = ReturnType<typeof hostUi.box>;
+
+const HOST_LIBRARY = { ...hostUi };
 
 let restoreHostLibrary: () => void;
-let buildSessionChartModel: typeof import("../src/psychoscript/ui/charts/session-chart.js").buildSessionChartModel;
-let renderSessionChart: typeof import("../src/psychoscript/ui/charts/session-chart.js").renderSessionChart;
+let chart: typeof import("../src/psychoscript/ui/charts/session-chart.js");
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -169,126 +220,170 @@ beforeAll(async () => {
   };
   const load = loader._load;
   loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
-    if (request === HOST_LIBRARY) return hostUi;
+    if (request === "@opencode/ui") return HOST_LIBRARY;
     return load.call(this, request, parent, isMain);
   };
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ buildSessionChartModel, renderSessionChart } = await import(
-    "../src/psychoscript/ui/charts/session-chart.js"
-  ));
+  chart = await import("../src/psychoscript/ui/charts/session-chart.js");
 });
 
 afterAll(() => {
   restoreHostLibrary();
 });
 
-/* The rendered tree --------------------------------------------------------- */
-
-interface FakeNode {
-  readonly kind: string;
-  readonly args: readonly unknown[];
+/**
+ * Every element of one part, as the attributes the document spells
+ *
+ * `<line data-part="grid" x1="52" …/>` reads back as `{ "data-part": "grid", x1: "52" }`,
+ * so a test compares a coordinate, an ink or a dash pattern by name.
+ */
+function attributesOf(part: string, svg: string): Record<string, string>[] {
+  const found = new RegExp(`<[a-z]+ data-part="${part}"([^>]*)/?>`, "gu");
+  const rows: Record<string, string>[] = [];
+  for (const match of svg.matchAll(found)) {
+    const attributes: Record<string, string> = { "data-part": part };
+    for (const pair of (match[1] ?? "").matchAll(/([a-z0-9-]+)="([^"]*)"/gu)) {
+      attributes[pair[1] as string] = pair[2] as string;
+    }
+    rows.push(attributes);
+  }
+  return rows;
 }
 
-function isNode(value: unknown): value is FakeNode {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    typeof (value as { kind?: unknown }).kind === "string" &&
-    Array.isArray((value as { args?: unknown }).args)
+/** The elements of one part that belong to one series or one kind. */
+function marked(
+  part: string,
+  attribute: "data-series" | "data-kind" | "data-axis",
+  key: string,
+  svg: string,
+): Record<string, string>[] {
+  return attributesOf(part, svg).filter((row) => row[attribute] === key);
+}
+
+interface FakeImages {
+  readonly created: string[];
+  readonly released: unknown[];
+  readonly service: ImagesService;
+}
+
+function fakeImages(refusals = 0): FakeImages {
+  let left = refusals;
+  let next = 0;
+  const created: string[] = [];
+  const released: unknown[] = [];
+  const service = {
+    FromSvg(svg: string): unknown {
+      created.push(svg);
+      if (left > 0) {
+        left -= 1;
+        return null;
+      }
+      next += 1;
+      return { id: next };
+    },
+    Release(image: unknown): void {
+      released.push(image);
+    },
+  };
+  return { created, released, service: service as unknown as ImagesService };
+}
+
+function viewFor(images: FakeImages): {
+  view: import("../src/psychoscript/ui/charts/session-chart-view.js").SessionChartView;
+  fires: number[];
+} {
+  const fires: number[] = [];
+  const view = viewModule.createSessionChartView({
+    images: images.service,
+    fire: () => {
+      fires.push(fires.length);
+    },
+  });
+  return { view, fires };
+}
+
+/** The frame that owns the surface: the figure's own box, and the keys it takes. */
+function plotFrame(node: unknown): RenderedNode {
+  const drawn = allOf(node, "frame").find((rendered) =>
+    childrenOf(rendered).some((child) => (child as RenderedNode | null)?.kind === "surface"),
   );
+  expect(drawn).toBeDefined();
+  return drawn as RenderedNode;
 }
 
-function nodesOf(node: unknown, kind: string, found: FakeNode[] = []): FakeNode[] {
-  if (Array.isArray(node)) {
-    for (const child of node) nodesOf(child, kind, found);
-    return found;
-  }
-  if (!isNode(node)) return found;
-  if (node.kind === kind) found.push(node);
-  for (const arg of node.args) nodesOf(arg, kind, found);
-  return found;
+/** One key press on the plot's frame, as the host reports it. */
+function press(frame: RenderedNode, keyName: string): void {
+  const onKey = propsOf(frame).onKey as ((event: { keyName?: string }) => void) | undefined;
+  expect(onKey, "the frame declares no onKey").toBeTypeOf("function");
+  onKey?.({ keyName });
 }
 
-function propsOf(node: FakeNode): Record<string, unknown> {
-  const merged: Record<string, unknown> = {};
-  for (const arg of node.args) {
-    if (typeof arg !== "object" || arg === null || Array.isArray(arg) || isNode(arg)) continue;
-    Object.assign(merged, arg);
-  }
-  return merged;
-}
-
-function textsOf(node: unknown, found: string[] = []): string[] {
-  if (Array.isArray(node)) {
-    for (const child of node) textsOf(child, found);
-    return found;
-  }
-  if (!isNode(node)) return found;
-  if (node.kind === "text" && typeof node.args[0] === "string") found.push(node.args[0]);
-  for (const arg of node.args) textsOf(arg, found);
-  return found;
+/** One pointer arrival or departure on a node's handler. */
+function hover(node: RenderedNode, entered: boolean): void {
+  const onHover = propsOf(node).onHover as ((event: { entered?: boolean }) => void) | undefined;
+  expect(onHover, "the node declares no onHover").toBeTypeOf("function");
+  onHover?.({ entered });
 }
 
 /* Model parity -------------------------------------------------------------- */
 
 describe("the session chart's model", () => {
-  it("draws each series from the shared geometry, on its own axis", () => {
+  it("uses the shared geometry v1.4.0 placed every point from", () => {
     const snapshot = snapshotOf();
-    const model = buildSessionChartModel({ snapshot, zone: UTC });
+    const model = modelOf(snapshot);
     const geometry = buildSessionChartGeometry(snapshot, DEFAULT_SESSION_SIZE);
 
-    expect(model.tracks.map((track) => track.key)).toEqual(["context", "own", "tree", "rate"]);
-    expect(model.steps).toHaveLength(ROOT_STEPS.length);
+    // The geometry is 1.4.0's own module: nothing here recomputes a placement.
+    expect(model.geometry.stepCount).toBe(geometry.stepCount);
+    expect(model.geometry.hasDescendants).toBe(true);
+    expect(model.geometry.context.linePath).toBe(geometry.context.linePath);
+    expect(model.geometry.context.areaPath).toBe(geometry.context.areaPath);
+    expect(model.geometry.own.linePath).toBe(geometry.own.linePath);
+    expect(model.geometry.tree.linePath).toBe(geometry.tree.linePath);
+    expect(model.geometry.cache.rates).toEqual(geometry.cache.rates);
+    expect(model.geometry.cache.paths).toEqual(geometry.cache.paths);
+    expect(model.geometry.cache.singles).toEqual(geometry.cache.singles);
+    expect(model.geometry.compaction).toEqual(geometry.compaction);
+    expect(model.geometry.labelIndexes).toEqual(geometry.labelIndexes);
+    expect(model.readings).toHaveLength(ROOT_STEPS.length);
+  });
 
-    const context = model.tracks[0]!;
-    expect(context.scaleText).toBe(formatTokenCount(geometry.context.scaleMax));
-    for (const [index, cell] of context.cells.entries()) {
-      const share = (geometry.contextValues[index]! / geometry.context.scaleMax) * 100;
-      expect(cell.heightPct ?? 0).toBe(Math.round(share * 10) / 10);
-    }
+  it("keeps the axis figures v1.4.0 printed, from zero to the ceiling", () => {
+    const model = modelOf();
+    const ticks = model.geometry.context.ticks;
 
-    // Both cumulative series share one right axis: the tree's scale.
-    const own = model.tracks[1]!;
-    const tree = model.tracks[2]!;
-    expect(own.scaleText).toBe(formatTokenCount(geometry.tree.scaleMax));
-    expect(tree.scaleText).toBe(own.scaleText);
-    for (const [index, cell] of own.cells.entries()) {
-      const share = (geometry.ownCumulativeValues[index]! / geometry.tree.scaleMax) * 100;
-      expect(cell.heightPct ?? 0).toBe(Math.round(share * 10) / 10);
-    }
-    for (const [index, cell] of tree.cells.entries()) {
-      const share = (geometry.treeCumulativeValues[index]! / geometry.tree.scaleMax) * 100;
-      expect(cell.heightPct ?? 0).toBe(Math.round(share * 10) / 10);
-    }
-
-    // The rate keeps its fixed 0–100% scale, and an unknown rate is a gap.
-    const rate = model.tracks[3]!;
-    expect(rate.scaleText).toBe("100%");
-    expect(rate.cells.map((cell) => cell.heightPct ?? null)).toEqual(
-      geometry.cache.rates.map((value) =>
-        value === null ? null : Math.round(Math.min(100, Math.max(0, value)) * 10) / 10,
-      ),
-    );
-    expect(rate.cells.at(-1)?.heightPct).toBeUndefined();
+    // 1.4.0's axis was `buildTicks(scale.max, 4, …)`, not a single ceiling label:
+    // the plot steps in round numbers from 0 (`src/ui/chart-geometry.ts:118-160`).
+    expect(ticks.length).toBeGreaterThan(2);
+    expect(ticks[0]?.value).toBe(0);
+    expect(ticks.at(-1)?.value).toBe(model.geometry.context.scaleMax);
+    // Both cumulative series share the tree's own right axis.
+    expect(model.geometry.cumulativeTicks).toEqual(model.geometry.tree.ticks);
+    expect(model.geometry.tree.scaleMax).toBe(model.geometry.own.scaleMax);
   });
 
   it("names the series for the chart's own variant", () => {
-    const main = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const focus = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC, variant: "focus" });
+    const main = modelOf();
+    const focus = modelOf(snapshotOf(), { variant: "focus" });
 
-    expect(main.tracks[0]?.label).toBe("Context · Main session");
-    expect(main.tracks[3]?.label).toBe("Cache Rate · Main session");
+    expect(main.legend.map((entry) => entry.label)).toEqual(
+      expect.arrayContaining(["Context · Main session", "Cache Rate · Main session"]),
+    );
+    expect(main.readings[0]?.series[0]?.label).toBe("Context · Main session");
     // A focus chart is one session, so it never carries the tree series.
-    expect(focus.tracks.map((track) => track.key)).toEqual(["context", "own", "rate"]);
-    expect(focus.tracks[0]?.label).toBe("Context");
-    expect(focus.steps).toHaveLength(ROOT_STEPS.length);
+    expect(focus.geometry.stepCount).toBe(ROOT_STEPS.length);
+    expect(focus.geometry.tree.points).toHaveLength(ROOT_STEPS.length);
+    expect(focus.legend.map((entry) => entry.label)).not.toContain("Cumulative · Session tree");
+    expect(focus.readings[0]?.series[0]?.label).toBe("Context");
+    expect(focus.label).toContain("focus-session");
+    expect(main.label).toContain("for this session and its session tree");
   });
 
   it("carries the summary v1.4.0 printed, gaps included", () => {
-    const main = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const focus = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC, variant: "focus" });
+    const main = modelOf();
+    const focus = modelOf(snapshotOf(), { variant: "focus" });
 
     expect(main.figures.map((figure) => figure.label)).toEqual([
       "Tree total tokens",
@@ -298,6 +393,7 @@ describe("the session chart's model", () => {
     ]);
     expect(main.figures[0]?.value).toBe(formatExactCount(ALL_TOTAL));
     expect(main.figures[1]?.value).toBe(formatExactCount(ROOT_TOTAL));
+    expect(main.figures[0]?.emphasis).toBe("primary");
     expect(focus.figures.map((figure) => figure.label)).toEqual([
       "Total tokens · this session",
       SESSION_GAP_LABELS.longestIdleGap,
@@ -312,8 +408,8 @@ describe("the session chart's model", () => {
   });
 
   it("reports the aside's counts, own and tree steps apart", () => {
-    const main = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const focus = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC, variant: "focus" });
+    const main = modelOf();
+    const focus = modelOf(snapshotOf(), { variant: "focus" });
 
     expect(main.totals).toEqual([
       { key: "steps-own", label: "Steps (own)", value: formatExactCount(ROOT_STEPS.length) },
@@ -323,90 +419,184 @@ describe("the session chart's model", () => {
     expect(focus.totals.map((entry) => entry.label)).toEqual(["Steps", "Compactions"]);
   });
 
-  it("places the compaction, the model change and the prompt marker at their steps", () => {
-    const model = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
+  it("places the compaction, the switch and the prompt mark at their own steps", () => {
+    const model = modelOf();
 
-    const marks = model.markers.map((cell) => cell.marks.map((mark) => mark.key));
-    expect(marks[0]).toEqual(["mark-0-input"]);
-    // The marker opens the first step at or after it: step 2 starts at 09:20.
-    expect(marks[2]).toContain("mark-2-compaction");
-    expect(marks[2]).toContain("mark-2-model");
-    // The model switches from openai to anthropic at that step.
-    const modelMark = model.markers[2]!.marks.find((mark) => mark.key === "mark-2-model")!;
-    expect(modelMark.label).toBe(
-      "Model changed from openai/gpt-5-codex to anthropic/claude-opus-4",
+    // The marker opens the first step at or after it: step 3 starts at 09:20.
+    expect(model.geometry.compaction.map((marker) => marker.stepIndex)).toEqual([2]);
+    expect(model.transitions).toEqual([expect.objectContaining({ stepIndex: 2, kind: "model" })]);
+    expect(model.inputs).toEqual([0]);
+    // The legend names each kind the chart actually draws, with 1.4.0's glyph.
+    expect(model.legend.map((entry) => [entry.label, entry.mark])).toEqual([
+      ["Context · Main session", "swatch"],
+      ["Cumulative · Main session", "dashed"],
+      ["Cumulative · Session tree", "dashed"],
+      ["Cache Rate · Main session", "swatch"],
+      ["Model change", "diamond"],
+      ["User prompt", "filled-square"],
+    ]);
+    // Nothing changed the effort in this session, so there is no such entry.
+    expect(model.legend.map((entry) => entry.label)).not.toContain("Effort change");
+  });
+
+  it("names a prompt by its writer, as a child's own chart does", () => {
+    // The focus chart of a child session names the parent agent, not the owner.
+    const child = modelOf(
+      snapshotOf({
+        focusSessionId: CHILD,
+        steps: CHILD_STEPS.map((step) => ({ ...step, inputMarker: true })),
+        compactionMarkers: [],
+      }),
+      { variant: "focus" },
     );
-    expect(model.legend.map((entry) => entry.label)).toEqual(
-      expect.arrayContaining(["Compaction", "Model change", "User prompt"]),
+
+    expect(child.legend.map((entry) => entry.label)).toContain("Orchestrator message");
+    expect(child.readings[0]?.series).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ label: "Input", value: "Orchestrator message" }),
+      ]),
     );
   });
 
-  it("carries every series into the step's tooltip", () => {
-    const model = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const first = model.steps[0]!;
-    const last = model.steps.at(-1)!;
+  it("carries every series and the step's own model into the reading", () => {
+    const model = modelOf();
+    const first = model.readings[0]!;
 
     expect(first.head.label).toBe("Step 1");
-    expect(first.head.value).toBe("03/12/2026, 09:04:00");
-    expect(first.details.map((detail) => detail.label)).toEqual([
+    // Two models in this session, so the head names the one this step ran on.
+    expect(first.head.value).toBe("openai/gpt-5-codex");
+    expect(first.series.map((detail) => detail.label)).toEqual([
       "Context · Main session",
       "Cumulative · Main session",
       "Cumulative · Session tree",
       "Cache Rate · Main session",
       "Cache read",
       "Input",
+    ]);
+    expect(first.series[0]?.value).toBe(formatExactCount(3_400));
+    expect(first.series[3]?.value).toBe("88.24%");
+    expect(first.timing.map((detail) => detail.label)).toEqual([
       "Created",
       "Completed",
       "Duration",
     ]);
-    // The switch is named at the step it happens on, not at every step.
-    expect(model.steps[2]!.details.map((detail) => detail.label)).toContain("Model changed");
+    // The switch is named at the step it happens on, and nowhere else.
+    expect(model.readings[2]?.headNote).toBe(
+      "Model changed from openai/gpt-5-codex to anthropic/claude-opus-4",
+    );
+    expect(first.headNote).toBeUndefined();
     // The unknown cache counter is a gap, never a measured 0.
-    expect(last.details.map((detail) => detail.label)).not.toContain("Cache read");
-    expect(last.details.find((detail) => detail.label === "Cache Rate · Main session")?.value).toBe(
+    const last = model.readings.at(-1)!;
+    expect(last.series.map((detail) => detail.label)).not.toContain("Cache read");
+    expect(last.series.find((detail) => detail.label.startsWith("Cache Rate"))?.value).toBe(
       SESSION_GAP_LABELS.unavailable,
     );
-    expect(first.ariaLabel).toContain("Step 1");
-    expect(first.ariaLabel).toContain("Cumulative · Main session");
+    expect(last.ratePct).toBeNull();
+  });
+
+  it("leaves the model out of a reading when the session used only one", () => {
+    const single = modelOf(
+      snapshotOf({
+        steps: ROOT_STEPS.map((step) => ({
+          ...step,
+          model: { providerId: "openai", modelId: "gpt-5-codex" },
+        })),
+        compactionMarkers: [],
+      }),
+    );
+
+    expect(single.readings[0]?.head.value).toBe("");
+    expect(single.readings.some((reading) => reading.headNote !== undefined)).toBe(false);
+  });
+
+  it("reads each step the way v1.4.0's slider read it out", () => {
+    const model = modelOf(snapshotOf(), { variant: "focus" });
+
+    // `stepText` (`74e8fcfd:src/ui/components/session-chart.tsx:242-268`): the step,
+    // when it happened, every series, the prompt, the rate and the message's timing.
+    expect(model.readings[0]?.ariaLabel).toBe(
+      "Step 1, 03/12/2026, 09:04:00, Context 3,400, Cumulative 4,300, Input User prompt, Cache reuse 88.24%, Duration 4m 00s",
+    );
+    expect(model.readings[1]?.ariaLabel).toContain("Idle before 6m 00s");
+    // The main chart names the tree series in the same sentence.
+    expect(modelOf().readings[0]?.ariaLabel).toContain("Cumulative · Session tree 4,300");
+    // The compaction is a note on the step it opens, dated in the payload's zone.
+    expect(modelOf().readings[2]?.seriesNotes).toEqual(["Compaction 09:15:00"]);
+    expect(modelOf(snapshotOf(), { zone: IST }).readings[2]?.seriesNotes).toEqual([
+      "Compaction 14:45:00",
+    ]);
+  });
+
+  it("gives every step the band whose points are nearer it than any other", () => {
+    const model = modelOf();
+    const plot = model.geometry.plot;
+
+    // The bands tile the plot from its left edge to its right, so a hover anywhere
+    // in the plot selects exactly the step `chartIndexAt` would have selected.
+    let left = 0;
+    for (const reading of model.readings) {
+      expect(reading.slot.left).toBeCloseTo(left, 9);
+      left += reading.slot.width;
+      // Every point of a band is nearer its own step than any other.
+      expect(reading.slot.left).toBeLessThanOrEqual(reading.xPct + 1e-9);
+      expect(reading.xPct).toBeLessThanOrEqual(reading.slot.left + reading.slot.width + 1e-9);
+    }
+    expect(left).toBeCloseTo(100, 9);
+    // Two neighbouring bands meet at the midpoint of their two steps, which is what
+    // makes the nearest-step rule hold: the first and last are clamped to the plot.
+    const x = model.readings.map((reading) => reading.xPct);
+    expect(model.readings[1]!.slot.left).toBeCloseTo((x[0]! + x[1]!) / 2, 9);
+    expect(model.readings[2]!.slot.left).toBeCloseTo((x[1]! + x[2]!) / 2, 9);
+    expect(model.readings[0]!.slot.left).toBe(0);
+    expect(model.readings.at(-1)!.slot.left + model.readings.at(-1)!.slot.width).toBeCloseTo(
+      100,
+      9,
+    );
+    // Every interior step sits at the middle of its own band.
+    for (const [index, reading] of model.readings.entries()) {
+      expect(reading.xPct).toBeCloseTo(
+        ((model.geometry.stepX(index) - plot.left) / plot.width) * 100,
+        9,
+      );
+      if (index === 0 || index === model.readings.length - 1) continue;
+      expect(reading.slot.left + reading.slot.width / 2).toBeCloseTo(reading.xPct, 9);
+    }
+    // A single step has no midpoint to share with anything: its band is the plot.
+    const lone = modelOf(
+      snapshotOf({ steps: [ROOT_STEPS[0]!], nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
+    );
+    expect(lone.readings[0]?.slot).toEqual({ left: 0, width: 100 });
+    expect(lone.readings[0]?.xPct).toBeCloseTo(50, 9);
   });
 
   it("always labels its final step, so it needs no axis caption", () => {
-    // The step stride keeps both real endpoints (`src/ui/chart-geometry.ts:214`),
+    // The step stride keeps both real endpoints (`src/ui/chart-geometry.ts:232-260`),
     // which is why v1.4.0's range caption could never fire for a step axis.
     const steps = Array.from({ length: 40 }, (_, index) => stepOf(ROOT, index));
     const snapshot = snapshotOf({ steps, nodes: [nodeOf(ROOT)], compactionMarkers: [] });
-    const geometry = buildSessionChartGeometry(snapshot, DEFAULT_SESSION_SIZE);
-    const model = buildSessionChartModel({ snapshot, zone: UTC });
+    const model = modelOf(snapshot);
 
-    expect(geometry.labelIndexes).toContain(steps.length - 1);
-    expect(model.steps.at(-1)?.label).toBe(String(steps.length));
-    // Every tenth step (and the first) carries a tick; the rest are blank cells.
-    expect(model.steps.filter((step) => step.label.length > 0).length).toBe(
-      geometry.labelIndexes.length,
+    expect(model.geometry.labelIndexes).toContain(steps.length - 1);
+    expect(model.readings.at(-1)?.tick).toBe(String(steps.length));
+    expect(model.readings.filter((reading) => reading.tick.length > 0).length).toBe(
+      model.geometry.labelIndexes.length,
     );
   });
 
   it("says so when the session has no completed step", () => {
-    const model = buildSessionChartModel({
-      snapshot: snapshotOf({ steps: [], compactionMarkers: [] }),
-      zone: UTC,
-    });
+    const main = modelOf(snapshotOf({ steps: [], compactionMarkers: [] }));
+    const focus = modelOf(snapshotOf({ steps: [], compactionMarkers: [] }), { variant: "focus" });
 
-    expect(model.steps).toEqual([]);
-    expect(model.tracks.every((track) => track.cells.length === 0)).toBe(true);
-    expect(model.empty).toBe("No completed steps in the main session yet.");
-    expect(
-      buildSessionChartModel({
-        snapshot: snapshotOf({ steps: [], compactionMarkers: [] }),
-        zone: UTC,
-        variant: "focus",
-      }).empty,
-    ).toBe("No completed steps in the session yet.");
+    expect(main.readings).toEqual([]);
+    expect(main.empty).toBe("No completed steps in the main session yet.");
+    expect(focus.empty).toBe("No completed steps in the session yet.");
+    // 1.4.0 drew no figure at all without a step, so this one draws no element.
+    expect(chart.renderSessionSvg(main)).toMatch(/^<svg [^>]*><\/svg>$/u);
   });
 
-  it("notes descendant traffic that the tree track cannot reach", () => {
-    // Descendant steps land after the last root step, so the tree track ends
-    // before they are counted; the note names exactly the traffic it misses.
+  it("notes descendant traffic that the tree line cannot reach", () => {
+    // Descendant steps land after the last root step, so the tree line ends before
+    // they are counted; the note names exactly the traffic it misses.
     const trailing = stepOf(CHILD, 9);
     const steps = [...ALL_STEPS, trailing];
     const treeTotal = ALL_TOTAL + trailing.totalTokens;
@@ -414,95 +604,337 @@ describe("the session chart's model", () => {
       steps,
       treeTotals: { ...snapshotOf().treeTotals, total: treeTotal },
     });
-    const model = buildSessionChartModel({ snapshot, zone: UTC });
+    const model = modelOf(snapshot);
     const missed = [...CHILD_STEPS, trailing].reduce((sum, step) => sum + step.totalTokens, 0);
 
     expect(model.note).toContain(formatExactCount(missed));
-    expect(model.note).toContain("Session tree track ends there");
-    // A session with no descendants has nothing trailing the tree track, so
-    // there is nothing to explain.
+    expect(model.note).toContain("Session tree line ends there");
+    expect(model.label).toContain("descendants that ran later");
+    // The final step's reading reports the final tree total, and says why.
+    expect(model.readings.at(-1)?.series).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: "Session tree total",
+          value: formatExactCount(treeTotal),
+        }),
+      ]),
+    );
+    expect(model.readings.at(-1)?.seriesNotes).toContain(
+      "Descendants ran later; the tree line ends at this step.",
+    );
+    // A session with no descendants has nothing trailing the tree line.
     expect(
-      buildSessionChartModel({
-        snapshot: snapshotOf({ steps: ROOT_STEPS, nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
-        zone: UTC,
-      }).note,
+      modelOf(snapshotOf({ steps: ROOT_STEPS, nodes: [nodeOf(ROOT)], compactionMarkers: [] })).note,
     ).toBeUndefined();
   });
+
+  it("keys a rebuild by the drawing, and not by the zone", () => {
+    const base = modelOf().version;
+
+    // A payload that is the same answers the same key, or every frame would decode.
+    expect(modelOf().version).toBe(base);
+    // No tick in this figure is dated, so a zone the tooltip reads differently draws
+    // the same picture: the reading is a node, not a decode.
+    expect(modelOf(snapshotOf(), { zone: IST }).version).toBe(base);
+    expect(modelOf(snapshotOf(), { variant: "focus" }).version).not.toBe(base);
+    expect(modelOf(snapshotOf(), { palette: { ...PALETTE, rate: "#ffffffff" } }).version).not.toBe(
+      base,
+    );
+    expect(
+      modelOf(snapshotOf(), { size: { ...DEFAULT_SESSION_SIZE, width: 640 } }).version,
+    ).not.toBe(base);
+    // A measurement that moved draws a different line, even at one step count.
+    const moved = ROOT_STEPS.map((step, index) =>
+      index === 1 ? { ...step, contextTokens: step.contextTokens + 1 } : step,
+    );
+    expect(modelOf(snapshotOf({ steps: [...moved, ...CHILD_STEPS] })).version).not.toBe(base);
+  });
 });
 
-/* Render -------------------------------------------------------------------- */
+/* The figure ---------------------------------------------------------------- */
 
-describe("the session chart's render", () => {
-  it("draws one track per series, each cell a sized box", () => {
-    const model = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const tree = renderSessionChart(model);
+describe("the session chart's figure", () => {
+  it("draws every series exactly where the shared geometry puts it", () => {
+    const model = modelOf();
+    const svg = chart.renderSessionSvg(model);
 
-    expect(textsOf(tree)).toContain(model.title);
-    for (const track of model.tracks) {
-      expect(textsOf(tree)).toContain(track.label);
-      expect(textsOf(tree)).toContain(track.scaleText);
-      for (const cell of track.cells) {
-        if (cell.heightPct === undefined) continue;
-        const bar = nodesOf(tree, "box").find((node) => propsOf(node).key === `${cell.key}-bar`);
-        expect(bar, cell.key).toBeDefined();
-        expect(propsOf(bar!).h).toBe(`${cell.heightPct}%`);
-        expect(propsOf(bar!).fill).toBe(cell.fill);
-      }
+    for (const series of ["context", "own", "tree"] as const) {
+      const line = marked("line", "data-series", series, svg);
+      expect(line).toHaveLength(1);
+      expect(line[0]?.d).toBe(model.geometry[series].linePath);
+      expect(line[0]?.fill).toBe("none");
+      expect(line[0]?.["stroke-width"]).toBe("1");
+      expect(line[0]?.stroke).toBe(PALETTE[series]);
+      // Both cumulative curves are dashed; the context is solid.
+      expect(line[0]?.["stroke-dasharray"]).toBe(series === "context" ? undefined : "6 3");
+
+      const area = marked("area", "data-series", series, svg);
+      expect(area).toHaveLength(1);
+      expect(area[0]?.d).toBe(model.geometry[series].areaPath);
+      expect(area[0]?.["fill-opacity"]).toBe(
+        series === "context" ? "0.14" : series === "own" ? "0.07" : "0.1",
+      );
     }
+
+    // A series that measured more than one step has a line and no point.
+    expect(attributesOf("point", svg)).toHaveLength(0);
   });
 
-  it("opens one tooltip per step on the primary series", () => {
-    const model = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const tree = renderSessionChart(model);
-    const tooltips = nodesOf(tree, "tooltip");
+  it("marks a lone measurement with a point, at each series' own radius", () => {
+    const model = modelOf(
+      snapshotOf({ steps: [ROOT_STEPS[0]!], nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
+    );
+    const svg = chart.renderSessionSvg(model);
+    const points = attributesOf("point", svg);
 
-    expect(tooltips).toHaveLength(model.steps.length);
-    expect(propsOf(tooltips[0]!).key).toBe(`tip-step-0-own`);
-    const children = tooltips[0]!.args[1] as unknown[];
-    const trigger = children[0] as FakeNode;
-    expect(propsOf(trigger).role).toBe("img");
-    expect(propsOf(trigger).label).toBe(model.tracks[1]!.cells[0]!.label);
-    const bodyTexts = textsOf(children[1]);
-    expect(bodyTexts).toContain("Step 1");
-    expect(bodyTexts).toContain("Cache read");
+    expect(points.map((point) => [point["data-series"], point.r])).toEqual([
+      ["tree", "4.5"],
+      ["context", "3.5"],
+      ["own", "2.5"],
+    ]);
+    const only = model.geometry.context.points[0]!;
+    expect(Number(points[1]?.cx)).toBeCloseTo(only.x, 2);
+    expect(Number(points[1]?.cy)).toBeCloseTo(only.y, 2);
+    expect(points[1]?.fill).toBe(PALETTE.context);
   });
 
-  it("marks the steps that carry a compaction, a switch or a prompt", () => {
-    const model = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const tree = renderSessionChart(model);
-    const marks = nodesOf(tree, "box").filter((node) =>
-      String(propsOf(node).key ?? "").startsWith("mark-"),
+  it("puts both axes, their ticks and the titles in the figure", () => {
+    const model = modelOf();
+    const svg = chart.renderSessionSvg(model);
+    const plot = model.geometry.plot;
+
+    // One grid line and one figure per left-axis tick, the zero included.
+    const grid = attributesOf("grid", svg);
+    expect(grid).toHaveLength(model.geometry.context.ticks.length);
+    expect(Number(grid[0]?.y1)).toBeCloseTo(model.geometry.context.ticks[0]!.y, 2);
+    expect(Number(grid[0]?.x1)).toBe(plot.left);
+    expect(Number(grid[0]?.x2)).toBe(plot.right);
+
+    const contextFigures = marked("axis", "data-axis", "context", svg);
+    expect(contextFigures).toHaveLength(model.geometry.context.ticks.length);
+    expect(contextFigures.map((figure) => Number(figure.x))).toEqual(
+      model.geometry.context.ticks.map(() => plot.left - 8),
     );
 
-    expect(marks).toHaveLength(model.markers.reduce((count, cell) => count + cell.marks.length, 0));
-    const labels = marks.map((node) => propsOf(node).label);
-    expect(labels).toContain("User prompt");
-    expect(labels.some((label) => String(label).startsWith("Compaction at"))).toBe(true);
+    // The right axis prints 1.4.0's own figures beside a 4-unit tick mark.
+    const marks = attributesOf("tick-mark", svg);
+    expect(marks).toHaveLength(model.geometry.cumulativeTicks.length);
+    expect(Number(marks[0]?.x1)).toBe(plot.right);
+    expect(Number(marks[0]?.x2)).toBe(plot.right + 4);
+    const cumulativeFigures = marked("axis", "data-axis", "cumulative", svg);
+    expect(cumulativeFigures).toHaveLength(model.geometry.cumulativeTicks.length);
+
+    const titles = attributesOf("axis-title", svg);
+    expect(titles.map((title) => title["data-axis"])).toEqual(["context", "cumulative", "steps"]);
+    expect(svg).toContain(">Context tokens<");
+    expect(svg).toContain(">Cumulative tokens<");
+    expect(svg).toContain(">Steps<");
+    // The left axis' title and figures carry the context ink; the right axis' do not.
+    expect(titles[0]?.fill).toBe(PALETTE.context);
+    expect(titles[1]?.fill).toBe(PALETTE.axisText);
+    expect(contextFigures[1]?.fill).toBe(PALETTE.context);
+    expect(cumulativeFigures[1]?.fill).toBe(PALETTE.axisText);
+    // The Steps title is 1.4.0's 9 px, not the 10 px every other axis figure takes.
+    expect(titles[2]?.["font-size"]).toBe("9");
+    expect(titles[2]?.["letter-spacing"]).toBe("0.02em");
   });
 
-  it("prints the step axis, the aside's counts and the gap figures", () => {
-    const model = buildSessionChartModel({ snapshot: snapshotOf(), zone: UTC });
-    const tree = renderSessionChart(model);
-    const texts = textsOf(tree);
+  it("prints the step numbers the stride labels, at their own positions", () => {
+    const model = modelOf();
+    const svg = chart.renderSessionSvg(model);
+    const figures = marked("axis", "data-axis", "steps", svg);
 
-    for (const step of model.steps) if (step.label.length > 0) expect(texts).toContain(step.label);
-    for (const entry of model.totals) {
-      expect(texts).toContain(entry.label);
-      expect(texts).toContain(entry.value);
-    }
-    for (const figure of model.figures) expect(texts).toContain(figure.label);
-    expect(texts).toContain(SESSION_GAP_LABELS.longestIdleGap);
+    expect(figures).toHaveLength(model.geometry.labelIndexes.length);
+    model.geometry.labelIndexes.forEach((index, position) => {
+      const figure = figures[position]!;
+      expect(figure.x).toBe(String(Number(model.geometry.stepX(index).toFixed(2))));
+      expect(figure.y).toBe(String(model.geometry.axisLabelY));
+      expect(figure["text-anchor"]).toBe("middle");
+    });
+    expect(svg).toContain(`>${model.readings.at(-1)!.tick}<`);
   });
 
-  it("draws the empty sentence instead of tracks when there is no step", () => {
-    const tree = renderSessionChart(
-      buildSessionChartModel({
-        snapshot: snapshotOf({ steps: [], compactionMarkers: [] }),
-        zone: UTC,
-      }),
+  it("draws the compaction rule, the switches and the prompt marks", () => {
+    const model = modelOf();
+    const svg = chart.renderSessionSvg(model);
+    const marker = model.geometry.compaction[0]!;
+
+    const rules = attributesOf("marker", svg);
+    expect(rules).toHaveLength(1);
+    expect(Number(rules[0]?.x1)).toBeCloseTo(marker.x, 2);
+    expect(rules[0]?.["stroke-dasharray"]).toBe("3 3");
+    expect(Number(rules[0]?.y1)).toBe(model.geometry.plot.top);
+    expect(Number(rules[0]?.y2)).toBe(model.geometry.plot.bottom);
+
+    // A model change is a filled diamond at the plot's top, an effort change would be
+    // a hollow square, and a prompt is a filled square one row lower.
+    const models = marked("transition", "data-kind", "model", svg);
+    expect(models).toHaveLength(1);
+    expect(models[0]?.d).toBe(
+      `M ${Number(model.geometry.stepX(2).toFixed(2))} 35 l 4 4 l -4 4 l -4 -4 Z`,
     );
+    expect(models[0]?.fill).toBe(PALETTE.markerText);
+    const inputs = marked("transition", "data-kind", "input", svg);
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]?.d).toBe(
+      `M ${Number((model.geometry.stepX(0) - 3.5).toFixed(2))} 44 h 7 v 7 h -7 Z`,
+    );
+    expect(marked("transition", "data-kind", "effort", svg)).toHaveLength(0);
+  });
 
-    expect(textsOf(tree)).toContain("No completed steps in the main session yet.");
-    expect(nodesOf(tree, "tooltip")).toHaveLength(0);
+  it("draws an effort change as the hollow square 1.4.0 drew", () => {
+    const steps = ROOT_STEPS.map((step, index) => ({
+      ...step,
+      model: {
+        providerId: "openai",
+        modelId: "gpt-5-codex",
+        ...(index >= 2 ? { effort: "high" } : {}),
+      },
+    }));
+    const model = modelOf(snapshotOf({ steps, nodes: [nodeOf(ROOT)], compactionMarkers: [] }));
+    const svg = chart.renderSessionSvg(model);
+    const efforts = marked("transition", "data-kind", "effort", svg);
+
+    expect(efforts).toHaveLength(1);
+    expect(efforts[0]?.fill).toBe(PALETTE.surface);
+    expect(efforts[0]?.stroke).toBe(PALETTE.markerText);
+    expect(efforts[0]?.["stroke-width"]).toBe("1.25");
+    expect(model.legend.map((entry) => entry.label)).toContain("Effort change");
+  });
+
+  it("draws the cache rate as the line 1.4.0 drew, points for lone readings", () => {
+    const model = modelOf();
+    const svg = chart.renderSessionSvg(model);
+    const lines = attributesOf("rate-line", svg);
+
+    expect(lines.map((line) => line.d)).toEqual(model.geometry.cache.paths);
+    expect(lines[0]?.stroke).toBe(PALETTE.rate);
+    expect(lines[0]?.["stroke-width"]).toBe("1.5");
+    // The last step's rate is unknown, which ends the line there: one run, no
+    // fabricated 0% (`src/ui/session-gaps.ts:29-35`).
+    expect(model.geometry.cache.paths).toHaveLength(1);
+    expect(model.readings.at(-1)?.ratePct).toBeNull();
+    expect(attributesOf("rate-point", svg)).toHaveLength(0);
+    // A run of one is a point, never a line of zero length.
+    const one = modelOf(
+      snapshotOf({ steps: [ROOT_STEPS[0]!], nodes: [nodeOf(ROOT)], compactionMarkers: [] }),
+    );
+    const lone = attributesOf("rate-point", chart.renderSessionSvg(one));
+    expect(lone).toHaveLength(1);
+    const point = one.geometry.cache.singles[0]!;
+    expect(Number(lone[0]?.cx)).toBeCloseTo(point.x, 2);
+    expect(Number(lone[0]?.cy)).toBeCloseTo(point.y, 2);
+    expect(lone[0]?.fill).toBe(PALETTE.rate);
+    expect(attributesOf("rate-line", chart.renderSessionSvg(one))).toHaveLength(0);
+  });
+
+  it("is the golden figure for two steps", () => {
+    expect(chart.renderSessionSvg(GOLDEN_MODEL())).toBe(GOLDEN);
   });
 });
+
+/* The golden figure ---------------------------------------------------------- */
+
+/**
+ * The whole document for two steps of one session, element for element.
+ *
+ * A golden rather than an assertion per element, because what the picture looks like
+ * is the contract: a coordinate, an ink or an attribute that moves shows up as one
+ * line of the diff instead of passing every count in the file. The fixture is the
+ * smallest that still draws both axes with their titles, all three areas, the solid
+ * context line and the dashed cumulative one, the rate line, a prompt mark, two step
+ * numbers and the Steps title.
+ */
+function GOLDEN_MODEL(): SessionChartModel {
+  const steps = [stepOf(ROOT, 0, { inputMarker: true }), stepOf(ROOT, 1)];
+  const own = sumTokens(steps.map((step) => step.stack));
+  return modelOf(
+    snapshotOf({
+      steps,
+      nodes: [nodeOf(ROOT)],
+      compactionMarkers: [],
+      ownSummary: {
+        ...own,
+        total: steps.reduce((sum, step) => sum + step.totalTokens, 0),
+        apiEquivalentCostUsd: null,
+        unpricedTokens: 0,
+        unknownTokens: 0,
+        stepCount: steps.length,
+      },
+    }),
+    { variant: "focus" },
+  );
+}
+
+const GOLDEN =
+  '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="240" viewBox="0 0 ' +
+  '900 240" role="img" aria-label="Step series for ses_root: focus-session contex' +
+  "t on the left axis and cumulative consumption for this session on the right ax" +
+  "is, plus Cache rate from 0 to 100 percent of the plot height, over 2 completed" +
+  ' steps."><text data-part="axis-title" data-axis="context" x="52" y="22" text-a' +
+  'nchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif' +
+  '" style="font-variant-numeric: tabular-nums" fill="#51a2ffff" font-weight="550' +
+  '" letter-spacing="0.06em">Context tokens</text><text data-part="axis-title" da' +
+  'ta-axis="cumulative" x="844" y="22" text-anchor="end" font-size="10" font-fami' +
+  'ly="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular' +
+  '-nums" fill="#969696ff" font-weight="550" letter-spacing="0.06em">Cumulative t' +
+  'okens</text><line data-part="grid" x1="52" x2="844" y1="206" y2="206" stroke="' +
+  '#ffffff14" stroke-width="1"/><text data-part="axis" data-axis="context" x="44"' +
+  ' y="209" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-u' +
+  'i, sans-serif" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">0</' +
+  'text><line data-part="grid" x1="52" x2="844" y1="163" y2="163" stroke="#ffffff' +
+  '14" stroke-width="1"/><text data-part="axis" data-axis="context" x="44" y="166' +
+  '" text-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
+  '-serif" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">1.0k</text' +
+  '><line data-part="grid" x1="52" x2="844" y1="120" y2="120" stroke="#ffffff14" ' +
+  'stroke-width="1"/><text data-part="axis" data-axis="context" x="44" y="123" te' +
+  'xt-anchor="end" font-size="10" font-family="ui-sans-serif, system-ui, sans-ser' +
+  'if" style="font-variant-numeric: tabular-nums" fill="#51a2ffff">2.0k</text><li' +
+  'ne data-part="grid" x1="52" x2="844" y1="77" y2="77" stroke="#ffffff14" stroke' +
+  '-width="1"/><text data-part="axis" data-axis="context" x="44" y="80" text-anch' +
+  'or="end" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" sty' +
+  'le="font-variant-numeric: tabular-nums" fill="#51a2ffff">3.0k</text><line data' +
+  '-part="grid" x1="52" x2="844" y1="34" y2="34" stroke="#ffffff14" stroke-width=' +
+  '"1"/><text data-part="axis" data-axis="context" x="44" y="37" text-anchor="end' +
+  '" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" style="fon' +
+  't-variant-numeric: tabular-nums" fill="#51a2ffff">4.0k</text><line data-part="' +
+  'tick-mark" x1="844" x2="848" y1="206" y2="206" stroke="#ffffff14" stroke-width' +
+  '="1"/><text data-part="axis" data-axis="cumulative" x="852" y="209" text-ancho' +
+  'r="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-serif" st' +
+  'yle="font-variant-numeric: tabular-nums" fill="#969696ff">0</text><line data-p' +
+  'art="tick-mark" x1="844" x2="848" y1="120" y2="120" stroke="#ffffff14" stroke-' +
+  'width="1"/><text data-part="axis" data-axis="cumulative" x="852" y="123" text-' +
+  'anchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans-seri' +
+  'f" style="font-variant-numeric: tabular-nums" fill="#969696ff">5.0k</text><lin' +
+  'e data-part="tick-mark" x1="844" x2="848" y1="34" y2="34" stroke="#ffffff14" s' +
+  'troke-width="1"/><text data-part="axis" data-axis="cumulative" x="852" y="37" ' +
+  'text-anchor="start" font-size="10" font-family="ui-sans-serif, system-ui, sans' +
+  '-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff">10.0k</tex' +
+  't><path data-part="area" data-series="tree" d="M 52.00 132.04 C 316.00 105.95 ' +
+  '580.00 79.87 844.00 53.78 L 844.00 206.00 L 52.00 206.00 Z" fill="#ff8904ff" f' +
+  'ill-opacity="0.1" stroke="none"/><path data-part="area" data-series="own" d="M' +
+  " 52.00 132.04 C 316.00 105.95 580.00 79.87 844.00 53.78 L 844.00 206.00 L 52.0" +
+  '0 206.00 Z" fill="#00d5beff" fill-opacity="0.07" stroke="none"/><path data-par' +
+  't="area" data-series="context" d="M 52.00 59.80 C 316.00 56.22 580.00 52.63 84' +
+  '4.00 49.05 L 844.00 206.00 L 52.00 206.00 Z" fill="#51a2ffff" fill-opacity="0.' +
+  '14" stroke="none"/><path data-part="line" data-series="tree" d="M 52.00 132.04' +
+  ' C 316.00 105.95 580.00 79.87 844.00 53.78" fill="none" stroke="#ff8904ff" str' +
+  'oke-width="1" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray=' +
+  '"6 3"/><path data-part="line" data-series="own" d="M 52.00 132.04 C 316.00 105' +
+  '.95 580.00 79.87 844.00 53.78" fill="none" stroke="#00d5beff" stroke-width="1"' +
+  ' stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="6 3"/><path ' +
+  'data-part="line" data-series="context" d="M 52.00 59.80 C 316.00 56.22 580.00 ' +
+  '52.63 844.00 49.05" fill="none" stroke="#51a2ffff" stroke-width="1" stroke-lin' +
+  'ecap="round" stroke-linejoin="round"/><path data-part="rate-line" d="M 52.00 5' +
+  '4.24 L 844.00 52.85" fill="none" stroke="#ffb900ff" stroke-width="1.5" stroke-' +
+  'linecap="round" stroke-linejoin="round"/><path data-part="transition" data-kin' +
+  'd="input" d="M 48.5 44 h 7 v 7 h -7 Z" fill="#d4d4d4ff" stroke="none"/><text d' +
+  'ata-part="axis" data-axis="steps" x="52" y="222" text-anchor="middle" font-siz' +
+  'e="10" font-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-' +
+  'numeric: tabular-nums" fill="#969696ff">1</text><text data-part="axis" data-ax' +
+  'is="steps" x="844" y="222" text-anchor="middle" font-size="10" font-family="ui' +
+  '-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-nums"' +
+  ' fill="#969696ff">2</text><text data-part="axis-title" data-axis="steps" x="52' +
+  '" y="236" text-anchor="start" font-size="9" font-family="ui-sans-serif, system' +
+  '-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#969696ff" f' +
+  'ont-weight="550" letter-spacing="0.02em">Steps</text></svg>';
