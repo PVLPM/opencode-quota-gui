@@ -339,6 +339,16 @@ export interface ChartFigureControls {
 
 /** The state a view keeps for those controls, and what its `dispose` does with it. */
 export interface ChartFigureState extends ChartFigureControls {
+  /**
+   * The payload this frame draws, by the version that keys its drawing.
+   *
+   * An explanation opened over one payload's text is never left open over another's:
+   * the press named a figure whose words have since changed, and a tooltip nobody
+   * pressed is worse than a closed one. It is 1.4.0's own rule for its tooltip, which
+   * hid when the pointer left the trigger (`74e8fcfd:src/ui/components/estimate.tsx:30-46`),
+   * applied to the one thing a press leaves open across a redraw.
+   */
+  draw(version: string): void;
   /** Drops the open explanation, which a view's `dispose` does. */
   forget(): void;
 }
@@ -352,11 +362,16 @@ export interface ChartFigureState extends ChartFigureControls {
  * place for a second press to mean something else.
  */
 export function createFigureState(fire: () => void): ChartFigureState {
-  let opened: string | undefined;
+  let opened: { version: string; key: string } | undefined;
+  let drawn = "";
   return {
-    opened: () => opened,
+    draw(version: string): void {
+      drawn = version;
+      if (opened !== undefined && opened.version !== version) opened = undefined;
+    },
+    opened: () => opened?.key,
     toggle(key: string): void {
-      opened = opened === key ? undefined : key;
+      opened = opened?.key === key ? undefined : { version: drawn, key };
       fire();
     },
     forget(): void {

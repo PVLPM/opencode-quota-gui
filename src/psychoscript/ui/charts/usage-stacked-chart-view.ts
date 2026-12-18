@@ -307,6 +307,11 @@ export function createUsageStackedChartView(
 
   return {
     render(model) {
+      // A frame opened an explanation over the last payload's words, and this one's
+      // are not those words: the figure its stop presses is the same key with a new
+      // figure under it, so the state is told which payload is on screen before the
+      // strip asks it what is open.
+      figureControls.draw(model.version);
       // A range with no bucket draws its own sentence and no plot, so no figure is
       // built and no image is decoded for it.
       const empty = model.empty !== undefined;

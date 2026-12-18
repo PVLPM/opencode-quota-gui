@@ -502,6 +502,9 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
   return {
     render(input) {
       const model = modelOf(input);
+      // An explanation belongs to the payload whose words it opened over, so a session
+      // or range that moved closes it rather than re-opening a tooltip nobody pressed.
+      figures.draw(model.version);
       const active = activeOf();
       const reading = active === undefined ? undefined : model.readings[active];
       const plot = ui.frame(

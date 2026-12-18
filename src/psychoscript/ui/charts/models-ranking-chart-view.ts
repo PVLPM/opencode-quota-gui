@@ -417,6 +417,10 @@ export function createModelUsageChartView(
 
   return {
     render(model, input = {}) {
+      // As the usage chart's: an explanation belongs to the payload whose text it
+      // opened over, so a range that moved closes it instead of re-opening a tooltip
+      // nobody pressed with new words in it.
+      figures.draw(model.version);
       // A range with no bucket draws its own sentence and no plot, so no figure is
       // built and no image is decoded for it.
       const empty = model.empty !== undefined;

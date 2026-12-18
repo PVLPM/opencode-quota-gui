@@ -1054,6 +1054,34 @@ describe("the Analytics range chart's surface", () => {
     view.dispose();
   });
 
+  it("closes an explanation the next payload did not open", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const daily = modelOf(usageOf(DAILY), IST);
+    const hourly = modelOf(usageOf(HOURLY), IST);
+    expect(hourly.version).not.toBe(daily.version);
+    /** The stop that explains a figure, by the line key the frame gives it. */
+    const stopOf = (tree: unknown) =>
+      allOf(tree, "box").find((node) => propsOf(node).key === "explained")!;
+    /** The value line inside the stop, which is the line that carries the tooltip. */
+    const valueLineOf = (tree: unknown) =>
+      allOf(stopOf(tree), "text").find((node) => propsOf(node).key === "value")!;
+
+    // A press opens the estimate's explanation over this range's text.
+    (propsOf(stopOf(view.render(daily))).onPress as () => void)();
+    expect(propsOf(valueLineOf(view.render(daily))).helpOpen).toBe(true);
+
+    // A range that moved replaces every word in it, and the stop that opened it is the
+    // same key over the new figures: the tooltip a reader never pressed is closed, as
+    // 1.4.0's hid when the pointer left its trigger
+    // (`74e8fcfd:src/ui/components/estimate.tsx:30-46`).
+    expect(propsOf(valueLineOf(view.render(hourly))).helpOpen).toBeUndefined();
+    // And the state is the payload's, not the key's: coming back to the old range does
+    // not resurrect the old opening either.
+    expect(propsOf(valueLineOf(view.render(daily))).helpOpen).toBeUndefined();
+    view.dispose();
+  });
+
   it("retries a figure the image cache refused instead of caching the refusal", () => {
     const images = fakeImages(1);
     const { view } = viewFor(images);
