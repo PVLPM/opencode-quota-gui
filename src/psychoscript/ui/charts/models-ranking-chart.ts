@@ -469,6 +469,17 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
       if (tokens === undefined || !(tokens.total > 0)) return [];
       const label = labelFor(entry);
       const cost = formatCostText(tokens);
+      // `Unpriced` is the one word longer than any estimate the column holds, and 1.4.0
+      // set it a point smaller so the row still fits its 320 px card
+      // (`src/ui/styles.css:2048-2050`). It keyed that on the row's own data and not on
+      // the text it printed — `row.cost === null && row.total > 0`
+      // (`model-usage-chart.tsx:661-666`) over `cost: tokens?.apiEquivalentCostUsd ?? null`
+      // (`:187`) — so a total with no price shrank, while one whose price was `NaN` or
+      // infinite kept the row's size under the same word. `formatCostText` prints
+      // `Unpriced` for both (`src/ui/model-analytics.ts:330-332`), and this copies what
+      // 1.4.0 drew rather than what its text happened to say. The `total > 0` half is
+      // already the row's own condition above: a bucket with no usage draws no row.
+      const unpriced = tokens.apiEquivalentCostUsd === null;
       return [
         {
           key: `bucket-${bucketIndex}-series-${seriesIndex}`,
@@ -485,10 +496,7 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
           trailing: {
             value: cost,
             color: "text-weak" as Color,
-            // `Unpriced` is the one word longer than any estimate the column holds,
-            // and 1.4.0 set it a point smaller so the row still fits its 320 px card
-            // (`src/ui/styles.css:2048-2050`). Every other figure keeps the row's 12.
-            ...(cost === "Unpriced" ? { size: 11 } : {}),
+            ...(unpriced ? { size: 11 } : {}),
             title: costValueTitle(tokens, label),
           },
           swatch: { fill: asColor(inkFor(seriesIndex)) },

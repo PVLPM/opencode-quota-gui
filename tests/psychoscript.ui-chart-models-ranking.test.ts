@@ -673,6 +673,46 @@ describe("the Models page's chart model", () => {
     expect(first.ariaLabel).toContain(`API-equivalent total ${formatCostText(estimate)}`);
   });
 
+  it("sizes the Unpriced word on the price a row lacks, never on the word", () => {
+    // One bucket, three rows: a priced one, one with no price at all, and one whose price
+    // is not a number. 1.4.0 keyed the small size on
+    // `row.cost === null && row.total > 0` (`model-usage-chart.tsx:661-666`), and `cost`
+    // was the bucket's own `apiEquivalentCostUsd ?? null` (`:187`) — so a bucket with no
+    // price shrank, and one whose price was `NaN` printed the same word at the row's own
+    // 12. Keying this on the word would shrink both, which is not what 1.4.0 drew.
+    const only = (tokens: ReturnType<typeof costed>): ReturnType<typeof costed>[] => [
+      tokens,
+      costed({}, 0),
+      costed({}, 0),
+      costed({}, 0),
+    ];
+    const series: AnalyticsSeries[] = [
+      entity("claude-opus-4", only(costed({ input: 1_000 }, 0.000002))),
+      entity("gpt-5-codex", only(costed({ input: 500 }, null))),
+      entity("kimi-k2", only(costed({ input: 400 }, Number.NaN))),
+    ];
+    const model = modelOf(snapshotOf({ series }));
+    const rows = model.readings[0]!.details.filter((detail) => detail.trailing !== undefined);
+    const rowOf = (count: number) =>
+      rows.find((detail) => detail.value === formatExactCount(count))?.trailing;
+    expect(rows).toHaveLength(3);
+
+    const priced = rowOf(1_000);
+    expect(priced?.value).not.toBe("Unpriced");
+    expect(priced?.size).toBeUndefined();
+
+    // The row has a total and no price: the one case 1.4.0 shrank.
+    const missing = rowOf(500);
+    expect(missing?.value).toBe("Unpriced");
+    expect(missing?.size).toBe(11);
+
+    // A price that is not a number prints the same word, at the row's own 12, as 1.4.0's
+    // `cost === null` left it.
+    const notANumber = rowOf(400);
+    expect(notANumber?.value).toBe("Unpriced");
+    expect(notANumber?.size).toBeUndefined();
+  });
+
   it("drops a bucket row whose series has no usage there", () => {
     const series: AnalyticsSeries[] = [
       entity("claude-opus-4", [
