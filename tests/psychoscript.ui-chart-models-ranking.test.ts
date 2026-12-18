@@ -1252,6 +1252,44 @@ describe("the Models page's chart surface", () => {
     view.dispose();
   });
 
+  it("opens a figure's explanation on one press of its stop", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const model = modelOf();
+    const cost = model.figures.find((figure) => figure.key === "cost")!;
+    expect(cost.title).toBeDefined();
+    /** The stop that explains a figure, found by the line key the frame gives it. */
+    const stopOf = (tree: unknown) =>
+      allOf(tree, "box").find((node) => propsOf(node).key === "explained")!;
+    /** The value line inside the stop, which is the line that carries the tooltip. */
+    const valueLineOf = (tree: unknown) =>
+      allOf(stopOf(tree), "text").find((node) => propsOf(node).key === "value")!;
+
+    // 1.4.0's cost trigger opened its tooltip as it took focus
+    // (`74e8fcfd:src/ui/components/estimate.tsx:30-46`); the host reports no focus
+    // event (`opencode.d.ts:220`), so the press the strip's `focusGroup` gives the stop
+    // opens it (`opencode.d.ts:1307-1311`) and `helpOpen` holds it there (`:705-709`).
+    const tree = view.render(model);
+    expect(propsOf(stopOf(tree)).focusable).toBe(true);
+    expect(propsOf(stopOf(tree)).label).toBe(cost.title);
+    expect(
+      descendants(tree).some((node) => {
+        const props = propsOf(node);
+        return props.key === `${model.key}-figures` && props.focusGroup === true;
+      }),
+    ).toBe(true);
+    expect(propsOf(valueLineOf(tree)).help).toBe(cost.title);
+    expect(propsOf(valueLineOf(tree)).helpOpen).toBeUndefined();
+
+    (propsOf(stopOf(tree)).onPress as () => void)();
+    expect(fires).toHaveLength(1);
+    expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBe(true);
+    // The same press closes it, so one key both opens and dismisses the explanation.
+    (propsOf(stopOf(view.render(model))).onPress as () => void)();
+    expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBeUndefined();
+    view.dispose();
+  });
+
   it("draws a badge's swatch and its provider's mark, and keeps Other's empty gutter", () => {
     const images = fakeImages();
     const { view } = viewFor(images);

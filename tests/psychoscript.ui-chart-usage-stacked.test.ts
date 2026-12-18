@@ -253,9 +253,14 @@ function figureCells(
   node: unknown,
   chartKey: string,
 ): { key: string; lines: string[]; text: string[]; minH: Record<string, unknown> }[] {
-  const strip = allOf(node, "row").find(
-    (rendered) => (rendered.args[1] as { key?: string } | undefined)?.key === `${chartKey}-figures`,
-  );
+  // The strip is a row until a figure explains itself and a focus group then, so the
+  // cells are read off whichever node it is (`opencode.d.ts:1307-1311`).
+  const strip = descendants(node).find((rendered) => {
+    const props = rendered.args[1] as { key?: string } | undefined;
+    return (
+      (rendered.kind === "row" || rendered.kind === "frame") && props?.key === `${chartKey}-figures`
+    );
+  });
   expect(strip).toBeDefined();
   return childrenOf(strip!).map((child) => {
     const cell = child as RenderedNode;
@@ -984,13 +989,13 @@ describe("the Analytics range chart's surface", () => {
     view.dispose();
   });
 
-  it("reaches the explanation from the keyboard, as 1.4.0's info trigger did", () => {
+  it("explains a figure through one press on its stop, named by the explanation", () => {
     const images = fakeImages();
     const { view } = viewFor(images);
     const usage = usageOf(DAILY);
     const model = modelOf(usage, IST);
     const cost = model.figures.find((figure) => figure.key === "cost");
-    /** The Tab stops that explain a figure: the host's focus is opt-in. */
+    /** The stops that explain a figure: the host's focus is opt-in. */
     const explained = (tree: unknown) =>
       allOf(tree, "box").filter(
         (rendered) =>
@@ -999,21 +1004,53 @@ describe("the Analytics range chart's surface", () => {
             "API-equivalent estimate from list prices",
           ),
       );
+    /** The value a stop wraps: the line whose `help` is the explanation. */
+    const valueLineOf = (stop: RenderedNode) =>
+      descendants(stop).find((line) => line.kind === "text" && propsOf(line).key === "value")!;
 
-    // 1.4.0's `EstimateInfo` was a tooltip trigger with `triggerTabIndex={0}` and an
-    // `sr-only` name (`74e8fcfd:src/ui/components/estimate.tsx:30-46`). A `help`
-    // tooltip opens under the pointer only (`opencode.d.ts:702`) and the host reports
-    // no focus event to open it on (`opencode.d.ts:220`), so the explanation is the
-    // Tab stop's own name (`opencode.d.ts:929-930`) and the value stays printed.
+    // 1.4.0's `EstimateInfo` was a tooltip trigger with `triggerTabIndex={0}` whose
+    // tooltip opened as it took focus, and a separate `sr-only` name over it
+    // (`74e8fcfd:src/ui/components/estimate.tsx:30-46`). A host node reports no focus
+    // event (`opencode.d.ts:220`), so a press opens the explanation instead: the stop
+    // says what the estimate leaves out, and `helpOpen` holds its tooltip open
+    // (`opencode.d.ts:705-709`).
     const stops = explained(view.render(model));
     expect(stops).toHaveLength(1);
-    expect(propsOf(stops[0]!).label).toBe(`${cost?.label}. ${cost?.title}`);
+    // The name is the explanation alone: the visible label is the cell's own line
+    // above the stop, so a name of `${label}. ${explanation}` said it twice.
+    expect(propsOf(stops[0]!).label).toBe(cost?.title);
     expect(texts(stops[0]!)).toEqual([cost?.value]);
+    // Nothing is held open until the stop is pressed.
+    expect(propsOf(valueLineOf(stops[0]!)).helpOpen).toBeUndefined();
+    expect(propsOf(valueLineOf(stops[0]!)).help).toBe(cost?.title);
+
+    // The strip is the focus group that makes the press reachable: a role and a focus
+    // flag are not enough on their own (`opencode.d.ts:1307-1311`).
+    const strip = descendants(view.render(model)).find(
+      (node) => propsOf(node).key === `${model.key}-figures`,
+    )!;
+    expect(strip.kind).toBe("frame");
+    expect(propsOf(strip).role).toBe("list");
+    expect(propsOf(strip).focusGroup).toBe(true);
+
+    // A press opens it, and the same press closes it again.
+    (propsOf(stops[0]!).onPress as () => void)();
+    const opened = explained(view.render(model));
+    expect(propsOf(valueLineOf(opened[0]!)).helpOpen).toBe(true);
+    (propsOf(opened[0]!).onPress as () => void)();
+    const closed = explained(view.render(model));
+    expect(propsOf(valueLineOf(closed[0]!)).helpOpen).toBeUndefined();
 
     // The selected project's figure explains itself over the project's totals, so a
-    // highlighted row is a second stop with its own explanation.
+    // highlighted row is a second stop with its own explanation, and one press does
+    // not open both.
     const composed = modelOf(usage, IST, { composition: compositionOf(usage) });
-    expect(explained(view.render(composed))).toHaveLength(2);
+    const both = explained(view.render(composed));
+    expect(both).toHaveLength(2);
+    (propsOf(both[1]!).onPress as () => void)();
+    const second = explained(view.render(composed));
+    expect(propsOf(valueLineOf(second[0]!)).helpOpen).toBeUndefined();
+    expect(propsOf(valueLineOf(second[1]!)).helpOpen).toBe(true);
     view.dispose();
   });
 

@@ -302,54 +302,95 @@ export function barNode(bar: ChartBar): UiNode {
  */
 const NOTE_LINE_HEIGHT = 14;
 
+/**
+ * What a figure's explanation answers: which stop is open, and what a press does.
+ *
+ * A figure that explains itself is a control, and 1.4.0's `EstimateInfo` was one:
+ * a tooltip trigger with `triggerTabIndex={0}` whose tooltip opened as it took focus
+ * (`74e8fcfd:src/ui/components/estimate.tsx:30-46`). The host reports no focus event
+ * to open a tooltip on — `UiEventKind` lists none (`opencode.d.ts:220`) — but a frame's
+ * `focusGroup` turns a press on the focused control into `onPress`
+ * (`opencode.d.ts:1307-1311`), and `helpOpen` shows the tooltip whatever the pointer
+ * does (`opencode.d.ts:705-709`). So the press opens the explanation in its tooltip,
+ * which is as close to 1.4.0's focus-opens-tooltip as a host node reaches.
+ *
+ * The state lives in the chart's view, because a frame is drawn from the model: the
+ * view remembers the key and asks the host to draw again.
+ */
+export interface ChartFigureControls {
+  /** The figure whose explanation is open right now, by key. */
+  opened(): string | undefined;
+  /** A press on a figure's stop: open its explanation, or close the open one. */
+  toggle(key: string): void;
+}
+
 /** One figure: its label, its figure and the note beneath it. */
-function figureNode(figure: ChartFigure): UiNode {
+function figureNode(figure: ChartFigure, controls: ChartFigureControls | undefined): UiNode {
+  const explanation = figure.title;
   const value = ui.text(figure.value, figure.emphasis === "primary" ? TITLE : VALUE, {
     key: "value",
-    ...(figure.title === undefined ? {} : { help: figure.title }),
+    ...(explanation === undefined ? {} : { help: explanation }),
+    // The explanation is showing because its stop was pressed: the tooltip is held
+    // open rather than left to the pointer.
+    ...(explanation !== undefined && controls?.opened() === figure.key ? { helpOpen: true } : {}),
   });
-  return ui.col(FIGURE, { key: figure.key }, [
-    ui.text(figure.label, HINT, { key: "label" }),
-    // A figure that explains itself is a Tab stop, and the explanation is its name.
-    // 1.4.0's `EstimateInfo` was a tooltip trigger with `triggerTabIndex={0}` and an
-    // `sr-only` name (`74e8fcfd:src/ui/components/estimate.tsx:30-46`), so a keyboard
-    // reader heard what the estimate leaves out. The host's `help` opens under the
-    // pointer only (`opencode.d.ts:702`), and it reports no focus event to open it on
-    // — `UiEventKind` lists none (`opencode.d.ts:220`), and `helpOpen` is a value the
-    // frame sets rather than something focus can drive (`opencode.d.ts:706-709`) —
-    // so the name carries the explanation, on a box that takes focus
-    // (`opencode.d.ts:929-930`).
-    figure.title === undefined
-      ? value
-      : ui.box(
-          {
-            key: "explained",
-            focusable: true,
-            label: `${figure.label}. ${figure.title}`,
-          },
-          [value],
-        ),
-    // A cell with a note slot draws the line filled or empty, so its height does not
-    // depend on whether a transient highlight had something to say: 1.4.0 kept the
-    // empty note's line on screen with `min-height: 14px` on the reserved slot
-    // (`74e8fcfd:src/ui/styles.css:1962-1964`), and the host's `minH` is the same
-    // floor (`opencode.d.ts:1339-1340`). An empty `ui.text` is not documented to draw
-    // a line box at all, so without the floor a reserved line could measure nothing
-    // and the panel would still move under the pointer that filled it.
+  const note =
     figure.note === undefined && figure.noteSlot !== true
       ? null
-      : ui.text(figure.note ?? "", HINT, { key: "note", minH: NOTE_LINE_HEIGHT }),
+      : // A cell with a note slot draws the line filled or empty, so its height does not
+        // depend on whether a transient highlight had something to say: 1.4.0 kept the
+        // empty note's line on screen with `min-height: 14px` on the reserved slot
+        // (`74e8fcfd:src/ui/styles.css:1962-1964`), and the host's `minH` is the same
+        // floor (`opencode.d.ts:1339-1340`). An empty `ui.text` is not documented to
+        // draw a line box at all, so without the floor a reserved line could measure
+        // nothing and the panel would still move under the pointer that filled it.
+        ui.text(figure.note ?? "", HINT, { key: "note", minH: NOTE_LINE_HEIGHT });
+  const label = ui.text(figure.label, HINT, { key: "label" });
+  if (explanation === undefined || controls === undefined) {
+    return ui.col(FIGURE, { key: figure.key }, [label, value, note]);
+  }
+  // The stop is named by the explanation alone. 1.4.0's trigger carried a separate
+  // `sr-only` label, "About the API-equivalent estimate", over the tooltip's own text
+  // (`74e8fcfd:src/ui/components/estimate.tsx:35-40`), and its visible label sat beside
+  // the trigger rather than inside its name, so a reader heard the words once. Leading
+  // with `figure.label` here would say them twice: once as the cell's own line and once
+  // in the stop's name.
+  const toggle = controls.toggle;
+  return ui.col(FIGURE, { key: figure.key }, [
+    label,
+    ui.box(
+      {
+        key: "explained",
+        focusable: true,
+        label: explanation,
+        onPress: () => toggle(figure.key),
+      },
+      [value],
+    ),
+    note,
   ]);
 }
 
-/** The strip above the plot: every figure a chart reports, in reading order. */
-export function figuresNode(key: string, figures: readonly ChartFigure[]): UiNode | null {
+/**
+ * The strip above the plot: every figure a chart reports, in reading order.
+ *
+ * A strip with an explained figure is one focus group (`opencode.d.ts:1307-1311`),
+ * because a press on the figure's stop is the only key-driven way to open its
+ * explanation: one Tab stop for the strip, the arrow keys between its cells, and Space
+ * or Return opening the focused explanation. A strip with nothing to press is a plain
+ * row, since a group of one non-control has nothing to move between.
+ */
+export function figuresNode(
+  key: string,
+  figures: readonly ChartFigure[],
+  controls?: ChartFigureControls,
+): UiNode | null {
   if (figures.length === 0) return null;
-  return ui.row(
-    FIGURES,
-    { key, role: "group" },
-    figures.map((figure) => figureNode(figure)),
-  );
+  const cells = figures.map((figure) => figureNode(figure, controls));
+  const explained = controls !== undefined && figures.some((figure) => figure.title !== undefined);
+  return explained
+    ? ui.frame({ ...FIGURES, direction: "row" }, { key, role: "list", focusGroup: true }, cells)
+    : ui.row(FIGURES, { key, role: "group" }, cells);
 }
 
 /**
@@ -589,6 +630,15 @@ export interface ChartFrameInput {
   /** Controls the page owns and places beside the heading, as v1.4.0 did. */
   actions?: readonly UiNode[];
   figures: readonly ChartFigure[];
+  /**
+   * The view's own record of which explanation is open, when it has one.
+   *
+   * A figure that explains itself is a stop only with this beside it: the press that
+   * opens the explanation lands in the view's state, and the frame draws whatever that
+   * state says. A frame given no controls draws no explained stop, because a control
+   * nothing operates is a Tab stop that does nothing.
+   */
+  figureControls?: ChartFigureControls;
   /** The plot, its axes and anything else between the figures and the legend. */
   body: UiNode;
   legend?: readonly ChartLegendItem[];
@@ -608,7 +658,13 @@ export interface ChartFrameInput {
  * the legend beneath the plot where the aside column used to sit.
  */
 export function chartFrame(input: ChartFrameInput): UiNode {
-  const panel: (UiNode | null)[] = [figuresNode(`${input.key}-figures`, input.figures)];
+  const panel: (UiNode | null)[] = [
+    figuresNode(
+      `${input.key}-figures`,
+      input.figures,
+      ...(input.figureControls === undefined ? [] : [input.figureControls]),
+    ),
+  ];
   if (input.empty !== undefined && input.empty.length > 0) {
     panel.push(
       ui.col(EMPTY, { key: `${input.key}-empty` }, [ui.text(input.empty, NOTE, { key: "text" })]),
@@ -659,6 +715,8 @@ export function modelChartFrame(input: {
   body: UiNode;
   legend?: readonly ChartLegendItem[];
   actions?: readonly UiNode[];
+  /** As `chartFrame`'s: the view's record of which explanation is open. */
+  figureControls?: ChartFigureControls;
 }): UiNode {
   const { chrome } = input;
   return chartFrame({
@@ -668,6 +726,7 @@ export function modelChartFrame(input: {
     body: input.body,
     ...(input.legend === undefined ? {} : { legend: input.legend }),
     ...(input.actions === undefined ? {} : { actions: input.actions }),
+    ...(input.figureControls === undefined ? {} : { figureControls: input.figureControls }),
     ...(chrome.caption === undefined ? {} : { caption: chrome.caption }),
     ...(chrome.empty === undefined ? {} : { empty: chrome.empty }),
   });
