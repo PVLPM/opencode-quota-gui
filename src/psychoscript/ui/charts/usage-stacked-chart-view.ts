@@ -100,9 +100,9 @@ export interface UsageStackedChartViewOptions {
    * The inspected bucket changed, or the chart's inspection ended.
    *
    * v1.4.0's home chart reported the selected project when a bucket's pointer
-   * arrived and reported nothing when the hit surface was left
-   * (`74e8fcfd:src/ui/components/usage-chart.tsx:463-494`), which is what kept
-   * the project row emphasised while the pointer walked the plot. The order the
+   * arrived (`74e8fcfd:src/ui/components/usage-chart.tsx:470-475`) and reported
+   * nothing when the hit surface was left (`:458-461`), which is what kept the
+   * project row emphasised while the pointer walked the plot. The order the
    * chart's own state changes in is this callback's: it runs before the redraw,
    * so the frame that draws the new reading already sees the caller's select.
    */
@@ -241,14 +241,14 @@ export function createUsageStackedChartView(
             // nothing. 1.4.0's were one `<button class="qg-chart__hit">` per bucket
             // (`74e8fcfd:src/ui/components/usage-chart.tsx:465-491`).
             role: "button",
-            // The pointer's arrival inspects the bucket and its departure clears it,
-            // which is 1.4.0's `onPointerEnter` on a button and `onPointerLeave` on
-            // their container; only the departure of the inspected one clears, so
-            // moving between columns is one reading after another, not a blank frame.
+            // The pointer's arrival inspects the bucket, and only the arrival: 1.4.0's
+            // button carried one `onPointerEnter` and no departure
+            // (`74e8fcfd:src/ui/components/usage-chart.tsx:470-475`), so walking from
+            // one bucket to the next reads one after another and never draws a blank
+            // frame between them. The plot's own departure is the hit container's
+            // (`:458-461`), drawn below.
             onHover: (event: UiEvent) => {
-              if (event.entered === false) {
-                if (active === index) inspect(undefined);
-              } else inspect(index);
+              if (event.entered !== false) inspect(index);
             },
             // A press is the keyboard's way in — a box has no focus event to answer
             // — and it dismisses a pinned badge on the way, which is what 1.4.0's
@@ -289,8 +289,22 @@ export function createUsageStackedChartView(
             [
               ui.box({ key: "left-axis", w: percent(shares.left) }),
               ui.row(
-                { w: percent((plot.width / model.size.width) * 100), h: "full", gap: 0 },
-                { key: `${model.key}-columns` },
+                {
+                  w: percent((plot.width / model.size.width) * 100),
+                  h: "full",
+                  gap: 0,
+                },
+                {
+                  key: `${model.key}-columns`,
+                  // The hit surface's departure ends the reading, as 1.4.0's
+                  // `onPointerLeave` on `qg-chart__hits` did
+                  // (`74e8fcfd:src/ui/components/usage-chart.tsx:458-461`): the
+                  // columns tile the plot, so a departure here is a departure from
+                  // the whole plot, and a move between two columns never reaches it.
+                  onHover: (event: UiEvent) => {
+                    if (event.entered === false) inspect(undefined);
+                  },
+                },
                 columns,
               ),
               ui.box({ key: "right-axis", w: percent(shares.right) }),

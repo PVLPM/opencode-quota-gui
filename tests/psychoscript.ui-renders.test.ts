@@ -3152,13 +3152,21 @@ describe("the Analytics and Models tabs", () => {
 /* The Analytics tab's home view ---------------------------------------------- */
 
 /**
- * A home answer the Analytics tab can draw a figure for: one day-bucket, and two
- * projects whose Activity and Tokens orders are each other's reverse, so a test
- * can tell the mode the list was sorted in.
+ * A home answer the Analytics tab can draw a figure for: two adjacent day-buckets,
+ * so a test can walk from one chart column to the next, and two projects whose
+ * Activity and Tokens orders are each other's reverse, so a test can tell the
+ * mode the list was sorted in.
  */
 function homeWithBuckets(): Partial<HomeSnapshot> {
+  // The bucket before `BUCKET`, inside the same window: adjacent columns with no
+  // gap the pointer could cross besides the one between the boxes.
+  const earlier = {
+    startMs: BOUNDARY.startMs - 50_000_000,
+    endMs: BOUNDARY.startMs,
+    tokens: tokens(800, 0.1),
+  };
   return {
-    usage: { ...HOME.usage, buckets: [BUCKET] },
+    usage: { ...HOME.usage, buckets: [earlier, BUCKET] },
     projects: [
       {
         ...PROJECT_ACTIVITY,
@@ -3166,7 +3174,7 @@ function homeWithBuckets(): Partial<HomeSnapshot> {
         name: "Older project",
         tokens: tokens(5000, 1),
         latestActivityAtMs: 1_699_800_000_000,
-        buckets: [tokens(5000, 1)],
+        buckets: [tokens(4000, 0.8), tokens(1000, 0.2)],
       },
       {
         ...PROJECT_ACTIVITY,
@@ -3174,7 +3182,7 @@ function homeWithBuckets(): Partial<HomeSnapshot> {
         name: "Newer project",
         tokens: tokens(1200, 0.2),
         latestActivityAtMs: 1_699_950_000_000,
-        buckets: [tokens(1200, 0.2)],
+        buckets: [tokens(900, 0.15), tokens(300, 0.05)],
       },
     ],
   };
@@ -3215,14 +3223,24 @@ function hoverOf(node: FakeNode): (event: { entered?: boolean }) => void {
   return handler as (event: { entered?: boolean }) => void;
 }
 
-/** The chart's first bucket column: the role-button box over the plot. */
-function bucketHitOf(tree: unknown): FakeNode {
-  const hit = nodesOf(tree, "box").find((candidate) => {
+/** The chart's bucket columns: the role-button boxes over the plot, in draw order. */
+function bucketHitsOf(tree: unknown): FakeNode[] {
+  return nodesOf(tree, "box").filter((candidate) => {
     const overrides = candidate.args[1] as { role?: unknown; label?: unknown } | undefined;
     return overrides?.role === "button" && String(overrides.label ?? "").includes("total ");
   });
-  if (hit === undefined) throw new Error("no bucket column in the rendered chart");
+}
+
+/** The chart's bucket column at one index. */
+function bucketHitAtOf(tree: unknown, index: number): FakeNode {
+  const hit = bucketHitsOf(tree)[index];
+  if (hit === undefined) throw new Error(`no bucket column ${index} in the rendered chart`);
   return hit;
+}
+
+/** The chart's first bucket column: the role-button box over the plot. */
+function bucketHitOf(tree: unknown): FakeNode {
+  return bucketHitAtOf(tree, 0);
 }
 
 describe("the Analytics tab's home view", () => {
@@ -3300,9 +3318,10 @@ describe("the Analytics tab's home view", () => {
     frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
     expect(styleOf(frame, "proj_new").fill).toBe("surface-hover");
 
-    // The hit surface's departure releases both (`usage-chart.tsx:458-461`,
-    // `src/ui/views/home.tsx:201-205`).
-    hoverOf(bucketHitOf(frame))({ entered: false });
+    // The plot's own departure releases both (`usage-chart.tsx:458-461`,
+    // `src/ui/views/home.tsx:201-205`). A single column's departure is not the
+    // plot's and clears nothing; the walk test below pins that.
+    hoverOf(nodeKeyed(frame, "analytics-usage-columns"))({ entered: false });
     expect(state.projectChart).toBeUndefined();
     expect(state.projectRetained).toBeUndefined();
     frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
@@ -3315,6 +3334,53 @@ describe("the Analytics tab's home view", () => {
     hoverOf(nodeKeyed(frame, "analytics-home"))({ entered: false });
     expect(state.projectPointer).toBeUndefined();
     expect(state.projectRetained).toBeUndefined();
+  });
+
+  it("keeps the project emphasised while the pointer walks from one chart bucket to the next", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness(
+      homeWithBuckets(),
+      {},
+      { charts: { theme, images: images.service } },
+    );
+    showTab(harness, "analytics");
+    const state = harness.surface.state;
+    let frame = await renderPanelSettled(harness);
+
+    // A row hands its project to the chart through the retained id, then leaves
+    // for the plot (`74e8fcfd:src/ui/views/home.tsx:164-193`).
+    hoverOf(nodeKeyed(frame, "proj_new"))({ entered: true });
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    hoverOf(nodeKeyed(frame, "proj_new"))({ entered: false });
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(state.projectRetained).toBe("proj_new");
+
+    // Bucket 0's arrival carries the retained id into the chart source
+    // (`74e8fcfd:src/ui/components/usage-chart.tsx:470-475`).
+    hoverOf(bucketHitAtOf(frame, 0))({ entered: true });
+    expect(state.projectChart).toBe("proj_new");
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    // Leaving one column for the next is a column departure and an arrival, not
+    // the hit surface's departure: 1.4.0 put the leave on their container
+    // (`usage-chart.tsx:458-461`), so the project stays emphasised throughout.
+    hoverOf(bucketHitAtOf(frame, 0))({ entered: false });
+    expect(state.projectChart).toBe("proj_new");
+    expect(state.projectRetained).toBe("proj_new");
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    hoverOf(bucketHitAtOf(frame, 1))({ entered: true });
+    expect(state.projectChart).toBe("proj_new");
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(styleOf(frame, "proj_new").fill).toBe("surface-hover");
+    expect(styleOf(frame, "proj_old").opacity).toBe(0.55);
+
+    // Only the plot's own departure surrenders it, as the hit container's did.
+    hoverOf(nodeKeyed(frame, "analytics-usage-columns"))({ entered: false });
+    expect(state.projectChart).toBeUndefined();
+    expect(state.projectRetained).toBeUndefined();
+    frame = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(styleOf(frame, "proj_new").fill).toBeUndefined();
   });
 
   it("releases the figure and the selection when the tab is left, and decodes a new one on return", async () => {

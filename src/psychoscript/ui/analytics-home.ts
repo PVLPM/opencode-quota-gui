@@ -268,6 +268,8 @@ function analyticsChartView(surface: Surface): UsageStackedChartView | undefined
         // A bucket's arrival keeps the selected project (`:470-475`); the hit
         // surface's departure releases every source, as the view's own
         // `onCompositionPointerChange(undefined)` did (`:458-461`, `:201-205`).
+        // Leaving one column for the next never reports that departure, so the
+        // row and the composition stay drawn while the pointer walks the plot.
         // The chart's dispose lands here too, which is what makes leaving the
         // tab forget a selection the unmounted `HomeView` forgot with it
         // (`74e8fcfd:src/ui/views/home.tsx:133-150`).

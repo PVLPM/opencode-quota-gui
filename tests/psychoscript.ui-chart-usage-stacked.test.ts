@@ -947,7 +947,7 @@ describe("the Analytics range chart's surface", () => {
     view.dispose();
   });
 
-  it("clears the reading when the pointer leaves the inspected column", () => {
+  it("keeps the reading while the pointer walks the plot, and clears it on the plot's departure", () => {
     const images = fakeImages();
     const { view, fires } = viewFor(images);
     const model = modelOf(usageOf(DAILY), IST);
@@ -956,17 +956,29 @@ describe("the Analytics range chart's surface", () => {
         kind: "hover";
         entered: boolean;
       }) => void;
+    const plotHover = () =>
+      propsOf(
+        allOf(view.render(model), "row").find(
+          (rendered) =>
+            (rendered.args[1] as { key?: string } | undefined)?.key === `${model.key}-columns`,
+        )!,
+      ).onHover as (event: { kind: "hover"; entered: boolean }) => void;
 
     hoverOf(2)({ kind: "hover", entered: true });
     expect(view.inspected()).toBe(2);
     // Passing over another column reads that one: one reading after another, never
-    // a blank frame between them.
+    // a blank frame between them (`usage-chart.tsx:470-475`).
     hoverOf(1)({ kind: "hover", entered: true });
     expect(view.inspected()).toBe(1);
-    // Leaving a column that is no longer the inspected one changes nothing.
+    // A column's own departure is not the hit surface's: 1.4.0 put the leave on
+    // the container (`usage-chart.tsx:458-461`), so walking off one bucket keeps
+    // the reading the next arrival is about to replace.
     hoverOf(2)({ kind: "hover", entered: false });
     expect(view.inspected()).toBe(1);
     hoverOf(1)({ kind: "hover", entered: false });
+    expect(view.inspected()).toBe(1);
+    // Leaving the plot itself ends it.
+    plotHover()({ kind: "hover", entered: false });
     expect(view.inspected()).toBeUndefined();
     expect(fires).toHaveLength(3);
     view.dispose();
