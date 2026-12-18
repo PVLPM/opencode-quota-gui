@@ -22,7 +22,9 @@ import type { ModelMismatchTransitionNotice } from "../src/shared/model-mismatch
  * - a selected-model change while armed is one notice, not one per observation;
  * - an observation gap puts the session back to waiting, and the recovery
  *   re-establishes the baseline instead of reporting the hole as a change;
- * - routing another session re-baselines that session and forgets the old one.
+ * - routing another session re-baselines that session and forgets the old one,
+ *   and routing none releases the interest rather than moving it to a tab the
+ *   user left open.
  */
 
 interface SessionRecord {
@@ -72,8 +74,17 @@ function record(sessionId: string, providerId: string, modelId: string): Session
   };
 }
 
-/** The host's `Sessions`, with a route the test moves. */
-function createSessions(start: SessionRecord, records: () => SessionRecord[]) {
+/**
+ * The host's `Sessions`, with a route the test moves and tabs it holds open.
+ *
+ * `Open` is the tabs, not the route: a window on the home screen can have any
+ * number of them, and none of them is a session the window shows.
+ */
+function createSessions(
+  start: SessionRecord,
+  records: () => SessionRecord[],
+  openTabs: () => SessionRecord[],
+) {
   const listeners = new Set<() => void>();
   const routeListeners = new Set<() => void>();
   let routed: SessionRecord | null = start;
@@ -81,7 +92,7 @@ function createSessions(start: SessionRecord, records: () => SessionRecord[]) {
     Get: vi.fn((sessionId: string) => records().find((it) => it.id === sessionId) ?? null),
     List: vi.fn(() => records()),
     Routed: () => routed,
-    Open: () => (routed === null ? [] : [routed]),
+    Open: () => openTabs(),
     Changed: {
       Connect(listener: () => void) {
         listeners.add(listener);
@@ -108,6 +119,8 @@ interface Rig {
   readonly attention: ReturnType<typeof vi.fn>;
   readonly sessions: ReturnType<typeof createSessions>;
   readonly reads: { read: ReturnType<typeof vi.fn> };
+  /** The sessions the observer holds interest in right now, in order taken. */
+  watching(): string[];
   deliver(event: unknown): void;
   /** Waits until the session's baseline read has been applied and settled. */
   armed(sessionId: string, modelId: string): Promise<void>;
@@ -118,11 +131,17 @@ interface Rig {
 
 function createRig(options: {
   readonly records: () => SessionRecord[];
+  /** The tabs the host holds open; none unless a case opens one. */
+  readonly open?: () => SessionRecord[];
   readonly policy: () => boolean | undefined;
   readonly focused: () => boolean;
 }): Rig {
   stubTask();
-  const sessions = createSessions(record("ses_one", "openai", "gpt-5"), options.records);
+  const sessions = createSessions(
+    record("ses_one", "openai", "gpt-5"),
+    options.records,
+    options.open ?? (() => []),
+  );
   const toast = vi.fn();
   const attention = vi.fn(async () => undefined);
   const reads = {
@@ -144,6 +163,25 @@ function createRig(options: {
     sessions: sessions as never,
     system: { Now: () => 5_000 } as never,
   });
+  /**
+   * The interest the window takes, recorded as the runtime is asked for it.
+   *
+   * `subscribe` is the only way a session becomes observed at all, and the
+   * release it hands back is the only way one stops being observed, so the
+   * window's calls are recorded here before it is built: "the window watches
+   * this session" and "it let go of that one" are then plain readings instead of
+   * inferences from a delivery that happened to land.
+   */
+  const watching = new Set<string>();
+  const subscribeInterest = observer.runtime.subscribe;
+  observer.runtime.subscribe = (sessionId, listener) => {
+    watching.add(sessionId);
+    const release = subscribeInterest(sessionId, listener);
+    return () => {
+      watching.delete(sessionId);
+      release();
+    };
+  };
   const session = createWindowSession({
     sessions: sessions as never,
     reads: reads as unknown as Pick<DashboardReads, "read">,
@@ -172,6 +210,7 @@ function createRig(options: {
     attention,
     sessions,
     reads,
+    watching: () => [...watching],
     deliver: (event) => observer.deliver(event as never),
     async armed(sessionId, modelId) {
       // The applied model is the read's own arrival signal: the baseline settles
@@ -357,6 +396,102 @@ describe("the mismatch notices", () => {
     rig.deliver(selection("ses_two", 2_200, "openai", "gpt-5-mini"));
     expect(rig.notices).toHaveLength(1);
     expect(rig.notices[0]?.sessionId).toBe("ses_two");
+
+    rig.dispose();
+  });
+
+  it("releases its interest when nothing is routed, and stays silent for the tab it left open", async () => {
+    const one = record("ses_one", "openai", "gpt-5");
+    const rig = createRig({
+      records: () => [one],
+      // The session is still an open tab after the window leaves it: the route
+      // moved, the tab did not close.
+      open: () => [one],
+      policy: () => true,
+      focused: () => true,
+    });
+    rig.deliver(started("ses_one", 1_000, "anthropic", "claude-cache"));
+    rig.deliver(ended("ses_one", 1_000));
+    await rig.armed("ses_one", "gpt-5");
+    expect(rig.watching()).toEqual(["ses_one"]);
+
+    // The window routes nothing — the home screen. 1.4.0's pill released its
+    // observation here (`74e8fcfd:src/native/cache-composer-pill.tsx:421-435`)
+    // and its rule answered `undefined` to the notice.
+    rig.sessions.routeTo(null);
+    expect(rig.watching()).toEqual([]);
+
+    // Everything an announcement is made of arrives below, and none of it is
+    // observed: no interest, no route, no comparison, no notice.
+    rig.deliver(started("ses_one", 1_100, "anthropic", "claude-cache"));
+    rig.deliver(ended("ses_one", 1_100));
+    rig.deliver(selection("ses_one", 1_150, "openai", "gpt-5-mini"));
+    expect(rig.notices).toEqual([]);
+    expect(rig.toast).not.toHaveBeenCalled();
+    expect(rig.attention).not.toHaveBeenCalled();
+
+    rig.dispose();
+  });
+
+  it("takes no interest in an open tab that is not the routed session", async () => {
+    const one = record("ses_one", "openai", "gpt-5");
+    const two = record("ses_two", "openai", "gpt-5");
+    const rig = createRig({
+      records: () => [one, two],
+      // A different session is the open tab while nothing is routed. `Open` is
+      // not the route, so this one is not watched in place of the window's.
+      open: () => [two],
+      policy: () => true,
+      focused: () => true,
+    });
+    await rig.armed("ses_one", "gpt-5");
+    expect(rig.watching()).toEqual(["ses_one"]);
+
+    rig.sessions.routeTo(null);
+    expect(rig.watching()).toEqual([]);
+
+    // An open tab that changes a model is no business of a window that shows
+    // none: the rule has no current session to match the transition against.
+    rig.deliver(started("ses_two", 2_000, "anthropic", "claude-cache"));
+    rig.deliver(ended("ses_two", 2_000));
+    rig.deliver(selection("ses_two", 2_100, "openai", "gpt-5-mini"));
+    expect(rig.notices).toEqual([]);
+    expect(rig.toast).not.toHaveBeenCalled();
+    expect(rig.attention).not.toHaveBeenCalled();
+
+    rig.dispose();
+  });
+
+  it("takes the interest back when the window routes the session again", async () => {
+    const one = record("ses_one", "openai", "gpt-5");
+    const rig = createRig({
+      records: () => [one],
+      open: () => [one],
+      policy: () => true,
+      focused: () => true,
+    });
+    rig.deliver(started("ses_one", 1_000, "anthropic", "claude-cache"));
+    rig.deliver(ended("ses_one", 1_000));
+    await rig.armed("ses_one", "gpt-5");
+
+    rig.sessions.routeTo(null);
+    expect(rig.watching()).toEqual([]);
+
+    // Back on the same session: a fresh interest, and with it a fresh baseline.
+    // The time the window spent away is not a change it observed.
+    rig.sessions.routeTo(one);
+    expect(rig.watching()).toEqual(["ses_one"]);
+    await rig.armed("ses_one", "gpt-5");
+    rig.deliver(started("ses_one", 1_200, "anthropic", "claude-cache"));
+    rig.deliver(ended("ses_one", 1_200));
+    expect(rig.notices).toEqual([]);
+
+    // Armed once more, so the rule behaves as it did before the route left: one
+    // selected-model change is one notice, and no more.
+    rig.deliver(selection("ses_one", 1_300, "openai", "gpt-5-mini"));
+    expect(rig.notices).toHaveLength(1);
+    expect(rig.notices[0]?.sessionId).toBe("ses_one");
+    expect(rig.toast).toHaveBeenCalledTimes(1);
 
     rig.dispose();
   });

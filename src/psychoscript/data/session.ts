@@ -3,10 +3,9 @@
  * focused-toast preference.
  *
  * Two things live here and nothing else. The first is which session the window
- * routes — the host's own record, read the way `lifecycle` reads it, with the
- * same fallback to the first open tab ("`Routed` is the session this window
- * shows", `api.md:151`). The second is the policy a focused-window toast obeys,
- * read through the layer's one read seam.
+ * routes — the host's own record, read the way `lifecycle` reads it ("`Routed`
+ * is the session this window shows", `api.md:151`). The second is the policy a
+ * focused-window toast obeys, read through the layer's one read seam.
  *
  * What is *not* here is any comparison. 1.4.0's mismatch rule lived in the
  * runtime (`src/shared/cache-observer-runtime.ts`): it owns the selected
@@ -16,12 +15,14 @@
  * only says which session the window shows and whether a toast is wanted, and
  * `notifications.ts` presents what the runtime reports.
  *
- * The routed session is kept watched for the window's whole life. The
+ * The routed session is watched for as long as it stays routed. The
  * notification rule needs live transitions for exactly that session, and the
  * window must keep raising them while every panel and page is closed; a panel
  * that opens later reuses the same interest instead of re-establishing a
  * baseline. A route change releases the old interest and takes the new one —
- * which is also what re-baselines the comparison for the session now shown.
+ * which is also what re-baselines the comparison for the session now shown — and
+ * routing no session releases it without taking another, so a tab that merely
+ * stays open is watched by nothing (`74e8fcfd:src/native/cache-composer-pill.tsx:421-435`).
  */
 import type { SettingsSnapshot } from "../../contracts/dashboard.js";
 import type { CacheObserverRuntime } from "../../shared/cache-observer-runtime.js";
@@ -42,13 +43,16 @@ export interface SessionRecord {
 /**
  * The part of the host's `Sessions` service this module reads.
  *
- * `Routed` falls back to the first open tab, which is what the legacy rule did
- * before a session was routed; both signals re-read the route, and neither is
- * read as an event about a model.
+ * `Routed` is the whole answer: `Open` is not read behind it, because a tab the
+ * user has open is not a session this window shows. The legacy rule read
+ * `ctx.sessions.current()` alone (`74e8fcfd:src/native/gui.tsx:145-150`) and the
+ * legacy pill released its interest the moment that answered nothing
+ * (`74e8fcfd:src/native/cache-composer-pill.tsx:421-435`); a tab taken here would
+ * keep the mismatch rule able to announce a session the window is not on. Both
+ * signals re-read the route, and neither is read as an event about a model.
  */
 export interface SessionSource {
   Routed(): SessionRecord | null;
-  Open(): SessionRecord[];
   readonly Changed: Signal<[SessionRecord]>;
   readonly RoutedChanged: Signal<[SessionRecord | undefined]>;
 }
@@ -157,14 +161,13 @@ export function createWindowSession(options: WindowSessionOptions): WindowSessio
   let watched: string | undefined;
   let disposed = false;
 
-  /** The routed session, then a tab the user already has open. */
+  /** The routed session, or nothing while the window routes none. */
   function routed(): SessionRecord | undefined {
     const sessions = options.sessions;
     if (sessions === undefined) return undefined;
     try {
       const current = sessions.Routed();
-      if (current !== undefined && current !== null) return current;
-      return sessions.Open()[0];
+      return current === undefined || current === null ? undefined : current;
     } catch {
       // A service the host withdrew answers nothing rather than a session.
       return undefined;
@@ -177,6 +180,12 @@ export function createWindowSession(options: WindowSessionOptions): WindowSessio
    * A no-op listener is enough: the runtime notifies its consumers on a status
    * or identity change, and the mismatch rule listens to the transition seam
    * instead, so this interest exists to make the session watched at all.
+   *
+   * A route that leaves no session releases the interest instead of moving it to
+   * some other tab, which is what 1.4.0's pill did when the selection became
+   * undefined. Releasing drops the session's baseline with the interest, so
+   * routing back to it re-establishes one and announces nothing about the time
+   * in between — which is exactly the gap the comparison cannot see across.
    */
   function retarget(): void {
     if (disposed) return;
