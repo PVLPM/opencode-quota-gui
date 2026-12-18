@@ -251,7 +251,7 @@ describe("a read a route change abandons", () => {
 
     // A token moves while the panel still draws this read: the answer stays
     // drawable and a refetch starts beside it — `status` stays "ready"
-    // (`src/psychoscript/ui/state.ts:122`).
+    // (`src/psychoscript/ui/state.ts:125`).
     rig.tokens.bumpAll();
     quota.ensure();
     expect(rig.readHost.countOf("quota")).toBe(2);
