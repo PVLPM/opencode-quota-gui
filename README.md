@@ -18,11 +18,11 @@ The GUI described on this page ships in **2.x**, the next major release of this 
 That release requires **OpenCode Desktop 2.6.0 or newer**, the first host that loads a plugin folder as this one is built. The range this tree declares is `>=2.6.0 <3` for `@opencode/plugin`.
 
 The panel draws these views from one shared answer, so a frame that is already
-reading never starts a second request: the quotas above, the Usage tab's totals
-and buckets, the Analytics and Models rankings, and the drilldown that walks a
-project down to one session. There are no charts in this GUI: every figure is a
-labelled line, a row, or a ring, and the only visual state is the tone a number
-takes when it is low.
+reading never starts a second request: the quotas above, the Usage tab's account
+cards and their per-window plots, the Analytics and Models rankings, and the
+drilldown that walks a project down to one session. The only drawings in this
+GUI are those Usage plots: every other figure is a labelled line, a row, or a
+ring, and the only visual state is the tone a number takes when it is low.
 
 ## What you get
 
@@ -36,7 +36,7 @@ The browser dashboard is the fallback for browser access. **Deprecated:** it is 
 - **Header quota strip:** one mark per provider — its logo, a ring for the plan window's percentage and the figure beside it — each with a tooltip naming the provider's rows and its next reset. Selecting a mark opens the panel for that session, and a read that failed draws a single warning mark that says why.
 - **Native notifications:** low quota, exhausted quota, quota reset, and provider or API failures. A focused window shows an in-app toast; a background window asks OpenCode to notify you. Set the low-quota threshold and duplicate cooldown in Settings.
 - **Quota by provider account:** provider logos with plan, account, or workspace labels, and one card per signed-in account, seat, API key, or workspace. Multiple logins for one provider each get their own card. Cards show the quota and rate-limit windows, reset countdowns, and balance, spend, budget, or status rows the integration supports. OpenAI cards can add banked resets and credits; Claude Agent cards can show read-only saved resets; Cursor can estimate from local history; Alibaba Coding Plan reads quota from the Bailian CLI. The active login is marked `(active)`.
-- **Usage:** a **Usage** tab beside **Quota** for the selected range: total, input, cache-read, cache-write, output and reasoning tokens with their API-equivalent cost, then the recorded buckets dated in the payload's own time zone. A range with no activity says so, and an answer the window kept from an earlier reading is marked `Stale`.
+- **Usage:** a **Usage** tab beside **Quota** with its own range selector — `Current`, `24h`, `7d`, `30d`, and `lifetime` — working from the stored observation history. One card per account carries the identity line, one step chart per quota window with that window's latest observed balance and monitored usage, the recorded tokens and API-equivalent cost the range holds, and an expandable model breakdown; one legend below the cards explains the plots, runway, and resets. A range with no activity says so, and an answer the window kept from an earlier reading is marked `Stale`.
 - **Local quota history:** the readings the provider poll already collects are stored in the plugin's own `usage-history.sqlite`, so the Usage tab, the rankings and the drilldown add no provider requests and upload nothing.
 - **Usage history import (opt-in):** **Claude Code** and **Codex** local transcripts can add their recorded tokens to Usage totals, with OpenCode's own records as the baseline. Both switches are off by default, a turn is not counted twice, and each harness's imported history can be deleted on its own from Settings.
 - **Peak and off-peak pricing:** for providers whose published rules define time-of-day pricing, the Quota header shows **Peak**, **Off-peak**, or **Mixed** with the next change, a per-model schedule in your local time, and holiday exceptions. Model detail pages split each provider route's historical tokens and API-equivalent cost into Peak and Off-peak rows.
@@ -89,7 +89,7 @@ Requirements: OpenCode `>=2.6.0 <3` and Node.js `22.13+` or `23.4+`. The GUI is 
 In OpenCode Desktop 2.6.0+, **Quota & Usage** opens the product in the side panel, and OpenCode Settings includes the plugin's **Quota & analytics** page. The session header carries the quota strip: provider marks with their rings, placed beside OpenCode's own context indicator. Selecting a mark opens the panel for that session.
 
 - **Quota:** cards for discovered provider accounts, ordered and grouped by provider. Each card shows the provider mark, plan and account or workspace labels, the rows the integration supports, a compact percentage bar for percentage rows, reset countdowns, and card-local errors. OpenAI cards can include banked resets and credits. Multiple logins for one provider get their own cards, and the active login is marked `(active)`. For providers with time-based pricing, the header shows live peak and off-peak status; open a status for its schedule, next change, and holiday exceptions.
-- **Usage:** the second tab, with its own range selector. It prints the range's tokens by kind — total, input, cache read, cache write, output, reasoning — with their API-equivalent cost, then the recorded buckets, each dated in the payload's own time zone with its total and cost. Steps and sessions are counted above them, and an answer the window kept from an earlier reading carries a `Stale` mark.
+- **Usage:** the second tab, with its own range selector and 1.4.0's cards: one per account, with the provider's mark, plan and account labels, one step chart per quota window showing that window's stored readings, its latest observed balance and its monitored usage, the recorded tokens and API-equivalent cost over the range, and an expandable model breakdown. A single legend below the cards explains the dots, the runway projection and the reset marks, and an answer the window kept from an earlier reading is marked `Stale`.
 - **Analytics:** the range's total tokens and API-equivalent estimate, then one level at a time — the grouped breakdown by provider or model, the projects ordered by activity or tokens, a project's roots, and finally one session. Every level ends with the activity the range recorded, per account, so a level is a list of named figures rather than a drawing.
 - **Models:** the ranking by provider or by model, with token and API-equivalent cost figures. Use the Provider/Model switch and sort by cost or tokens; a row opens the other dimension's children.
 - **Session:** the opened session and its descendants: own tokens, steps, cache share and the subtree's totals, then the session tree with each session's agent, model, tokens and steps.
@@ -105,9 +105,9 @@ Native notifications cover low quota, exhausted quota, quota reset, and provider
 
 **Usage** is the second tab of the panel, beside **Quota**, and the browser dashboard keeps the same route at `/usage`. It reads the quota history the existing provider poll already records, so opening it makes no provider request, and nothing it shows leaves this machine.
 
-The tab uses the panel's range selector. Every range is measured from the plugin's own stored history, so switching it re-reads the same seam and asks no provider anything.
+The tab carries its own range selector — `Current`, `24h`, `7d`, `30d`, and `lifetime`, with `Current` the default. Every range is measured from the plugin's own stored history, so switching it re-reads that history and asks no provider anything.
 
-What it draws is a list, not a plot: the range's tokens by kind with their API-equivalent cost, the steps and sessions counted above them, and the recorded buckets with their date, total and cost. A range with no activity says so, and each bucket is dated in the payload's own time zone rather than the reader's.
+What it draws is 1.4.0's account cards, one per account: the provider's mark, plan and account labels; one step chart per quota window, with that window's name, its latest observed balance, the monitored usage the range observed, and the recorded tokens and API-equivalent cost that window holds; and an expandable model breakdown for the card. A harness whose activity no card of its billing provider covers keeps its own section, and one legend below every card explains the plots — the dots, the monitoring gaps, the amber runway projection and the green reset marks. A range with no activity says so.
 
 A model without a cache-read price has its prompt-cache hits charged at the input price, so that cost can only be too high: it prints `≤ $3.92` and the figure beside it names the model that lacks the price. A total that leaves unpriced tokens out prints `≥` instead, because the excluded tokens are the larger unknown.
 

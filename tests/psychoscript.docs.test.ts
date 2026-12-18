@@ -118,16 +118,29 @@ describe("the README's claims about the GUI", () => {
 });
 
 describe("the README's charts", () => {
-  it("claims none for the panel, and keeps them to the browser dashboard", () => {
-    // The panel draws lists, rings and rows. The only charts left in this tree
-    // are the deprecated browser dashboard's, so every mention of one is below
-    // that section's heading.
+  it("names the Usage plots as the panel's own, drawn by the cards module", () => {
+    // The panel draws one kind of chart: the Usage tab's per-window plots. The
+    // prose names them, so the module that draws them has to exist.
+    expect(readme).toContain("per-window plots");
+    expect(exists("src/psychoscript/ui/usage-cards.ts")).toBe(true);
+    // And no sentence claims the GUI has none: the claim this replaces said the
+    // panel drew no charts at all, which stopped being true when Usage gained
+    // its account cards.
+    expect(readme).not.toContain("There are no charts in this GUI");
+  });
+
+  it("keeps the deprecated browser dashboard's charts to its own section", () => {
+    // The dashboard still describes its own charts; every such sentence stays
+    // under that section's heading, so none of them describes the panel.
     const dashboard = readme.indexOf("## Optional browser dashboard");
     expect(dashboard).toBeGreaterThan(0);
-    // The disclaimer is the one mention allowed above the dashboard's heading;
-    // what the rule forbids is a chart presented as something the panel draws.
-    const before = readme.slice(0, dashboard).replace("There are no charts in this GUI", "");
-    expect(before).not.toMatch(/\bchart/iu);
-    expect(readme.slice(0, dashboard)).toContain("There are no charts in this GUI");
+    expect(readme.slice(dashboard)).toMatch(/\bcharts?\b/iu);
+  });
+
+  it("lists the Usage range the tab draws, with Current as its default", () => {
+    // The tab's own vocabulary, as 1.4.0's range bar carried it
+    // (`74e8fcfd:src/ui/format.ts:306-313`, `src/ui/routing.ts:105-107`).
+    expect(readme).toContain("`Current`, `24h`, `7d`, `30d`, and `lifetime`");
+    expect(readme).toContain("with `Current` the default");
   });
 });
