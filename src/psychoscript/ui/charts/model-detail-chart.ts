@@ -16,15 +16,23 @@
  * only the page frame, the title, the trail and the extra figure are new, and the
  * figure and its image cache stay the Models page's own.
  *
- * The trail's links are host links: `ui.rich` renders a segment with an `href` as an
- * inline link and reports its activation through `onLink` with the target in
- * `event.href` (`opencode.d.ts:11466-11470`, `:1428-1436`, `:563-566`), which is what
- * an `<a>` was. The window does not own the dashboard's route vocabulary — it cannot
- * even reach it, because `src/ui/routing.ts` reads `Storage`, `URLSearchParams` and
- * `Location` and the window's program has no DOM (`tsconfig.psychoscript.json`'s
- * `lib`) — so the targets arrive from the page, as `formatPath`'s own strings
- * (`src/ui/routing.ts:151`). A page that has no route to offer leaves them out and
- * the steps read as text.
+ * The trail is in-panel navigation, not a set of URLs. v1.4.0's two leading steps
+ * were `<a href>`s into the dashboard's routes (`74e8fcfd:src/ui/views/model.tsx:78-94`),
+ * because a browser could follow one. A host link is a different thing: `ui.rich`
+ * draws an inline `href` and reports the activation to the *plugin*
+ * (`event.href`, `opencode.d.ts:562-566`, `:952-955`), so an `href` here would name
+ * a target nothing on this page can act on — and the window cannot even spell one,
+ * because `src/ui/routing.ts` reads `Storage`, `URLSearchParams` and `Location` and
+ * the window's program has no DOM (`tsconfig.psychoscript.json`'s `lib`). What a
+ * step carries instead is where the reader is going, in the dashboard's own
+ * vocabulary: a {@link ModelDetailTarget} naming the page, its range and — for the
+ * Models list — the grouping it was showing. The two leading steps are separate
+ * pressable, focusable nodes with `role` `link` (`opencode.d.ts:154`, `:698-700`,
+ * `:929-930`, `:934`) that hand that target to the page's `onNavigate`, which is the
+ * one place the routes exist. The step the page is on carries no target and reads as
+ * plain text, as 1.4.0's `aria-current="page"` step did (`src/ui/styles.css:410-412`).
+ * The panel wiring that answers `onNavigate` comes with the panel; a page that
+ * supplies no handler draws the trail as text rather than as links nothing answers.
  */
 import type {
   AnalyticsDimension,
@@ -32,6 +40,7 @@ import type {
   AnalyticsGroupSnapshot,
   UtcOffsetSpan,
 } from "../../../contracts/dashboard.js";
+import type { RangeKey } from "../../../contracts/ranges.js";
 import type { ZoneOffset } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
 import { cacheHitRate } from "../../../ui/chart-geometry.js";
@@ -54,26 +63,46 @@ import type { ModelUsageChartView } from "./models-ranking-chart-view.js";
 const ui: UiLibrary = require("@opencode/ui");
 
 const DETAIL: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6 });
-const CHEVRON: UiTextProps = Object.freeze<UiTextProps>({ ...HINT, size: 11 });
+/** The trail's own line: a flex row with a gap, as `.qg-breadcrumbs` was (`styles.css:389-396`). */
+const TRAIL_ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center", wrap: true });
 /** The trail's own type: `--qg-text-muted` at the app's small size (`styles.css:389-396`). */
 const TRAIL: UiTextProps = Object.freeze<UiTextProps>({ size: 11 });
+/** A step that leads somewhere: a link's own ink, and the pointer a link shows. */
+const TRAIL_LINK: UiBoxProps = Object.freeze<UiBoxProps>({ cursor: "pointer" });
 /** The chevron between two steps is decoration: the trail's own name is the label. */
 const TRAIL_SEPARATOR = "›";
+
+/**
+ * Where a trail step leads: a page of the dashboard, with the range it is shown at.
+ *
+ * It is the dashboard's own vocabulary rather than a URL, because the URL is not
+ * this window's to write: the page that owns the routes turns one of these into a
+ * `formatPath` string (`src/ui/routing.ts:151`). The grouping travels with the Models
+ * list because a list grouped by provider and one grouped by model are two different
+ * answers to the same range.
+ */
+export type ModelDetailTarget =
+  | { readonly page: "analytics"; readonly range: RangeKey }
+  | {
+      readonly page: "models";
+      readonly range: RangeKey;
+      readonly group: AnalyticsDimension;
+    };
 
 /**
  * One step of the detail page's trail: its text, whether the page is here, and where
  * it leads.
  *
- * v1.4.0's two leading steps were links and the last one was the current page
- * (`74e8fcfd:src/ui/views/model.tsx:78-95`), so a step carries a `href` exactly when
+ * v1.4.0's two leading steps went somewhere and the last one was the current page
+ * (`74e8fcfd:src/ui/views/model.tsx:78-95`), so a step carries a target exactly when
  * it is somewhere the reader can go.
  */
 export interface DetailCrumb {
   key: string;
   label: string;
   current: boolean;
-  /** The route this step leads to, when the page can leave the current one. */
-  href?: string;
+  /** The page this step leads to, when the page can leave the current one. */
+  target?: ModelDetailTarget;
 }
 
 export interface ModelDetailChartModel {
@@ -95,40 +124,30 @@ export interface ModelDetailChartInput {
   utcOffsets?: readonly UtcOffsetSpan[];
   /** The inks the caller resolved for the theme in use, as the chart takes them. */
   palette: ModelUsageChartPalette;
-  /** The grouping the Models list was using, which the middle step names. */
-  modelsGroup?: AnalyticsDimension;
   /**
-   * Where the two leading steps lead, as the page's own route text.
+   * The grouping the Models list was showing, which the middle step names.
    *
-   * v1.4.0 built them with `formatPath`
-   * (`74e8fcfd:src/ui/views/model.tsx:78-94`): the Analytics list's route, and the
-   * Models list's at the grouping it was showing. A page supplies the same strings
-   * from the module that owns them, and a step with no target reads as text.
+   * It is the list's grouping, not this payload's: a detail page groups its entity by
+   * the opposite dimension, so `snapshot.dimension` is the wrong answer here. v1.4.0
+   * read it off the route it was opened from and fell back to the Models default
+   * (`74e8fcfd:src/ui/views/model.tsx:78-87`), so the fallback is `model`.
    */
-  links?: ModelDetailLinks;
+  modelsGroup?: AnalyticsDimension;
 }
 
-/** The routes a detail page's trail offers, one per leading step. */
-export interface ModelDetailLinks {
-  /** `Analytics`: the list this detail page was opened from. */
-  analytics?: string;
-  /** `Models`: the list, at the grouping the detail page belongs to. */
-  models?: string;
-}
-
-/** What a page adds to the chart it draws: its controls, and where its links go. */
+/** What a page adds to the chart it draws: its controls, and where its trail goes. */
 export interface ModelDetailRenderOptions {
   /** The page's own controls, beside the chart's heading. */
   actions?: readonly UiNode[];
   /**
-   * A trail step's own route, as the page answers a link.
+   * A trail step's own navigation, with the page and range it asks for.
    *
-   * `ui.rich` reports an activated link through `onLink` with the target in
-   * `event.href` (`opencode.d.ts:1428-1436`); a page that keeps no routes can leave
-   * this out, and the steps then read as text rather than as links the host would
-   * draw and nothing would answer.
+   * The panel that owns the routes answers it — `formatPath` for the target, then the
+   * page's own switch — which is why the window hands over a target rather than a
+   * URL (`opencode.d.ts:562-566`). A page that supplies nothing draws the steps as
+   * text rather than as links nothing would answer.
    */
-  onNavigate?: UiHandler;
+  onNavigate?: (target: ModelDetailTarget) => void;
 }
 
 /**
@@ -141,7 +160,7 @@ export interface ModelDetailRenderOptions {
 export function buildModelDetailChartModel(input: ModelDetailChartInput): ModelDetailChartModel {
   const snapshot = input.snapshot;
   const label = identityLabel(input.identity, "model");
-  const links = input.links ?? {};
+  const range = snapshot.range;
   const chart = buildModelUsageChartModel({
     snapshot,
     zone: input.zone,
@@ -154,17 +173,19 @@ export function buildModelDetailChartModel(input: ModelDetailChartInput): ModelD
   return {
     key: "model-detail",
     breadcrumbs: [
+      // The list this detail page was opened from, at the same range
+      // (`74e8fcfd:src/ui/views/model.tsx:78-87`: `formatPath({name:"analytics"}, range)`).
       {
         key: "analytics",
         label: "Analytics",
         current: false,
-        ...(links.analytics === undefined ? {} : { href: links.analytics }),
+        target: { page: "analytics", range },
       },
       {
         key: "models",
         label: "Models",
         current: false,
-        ...(links.models === undefined ? {} : { href: links.models }),
+        target: { page: "models", range, group: input.modelsGroup ?? "model" },
       },
       // The page itself: the last step is where the reader already is, so it is text.
       { key: "entity", label, current: true },
@@ -208,33 +229,66 @@ function detailFigures(snapshot: AnalyticsGroupSnapshot): ChartFigure[] {
 }
 
 /**
- * The trail: one rich text whose steps are spaced rather than separated by nodes.
+ * One step of the trail: a link the page answers, or the text of a step that leads
+ * nowhere.
  *
  * v1.4.0 laid the trail out as a flex row with a gap and drew its chevrons between
  * the steps (`74e8fcfd:src/ui/views/model.tsx:78-95`, `src/ui/styles.css:389-412`).
- * A rich text is one line of segments — a link is a segment's `href`
- * (`opencode.d.ts:744-761`) — so the chevron travels inside the text and the gap
- * becomes spaces around it.
+ * That is the shape here too — each step is its own node, so each link is its own
+ * Tab stop rather than one stop for the whole line, which is what three `<a>`s and a
+ * span were. A step is a link only when the page supplies both the target it names
+ * and the handler that answers it: a `role="link"` node with no press would be a
+ * control the keyboard can reach and nothing can operate.
  */
-function trailNode(crumbs: readonly DetailCrumb[], onNavigate?: UiHandler): UiNode {
-  const items: UiRichItem[] = [];
-  crumbs.forEach((crumb, index) => {
-    if (index > 0) items.push(` ${TRAIL_SEPARATOR} `);
-    items.push({
-      text: crumb.label,
-      // The step the page is on reads as the page's own name; the others stay quiet
-      // until the pointer is over them, which is what the stylesheet's two colours
-      // were (`src/ui/styles.css:398-412`).
-      color: crumb.current ? "text-strong" : "text-weaker",
-      ...(crumb.href === undefined ? {} : { href: crumb.href, underline: false as const }),
-    });
-  });
-  return ui.rich(items, TRAIL, {
-    key: "breadcrumbs",
-    role: "group",
-    label: "Breadcrumb",
-    ...(onNavigate === undefined ? {} : { onLink: onNavigate }),
-  });
+function stepNode(
+  crumb: DetailCrumb,
+  onNavigate: ((target: ModelDetailTarget) => void) | undefined,
+): UiNode {
+  const target = crumb.target;
+  const label = ui.text(
+    crumb.label,
+    crumb.current
+      ? // The step the page is on reads at full strength, as `[aria-current="page"]` did
+        // (`src/ui/styles.css:410-412`); the others stay quiet (`:398-408`).
+        { ...TRAIL, color: "text-strong" }
+      : { ...TRAIL, color: "text-weaker" },
+    { key: "label" },
+  );
+  if (target === undefined || onNavigate === undefined) {
+    return ui.box({ key: crumb.key }, [label]);
+  }
+  return ui.box(
+    { ...TRAIL_LINK, role: "link", focusable: true },
+    {
+      key: crumb.key,
+      label: crumb.label,
+      onPress: () => onNavigate(target),
+    },
+    [label],
+  );
+}
+
+/**
+ * The trail: the steps, a chevron between each pair, in one named row.
+ *
+ * The chevron is a node of its own rather than a character inside a step's text, so
+ * it is never part of a link's name — 1.4.0 marked each one `aria-hidden`
+ * (`74e8fcfd:src/ui/views/model.tsx:79-89`), and the host has no `aria-hidden` in its
+ * role list to carry that (`opencode.d.ts:154`), so the chevron stays outside the
+ * node that is pressable and reads in the trail's own quiet ink.
+ */
+function trailNode(
+  crumbs: readonly DetailCrumb[],
+  onNavigate: ((target: ModelDetailTarget) => void) | undefined,
+): UiNode {
+  const items: UiNode[] = [];
+  for (const crumb of crumbs) {
+    if (items.length > 0) {
+      items.push(ui.text(TRAIL_SEPARATOR, HINT, { key: `separator-${crumb.key}` }));
+    }
+    items.push(stepNode(crumb, onNavigate));
+  }
+  return ui.row(TRAIL_ROW, { key: "breadcrumbs", role: "group", label: "Breadcrumb" }, items);
 }
 
 /**

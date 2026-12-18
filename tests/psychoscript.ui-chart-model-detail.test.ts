@@ -2,10 +2,11 @@
  * The model detail page's chart: the trail's links, the page frame and the shared
  * chart, without a DOM.
  *
- * The page frame is what is new here, so the test pins the trail, its link targets
- * and the widened totals strip, and then asserts that the chart underneath is the
- * Models builder's own answer rather than a second, drifting implementation: the
- * same read, the same segments, the same legend and the same figure.
+ * The page frame is what is new here, so the test pins the trail — each leading step
+ * its own link, with the target it hands the page — and the widened totals strip, and
+ * then asserts that the chart underneath is the Models builder's own answer rather
+ * than a second, drifting implementation: the same read, the same segments, the same
+ * legend and the same figure.
  */
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -129,14 +130,10 @@ const SNAPSHOT: AnalyticsGroupSnapshot = {
   stale: false,
 };
 
-/** The routes a page owns, as `formatPath` spells them (`src/ui/routing.ts:151`). */
-const LINKS = { analytics: "/analytics?range=7d", models: "/models?range=7d&group=model" };
-
 /* The harness --------------------------------------------------------------- */
 
 const surface = (...args: unknown[]) => ({ kind: "surface", args });
-const rich = (...args: unknown[]) => ({ kind: "rich", args });
-const HOST_LIBRARY = { ...hostUi, surface, rich };
+const HOST_LIBRARY = { ...hostUi, surface };
 
 let restoreHostLibrary: () => void;
 let detail: typeof import("../src/psychoscript/ui/charts/model-detail-chart.js");
@@ -214,6 +211,13 @@ function propsOf(node: RenderedNode): Record<string, unknown> {
 
 function texts(node: unknown): string[] {
   return allOf(node, "text").map((rendered) => String(rendered.args[0]));
+}
+
+/** The trail's own row: the named group that holds the steps and its chevrons. */
+function trailOf(tree: unknown): RenderedNode {
+  const trail = allOf(tree, "row").find((node) => propsOf(node).label === "Breadcrumb");
+  expect(trail).toBeDefined();
+  return trail!;
 }
 
 /** A fake image cache: one host service, and the record of what it was asked. */
@@ -319,14 +323,13 @@ describe("the model detail chart's model", () => {
     expect(model.chart.figures.map((figure) => figure.label)).not.toContain("Cache hit rate");
   });
 
-  it("opens with the trail v1.4.0's detail page carried, its steps linked", () => {
+  it("opens with the trail v1.4.0's detail page carried, each leading step a target", () => {
     const model = detail.buildModelDetailChartModel({
       snapshot: SNAPSHOT,
       identity,
       zone: UTC,
       palette: PALETTE,
       modelsGroup: "model",
-      links: LINKS,
     });
 
     expect(model.breadcrumbs.map((crumb) => crumb.label)).toEqual([
@@ -334,11 +337,13 @@ describe("the model detail chart's model", () => {
       "Models",
       identityLabel(identity, "model"),
     ]);
-    // The two leading steps were `<a href>`s and the last one the current page
-    // (`74e8fcfd:src/ui/views/model.tsx:78-95`).
-    expect(model.breadcrumbs.map((crumb) => crumb.href)).toEqual([
-      LINKS.analytics,
-      LINKS.models,
+    // The two leading steps went somewhere and the last one was the current page
+    // (`74e8fcfd:src/ui/views/model.tsx:78-95`). What they carry is the page and the
+    // range — the dashboard's own vocabulary — not a URL, because a host link's href
+    // is only reported back to the plugin (`opencode.d.ts:562-566`).
+    expect(model.breadcrumbs.map((crumb) => crumb.target)).toEqual([
+      { page: "analytics", range: SNAPSHOT.range },
+      { page: "models", range: SNAPSHOT.range, group: "model" },
       undefined,
     ]);
     expect(model.breadcrumbs.filter((crumb) => crumb.current)).toHaveLength(1);
@@ -346,17 +351,50 @@ describe("the model detail chart's model", () => {
     expect(model.title).toBe(identityLabel(identity, "model"));
   });
 
-  it("leaves a step as text when the page has no route to offer", () => {
-    const model = detail.buildModelDetailChartModel({
+  it("names the Models list's own grouping, and the model default when there is none", () => {
+    const byProvider = detail.buildModelDetailChartModel({
+      snapshot: SNAPSHOT,
+      identity,
+      zone: UTC,
+      palette: PALETTE,
+      modelsGroup: "provider",
+    });
+    const ungrouped = detail.buildModelDetailChartModel({
       snapshot: SNAPSHOT,
       identity,
       zone: UTC,
       palette: PALETTE,
     });
 
-    expect(model.breadcrumbs.map((crumb) => crumb.href)).toEqual([undefined, undefined, undefined]);
-    // The grouping the list was showing is the model's own, but the window does not
-    // encode it: the route text belongs to the module that owns the routes.
+    // The grouping is the list's, never the payload's: this detail page groups its
+    // entity by the opposite dimension, so `SNAPSHOT.dimension` is the wrong answer.
+    expect(byProvider.breadcrumbs[1]?.target).toEqual({
+      page: "models",
+      range: SNAPSHOT.range,
+      group: "provider",
+    });
+    expect(SNAPSHOT.dimension).toBe("provider");
+    // v1.4.0 fell back to the Models default (`74e8fcfd:src/ui/views/model.tsx:78-87`).
+    expect(ungrouped.breadcrumbs[1]?.target).toEqual({
+      page: "models",
+      range: SNAPSHOT.range,
+      group: "model",
+    });
+  });
+
+  it("leaves the current page without a target, and names the payload's range", () => {
+    const model = detail.buildModelDetailChartModel({
+      snapshot: { ...SNAPSHOT, range: "30d" },
+      identity,
+      zone: UTC,
+      palette: PALETTE,
+    });
+
+    expect(model.breadcrumbs.map((crumb) => crumb.target)).toEqual([
+      { page: "analytics", range: "30d" },
+      { page: "models", range: "30d", group: "model" },
+      undefined,
+    ]);
     expect(model.breadcrumbs.map((crumb) => crumb.label)).toEqual([
       "Analytics",
       "Models",
@@ -382,7 +420,7 @@ describe("the model detail chart's model", () => {
 describe("the model detail chart's render", () => {
   const identity = { kind: "known" as const, id: "claude-opus-4" };
 
-  it("draws the trail as one rich text whose leading steps are links", () => {
+  it("draws each leading step as its own link, with muted chevrons between", () => {
     const images = fakeImages();
     const view = chartView(images);
     const model = detail.buildModelDetailChartModel({
@@ -390,46 +428,58 @@ describe("the model detail chart's render", () => {
       identity,
       zone: UTC,
       palette: PALETTE,
-      links: LINKS,
     });
-    const navigations: string[] = [];
+    const navigations: unknown[] = [];
     const tree = detail.renderModelDetailChart(model, view, {
-      onNavigate: (event) => {
-        navigations.push(String(event.href));
+      onNavigate: (target) => {
+        navigations.push(target);
       },
     });
-    const [trail] = allOf(tree, "rich");
+    const steps = childrenOf(trailOf(tree));
 
-    expect(trail).toBeDefined();
-    // One line of segments: `Analytics › Models › <label>` (`styles.css:389-412`).
-    const segments = (
-      trail!.args[0] as readonly (string | { text: string; href?: string })[]
-    ).filter((item): item is { text: string; href?: string } => typeof item === "object");
-    expect(segments.map((segment) => segment.text)).toEqual([
-      "Analytics",
-      "Models",
-      identityLabel(identity, "model"),
+    // `Analytics › Models › <label>` (`styles.css:389-412`) as five nodes: each link is
+    // its own Tab stop, and the chevron is never inside a link's name.
+    expect(steps.map((node) => texts(node))).toEqual([
+      ["Analytics"],
+      ["›"],
+      ["Models"],
+      ["›"],
+      [identityLabel(identity, "model")],
     ]);
-    expect(segments.map((segment) => segment.href)).toEqual([
-      LINKS.analytics,
-      LINKS.models,
-      undefined,
+    const [analytics, firstChevron, models, secondChevron, current] = steps as RenderedNode[];
+    // 1.4.0's two leading steps were `<a href>`s (`74e8fcfd:src/ui/views/model.tsx:78-94`):
+    // a link's role, its own name, and a press that answers it.
+    for (const link of [analytics!, models!]) {
+      expect(propsOf(link).role).toBe("link");
+      expect(propsOf(link).focusable).toBe(true);
+      expect(typeof propsOf(link).onPress).toBe("function");
+    }
+    expect(propsOf(analytics!).label).toBe("Analytics");
+    expect(propsOf(models!).label).toBe("Models");
+    // A press hands the page the target the step names — the page and the range, never a
+    // URL: a host link's href is reported back to the plugin, not to the page
+    // (`opencode.d.ts:562-566`).
+    (propsOf(analytics!).onPress as () => void)();
+    (propsOf(models!).onPress as () => void)();
+    expect(navigations).toEqual([
+      { page: "analytics", range: SNAPSHOT.range },
+      { page: "models", range: SNAPSHOT.range, group: "model" },
     ]);
-    // `ui.rich` reports an activated link through `onLink`, with the target on the
-    // event (`opencode.d.ts:1428-1436`, `:563-566`).
-    const props = propsOf(trail!);
-    expect(props.role).toBe("group");
-    expect(props.label).toBe("Breadcrumb");
-    expect(typeof props.onLink).toBe("function");
-    (props.onLink as (event: { kind: "link"; href: string }) => void)({
-      kind: "link",
-      href: LINKS.models,
-    });
-    expect(navigations).toEqual([LINKS.models]);
+    // The chevrons are decoration outside the pressable nodes, in the trail's quiet ink:
+    // the host's role list has no `aria-hidden` to carry that (`opencode.d.ts:154`).
+    for (const chevron of [firstChevron!, secondChevron!]) {
+      expect(propsOf(chevron).role).toBeUndefined();
+      expect(propsOf(chevron).color).toBe("text-weaker");
+    }
+    // The step the page is on is text at full strength, as `[aria-current="page"]` was
+    // (`styles.css:410-412`).
+    expect(propsOf(current!).role).toBeUndefined();
+    expect(propsOf(current!).focusable).toBeUndefined();
+    expect(propsOf(allOf(current, "text")[0]!).color).toBe("text-strong");
     view.dispose();
   });
 
-  it("draws no link at all when the page answers nothing", () => {
+  it("draws the steps as text when the page answers no navigation", () => {
     const images = fakeImages();
     const view = chartView(images);
     const model = detail.buildModelDetailChartModel({
@@ -437,13 +487,23 @@ describe("the model detail chart's render", () => {
       identity,
       zone: UTC,
       palette: PALETTE,
-      links: LINKS,
     });
     const tree = detail.renderModelDetailChart(model, view);
-    const props = propsOf(allOf(tree, "rich")[0]!);
+    const steps = childrenOf(trailOf(tree));
 
-    // A link the host would draw and nothing would answer is worse than no link.
-    expect(props.onLink).toBeUndefined();
+    expect(steps.map((node) => texts(node))).toEqual([
+      ["Analytics"],
+      ["›"],
+      ["Models"],
+      ["›"],
+      [identityLabel(identity, "model")],
+    ]);
+    // A `role="link"` node nothing answers is a Tab stop that does nothing.
+    for (const step of steps) {
+      expect(propsOf(step).role).toBeUndefined();
+      expect(propsOf(step).focusable).toBeUndefined();
+      expect(propsOf(step).onPress).toBeUndefined();
+    }
     view.dispose();
   });
 
@@ -458,21 +518,22 @@ describe("the model detail chart's render", () => {
     });
     const tree = detail.renderModelDetailChart(model, view);
     const flow = texts(tree);
-    // The trail is one rich text, so its steps are segments rather than text nodes.
-    const trail = allOf(tree, "rich")[0]!;
-    const steps = (trail.args[0] as readonly (string | { text: string })[])
-      .filter((item): item is { text: string } => typeof item === "object")
-      .map((item) => item.text);
-    expect(steps).toEqual(model.breadcrumbs.map((crumb) => crumb.label));
+    // The trail is a row of steps, so each step is its own text node.
+    expect(
+      childrenOf(trailOf(tree))
+        .filter((step) => texts(step)[0] !== "›")
+        .map((step) => texts(step)[0]),
+    ).toEqual(model.breadcrumbs.map((crumb) => crumb.label));
     expect(flow).toContain(model.title);
     expect(flow).toContain(model.chart.title);
     for (const figure of model.chart.figures) {
       expect(flow).toContain(figure.label);
       expect(flow).toContain(figure.value);
     }
-    // The heading the page carries is a heading role, as v1.4.0's `h2` was.
-    const heading = allOf(tree, "text").find((node) => node.args[0] === model.title)!;
-    expect(propsOf(heading).role).toBe("heading");
+    // The heading the page carries is a heading role, as v1.4.0's `h2` was. The trail's
+    // current step prints the same label, so the role is what tells the two apart.
+    const heading = allOf(tree, "text").find((node) => propsOf(node).role === "heading")!;
+    expect(String(heading.args[0])).toBe(model.title);
   });
 
   it("keeps the plot, its columns, its legend and its tooltips under the page frame", () => {
