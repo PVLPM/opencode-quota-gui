@@ -50,9 +50,10 @@ export interface TopicRead<Result> {
    * It is what a route change does to the reads the place the panel left behind
    * was still waiting for: the answer is not the next route's to draw, so its
    * settle finds a newer request and neither draws nor asks for a redraw. A read
-   * that had already answered keeps that answer and asks for nothing when the
-   * route comes back; one that had never answered is idle again for the frame
-   * that draws it next.
+   * that had already answered keeps that answer — the last one is what it shows
+   * meanwhile — and only the topics the dropped request covered are forgotten,
+   * so the route coming back reads again; one that had never answered is idle
+   * again for the frame that draws it next.
    */
   abandon(): void;
   /** A `view.Memo` version covering the read's topics and its own attempts. */
@@ -185,13 +186,19 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
       request += 1;
       inFlight = false;
       inFlightEpoch = undefined;
-      // A read that has answered keeps its answer *and* its `startedFor` — a
-      // refetch is dropped here, not the data under it, so coming back to the
-      // route costs no request while what it holds is current. A read that has
-      // never answered drops both: its answer is not the next frame's to draw,
-      // and the frame that draws it next asks again.
-      if (settled()) return;
+      // The coverage goes with the request it was written for: the topics that
+      // started it are still ahead of the answer under them, so leaving
+      // `startedFor` naming them would make the next `ensure` believe the
+      // dropped request answered them, and the route would come back to the
+      // pre-invalidation answer with nothing asking again. `restart()` above
+      // drops the same coverage for the same reason.
       startedFor = undefined;
+      // The answer itself stays: a read that has answered goes on drawing its
+      // last one while the route is away, and the frame that draws it next asks
+      // again beside it. A read that has never answered drops the state it never
+      // reached as well, so that frame says it is reading rather than anything
+      // else.
+      if (settled()) return;
       status = "idle";
     },
 

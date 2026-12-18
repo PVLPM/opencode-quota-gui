@@ -241,7 +241,7 @@ describe("a read across a server switch", () => {
 });
 
 describe("a read a route change abandons", () => {
-  it("drops an in-flight refetch and keeps the answer it already has", async () => {
+  it("drops an in-flight refetch, then reads again when the route comes back", async () => {
     const rig = createRig();
     const quota = rig.reads.quota;
     quota.ensure();
@@ -267,12 +267,39 @@ describe("a read a route change abandons", () => {
     expect(quota.status()).toBe("ready");
     expect(rig.redraws()).toBe(1);
 
-    // Coming back costs no request: the read still holds a current answer, and
-    // the dropped request's topics are what its `startedFor` already covers.
+    // Coming back asks exactly once. The dropped refetch was the one the token
+    // bump started, so the topics it covered went with it
+    // (`src/psychoscript/ui/state.ts:189-195`): the pre-invalidation answer is
+    // not what the route is served.
     quota.ensure();
-    expect(rig.readHost.countOf("quota")).toBe(2);
+    expect(rig.readHost.countOf("quota")).toBe(3);
+    // Nothing was emptied to ask it: the last answer holds the tab until the new
+    // one lands, which is what the route drew while it was away.
     expect(quota.status()).toBe("ready");
     expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+
+    await rig.readHost.settle(2, QUOTA_OF_SERVER_B);
+    expect(quota.status()).toBe("ready");
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(rig.redraws()).toBe(2);
+  });
+
+  it("asks for nothing when the route comes back to a read nothing invalidated", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.status()).toBe("ready");
+
+    // No token moved, so no refetch was in flight to drop and the coverage the
+    // next frame writes is the one the answered request already wrote: the
+    // answer is current, and coming back costs no request.
+    quota.abandon();
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(1);
+    expect(quota.status()).toBe("ready");
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+    expect(rig.redraws()).toBe(1);
   });
 
   it("still drops a request that never answered, so the next frame asks again", async () => {
