@@ -7,8 +7,10 @@
  * renderer could. The host draws no lines, so the figure is one image —
  * `Images.FromSvg` (`opencode.d.ts:10687`), decoded off the UI thread — shown in a
  * surface (`ui.surface`, `opencode.d.ts:1973-2106`). An image costs a decode, so the
- * figure is built once per payload and kept: a pointer move or a key press changes
- * the crosshair, the rate point and the tooltip, never the image.
+ * image is decoded once per drawing and kept: a pointer move or a key press changes
+ * the crosshair, the rate point and the tooltip, never the image. The words beside
+ * the figure are nodes and are rebuilt every frame, because a zone change repaints
+ * the same picture with different times in them (`modelOf`).
  *
  * What 1.4.0 drew into the figure as an active state is a node over it. Its cursor
  * was a white rule from the plot's top to its bottom on the inspected step's x, and
@@ -201,7 +203,8 @@ function legendMark(entry: SessionLegendEntry): UiNode {
  */
 export function createSessionChartView(options: SessionChartViewOptions): SessionChartView {
   const images = createSvgChartImages(options.images);
-  let built: { version: string; model: SessionChartModel } | undefined;
+  /** The figure whose image the cache holds, keyed by everything that draws it. */
+  let built: string | undefined;
   let shown: ImageId | null = null;
   /**
    * The step under the pointer, and the step the keyboard walked to.
@@ -218,20 +221,25 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
   const activeOf = (): number | undefined => pointerIndex ?? focusIndex;
 
   /**
-   * The model for this frame, rebuilt only when the figure it draws moved.
+   * The model for this frame: always the one this frame's input draws, with only the
+   * image it was decoded into reused.
    *
-   * A frame keeps the model it has only once that model can be drawn: a session with
-   * no step needs no image at all, and a decoded one is on screen. A refused decode —
+   * The version keys the *drawing*, which is why the zone is not in it: no tick in
+   * this figure is dated, so a zone change paints the same picture. The tooltip, the
+   * step's own name and the compaction note are nodes, not pixels, and they carry the
+   * zone's times — so they must come from this frame's model and never from the one
+   * the last image happened to be built with. Returning a cached model here left a
+   * reader's IST session reading its compaction at UTC's 09:15.
+   *
+   * The image is reused only once that image can be drawn: a session with no step
+   * needs no image at all, and a decoded one is on screen. A refused decode —
    * `Images.FromSvg` answers `null` (`opencode.d.ts:10687`) — is neither, and the
    * cache does not remember it either, so the next frame asks again.
    */
   const modelOf = (input: SessionChartInput): SessionChartModel => {
     const model = buildSessionChartModel(input);
-    if (
-      built?.version === model.version &&
-      (model.empty !== undefined || images.holds(model.version))
-    ) {
-      return built.model;
+    if (built === model.version && (model.empty !== undefined || images.holds(model.version))) {
+      return model;
     }
     shown = images.image(model.version, () =>
       model.empty === undefined ? renderSessionSvg(model) : null,
@@ -239,7 +247,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
     // The frame that draws the new image is the first one that no longer draws the
     // old one, so the old one is freed here and not before (`opencode.d.ts:10700-10701`).
     images.retain([model.version]);
-    built = { version: model.version, model };
+    built = model.version;
     if (model.readings.length === 0) {
       pointerIndex = undefined;
       focusIndex = undefined;

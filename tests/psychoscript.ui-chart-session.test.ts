@@ -1399,6 +1399,31 @@ describe("the session chart's surface", () => {
     expect(images.released).toEqual([{ id: 1 }, { id: 2 }]);
   });
 
+  it("reads the step in the zone this frame is drawn in, without decoding again", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const snapshot = snapshotOf();
+
+    // The compaction note and the step's own name are dated in the payload's zone,
+    // while no tick in the figure is dated at all — which is why the zone is not part
+    // of the drawing's key. Step 3 opens the compaction marked at 09:15 UTC.
+    view.inspect(2);
+    const utc = view.render(inputOf(snapshot, { zone: UTC }));
+    expect(texts(utc)).toContain("Compaction 09:15:00");
+
+    // The same measurements in a zone five and a half hours on are the same picture,
+    // so the image is not decoded a second time...
+    const ist = view.render(inputOf(snapshot, { zone: IST }));
+    expect(images.created).toHaveLength(1);
+    // ...and every word the reader sees follows the zone this frame was built in.
+    expect(texts(ist)).toContain("Compaction 14:45:00");
+    expect(texts(ist)).not.toContain("Compaction 09:15:00");
+    expect(propsOf(plotFrame(ist)).label).toBe(
+      modelOf(snapshot, { zone: IST }).readings[2]?.ariaLabel,
+    );
+    view.dispose();
+  });
+
   it("retries a figure the image cache refused instead of caching the refusal", () => {
     const images = fakeImages(1);
     const { view } = viewFor(images);
