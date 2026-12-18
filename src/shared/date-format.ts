@@ -71,6 +71,31 @@ export function offsetFromSpans(spans: readonly UtcOffsetSpan[]): ZoneOffset {
   };
 }
 
+/**
+ * One server's zone read from two payloads' tables, split at an instant.
+ *
+ * A table can only claim the span its payload dates: `utcOffsetTable`
+ * (`../gui/time-zone.ts:120-154`) stops two days past the latest instant it was
+ * given, and `offsetFromSpans` clamps beyond that. A Usage answer's table covers
+ * the axes it plots; a Quota answer from the same host covers the reset instants
+ * its rows carry, which is where the Usage chart's runway projection ends. So an
+ * instant up to `splitMs` is dated by the first table, and a later one by the
+ * second — the same zone, read from whichever payload actually dates it.
+ *
+ * This is a composition of `offsetFromSpans`, not another offset rule: both
+ * tables are built by the host from the same zone name, so where both reach an
+ * instant they agree.
+ */
+export function offsetFromSpansBeyond(
+  spans: readonly UtcOffsetSpan[],
+  beyond: readonly UtcOffsetSpan[],
+  splitMs: number,
+): ZoneOffset {
+  const within = offsetFromSpans(spans);
+  const past = offsetFromSpans(beyond);
+  return (ms) => (ms <= splitMs ? within(ms) : past(ms));
+}
+
 function pad(value: number, width = 2): string {
   return String(value).padStart(width, "0");
 }

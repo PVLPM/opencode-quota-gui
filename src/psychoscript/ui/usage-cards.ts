@@ -23,7 +23,7 @@
  * the absence it was, and a card whose numbers are the last known ones says so
  * in the same sentence v1.4.0 used.
  */
-import type { CostedTokens, ProviderCard } from "../../contracts/dashboard.js";
+import type { CostedTokens, ProviderCard, UtcOffsetSpan } from "../../contracts/dashboard.js";
 import type {
   UsageAccount,
   UsageAccountActivityRecorded,
@@ -35,6 +35,7 @@ import type {
   UsageWindowSeries,
 } from "../../contracts/usage.js";
 import { USAGE_HARNESS_QUOTA_PROVIDER } from "../../contracts/usage.js";
+import { offsetFromSpansBeyond } from "../../shared/date-format.js";
 import { formatExactCount } from "../../shared/number-format.js";
 import { formatModelIdentity, formatPercent, formatTokenCount } from "../../ui/format-no-intl.js";
 import { costValueTitle, formatCostText } from "../../ui/model-analytics.js";
@@ -129,6 +130,12 @@ export interface UsageCardsInput {
   readonly cards: readonly ProviderCard[] | undefined;
   /** A stale quota payload suppresses that runway, exactly as the cards do. */
   readonly cardsStale: boolean;
+  /**
+   * The quota answer's own offset table: the same server zone, across the resets
+   * its rows carry. A projection past the usage table's two-day margin is dated
+   * by this one (`../../shared/date-format.ts`, `offsetFromSpansBeyond`).
+   */
+  readonly quotaUtcOffsets: readonly UtcOffsetSpan[] | undefined;
 }
 
 /** The 1.4.0 inline spinner: the accessible name is the whole of it. */
@@ -375,19 +382,36 @@ function windowChartNode(
     snapshot.utcOffsets === undefined || snapshot.utcOffsets.length === 0
       ? undefined
       : snapshot.utcOffsets;
+  const quotaUtcOffsets =
+    input.quotaUtcOffsets === undefined || input.quotaUtcOffsets.length === 0
+      ? undefined
+      : input.quotaUtcOffsets;
+  // The payload's table is the server zone, which is what 1.4.0 dated the chart's
+  // axis in. A server older than the field (`UsageSnapshot.utcOffsets` is
+  // additive) can only provide the window's own offset, which is what this card
+  // has always drawn (`./surface.ts:166`, `:275-276`); routing it through
+  // `zoneOf(undefined)` is also what reports the missing field once
+  // (`./surface.ts:343-356`). The quota answer, when it carries a table too, dates
+  // the instants past the usage axis — the runway projection can end at a reset a
+  // week or a month out, beyond the usage table's own margin
+  // (`../../gui/time-zone.ts:37`), and both tables name the same server zone.
+  const usageOffsetAt = surface.zoneOf(utcOffsets);
+  const offsetAt =
+    utcOffsets === undefined || quotaUtcOffsets === undefined
+      ? usageOffsetAt
+      : offsetFromSpansBeyond(utcOffsets, quotaUtcOffsets, window.axis.endMs);
   return view.render({
     window,
     accountLabel,
     mode: input.preferences.percentMode,
     range: snapshot.range,
     nowMs: snapshot.generatedAtMs,
-    // The payload's table is the server zone, which is what 1.4.0 dated the
-    // chart's axis in. A server older than the field (`UsageSnapshot.utcOffsets`
-    // is additive) can only provide the window's own offset, which is what this
-    // card has always drawn (`./surface.ts:166`, `:275-276`); the table is also
-    // what keys the figure's rebuild (`./charts/usage-step-chart-view.ts:399-437`).
-    offsetAt: utcOffsets === undefined ? surface.windowOffset : surface.zoneOf(utcOffsets),
+    offsetAt,
     ...(utcOffsets === undefined ? {} : { utcOffsets }),
+    // The table keys the figure's rebuild beside the usage one
+    // (`./charts/usage-step-chart-view.ts:399-437`): a re-read that moved only it
+    // can move the projection's end date.
+    ...(quotaUtcOffsets === undefined ? {} : { beyondUtcOffsets: quotaUtcOffsets }),
     ...(sessions === undefined ? {} : { sessions }),
     ...(weeks === undefined ? {} : { weeks }),
     ...(runway === undefined ? {} : { runway }),

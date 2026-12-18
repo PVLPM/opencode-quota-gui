@@ -31,6 +31,7 @@ import {
   type UsageSeriesMetadata,
   type UsageStore,
 } from "../src/lib/usage-store.js";
+import { isUsageSnapshot as isUsageSnapshotV140 } from "./fixtures/dto-guards-1.4.0.js";
 
 const BASE = Date.parse("2026-05-01T00:00:00.000Z");
 const MINUTE = 60_000;
@@ -1165,11 +1166,15 @@ describe("usage snapshot: the server zone's offset table", () => {
     }
   });
 
-  it("covers a current axis that runs to a future reset past the transition", async () => {
+  it("covers a current axis that runs to a future reset past the table's margin", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
-    const observedMs = Date.UTC(2026, 2, 28, 12, 0, 0);
-    const resetAtMs = Date.UTC(2026, 2, 30, 12, 0, 0);
+    // A seven-day reset rather than one two days out: the table's own margin
+    // (`src/gui/time-zone.ts:37`) stops two days after the read and never reaches
+    // the 29 March change, so this fails if the window axes are dropped from
+    // `usageInstants`.
+    const observedMs = Date.UTC(2026, 2, 25, 12, 0, 0);
+    const resetAtMs = Date.UTC(2026, 3, 1, 12, 0, 0);
     record(db, observedMs, [{ series: fiveHour, remaining: 70, resetAtMs }]);
 
     const snapshot = await build(db, {
@@ -1188,6 +1193,14 @@ describe("usage snapshot: the server zone's offset table", () => {
       if (instant === undefined) continue;
       expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, "Europe/London"));
     }
+    // The reset itself reads BST, which the table would miss without the axis.
+    expect(offsetAt(table, resetAtMs)).toBe(3600);
+    // The fifth dated answer, and one v1.4.0's own guard must still accept with
+    // the table on it, exactly as it accepts it without the key.
+    expect(isUsageSnapshotV140(snapshot)).toBe(true);
+    const { utcOffsets, ...withoutTable } = snapshot;
+    expect(utcOffsets).toBeDefined();
+    expect(isUsageSnapshotV140(withoutTable)).toBe(true);
   });
 
   it("covers the whole lifetime extent, from its first reading to the read time", async () => {

@@ -121,6 +121,15 @@ export interface UsageStepChartViewInput extends UsageStepChartInput {
    */
   utcOffsets?: readonly UtcOffsetSpan[];
   /**
+   * The same server's other table: the quota answer's, which dates the reset
+   * instants its rows carry.
+   *
+   * It is what the caller composed `offsetAt` from past the usage axis, where a
+   * runway projection can land (`../usage-cards.ts`, `offsetFromSpansBeyond`), so
+   * its entries are part of what the figure is drawn from.
+   */
+  beyondUtcOffsets?: readonly UtcOffsetSpan[];
+  /**
    * This card's recorded activity for this window, when the enrichment answered.
    *
    * It never changes the figure: the image is built from the history alone. It
@@ -395,6 +404,9 @@ function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undef
  * The zone is keyed by its own steps over the axis: the payload's table when the
  * caller passes it (`utcOffsets`), which is exact by construction, and otherwise
  * the walk in `zoneFingerprint`, which finds every change instead of sampling one.
+ * A caller that composed the zone from a second payload's table past the usage
+ * axis (`beyondUtcOffsets`) keys that table whole: its entries are what date the
+ * runway end, and the axis that would bound them is the one they extend.
  */
 export function chartVersion(input: UsageStepChartViewInput): string {
   const window = input.window;
@@ -405,6 +417,7 @@ export function chartVersion(input: UsageStepChartViewInput): string {
   }
   const size = input.size;
   const spans = input.utcOffsets;
+  const beyond = input.beyondUtcOffsets;
   return [
     input.version ?? "",
     window.rowId,
@@ -414,6 +427,9 @@ export function chartVersion(input: UsageStepChartViewInput): string {
     spans === undefined
       ? zoneFingerprint(input.offsetAt, window.axis)
       : offsetSpansFingerprint(spans, window.axis),
+    beyond === undefined
+      ? ""
+      : beyond.map((span) => `${span.fromMs}@${span.offsetSeconds}`).join(","),
     window.metric === undefined ? "" : JSON.stringify(window.metric),
     window.points.length,
     window.links.length,

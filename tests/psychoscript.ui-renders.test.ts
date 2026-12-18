@@ -46,6 +46,7 @@ import type {
   UsageSnapshot,
 } from "../src/contracts/usage.js";
 import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
+import { utcOffsetTable } from "../src/gui/time-zone.js";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
 import { createDataTokens } from "../src/psychoscript/data/tokens.js";
 import { createSurface } from "../src/psychoscript/ui/surface.js";
@@ -2204,6 +2205,101 @@ describe("the Usage tab's cards", () => {
     await renderPanelSettled(olderHarness);
     expect(older.documents[0]).toContain("20:26");
     expect(older.documents[0]).toContain("00:13");
+  });
+
+  it("reports a Usage payload with no table once, and keeps the window's own offset", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: images.service },
+        windowOffset: 7200,
+        usage: { utcOffsets: undefined },
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+    // Three frames: one report, because a server that never sends a table is one
+    // fact (`src/psychoscript/ui/surface.ts:343-356`).
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+
+    // The axis still reads in the window's own two-hour offset...
+    expect(images.documents[0]).toContain("20:26");
+    expect(images.documents[0]).toContain("00:13");
+    // ...and the missing field is reported once, as every other payload's is.
+    expect(harness.warnings()).toHaveLength(1);
+    expect(harness.warnings()[0]).toContain("no zone offsets");
+  });
+
+  it("dates a runway end past the usage table in the quota answer's own zone", async () => {
+    // The reviewer's case: the projection ends 2026-04-10T23:30Z, which BST reads
+    // as 11 April. The usage table stops two days past its 10 March axis, so it
+    // can only clamp to GMT there; the quota answer's table dates the reset the
+    // projection ends at, and both name the same server zone.
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const axis = { startMs: Date.UTC(2026, 2, 10, 7, 0), endMs: Date.UTC(2026, 2, 10, 12, 0) };
+    const resetAtMs = Date.UTC(2026, 3, 10, 23, 30);
+    const quotaFixture: Partial<QuotaSnapshot> = {
+      timeZone: "Europe/London",
+      utcOffsets: utcOffsetTable([axis.endMs, resetAtMs], "Europe/London"),
+      providers: {
+        cards: [
+          {
+            cardId: "openai",
+            providerId: "openai",
+            providerLabel: "OpenAI",
+            labelSource: "provider",
+            rows: [
+              {
+                rowId: FIVE_HOUR_ROW,
+                label: "5h limit",
+                kind: "percent",
+                resultType: "quota",
+                percentRemaining: 70,
+                resetAtIso: new Date(resetAtMs).toISOString(),
+                runway: { kind: "lasts_past_reset", projectedRemainingPercent: 10 },
+              },
+            ],
+            errors: [],
+          },
+        ],
+        enabledProviders: "auto",
+        polledAtMs: axis.endMs,
+      },
+    };
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: images.service },
+        usage: {
+          ...usageOnAxis(axis),
+          timeZone: "Europe/London",
+          utcOffsets: utcOffsetTable([axis.startMs, axis.endMs], "Europe/London"),
+        },
+        quota: quotaFixture,
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+
+    // 23:30Z on 10 April is 00:30 BST on 11 April; clamping the usage table's
+    // last entry (GMT, from March) would print 10 Apr.
+    expect(images.documents[0]).toContain("11 Apr");
+    expect(images.documents[0]).not.toContain("10 Apr");
+
+    // The table is part of the figure's key: a re-read that moves only it redraws
+    // the figure, so the date cannot stay behind the payload it dates.
+    quotaFixture.utcOffsets = [{ fromMs: axis.endMs, offsetSeconds: 0 }];
+    harness.tokens.invalidate({ topic: "quota.changed", at: 1 });
+    await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(2);
+    expect(images.live()).toBe(1);
+    expect(images.documents[1]).toContain("10 Apr");
   });
 
   it("switches the Usage axis offset at a DST change the table names", async () => {

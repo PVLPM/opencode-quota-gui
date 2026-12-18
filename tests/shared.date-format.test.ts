@@ -13,6 +13,7 @@ import {
   formatTimestampMinutes,
   nextZonedUnitStart as nextZonedUnitStartFromOffset,
   offsetFromSpans,
+  offsetFromSpansBeyond,
   startOfZonedUnit as startOfZonedUnitFromOffset,
   type ZonedUnit,
 } from "../src/shared/date-format.js";
@@ -198,5 +199,29 @@ describe("a payload's offset table", () => {
 
   it("reads an empty table as UTC rather than inventing a zone", () => {
     expect(offsetFromSpans([])(Date.UTC(2026, 6, 1))).toBe(0);
+  });
+
+  it("reads the second table past the instant the first one stops", () => {
+    // Two answers from one server: the first dates the axis it plots, the second
+    // the reset a week later. Up to the split the first is exact; past it the
+    // first would clamp to its last entry, and the second names the transition.
+    const usage = [
+      { fromMs: 0, offsetSeconds: 0 },
+      { fromMs: 4_000, offsetSeconds: 3600 },
+    ];
+    const quota = [
+      { fromMs: 0, offsetSeconds: 3600 },
+      { fromMs: 6_000, offsetSeconds: 7200 },
+    ];
+    const offsetAt = offsetFromSpansBeyond(usage, quota, 5_000);
+
+    expect(offsetAt(4_500)).toBe(3600);
+    // The split instant itself still belongs to the first table.
+    expect(offsetAt(5_000)).toBe(3600);
+    // Past it the second table is read, its own transitions included: the usage
+    // table would still clamp to 3600 here.
+    expect(offsetAt(5_999)).toBe(3600);
+    expect(offsetAt(6_000)).toBe(7200);
+    expect(offsetAt(9_999)).toBe(7200);
   });
 });

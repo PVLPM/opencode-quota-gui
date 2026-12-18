@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { buildSyntheticUsageSnapshot } from "../scripts/fixtures/synthetic-usage.mjs";
 import type {
   AnalyticsGroupSnapshot,
   ProjectSnapshot,
@@ -11,6 +12,7 @@ import {
   isProjectSnapshot,
   isQuotaSnapshot,
   isSessionSnapshot,
+  isUsageSnapshot,
 } from "../src/contracts/dto-guards.js";
 import { zoneOffsetSeconds } from "../src/contracts/time-zone.js";
 import { createUsageAnalytics, type UsageAnalyticsDataset } from "../src/gui/aggregation.js";
@@ -26,6 +28,7 @@ import {
   isProjectSnapshot as isProjectSnapshotV140,
   isQuotaSnapshot as isQuotaSnapshotV140,
   isSessionSnapshot as isSessionSnapshotV140,
+  isUsageSnapshot as isUsageSnapshotV140,
 } from "./fixtures/dto-guards-1.4.0.js";
 
 /**
@@ -338,6 +341,29 @@ describe("the v1.4.0 client guards still accept the payloads", () => {
       withoutTable: true,
     });
     expect(verdictWithAndWithoutTable(isQuotaSnapshotV140, quotaSnapshot())).toEqual({
+      withTable: true,
+      withoutTable: true,
+    });
+  });
+
+  /**
+   * The Usage history payload is the fifth dated answer, and one the field was
+   * added to later than the other four. A `current` payload (no span) is the
+   * shape whose axes carry a future reset, so it is the one whose table reaches
+   * furthest; a v1.4.0 client still reads it exactly as it read the payload
+   * without the key.
+   */
+  it("accepts a current Usage history payload carrying the table", () => {
+    const payload = {
+      ...buildSyntheticUsageSnapshot({ range: "current", nowMs: NOW }),
+      timeZone: "Europe/London",
+      utcOffsets: utcOffsetTable([NOW - 2 * DAY_MS, NOW + 2 * DAY_MS], "Europe/London"),
+    };
+
+    expect(payload.span).toBeUndefined();
+    expect(payload.utcOffsets?.length).toBeGreaterThan(1);
+    expect(isUsageSnapshot(payload)).toBe(true);
+    expect(verdictWithAndWithoutTable(isUsageSnapshotV140, payload)).toEqual({
       withTable: true,
       withoutTable: true,
     });

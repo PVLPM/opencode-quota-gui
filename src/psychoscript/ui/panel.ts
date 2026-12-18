@@ -1530,6 +1530,9 @@ function usageBody(surface: Surface, view: View, status: UiNode | null): UiNode 
             preferences: preferencesOf(surface.reads.settings.data()),
             cards: quotaData?.providers.cards,
             cardsStale,
+            // The same server's zone across its reset instants: a runway
+            // projection past the usage table's margin is dated by this one.
+            quotaUtcOffsets: quotaData?.utcOffsets,
           }),
         ]);
   return body;
