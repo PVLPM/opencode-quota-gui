@@ -252,7 +252,7 @@ function hitColumns(node: unknown): RenderedNode[] {
 function figureCells(
   node: unknown,
   chartKey: string,
-): { key: string; lines: string[]; text: string[] }[] {
+): { key: string; lines: string[]; text: string[]; minH: Record<string, unknown> }[] {
   const strip = allOf(node, "row").find(
     (rendered) => (rendered.args[1] as { key?: string } | undefined)?.key === `${chartKey}-figures`,
   );
@@ -264,10 +264,13 @@ function figureCells(
     // itself sits in its own focusable box, and a line the cell does not draw is
     // absent — which is exactly the difference a reserved line covers.
     const lines = descendants(cell).filter((line) => line.kind === "text");
+    const minH: Record<string, unknown> = {};
+    for (const line of lines) minH[String(propsOf(line).key)] = propsOf(line).minH;
     return {
       key: String(props?.key),
       lines: lines.map((line) => String(propsOf(line).key)),
       text: lines.map((line) => String(line.args[0])),
+      minH,
     };
   });
 }
@@ -1389,6 +1392,13 @@ describe("the Analytics range chart's composition", () => {
     // filled with the project's cost.
     expect(filled.at(-1)?.text).toHaveLength(3);
     expect(filled.at(-1)?.text[2]).toContain("$");
+    // The reserved line keeps 1.4.0's `min-height: 14px`
+    // (`74e8fcfd:src/ui/styles.css:1962-1964`) as the host's own floor
+    // (`opencode.d.ts:1339-1340`): an empty `ui.text` is not documented to draw a line
+    // box, so without it a reserved cell could measure nothing. The filled cell's line
+    // carries the same floor, so the two states are one height by one rule.
+    expect(reserved.map((cell) => cell.minH.note)).toEqual([14, 14, 14]);
+    expect(filled.map((cell) => cell.minH.note)).toEqual([14, 14, 14]);
     view.dispose();
   });
 
