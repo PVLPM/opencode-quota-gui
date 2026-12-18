@@ -159,6 +159,28 @@ export const STALE_TEXT: UiTextProps = Object.freeze<UiTextProps>({
   wrap: true,
 });
 
+/**
+ * The build-mismatch badge: 1.4.0's `qg-badge` capsule (`styles.css:2895-2905`).
+ *
+ * A bordered 999 px capsule with 2 px 6 px padding, the muted border and ink,
+ * and 12 px tabular figures.
+ */
+export const BUILD_BADGE: UiBoxProps = Object.freeze<UiBoxProps>({
+  align: "center",
+  gap: 4,
+  px: 6,
+  py: 2,
+  border: "border-weak",
+  radius: 999,
+});
+
+/** The badge's sentence: 1.4.0's 12 px muted text (`styles.css:2902-2904`). */
+export const BUILD_BADGE_TEXT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 12,
+  color: "text-weak",
+  tabular: true,
+});
+
 /** A titled section inside the panel. */
 export const SECTION: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 6,

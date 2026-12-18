@@ -284,6 +284,8 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
   let askedRange: RangeKey | undefined;
   /** The reads the last frame asked for. */
   let live: readonly TopicRead<unknown>[] = [];
+  /** Whether the frame before this one was drawn while the tab was visible. */
+  let wasVisible = false;
 
   /**
    * The answers one route's own body draws.
@@ -315,14 +317,25 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
     }
   }
 
-  /** The reads one route's frame draws: the chrome's two, then the route's own. */
+  /** The reads one route's frame draws: the chrome's three, then the route's own. */
   function readSet(): readonly TopicRead<unknown>[] {
-    return [reads.home, reads.settings, ...answerSet()];
+    return [reads.health, reads.home, reads.settings, ...answerSet()];
   }
 
   return {
     ensure(visible) {
-      if (!visible) return;
+      if (!visible) {
+        wasVisible = false;
+        return;
+      }
+      // 1.4.0 refreshed health every time the tab became visible, including the
+      // first frame (`74e8fcfd:src/native/panel-state.ts:206-215`). `restart`
+      // only drops the coverage; an answer already on its way is waited for, so
+      // a re-entry starts no second request beside one still open.
+      if (!wasVisible) {
+        wasVisible = true;
+        reads.health.restart();
+      }
       // A new range asks every range-scoped read again. The range is read inside
       // each request, so the cached reads are restarted in place and the `ensure`
       // below is what sends them.

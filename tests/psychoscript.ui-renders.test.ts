@@ -24,16 +24,18 @@
  * says whether it is empty or unreadable.
  */
 import Module from "node:module";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   AnalyticsGroupSnapshot,
   CostedTokens,
+  DashboardHealth,
   HomeSnapshot,
   ProjectSnapshot,
   QuotaSnapshot,
   SessionSnapshot,
   SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
+import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
 import type { UsageActivitySnapshot } from "../src/contracts/usage.js";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
@@ -385,6 +387,16 @@ const QUOTA: QuotaSnapshot = {
   },
 };
 
+/** The build literal the test window is stamped with, as Vite would define it. */
+const WINDOW_BUILD = { version: "1.4.0", build: "a1b2c3d4e5f6" } as const;
+
+/** The health answer a matching server sends. */
+const HEALTH: DashboardHealth = {
+  app: "opencode-quota-gui",
+  contractVersion: DASHBOARD_CONTRACT_VERSION,
+  ...WINDOW_BUILD,
+};
+
 /* The harness --------------------------------------------------------------- */
 
 const HOST_LIBRARY = "@opencode/ui";
@@ -420,6 +432,9 @@ let renderSettingsPage: typeof import("../src/psychoscript/ui/settings-page.js")
 let settingsEntries: typeof import("../src/psychoscript/ui/settings-page.js").SETTINGS_ENTRIES;
 
 beforeAll(async () => {
+  // The window's build literal, as the Psychoscript Vite build substitutes it.
+  // It has to be in place before the panel's module reads the contracts module.
+  vi.stubGlobal("__OPENCODE_QUOTA_BUILD_IDENTITY__", WINDOW_BUILD);
   // The renderers take the host library once, at module scope.
   restoreHostLibrary = installHostLibrary();
   ({ renderPanel, panelVersion } = await import("../src/psychoscript/ui/panel.js"));
@@ -432,6 +447,7 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreHostLibrary();
+  vi.unstubAllGlobals();
 });
 
 /**
@@ -463,6 +479,16 @@ function createHarness(
     /** `System.UtcOffset`: the fallback a payload without a table falls back to. */
     readonly windowOffset?: number;
     readonly quota?: Partial<QuotaSnapshot>;
+    /** The server's health answer, merged over the matching fixture. */
+    readonly health?: Partial<DashboardHealth>;
+    /** The reconnect generation the window reports; 0 until a test moves it. */
+    readonly reconnects?: () => number;
+    /**
+     * Reads held open until `release()` is called, by method. A held read stays
+     * in flight, which is how a test sees the stale mark between a reconnect
+     * and the answer that clears it.
+     */
+    readonly held?: readonly string[];
     /**
      * The event connection as the host reports it: `undefined` before the first
      * value, `false` after a drop. Absent means the window is live, which is
@@ -474,6 +500,8 @@ function createHarness(
   const tokens = createDataTokens();
   const epoch = createServerEpoch();
   const pending: Promise<unknown>[] = [];
+  const held: { method: string; promise: Promise<unknown>; release(): void }[] = [];
+  const heldMethods = new Set(options.held ?? []);
   const calls: { method: string; input: unknown }[] = [];
   const refused = new Set(options.failing ?? []);
   const refusedAfterAnswer = new Set(options.failingAfterFirstAnswer ?? []);
@@ -486,6 +514,8 @@ function createHarness(
 
   function answer(method: string, input: unknown): unknown {
     switch (method) {
+      case "health":
+        return { ...HEALTH, ...(options.health ?? {}) };
       case "home":
         return { ...HOME, ...home };
       case "settings":
@@ -513,18 +543,32 @@ function createHarness(
       const refuse =
         refused.has(method) || (refusedAfterAnswer.has(method) && answered.has(method));
       if (!refuse) answered.add(method);
-      const settled = Promise.resolve(
-        refuse
-          ? {
-              ok: false as const,
-              error: {
-                kind: "rejected" as const,
-                status: 500,
-                message: "The server refused the request.",
-              },
-            }
-          : { ok: true as const, data: answer(method, input) },
-      );
+      const outcome = refuse
+        ? {
+            ok: false as const,
+            error: {
+              kind: "rejected" as const,
+              status: 500,
+              message: "The server refused the request.",
+            },
+          }
+        : { ok: true as const, data: answer(method, input) };
+      if (heldMethods.has(method)) {
+        let settle!: (value: unknown) => void;
+        const promise = new Promise<unknown>((resolve) => {
+          settle = resolve;
+        });
+        held.push({
+          method,
+          promise,
+          release() {
+            pending.push(promise);
+            settle(outcome);
+          },
+        });
+        return promise;
+      }
+      const settled = Promise.resolve(outcome);
       pending.push(settled);
       return settled;
     },
@@ -540,6 +584,7 @@ function createHarness(
       notifications: {},
       onCacheObserver: () => () => {},
       connected: options.connected ?? (() => true),
+      reconnectEpoch: options.reconnects ?? (() => 0),
       retry: () => {},
       dispose: () => {},
     } as unknown as Parameters<typeof createSurface>[0]["data"],
@@ -621,6 +666,18 @@ function createHarness(
     /** Every line the surface asked the plugin console to record. */
     warnings(): string[] {
       return [...warnings];
+    },
+    /** Holds every later read of `method` open until `release` is called. */
+    hold(method: string): void {
+      heldMethods.add(method);
+    },
+    /** Releases the held reads of `method` (or all of them) with their answers. */
+    release(method?: string): void {
+      for (const entry of [...held]) {
+        if (method !== undefined && entry.method !== method) continue;
+        held.splice(held.indexOf(entry), 1);
+        entry.release();
+      }
     },
   };
 }
@@ -1818,7 +1875,152 @@ describe("the topbar's stale mark", () => {
   });
 });
 
-/* Analytics, Models and the drilldown -------------------------------------- */
+/* The topbar's build badge and health read ---------------------------------- */
+
+const MISMATCH = "Build mismatch · restart OpenCode";
+
+/** 1.4.0's build badge, by the key the panel gives it. */
+function buildBadgeOf(tree: unknown): FakeNode | undefined {
+  return nodesOf(tree, "box").find(
+    (node) => (node.args[1] as { key?: unknown } | undefined)?.key === "build-mismatch",
+  );
+}
+
+/** The topbar's children keys, in draw order. */
+function topbarKeys(tree: unknown): string[] {
+  const topbar = topbarOf(tree);
+  const children = topbar?.args[1];
+  if (!Array.isArray(children)) return [];
+  return children.map((child) => {
+    if (!isNode(child)) return "";
+    // `ui.frame`/`ui.row` take their props first; `ui.box` takes a style, then
+    // its props, so the key lives one argument later there.
+    const props = (child.args[1] as { key?: unknown } | undefined)?.key;
+    const style = (child.args[0] as { key?: unknown } | undefined)?.key;
+    return String(props ?? style ?? child.kind);
+  });
+}
+
+describe("the topbar's build badge", () => {
+  it("draws 1.4.0's restart hint for a different build, before the gear", async () => {
+    const harness = createHarness({}, {}, { health: { build: "9999999" } });
+    const tree = await renderPanelSettled(harness);
+
+    const badge = buildBadgeOf(tree);
+    if (badge === undefined) throw new Error("no build badge in the rendered tree");
+    // The sentence and the title are 1.4.0's own
+    // (`build-info.tsx:16-29`), and `<output>` is the role status
+    // (`opencode.d.ts:154`).
+    expect(textsOf(badge)).toEqual([MISMATCH]);
+    expect((badge.args[1] as { role?: unknown }).role).toBe("status");
+    expect((badge.args[1] as { help?: unknown }).help).toContain(
+      "Restart OpenCode so both use the same build",
+    );
+
+    // It sits in the actions, after Refresh and before the settings gear
+    // (`74e8fcfd:src/native/panel.tsx:262-291`).
+    const keys = topbarKeys(tree);
+    expect(keys.indexOf("build-mismatch")).toBeGreaterThan(keys.indexOf("refresh"));
+    expect(keys.indexOf("build-mismatch")).toBeLessThan(keys.indexOf("open-settings"));
+  });
+
+  it("stays quiet for a matching build or an older contract", async () => {
+    const matching = await renderPanelSettled(createHarness());
+    expect(buildBadgeOf(matching)).toBeUndefined();
+
+    // A contract mismatch is the stronger gate; the build hint is not added
+    // beside it (`74e8fcfd:src/ui/view-model.ts:25`).
+    const contract = await renderPanelSettled(
+      createHarness({}, {}, { health: { contractVersion: DASHBOARD_CONTRACT_VERSION - 1 } }),
+    );
+    expect(buildBadgeOf(contract)).toBeUndefined();
+  });
+});
+
+describe("the topbar's health read", () => {
+  it("reads while visible, on re-entry, on a reconnect and on retry", async () => {
+    let reconnects = 0;
+    const harness = createHarness({}, {}, { reconnects: () => reconnects });
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(1);
+
+    // A second visible frame is not a second read.
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(1);
+
+    // A hidden tab asks for nothing...
+    renderPanel(harness.surface, harness.view, { ...PANEL_PROPS, active: false });
+    expect(harness.countOf("health")).toBe(1);
+
+    // ...and returning to it refreshes health, as 1.4.0's visible effect did
+    // (`74e8fcfd:src/native/panel-state.ts:206-215`).
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(2);
+
+    // No dashboard event invalidates health.
+    harness.tokens.bumpAll();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(2);
+
+    // A recovered drop moves the reconnect generation, which is part of what
+    // every read answers (`:235-240`).
+    reconnects = 1;
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(3);
+
+    // Retry refreshes it explicitly (`:285-288`).
+    harness.surface.retry();
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    await harness.settleReads();
+    expect(harness.countOf("health")).toBe(4);
+  });
+
+  it("marks the data stale when the health read failed", async () => {
+    const harness = createHarness({}, {}, { failing: ["health"] });
+    const tree = await renderPanelSettled(harness);
+    // 1.4.0's topbar asked `healthError()` (`74e8fcfd:src/native/panel.tsx:209`).
+    expect(textsOf(tree)).toContain("Data may be stale");
+  });
+});
+
+describe("the topbar's reconnect rule", () => {
+  it("keeps the mark until a read started after the reconnect lands", async () => {
+    let reconnects = 0;
+    const harness = createHarness({}, {}, { reconnects: () => reconnects });
+    let tree = await renderPanelSettled(harness);
+    expect(textsOf(tree)).not.toContain("Display settings may be stale");
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+
+    // The stream drops and recovers while the panel is open. Quota is held so
+    // the routed answer cannot land in the same turn as the settings one.
+    reconnects = 1;
+    harness.hold("quota");
+    renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    // Before any read lands, settings still belongs to generation 0; 1.4.0
+    // checked settingsStale first (`74e8fcfd:src/native/panel-state.ts:259-261`).
+    expect(textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS))).toContain(
+      "Display settings may be stale",
+    );
+
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    // Settings landed at generation 1; the routed quota answer did not, so the
+    // route's own reconnect rule still marks it (`src/ui/routes.tsx:143-155`).
+    expect(textsOf(tree)).toContain("Data may be stale");
+    expect(textsOf(tree)).not.toContain("Display settings may be stale");
+
+    // The post-reconnect answer lands: the mark goes with it.
+    harness.release("quota");
+    await harness.settleReads();
+    tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(tree)).not.toContain("Data may be stale");
+  });
+});
 
 /**
  * Renders until the frame asks for nothing new.

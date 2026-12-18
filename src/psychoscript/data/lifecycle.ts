@@ -144,6 +144,13 @@ export interface DataLifecycle {
    * yet — `true` is `"live"`, and `false` is `"reconnecting"`.
    */
   connected(): boolean | undefined;
+  /**
+   * The reconnect generation: it starts at 0 and moves once per recovered drop,
+   * the edge 1.4.0's `reconnectEpoch` counted (`74e8fcfd:src/native/panel-state.ts:235-240`).
+   * A read that settles under an older generation leaves the payload marked
+   * stale until a read started after the reconnect lands.
+   */
+  reconnectEpoch(): number;
   dispose(): void;
 }
 
@@ -151,6 +158,8 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
   let previous: boolean | undefined;
   /** The remembered routed server; `undefined` until a reading has landed. */
   let routedServer: string | undefined;
+  /** Recovered drops so far; only a false-to-true edge moves it. */
+  let reconnects = 0;
   const connectionListeners = new Set<(connected: boolean) => void>();
   const reconnectListeners = new Set<() => void>();
   let disposed = false;
@@ -264,6 +273,10 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
         }
       }
       if (connected && before === false) {
+        // The reconnect generation moves before the re-read, so a read that
+        // settles under it is the first one that can clear the stale mark
+        // (`74e8fcfd:src/native/panel-state.ts:235-240`).
+        reconnects += 1;
         for (const listener of [...reconnectListeners]) {
           try {
             listener();
@@ -317,6 +330,8 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
     // draws the connection asks once per frame instead of keeping a listener
     // of its own, which is what keeps a render free of side effects.
     connected: () => previous,
+
+    reconnectEpoch: () => reconnects,
 
     dispose() {
       if (disposed) return;

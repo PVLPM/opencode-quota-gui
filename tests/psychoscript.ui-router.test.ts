@@ -87,7 +87,12 @@ function createRig(dimension: AnalyticsDimension = "provider") {
   const tokens = createDataTokens();
   const epoch = createServerEpoch();
   const seam = createReadSeam();
-  const data = { tokens, epoch, reads: seam.reads } as unknown as GuiData;
+  const data = {
+    tokens,
+    epoch,
+    reads: seam.reads,
+    reconnectEpoch: () => 0,
+  } as unknown as GuiData;
   let touches = 0;
   let redraws = 0;
   const router = createRouter({
@@ -236,14 +241,19 @@ describe("what a route reads", () => {
   it("reads the drawn route's own answers, and only those", async () => {
     const rig = createRig();
     rig.routeReads.ensure(true);
-    // Quota's frame: its cards, and the chrome's two answers.
-    expect(rig.seam.calls.map((call) => call.method).sort()).toEqual(["home", "quota", "settings"]);
+    // Quota's frame: its cards, and the chrome's three answers.
+    expect(rig.seam.calls.map((call) => call.method).sort()).toEqual([
+      "health",
+      "home",
+      "quota",
+      "settings",
+    ]);
     await rig.seam.settleAll({});
 
     rig.seam.forget();
     rig.router.open({ name: "models" });
     rig.routeReads.ensure(true);
-    // The ranking's grouped answer, and nothing else: the chrome's two are
+    // The ranking's grouped answer, and nothing else: the chrome's three are
     // already answered, and Analytics' own grouped read is not this route's.
     expect(rig.seam.calls.map((call) => call.method)).toEqual(["groups"]);
     expect((rig.seam.calls[0]?.input as { dimension?: string } | undefined)?.dimension).toBe(
@@ -279,8 +289,13 @@ describe("what a route reads", () => {
     rig.routeReads.ensure(true);
     const quota = rig.reads.quota;
     expect(quota.status()).toBe("loading");
-    // The frame asked for the chrome's two answers, then this route's own.
-    expect(rig.seam.calls.map((call) => call.method)).toEqual(["home", "settings", "quota"]);
+    // The frame asked for the chrome's three answers, then this route's own.
+    expect(rig.seam.calls.map((call) => call.method)).toEqual([
+      "health",
+      "home",
+      "settings",
+      "quota",
+    ]);
 
     // The Quota card's answer is still in flight when the panel moves to the
     // drilldown, where nothing draws it.
@@ -291,7 +306,7 @@ describe("what a route reads", () => {
     // Its answer lands late and is nobody's: it neither draws nor asks for a
     // frame. The chrome's own settles still do.
     const redraws = rig.redraws();
-    await rig.seam.settle(2, { cards: [] });
+    await rig.seam.settle(3, { cards: [] });
     expect(quota.data()).toBeUndefined();
     expect(quota.status()).toBe("idle");
     expect(quota.failure()).toBeUndefined();

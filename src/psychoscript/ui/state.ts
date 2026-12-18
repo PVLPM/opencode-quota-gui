@@ -14,6 +14,7 @@
 import type {
   AnalyticsDimension,
   AnalyticsGroupSnapshot,
+  DashboardHealth,
   HomeSnapshot,
   JsonValue,
   ProjectSnapshot,
@@ -37,6 +38,16 @@ export interface TopicRead<Result> {
   data(): Result | undefined;
   /** The last attempt's failure, cleared by the next success. */
   failure(): ReadFailure | undefined;
+  /**
+   * The reconnect generation the last accepted answer belongs to.
+   *
+   * 1.4.0 kept the same number per read and per settings query: a value older
+   * than the window's current reconnect epoch is what kept "Data may be stale"
+   * up between the stream's return and the fresh numbers
+   * (`74e8fcfd:src/ui/view-model.ts:233-241`, `src/ui/routes.tsx:143-155`,
+   * `src/native/panel-state.ts:259-261`).
+   */
+  fresh(): number;
   /**
    * Starts a read when the covered topics moved since the last one. Cheap and
    * synchronous: a render calls it every frame.
@@ -70,6 +81,12 @@ interface TopicReadOptions<Result> {
    * carried it outlived the switch.
    */
   readonly epoch: () => number;
+  /**
+   * The reconnect generation a request belongs to. A request that started
+   * before a reconnect cannot clear the stale mark a later frame draws; only a
+   * read started under the current generation can.
+   */
+  readonly freshEpoch?: () => number;
   readonly load: () => Promise<ReadOutcome<Result>>;
   /** Asks the window to draw again once the read settles. */
   readonly fire: () => void;
@@ -84,11 +101,15 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
   let inFlight = false;
   /** The epoch the request in flight was started under. */
   let inFlightEpoch: number | undefined;
+  /** The reconnect generation the request in flight was started under. */
+  let inFlightFresh: number | undefined;
   /** The epoch the last accepted settle landed under. */
   let settledEpoch: number | undefined;
   /** Identifies the newest request, so a replaced one's settle is not read. */
   let request = 0;
   let startedFor: string | undefined;
+  /** The reconnect generation the last accepted settle started under. */
+  let fresh = 0;
 
   /** Whether what the read holds came from the server answering now. */
   function settled(): boolean {
@@ -108,18 +129,26 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     data: () => (settled() ? data : undefined),
     failure: () => (settled() ? failure : undefined),
 
+    fresh: () => fresh,
+
     ensure() {
       const epoch = options.epoch();
+      const freshEpoch = options.freshEpoch?.() ?? 0;
       // The epoch is part of what was asked for: a read started for another
-      // server is not an answer to this one, whatever the tokens say.
-      const covered = `${epoch}#${options.tokens.version(options.topics)}`;
+      // server is not an answer to this one, whatever the tokens say. The
+      // reconnect generation is too: a request that predates a reconnect
+      // cannot clear the stale mark a later frame draws.
+      const covered = `${epoch}#${freshEpoch}#${options.tokens.version(options.topics)}`;
       // A request from another server is not in flight here: it can never land
-      // for this one, so it does not hold the read back.
-      if (inFlight && inFlightEpoch === epoch) return;
+      // for this one, so it does not hold the read back. Nor does one that
+      // started before the last reconnect: it cannot clear that generation's
+      // stale mark, so a read that can starts beside it and replaces it.
+      if (inFlight && inFlightEpoch === epoch && inFlightFresh === freshEpoch) return;
       if (startedFor === covered) return;
       startedFor = covered;
       inFlight = true;
       inFlightEpoch = epoch;
+      inFlightFresh = freshEpoch;
       request += 1;
       const mine = request;
       if (!settled()) status = "loading";
@@ -130,6 +159,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
           if (mine !== request || epoch !== options.epoch()) return;
           inFlight = false;
           inFlightEpoch = undefined;
+          inFlightFresh = undefined;
           settledEpoch = epoch;
           attempts += 1;
           // `=== false`, not `!outcome.ok`: the Psychoscript project is not
@@ -140,6 +170,11 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
           } else {
             data = outcome.data;
             failure = undefined;
+            // Only an answer that landed anchors the reconnect rule: 1.4.0's
+            // fresh epoch moved when the query applied, not when it failed
+            // (`74e8fcfd:src/ui/routes.tsx:392-396`,
+            // `74e8fcfd:src/native/panel-state.ts:132-134`).
+            fresh = freshEpoch;
             status = "ready";
           }
           try {
@@ -153,6 +188,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
           if (mine !== request || epoch !== options.epoch()) return;
           inFlight = false;
           inFlightEpoch = undefined;
+          inFlightFresh = undefined;
           settledEpoch = epoch;
           attempts += 1;
           failure = {
@@ -186,6 +222,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
       request += 1;
       inFlight = false;
       inFlightEpoch = undefined;
+      inFlightFresh = undefined;
       // The coverage goes with the request it was written for: the topics that
       // started it are still ahead of the answer under them, so leaving
       // `startedFor` naming them would make the next `ensure` believe the
@@ -276,6 +313,8 @@ export function createViewState(): ViewState {
 
 /** The window's reads, one per unit a view draws. */
 export interface SurfaceReads {
+  /** The server's health answer: the build/contract diagnostic 1.4.0's topbar drew. */
+  readonly health: TopicRead<DashboardHealth>;
   /** The session header's mark strip: providers and their peak/off-peak state. */
   readonly quota: TopicRead<QuotaSnapshot>;
   /** The panel's body: quota cards, the range's usage and its projects. */
@@ -338,6 +377,11 @@ export function createSurfaceReads(
   range: () => RangeKey,
 ): SurfaceReads {
   const epoch = () => data.epoch.current();
+  /**
+   * The reconnect generation, read when a request starts and remembered when it
+   * lands: 1.4.0's fresh epoch per read (`74e8fcfd:src/ui/routes.tsx:143-155`).
+   */
+  const freshEpoch = () => data.reconnectEpoch();
   const sessions = new Map<string, TopicRead<SessionSnapshot>>();
   const groups = new Map<string, TopicRead<AnalyticsGroupSnapshot>>();
   const projects = new Map<string, TopicRead<ProjectSnapshot>>();
@@ -355,6 +399,7 @@ export function createSurfaceReads(
   const home = createTopicRead<HomeSnapshot>({
     tokens: data.tokens,
     epoch,
+    freshEpoch,
     // No `analytics`: activity events bump that topic, and nothing on the
     // panel draws the answer's analytics half, so subscribing it made every
     // session activity event re-read the whole home range. The range's usage
@@ -368,6 +413,7 @@ export function createSurfaceReads(
   const usageActivity = createTopicRead<UsageActivitySnapshot>({
     tokens: data.tokens,
     epoch,
+    freshEpoch,
     // Recorded activity is session activity, never quota: `drilldown` moves
     // with every event that bumps `analytics`, and the drilldown is the one
     // view that draws this answer.
@@ -377,9 +423,21 @@ export function createSurfaceReads(
   });
 
   return {
+    health: createTopicRead<DashboardHealth>({
+      tokens: data.tokens,
+      epoch,
+      freshEpoch,
+      // No invalidation topic: 1.4.0 refreshed health when the tab became
+      // visible, on a reconnect and on retry, never on a dashboard event
+      // (`74e8fcfd:src/native/panel-state.ts:206-215`, `:235-240`, `:285-288`).
+      topics: [],
+      fire,
+      load: () => data.reads.read<DashboardHealth>("health"),
+    }),
     quota: createTopicRead<QuotaSnapshot>({
       tokens: data.tokens,
       epoch,
+      freshEpoch,
       topics: ["quota"],
       fire,
       load: () => data.reads.read<QuotaSnapshot>("quota"),
@@ -388,6 +446,7 @@ export function createSurfaceReads(
     settings: createTopicRead<SettingsSnapshot>({
       tokens: data.tokens,
       epoch,
+      freshEpoch,
       topics: ["settings"],
       fire,
       load: () => data.reads.read<SettingsSnapshot>("settings"),
@@ -398,6 +457,7 @@ export function createSurfaceReads(
         createTopicRead<AnalyticsGroupSnapshot>({
           tokens: data.tokens,
           epoch,
+          freshEpoch,
           // A grouped answer is session activity, never quota.
           topics: ["analytics"],
           fire,
@@ -412,6 +472,7 @@ export function createSurfaceReads(
         createTopicRead<ProjectSnapshot>({
           tokens: data.tokens,
           epoch,
+          freshEpoch,
           topics: ["drilldown"],
           fire,
           load: () => data.reads.read<ProjectSnapshot>("project", { projectId, range: range() }),
@@ -424,6 +485,7 @@ export function createSurfaceReads(
         createTopicRead<SessionSnapshot>({
           tokens: data.tokens,
           epoch,
+          freshEpoch,
           topics: ["usage", "analytics", "drilldown"],
           fire,
           load: () => data.reads.read<SessionSnapshot>("session", { sessionId }),

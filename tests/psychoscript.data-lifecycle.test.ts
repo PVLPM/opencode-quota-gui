@@ -150,6 +150,9 @@ describe("the data lifecycle", () => {
     rig.connected(true);
     expect(edges).toEqual([true]);
     expect(reconnects).not.toHaveBeenCalled();
+    // The reconnect generation is the reading the topbar's stale rule keeps:
+    // a baseline does not move it.
+    expect(rig.lifecycle.reconnectEpoch()).toBe(0);
 
     // A drop is one edge even when the host repeats the value, and the recovery
     // is one edge plus one reconnection.
@@ -158,12 +161,14 @@ describe("the data lifecycle", () => {
     rig.connected(true);
     expect(edges).toEqual([true, false, true]);
     expect(reconnects).toHaveBeenCalledTimes(1);
+    expect(rig.lifecycle.reconnectEpoch()).toBe(1);
 
     // A second drop recovers on its own: nothing is carried over.
     rig.connected(false);
     rig.connected(true);
     expect(edges).toEqual([true, false, true, false, true]);
     expect(reconnects).toHaveBeenCalledTimes(2);
+    expect(rig.lifecycle.reconnectEpoch()).toBe(2);
 
     // A listener that joined late asks again; the layer never replays a value.
     const late = vi.fn();

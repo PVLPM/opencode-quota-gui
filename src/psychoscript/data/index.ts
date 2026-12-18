@@ -132,6 +132,12 @@ export interface GuiData {
    * `lifecycle` keeps for its own edges (see `lifecycle.ts`).
    */
   connected(): boolean | undefined;
+  /**
+   * The reconnect generation (`./lifecycle.ts`): the panel's reconnect-epoch
+   * stale rule reads it, as 1.4.0's shell did
+   * (`74e8fcfd:src/native/panel-state.ts:235-240`, `:259-261`).
+   */
+  reconnectEpoch(): number;
   /** Re-reads everything once, on the user's behalf; no timer is involved. */
   retry(): void;
   dispose(): void;
@@ -299,6 +305,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       lifecycle.retry();
     },
     connected: () => lifecycle.connected(),
+    reconnectEpoch: () => lifecycle.reconnectEpoch(),
     dispose: () => {
       lifecycle.dispose();
       cacheObserver.dispose();

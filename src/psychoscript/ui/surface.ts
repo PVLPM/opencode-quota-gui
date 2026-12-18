@@ -146,6 +146,13 @@ export interface Surface {
    * asks for the frame each edge owes.
    */
   connected(): boolean | undefined;
+  /**
+   * The reconnect generation (`../data/lifecycle.ts`): the topbar keeps its
+   * stale mark up until a read started after this number lands, as 1.4.0's
+   * `isStaleAfterReconnect` did
+   * (`74e8fcfd:src/ui/view-model.ts:233-241`, `src/native/panel-state.ts:259-261`).
+   */
+  reconnectEpoch(): number;
   /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
   retry(): void;
   /** Writes one settings patch and remembers the outcome. */
@@ -366,8 +373,14 @@ export function createSurface(options: SurfaceOptions): Surface {
 
     connected: () => options.data.connected(),
 
+    reconnectEpoch: () => options.data.reconnectEpoch(),
+
     retry() {
       options.data.retry();
+      // Health has no invalidation topic, so the token bump every retry makes
+      // does not ask for it; 1.4.0's retry refreshed it explicitly
+      // (`74e8fcfd:src/native/panel-state.ts:285-288`).
+      reads.health.restart();
       reads.quota.restart();
       reads.restartRange();
       reads.settings.restart();

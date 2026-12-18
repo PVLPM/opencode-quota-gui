@@ -18,6 +18,7 @@
  * refresh that did not land keeps the last answer with its status, and an empty
  * answer says so instead of leaving the pane blank.
  */
+import { buildMismatchMessage } from "../../contracts/build-identity.js";
 import type {
   HomeSnapshot,
   QuotaSnapshot,
@@ -34,6 +35,8 @@ import { pluralize } from "../../shared/number-format.js";
 import type { DisplayPreferences } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
 import {
+  BUILD_BADGE,
+  BUILD_BADGE_TEXT,
   CARD_HEAD,
   DETAIL,
   HINT,
@@ -1138,7 +1141,7 @@ function groupTabs(surface: Surface, view: View, route: Route): UiNode | null {
   });
 }
 
-/* The topbar's stale mark --------------------------------------------------- */
+/* The topbar's stale mark and build badge -------------------------------- */
 
 /**
  * Whether the answer a read holds may be out of date.
@@ -1147,9 +1150,16 @@ function groupTabs(surface: Surface, view: View, route: Route): UiNode | null {
  * did not land (`./state.ts`); a snapshot's own `stale` flag is the server's,
  * and only some answers carry it — a session answer has none — so the flag is
  * read defensively rather than typed per snapshot.
+ *
+ * The reconnect rule is 1.4.0's: a read is stale until one that started after
+ * the last reconnect lands (`74e8fcfd:src/ui/view-model.ts:233-241`,
+ * `src/ui/routes.tsx:143-155`). `TopicRead.fresh` records the generation the
+ * accepted answer started under, so an answer that was in flight when the
+ * stream dropped cannot clear the mark.
  */
-function readStale(read: TopicRead<unknown>): boolean {
+function readStale(surface: Surface, read: TopicRead<unknown>): boolean {
   if (read.failure() !== undefined) return true;
+  if (read.fresh() < surface.reconnectEpoch()) return true;
   const data = read.data();
   if (typeof data !== "object" || data === null) return false;
   // SAFETY: every snapshot the window draws declares `stale` as a boolean or
@@ -1173,16 +1183,17 @@ function routeAnswerReads(surface: Surface): readonly TopicRead<unknown>[] {
 /**
  * Whether what the routed answer says may be out of date.
  *
- * v1.4.0's shell asked its route container for this (`routeStale`), so the one
- * report covered the routed payload's own staleness and a read that failed with
- * an answer already on screen (`74e8fcfd:src/ui/routes.tsx:138-155`,
- * `:414-419`), and it asked its own quota read separately
- * (`74e8fcfd:src/native/panel.tsx:206`). Both are the same question here, and
- * the quota read is asked on every route because the shell's was.
+ * v1.4.0's route container reported its own payload's stale flag, a failed read
+ * and a read that had not landed since the last reconnect
+ * (`74e8fcfd:src/ui/routes.tsx:143-155`), and the Quota route did the same for
+ * its own query (`:414-419`). The shell also asked its quota query's error on
+ * every route (`74e8fcfd:src/native/panel.tsx:206`). The port asks that error on
+ * every route and the routed answers for the rest; the quota answer is listed
+ * among them on the Quota route, where 1.4.0's route reported it.
  */
 function routeStale(surface: Surface): boolean {
-  if (readStale(surface.reads.quota)) return true;
-  return routeAnswerReads(surface).some(readStale);
+  if (surface.reads.quota.failure() !== undefined) return true;
+  return routeAnswerReads(surface).some((read) => readStale(surface, read));
 }
 
 /**
@@ -1191,30 +1202,64 @@ function routeStale(surface: Surface): boolean {
  * (`74e8fcfd:src/native/panel.tsx:194-212`).
  *
  * A transport that has not reported yet is `"Connecting…"` (`:195`) and one
- * that dropped is `"Reconnecting…"` (`:196`) — the two names this window's
- * `connected()` carries. A settings read that failed says whether any payload
- * survived it (`:197-201`), which is the failure half of 1.4.0's
- * `settingsStale()` (`74e8fcfd:src/native/panel-state.ts:260-261`); its other
- * half — a reconnect whose settings answer has not landed — is a freshness
- * epoch this window does not keep, and nothing here invents one. What is left
- * is `"Data may be stale"` (`:202-210`), asked of the answers this window can
- * see: the routed payload and the shell's own quota read. The other two
- * disjuncts there — a host epoch (`panel-state.ts:275`) and a health read
- * (`:259`), which this window never makes — have no counterpart, so no reading
- * of them is made up.
+ * that dropped is `"Reconnecting…"` (`:196`). Settings come next (`:197-201`):
+ * 1.4.0's `settingsStale` was a failed read or a reconnect whose answer had not
+ * landed (`74e8fcfd:src/native/panel-state.ts:259-261`), and the label said
+ * whether any payload survived it. What is left is `"Data may be stale"`
+ * (`:202-210`): the routed answer list's own checks and reconnect epoch
+ * (`74e8fcfd:src/ui/routes.tsx:143-155`) and the health read's failure, which
+ * 1.4.0's `healthError` carried. The health read itself is the shell's, so its
+ * failure is asked on every route (`74e8fcfd:src/native/panel-state.ts:103-104`,
+ * `:259`).
+ *
+ * 1.4.0's `hostStale` (`74e8fcfd:src/native/panel-state.ts:275`) has no
+ * counterpart here. Its host epoch counted drops of the host's built-in server
+ * reference (`:179-200`), a signal this window does not expose: `epoch.ts` moves
+ * only when another server answers, and `lifecycle.ts` reports the event
+ * connection whose edge already drives the two transport names above. A read
+ * from another server is not marked — it is dropped (`./state.ts`). So no
+ * reading of that disjunct is made up.
  */
 function staleLabel(surface: Surface): string | undefined {
   const connected = surface.connected();
   if (connected === undefined) return "Connecting…";
   if (connected === false) return "Reconnecting…";
   const settings = surface.reads.settings;
-  if (settings.failure() !== undefined) {
+  if (settings.failure() !== undefined || settings.fresh() < surface.reconnectEpoch()) {
     return settings.data() === undefined
       ? "Display settings unavailable"
       : "Display settings may be stale";
   }
-  if (routeStale(surface)) return "Data may be stale";
+  if (routeStale(surface) || surface.reads.health.failure() !== undefined) {
+    return "Data may be stale";
+  }
   return undefined;
+}
+
+/**
+ * 1.4.0's title on the build badge, word for word
+ * (`74e8fcfd:src/ui/components/build-info.tsx:19-21`).
+ */
+const BUILD_BADGE_HELP =
+  "This page and the running dashboard come from different builds. Restart OpenCode so both use the same build. Quota data still works.";
+
+/**
+ * 1.4.0's `BuildMismatchStatus` (`74e8fcfd:src/native/panel.tsx:263`): the
+ * restart hint beside the other topbar actions (`:262`).
+ *
+ * The message is the shared comparison of the server's health answer with the
+ * window's own build literal (`src/contracts/build-identity.ts:18-35`), so the
+ * text and the two conditions are 1.4.0's — a compatible contract and a
+ * difference in either identity field. 1.4.0 rendered it as an `<output>` with
+ * the role that element carries (`74e8fcfd:src/ui/components/build-info.tsx:16-29`),
+ * which is `role: "status"` in this contract (`opencode.d.ts:154`).
+ */
+function buildMismatchNode(surface: Surface): UiNode | null {
+  const message = buildMismatchMessage(surface.reads.health.data());
+  if (message === undefined) return null;
+  return ui.box(BUILD_BADGE, { key: "build-mismatch", role: "status", help: BUILD_BADGE_HELP }, [
+    ui.text(message, BUILD_BADGE_TEXT),
+  ]);
 }
 
 /**
@@ -1229,15 +1274,6 @@ function staleLabel(surface: Surface): string | undefined {
  * masthead's `Refresh` and the body's route retries press as well. A transport
  * that is still opening has nothing to retry, so the button travels with the
  * mark only once the host has reported a connection (`:270`).
- *
- * 1.4.0 also drew `BuildMismatchStatus` beside this pair (`:263`, from
- * `74e8fcfd:src/ui/components/build-info.tsx:16-28`). The window has no build
- * stamp of its own to compare a server's against — `BUILD_IDENTITY`
- * (`src/contracts/build-identity.ts:7-15`) reads `"unknown"` because only the
- * web bundle defines the literal (`vite.ui.config.mjs:169`), and the
- * Psychoscript build does not (`vite.psychoscript.config.mjs:84-102`) — and
- * `buildMismatchMessage` answers nothing for a window with no stamp
- * (`74e8fcfd:src/ui/view-model.ts:25-28`). So that badge has no reading here.
  */
 function staleGroup(surface: Surface, view: View): UiNode | null {
   const label = staleLabel(surface);
@@ -1298,6 +1334,9 @@ function masthead(surface: Surface, view: View): UiNode {
           surface.retry();
         }),
       }),
+      // 1.4.0 drew the build-restart hint before the stale pair, and both
+      // inside the actions after the section icons (`74e8fcfd:src/native/panel.tsx:262-263`).
+      buildMismatchNode(surface),
       // The stale mark sits where 1.4.0's did: after the actions it followed,
       // before the gear (`74e8fcfd:src/native/panel.tsx:263-291`).
       staleGroup(surface, view),

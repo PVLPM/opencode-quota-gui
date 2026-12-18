@@ -95,11 +95,13 @@ function createRig() {
   const tokens = createDataTokens();
   const epoch = createServerEpoch();
   const readHost = createReads();
+  let reconnects = 0;
   let redraws = 0;
   const data = {
     tokens,
     epoch,
     reads: readHost.reads,
+    reconnectEpoch: () => reconnects,
   } as unknown as GuiData;
   const reads = createSurfaceReads(
     data,
@@ -114,11 +116,65 @@ function createRig() {
     reads,
     readHost,
     redraws: () => redraws,
+    bumpReconnect() {
+      reconnects += 1;
+    },
   };
 }
 
 const QUOTA_OF_SERVER_A = { provider: "a" };
 const QUOTA_OF_SERVER_B = { provider: "b" };
+
+describe("a read across a reconnect", () => {
+  it("keeps the answer drawable but stale until a read started after the reconnect lands", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.fresh()).toBe(0);
+
+    // The stream dropped and came back: the old answer is still this server's,
+    // so it stays on screen, but it belongs to the previous generation.
+    rig.bumpReconnect();
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+    expect(quota.fresh()).toBe(0);
+
+    // A frame after the reconnect asks again, even though no topic moved. The
+    // generation is part of what the request answered.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    expect(quota.fresh()).toBe(0);
+
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_A);
+    expect(quota.fresh()).toBe(1);
+
+    // One read per generation: the frame after the answer asks for nothing.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+  });
+
+  it("starts the post-reconnect read beside one that predates it and drops the older answer", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    expect(quota.status()).toBe("loading");
+
+    // The reconnect lands while that request is still open. It cannot clear the
+    // new generation's mark, so a frame starts the read that can.
+    rig.bumpReconnect();
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_B);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(quota.fresh()).toBe(1);
+
+    // The request from before the reconnect answers last and is not drawn.
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(quota.fresh()).toBe(1);
+  });
+});
 
 describe("a read across a server switch", () => {
   /** Asks under the first server, then switches while the request is open. */
