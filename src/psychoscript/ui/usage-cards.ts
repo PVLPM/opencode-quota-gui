@@ -543,7 +543,7 @@ function accountCard(
       : undefined;
 
   // 1.4.0 put the `·` before the plan and the account in its own
-  // `aria-hidden` span (`74e8fcfd:src/ui/components/card-account.tsx:23`,
+  // `aria-hidden` span (`74e8fcfd:src/ui/components/card-account.tsx:21`,
   // `:35`). Contract 1.21 has no hidden-text flag; a text's `label` is its
   // accessible name, so the separator stays in the line and out of the name.
   return ui.col(CARD, { key: `account-${index}`, role: "region", label: account.providerLabel }, [
