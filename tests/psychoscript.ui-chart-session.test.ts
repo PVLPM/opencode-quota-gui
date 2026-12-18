@@ -1486,9 +1486,19 @@ describe("the session chart's surface", () => {
     expect([contextSwatch.w, contextSwatch.h, contextSwatch.radius]).toEqual([10, 10, 2]);
     const diamond = entries.find((entry) => propsOf(entry).key === "legend-model")!;
     const swatch = childrenOf(diamond)[0] as RenderedNode;
+    // `.qg-legend__mark--model` was `rotate(45deg) scale(0.85)`
+    // (`74e8fcfd:src/ui/styles.css:1452-1456`): an 8-point square cut down to 6.8.
     expect(propsOf(swatch).rotate).toBe(45);
+    expect(propsOf(swatch).scale).toBe(0.85);
     expect([propsOf(swatch).w, propsOf(swatch).h]).toEqual([8, 8]);
     expect(propsOf(swatch).fill).toBe(PALETTE.markerText);
+    // A prompt's mark is the filled square, and 1.4.0 kept the glyph's 1.25 border in
+    // the fill's own ink (`74e8fcfd:src/ui/styles.css:1444-1448`, `:1461-1464`).
+    const prompt = entries.find((entry) => propsOf(entry).key === "legend-input")!;
+    const promptMark = propsOf(childrenOf(prompt)[0] as RenderedNode);
+    expect(promptMark.fill).toBe(PALETTE.markerText);
+    expect(promptMark.border).toBe(PALETTE.markerText);
+    expect(promptMark.borderWidth).toBe(1.25);
     const effort = allOf(tree, "box").find((rendered) => propsOf(rendered).key === "legend-effort");
     expect(effort).toBeUndefined();
     // The aside's counts keep 1.4.0's labels under the plot.

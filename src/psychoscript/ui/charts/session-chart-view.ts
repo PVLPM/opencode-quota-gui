@@ -195,11 +195,27 @@ function legendMark(entry: SessionLegendEntry): UiNode {
         ui.box({ ...DASH, key: "dash-1", fill: entry.fill }, []),
       ]);
     case "diamond":
-      return ui.box({ ...MARK, key: "swatch", fill: entry.fill, rotate: 45 }, []);
+      // `.qg-legend__mark--model` was `transform: rotate(45deg) scale(0.85)`
+      // (`74e8fcfd:src/ui/styles.css:1452-1456`), so the diamond reads a shade smaller
+      // than the square it is cut from.
+      return ui.box({ ...MARK, key: "swatch", fill: entry.fill, rotate: 45, scale: 0.85 }, []);
     case "hollow-square":
       return ui.box({ ...MARK, key: "swatch", border: entry.fill, borderWidth: 1.25 }, []);
     case "filled-square":
-      return ui.box({ ...MARK, key: "swatch", radius: 1, fill: entry.fill }, []);
+      // `.qg-legend__mark--input` kept the glyph's 1.25 border and painted it in the
+      // same ink as the fill (`74e8fcfd:src/ui/styles.css:1444-1448`, `:1461-1464`),
+      // so the mark is the ringed square it was and not a bare one.
+      return ui.box(
+        {
+          ...MARK,
+          key: "swatch",
+          radius: 1,
+          fill: entry.fill,
+          border: entry.fill,
+          borderWidth: 1.25,
+        },
+        [],
+      );
     default:
       return ui.box({ ...SWATCH, key: "swatch", fill: entry.fill }, []);
   }
