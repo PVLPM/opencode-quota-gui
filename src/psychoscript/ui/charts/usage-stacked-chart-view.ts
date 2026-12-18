@@ -18,10 +18,10 @@
  * replacements exist.
  *
  * What 1.4.0 built as real `<button>`s over the plot is the same here: one
- * transparent, focusable box per bucket, pinned inside the figure's own box, each
- * carrying v1.4.0's whole-bucket accessible name. A box reports the pointer's
- * arrival and departure and a press (`opencode.d.ts:939-940`), which is the
- * entering, leaving and activating a button answered; what it does not report is
+ * transparent, focusable box per bucket, laid out over that bucket's own slot of
+ * the plot, each carrying v1.4.0's whole-bucket accessible name. A box reports the
+ * pointer's arrival and departure and a press (`opencode.d.ts:939-940`), which is
+ * the entering, leaving and activating a button answered; what it does not report is
  * focus arriving, so a press is what inspects a bucket from the keyboard — a Tab
  * reaches the column and Enter or Space opens its reading. For the same reason a
  * badge's emphasis comes from the pointer and from the pin, not from focus, and
@@ -41,7 +41,7 @@
  */
 
 import type { TokenStack } from "../../../contracts/dashboard.js";
-import { plotInsetShares } from "../../../ui/plot-rect.js";
+import { plotInsetShares, slotShares } from "../../../ui/plot-rect.js";
 import { PREVIEW_CARD } from "../design.js";
 import { type ChartLegendItem, chartFrame, tooltipLines } from "./chart-frame.js";
 import {
@@ -70,7 +70,6 @@ const HIT_FILL: Color = "#00000000";
 
 /** One hit column: the bucket's own share of the plot, from its baseline up. */
 const HIT: UiBoxProps = Object.freeze<UiBoxProps>({
-  w: "full",
   h: "full",
   fill: HIT_FILL,
   focusable: true,
@@ -174,42 +173,63 @@ export function createUsageStackedChartView(
     active === undefined ? undefined : model.readings[active];
 
   /**
-   * The hit columns: one transparent box per bucket, inside the plot's own inset.
+   * The hit columns: one transparent box per bucket, over that bucket's own slot.
    *
    * The plot is `plotRect(size)` of the figure's chart units, and the figure's box
    * is the figure's own shape (`chartFigureBox`), so each share below is a share of
    * the drawing: the columns sit over the bars they name at every width, and no
    * measurement is taken.
+   *
+   * A column is placed by its own slot rather than by one equal nth of the plot.
+   * v1.4.0 wrote every button's `left` and `width` from `slotShares(plot, slotX,
+   * slot)` (`src/ui/chart-layout.ts:28-39`, applied at
+   * `74e8fcfd:src/ui/components/usage-chart.tsx:467-469`), and a share is what the
+   * host lays a node out with too, so the numbers are the geometry's and not the
+   * layout's. `buildUsageGeometry` tiles the plot with its slots
+   * (`src/ui/chart-geometry.ts:294-295`), so the gap a column leaves before itself
+   * is normally none — it is still taken from the slot's own `left`, so a plot that
+   * stopped tiling would move the columns with the bars.
    */
   const hitColumns = (model: UsageStackedChartModel): UiNode => {
     const plot = model.geometry.plot;
     const shares = plotInsetShares(plot, model.size);
-    const columns = model.readings.map((reading, index) =>
-      ui.box(
-        HIT,
-        {
-          key: `${reading.key}-hit`,
-          label: reading.ariaLabel,
-          // The pointer's arrival inspects the bucket and its departure clears it,
-          // which is 1.4.0's `onPointerEnter` on a button and `onPointerLeave` on
-          // their container; only the departure of the inspected one clears, so
-          // moving between columns is one reading after another, not a blank frame.
-          onHover: (event: UiEvent) => {
-            if (event.entered === false) {
-              if (active === index) inspect(undefined);
-            } else inspect(index);
+    const columns: UiNode[] = [];
+    /** Where the last column ended, as a share of the plot's own width. */
+    let placed = 0;
+    for (const [index, reading] of model.readings.entries()) {
+      const slot = slotShares(plot, model.geometry.slotX(index), model.geometry.slot);
+      const gap = slot.left - placed;
+      if (gap > 0) {
+        columns.push(ui.box({ key: `${reading.key}-gap`, w: percent(gap) }, []));
+      }
+      placed = slot.left + slot.width;
+      columns.push(
+        ui.box(
+          { ...HIT, w: percent(slot.width) },
+          {
+            key: `${reading.key}-hit`,
+            label: reading.ariaLabel,
+            // The pointer's arrival inspects the bucket and its departure clears it,
+            // which is 1.4.0's `onPointerEnter` on a button and `onPointerLeave` on
+            // their container; only the departure of the inspected one clears, so
+            // moving between columns is one reading after another, not a blank frame.
+            onHover: (event: UiEvent) => {
+              if (event.entered === false) {
+                if (active === index) inspect(undefined);
+              } else inspect(index);
+            },
+            // A press is the keyboard's way in — a box has no focus event to answer
+            // — and it dismisses a pinned badge on the way, which is what 1.4.0's
+            // chart-wide click did (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`).
+            onPress: () => {
+              clearPinned();
+              inspect(index);
+            },
           },
-          // A press is the keyboard's way in — a box has no focus event to answer
-          // — and it dismisses a pinned badge on the way, which is what 1.4.0's
-          // chart-wide click did (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`).
-          onPress: () => {
-            clearPinned();
-            inspect(index);
-          },
-        },
-        [],
-      ),
-    );
+          [],
+        ),
+      );
+    }
     return ui.box(CHART_OVERLAY, { key: `${model.key}-hits` }, [
       ui.col({ key: `${model.key}-insets`, w: "full", h: "full" }, [
         ui.box({ key: "above-plot", w: "full", h: percent(shares.top) }),
@@ -218,8 +238,8 @@ export function createUsageStackedChartView(
           [
             ui.box({ key: "left-axis", w: percent(shares.left) }),
             ui.row(
-              { w: percent((plot.width / model.size.width) * 100), gap: 0 },
-              { key: `${model.key}-columns`, cols: Math.max(1, columns.length) },
+              { w: percent((plot.width / model.size.width) * 100), h: "full", gap: 0 },
+              { key: `${model.key}-columns` },
               columns,
             ),
             ui.box({ key: "right-axis", w: percent(shares.right) }),
@@ -272,7 +292,10 @@ export function createUsageStackedChartView(
       // emphasised category. Leaving a badge is free once either has been decoded,
       // which is what keeps a pointer's arrival and departure off the decode path.
       const emphasised = `${model.version}|${emphasis ?? ""}`;
-      let shown = empty ? null : images.image(quiet, () => renderUsageStackedSvg(model));
+      // Only the figure this frame shows is looked up: a frame under emphasis that
+      // asked for the quiet figure first would decode a document it immediately
+      // replaced, which is two decodes for one picture.
+      let shown: ImageId | null = null;
       if (empty) {
         images.retain([]);
       } else if (emphasis !== undefined) {
@@ -280,6 +303,7 @@ export function createUsageStackedChartView(
         emphasisedFigure = { version: model.version, key: emphasised };
         images.retain([quiet, emphasised]);
       } else {
+        shown = images.image(quiet, () => renderUsageStackedSvg(model));
         images.retain(
           emphasisedFigure?.version === model.version ? [quiet, emphasisedFigure.key] : [quiet],
         );

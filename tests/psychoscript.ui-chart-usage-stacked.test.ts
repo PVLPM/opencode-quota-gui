@@ -34,6 +34,7 @@ import type { ZoneOffset } from "../src/shared/date-format.js";
 import { formatExactCount } from "../src/shared/number-format.js";
 import { buildUsageGeometry, DEFAULT_USAGE_SIZE } from "../src/ui/chart-geometry.js";
 import { formatPercentTick, formatTokenCount } from "../src/ui/format.js";
+import { slotShares } from "../src/ui/plot-rect.js";
 import type { ProjectChartComposition } from "../src/ui/project-composition.js";
 import { compositionTokenShare } from "../src/ui/project-composition.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
@@ -420,6 +421,47 @@ describe("the Analytics range chart's model", () => {
     expect(model.figures[0]?.emphasis).toBe("primary");
   });
 
+  it("carries the estimate's own explanation on the figure that prints it", () => {
+    // 1.4.0's `EstimateInfo` (`74e8fcfd:src/ui/components/estimate.tsx:10-28`):
+    // list prices rather than billed spend, then what the estimate leaves out, the
+    // unknown tokens before the unpriced ones.
+    const leaving: Bucket[] = [
+      {
+        startMs: FIRST_DAY_MS,
+        endMs: FIRST_DAY_MS + HOUR_MS,
+        tokens: {
+          ...costed({ cacheRead: 1000, input: 500, reasoning: 0, output: 0, cacheWrite: 0 }),
+          unpricedTokens: 7,
+          unknownTokens: 5,
+        },
+      },
+    ];
+    const leavingCost = modelOf(usageOf(leaving)).figures.find((figure) => figure.key === "cost");
+    expect(leavingCost?.title).toBe(
+      [
+        "API-equivalent estimate from list prices, not actual subscription spend.",
+        "5 unknown tokens are excluded from the estimate.",
+        "7 unpriced tokens are excluded from the estimate.",
+      ].join(" "),
+    );
+
+    // A figure that left nothing out still says it is an estimate: 1.4.0 did not
+    // make the qualification depend on a loss.
+    const allPriced = modelOf(usageOf(DAILY), IST).figures.find((figure) => figure.key === "cost");
+    expect(allPriced?.title).toBe(
+      "API-equivalent estimate from list prices, not actual subscription spend. All reported tokens are priced; the figure is still an estimate.",
+    );
+
+    // The selected project's figure carried its own `EstimateInfo`, over the
+    // project's totals and not the range's (`74e8fcfd:src/ui/components/usage-chart.tsx:192`).
+    const usage = usageOf(DAILY);
+    const composed = modelOf(usage, IST, { composition: compositionOf(usage) });
+    const project = composed.figures.find((figure) => figure.key === "composition");
+    expect(project?.title).toBe(
+      "API-equivalent estimate from list prices, not actual subscription spend. All reported tokens are priced; the figure is still an estimate.",
+    );
+  });
+
   it("keys a rebuild by the data, the inks, the size and the zone", () => {
     const usage = usageOf(DAILY);
     const base = modelOf(usage, IST).version;
@@ -690,7 +732,35 @@ describe("the Analytics range chart's surface", () => {
     const columnProps = propsOf(columns!);
     expect(columnProps.w).toBe(`${(plot.width / model.size.width) * 100}%`);
     expect(columnProps.gap).toBe(0);
-    expect(columnProps.cols).toBe(model.readings.length);
+    // Each column carries its own slot's share instead of one equal nth of the row:
+    // a `cols` row divides to whatever the host can lay out, and a slot is where the
+    // bar is. The next test pins the numbers.
+    expect(columnProps.cols).toBeUndefined();
+    view.dispose();
+  });
+
+  it("places each column by its own slot, as 1.4.0 positioned its buttons", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(HOURLY));
+    const plot = model.geometry.plot;
+    const drawn = hitColumns(view.render(model));
+
+    expect(drawn).toHaveLength(model.readings.length);
+    // `slotShares(plot, slotX, slot)` is what 1.4.0's absolute `left`/`width` were
+    // (`src/ui/plot-rect.ts:59`, applied at `chart-layout.ts:28-39`), so a column
+    // sits over the bars it names rather than in the layout's own division.
+    let placed = 0;
+    model.readings.forEach((reading, index) => {
+      const slot = slotShares(plot, model.geometry.slotX(index), model.geometry.slot);
+      const props = propsOf(drawn[index]!);
+      expect(props.w).toBe(`${slot.width}%`);
+      expect(props.label).toBe(reading.ariaLabel);
+      // A slot begins where the previous one ended, so the columns tile the plot.
+      expect(slot.left).toBeCloseTo(placed, 9);
+      placed += slot.width;
+    });
+    expect(placed).toBeCloseTo(100, 9);
     view.dispose();
   });
 
@@ -797,6 +867,48 @@ describe("the Analytics range chart's surface", () => {
     expect(images.released).toHaveLength(2);
   });
 
+  it("decodes only the figure a frame shows, never the one it replaces", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+    // A badge can be emphasised before the first frame draws — a restored pin, or a
+    // pointer that arrived while the payload was still arriving. The emphasised
+    // figure is the picture, so decoding the quiet one on the way to it would be two
+    // decodes for one frame.
+    view.hover("cacheRead");
+    const first = view.render(model);
+    expect(images.created).toHaveLength(1);
+    expect(surfaceProps(first).image).toEqual({ id: 1 });
+
+    // Leaving the badge draws the quiet figure, and only now decodes it.
+    view.hover(undefined);
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    // Both are held, so arriving again is still free.
+    view.hover("cacheRead");
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
+  it("hovers the explanation 1.4.0's info affordance carried", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+    const cost = model.figures.find((figure) => figure.key === "cost");
+    expect(cost?.title).toBeDefined();
+
+    // The figure's value carries the whole qualification as its hover title, which
+    // is where a host figure puts what 1.4.0's `EstimateInfo` popover said
+    // (`chart-frame.ts:110-113`, `:220`).
+    const valued = allOf(view.render(model), "text").filter(
+      (rendered) => String(rendered.args[0]) === cost?.value,
+    );
+    expect(valued).toHaveLength(1);
+    expect(propsOf(valued[0]!).help).toBe(cost?.title);
+    view.dispose();
+  });
+
   it("retries a figure the image cache refused instead of caching the refusal", () => {
     const images = fakeImages(1);
     const { view } = viewFor(images);
@@ -900,6 +1012,39 @@ describe("the Analytics range chart's emphasis", () => {
     // quiet one with nothing highlighted.
     for (const rect of attributesOf("segment", renderUsageStackedSvg(model))) {
       expect(rect.opacity).toBeUndefined();
+    }
+  });
+
+  it("keeps a base segment under both rules at the composition's own opacity", () => {
+    const usage = usageOf(DAILY);
+    const composition = compositionOf(usage);
+    const model = modelOf(usage, IST, { composition });
+
+    // Both of 1.4.0's rules match a base segment here.
+    // `[data-highlight] .qg-chart__segment:not([data-highlighted="true"])` outranks
+    // `[data-composition="base"]` (`74e8fcfd:src/ui/styles.css:1333-1335`,
+    // `:1370-1372`), so the other series take the emphasis's `0.42` — and the
+    // emphasised segment keeps the `0.3` its composition rule still gives it: no rule
+    // lifts a base segment back to full ink while a project's share is drawn over it.
+    const segments = attributesOf("segment", renderUsageStackedSvg(model, "cacheRead"));
+    let index = 0;
+    for (const bar of model.geometry.bars) {
+      for (const segment of bar.segments) {
+        const rect = segments[index]!;
+        expect(rect["data-category"]).toBe(segment.key);
+        expect(rect["data-composition"]).toBe("base");
+        expect(rect.opacity).toBe(segment.key === "cacheRead" ? "0.3" : "0.42");
+        index += 1;
+      }
+    }
+
+    // The project's own share over the stack keeps 1.4.0's overlay rule: full ink
+    // where the badge emphasises it, `0.42` everywhere else
+    // (`74e8fcfd:src/ui/styles.css:1342-1344`).
+    const overlays = attributesOf("composition", renderUsageStackedSvg(model, "cacheRead"));
+    expect(overlays.length).toBeGreaterThan(0);
+    for (const rect of overlays) {
+      expect(rect.opacity).toBe(rect["data-category"] === "cacheRead" ? undefined : "0.42");
     }
   });
 
@@ -1100,9 +1245,16 @@ describe("the Analytics range chart's composition", () => {
     expect(images.created).toHaveLength(2);
     expect(images.released).toHaveLength(0);
 
-    // Another selection is another drawing, so both figures are rebuilt — and the
-    // two the old payload drew are freed only once their replacements exist.
+    // Another selection is another drawing. The frame is still under the emphasised
+    // badge, so only that figure is decoded for it — and the two the old payload drew
+    // are freed only once their replacement exists.
     const composed = modelOf(usage, IST, { composition: compositionOf(usage) });
+    view.render(composed);
+    expect(images.created).toHaveLength(3);
+    expect(images.released).toHaveLength(2);
+
+    // Leaving the badge draws the new payload's quiet figure, which is the fourth.
+    view.hover(undefined);
     view.render(composed);
     expect(images.created).toHaveLength(4);
     expect(images.released).toHaveLength(2);

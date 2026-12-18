@@ -36,7 +36,13 @@
  * took an IANA zone name and called `toLocaleString`, which the window's VM does
  * not have.
  */
-import type { Bucket, TokenStack, Usage, UtcOffsetSpan } from "../../../contracts/dashboard.js";
+import type {
+  Bucket,
+  CostedTokens,
+  TokenStack,
+  Usage,
+  UtcOffsetSpan,
+} from "../../../contracts/dashboard.js";
 import type { BucketUnit } from "../../../contracts/ranges.js";
 import { formatBucketTick, type ZoneOffset } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
@@ -241,7 +247,8 @@ const EMPHASIS_QUIET = 0.42;
  * `.qg-chart__segment[data-composition="base"]` set `0.3` and drew the project's
  * own share over it at full ink, so the bars keep their geometry and only their
  * tone moves (`74e8fcfd:src/ui/styles.css:1331-1345`). The emphasis rule outranks
- * it in the stylesheet, so a legend badge quietens both.
+ * it for every *other* series; the segment a badge emphasises is still a base
+ * segment, and nothing raises it back to full ink.
  */
 const COMPOSITION_QUIET = 0.3;
 
@@ -353,6 +360,11 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
       key: "cost",
       label: "API-equivalent estimate",
       value: formatCostText(usage.totals),
+      // 1.4.0 put an `EstimateInfo` beside this figure, over the range's own
+      // totals: list prices, not billed spend, and the tokens left out
+      // (`74e8fcfd:src/ui/components/usage-chart.tsx:213-218`,
+      // `estimate.tsx:10-36`).
+      title: estimateExplanation(usage.totals),
     },
     ...(input.figures ?? []),
   ];
@@ -483,14 +495,49 @@ function bucketLabel(
 }
 
 /**
+ * What the API-equivalent figure is, and what it leaves out of itself.
+ *
+ * This is v1.4.0's `estimateExplanation` verbatim
+ * (`74e8fcfd:src/ui/components/estimate.tsx:10-28`), which travelled in an
+ * `EstimateInfo` popover beside the figure it qualified (`estimate.tsx:30-46`,
+ * `74e8fcfd:src/ui/components/usage-chart.tsx:217`). A host figure carries a hover
+ * title instead of an info affordance, so the same words are the figure's `title`
+ * (`chart-frame.ts:110-113`, `:220`) and nothing is claimed twice.
+ *
+ * The wording is written here rather than imported because 1.4.0's own module is a
+ * Solid component: importing it would pull the window's DOM and `Intl` formatters
+ * (`estimate.tsx:1-4`, `src/ui/format.ts:52-53`), which this window has neither of.
+ * `formatExactCount` is the same grouping without `Intl` (`src/shared/number-format.ts:45`).
+ */
+function estimateExplanation(
+  totals: Pick<CostedTokens, "unpricedTokens" | "unknownTokens">,
+): string {
+  const parts = ["API-equivalent estimate from list prices, not actual subscription spend."];
+  if (totals.unknownTokens > 0) {
+    parts.push(
+      `${formatExactCount(totals.unknownTokens)} unknown tokens are excluded from the estimate.`,
+    );
+  }
+  if (totals.unpricedTokens > 0) {
+    parts.push(
+      `${formatExactCount(totals.unpricedTokens)} unpriced tokens are excluded from the estimate.`,
+    );
+  }
+  if (totals.unknownTokens === 0 && totals.unpricedTokens === 0) {
+    parts.push("All reported tokens are priced; the figure is still an estimate.");
+  }
+  return parts.join(" ");
+}
+
+/**
  * The selected project's figure in the summary strip.
  *
  * v1.4.0 added one row while a project was highlighted: its tokens and its share
  * of the range, then its cost and its share of the estimate
  * (`74e8fcfd:src/ui/components/usage-chart.tsx:196-232`). The estimate's own
- * explanation was an `EstimateInfo` popover beside the figure; a host figure
- * carries a note and a hover title, not an info affordance, so the qualification
- * travels in the note and nothing is claimed twice.
+ * explanation was an `EstimateInfo` popover beside the figure, over the *project's*
+ * totals rather than the range's (`usage-chart.tsx:192`), so it is this figure's
+ * title; the note keeps the cost and the share.
  */
 function compositionFigure(
   composition: ProjectChartComposition | undefined,
@@ -509,6 +556,7 @@ function compositionFigure(
     value: `${formatTokenCount(composition.totals.total)} tokens · ${formatPercentExact(tokenShare === undefined ? undefined : tokenShare * 100)}`,
     emphasis: "secondary",
     note: `${formatCostText(composition.totals)}${costShare}`,
+    title: estimateExplanation(composition.totals),
   };
 }
 
@@ -526,10 +574,22 @@ export function renderUsageStackedSvg(
   const { size, geometry, palette, bucketUnit, zone, buckets, composition } = model;
   const plot = geometry.plot;
   const parts: string[] = [];
-  /** One segment's share of the ink the stack keeps under the current emphasis. */
+  /**
+   * One segment's share of the ink the stack keeps under the current emphasis.
+   *
+   * Two of 1.4.0's rules can apply, and its cascade chose between them by
+   * specificity. `[data-composition="base"]` quietened every base segment to
+   * `0.3` (`74e8fcfd:src/ui/styles.css:1331-1335`); `[data-highlight] … :not(
+   * [data-highlighted="true"])` quietened every series but the emphasised one to
+   * `0.42` and outranks the first rule (`styles.css:1370-1372`). So under both,
+   * the other series read `0.42` — and the emphasised segment keeps the `0.3` its
+   * composition rule still gives it: an emphasis never lifts a base segment back
+   * to full ink while a project's share is drawn over it.
+   */
   const segmentOpacity = (key: keyof TokenStack): number | undefined => {
-    if (emphasis !== undefined) return key === emphasis ? undefined : EMPHASIS_QUIET;
-    return composition === undefined ? undefined : COMPOSITION_QUIET;
+    const base = composition === undefined ? undefined : COMPOSITION_QUIET;
+    if (emphasis === undefined) return base;
+    return key === emphasis ? base : EMPHASIS_QUIET;
   };
   const overlayOpacity = (key: keyof TokenStack): number | undefined =>
     emphasis !== undefined && key !== emphasis ? EMPHASIS_QUIET : undefined;
