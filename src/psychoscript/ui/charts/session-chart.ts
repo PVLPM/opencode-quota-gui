@@ -37,7 +37,8 @@
  * | area | `styles.css:1510-1527` | `data-part="area"`, its own fill opacity |
  * | line | `styles.css:1529-1554` | `data-part="line"`, both cumulatives dashed |
  * | lone point | `styles.css:1556-1566` | `data-part="point"`, r 3.5–4.5 |
- * | rate line | `styles.css:1374-1381`, `:1404-1407` | `data-part="rate-line"`, 1.5 |
+ * | rate line | `styles.css:1415-1418` | `data-part="rate-line"`, 1.5 |
+ * | rate halo | `styles.css:1413-1418` | `data-part="rate-line-halo"`, the shadow |
  * | rate point | `styles.css:1383-1386` | `data-part="rate-point"`, r 2.5 |
  * | model change | `styles.css:1418-1421` | `data-kind="model"`, a filled diamond |
  * | effort change | `styles.css:1430-1434` | `data-kind="effort"`, a hollow square |
@@ -105,6 +106,15 @@ const STEPS_TITLE_TYPE = Object.freeze({
   size: 9,
   tracking: "0.02em",
 });
+
+/**
+ * The rate line's halo: 1.4.0's `rgb(0 0 0 / 0.6)` shadow, as a stroke's ink.
+ *
+ * It is a second stroke rather than an SVG filter because the host's decoder makes no
+ * promise about filters (`opencode.d.ts:10687`), and a halo that silently disappears
+ * is worse than a crisper one.
+ */
+const RATE_HALO_INK = "#00000099";
 
 /** The size 1.4.0 gave the chart at a desktop width (`chart-geometry.ts:427`). */
 export const SESSION_CHART_SIZE: ChartSize = DEFAULT_SESSION_SIZE;
@@ -983,7 +993,22 @@ export function renderSessionSvg(model: SessionChartModel): string {
   }
 
   for (const path of geometry.cache.paths) {
+    // 1.4.0 gave this line a dark halo so the gold reads where it crosses the filled
+    // series: `filter: drop-shadow(0 0 1px rgb(0 0 0 / 0.6))`
+    // (`74e8fcfd:src/ui/styles.css:1413-1418`). The host's SVG decoder promises
+    // nothing about `<filter>` -- `Images.FromSvg` says only "An SVG image"
+    // (`opencode.d.ts:10687`) -- so the shadow is a second stroke under the line,
+    // 1 point wider on each side, in the shadow's own ink and alpha.
     parts.push(
+      svgElement("path", [
+        ["data-part", "rate-line-halo"],
+        ["d", path],
+        ["fill", "none"],
+        ["stroke", RATE_HALO_INK],
+        ["stroke-width", 3.5],
+        ["stroke-linecap", "round"],
+        ["stroke-linejoin", "round"],
+      ]),
       svgElement("path", [
         ["data-part", "rate-line"],
         ["d", path],

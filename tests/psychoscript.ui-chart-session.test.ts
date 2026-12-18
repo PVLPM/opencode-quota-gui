@@ -958,6 +958,18 @@ describe("the session chart's figure", () => {
     expect(lines.map((line) => line.d)).toEqual(model.geometry.cache.paths);
     expect(lines[0]?.stroke).toBe(PALETTE.rate);
     expect(lines[0]?.["stroke-width"]).toBe("1.5");
+    // 1.4.0 put a dark halo under this line -- `drop-shadow(0 0 1px rgb(0 0 0 / 0.6))`
+    // -- because the gold crosses filled series (`74e8fcfd:src/ui/styles.css:1413-1418`).
+    // The host's SVG decoder promises nothing about `<filter>`
+    // (`opencode.d.ts:10687`), so the halo is a second, wider stroke under the line,
+    // in the shadow's own ink and alpha.
+    const halos = attributesOf("rate-line-halo", svg);
+    expect(halos.map((halo) => halo.d)).toEqual(model.geometry.cache.paths);
+    expect(halos[0]?.stroke).toBe("#00000099");
+    expect(halos[0]?.["stroke-width"]).toBe("3.5");
+    expect(svg.indexOf('data-part="rate-line-halo"')).toBeLessThan(
+      svg.indexOf('data-part="rate-line"'),
+    );
     // The last step's rate is unknown, which ends the line there: one run, no
     // fabricated 0% (`src/ui/session-gaps.ts:29-35`).
     expect(model.geometry.cache.paths).toHaveLength(1);
@@ -1073,19 +1085,22 @@ const GOLDEN =
   'ata-part="line" data-series="context" d="M 52.00 59.80 C 316.00 56.22 58' +
   '0.00 52.63 844.00 49.05" fill="none" stroke="#51a2ffff" stroke-width="1"' +
   ' stroke-linecap="round" stroke-linejoin="round"/><path data-part="rate-l' +
-  'ine" d="M 52.00 54.24 L 844.00 52.85" fill="none" stroke="#ffb900ff" str' +
-  'oke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/><path da' +
-  'ta-part="transition" data-kind="input" d="M 48.5 44 h 7 v 7 h -7 Z" fill' +
-  '="#d4d4d4ff" stroke="none"/><text data-part="axis" data-axis="steps" x="' +
-  '52" y="222" text-anchor="middle" font-size="10" font-family="ui-sans-ser' +
-  'if, system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fi' +
-  'll="#969696ff">1</text><text data-part="axis" data-axis="steps" x="844" ' +
-  'y="222" text-anchor="middle" font-size="10" font-family="ui-sans-serif, ' +
-  'system-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="' +
-  '#969696ff">2</text><text data-part="axis-title" data-axis="steps" x="52"' +
-  ' y="236" text-anchor="start" font-size="9" font-family="ui-sans-serif, s' +
-  'ystem-ui, sans-serif" style="font-variant-numeric: tabular-nums" fill="#' +
-  '969696ff" font-weight="550" letter-spacing="0.02em">Steps</text></svg>';
+  'ine-halo" d="M 52.00 54.24 L 844.00 52.85" fill="none" stroke="#00000099' +
+  '" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/><pa' +
+  'th data-part="rate-line" d="M 52.00 54.24 L 844.00 52.85" fill="none" st' +
+  'roke="#ffb900ff" stroke-width="1.5" stroke-linecap="round" stroke-linejo' +
+  'in="round"/><path data-part="transition" data-kind="input" d="M 48.5 44 ' +
+  'h 7 v 7 h -7 Z" fill="#d4d4d4ff" stroke="none"/><text data-part="axis" d' +
+  'ata-axis="steps" x="52" y="222" text-anchor="middle" font-size="10" font' +
+  '-family="ui-sans-serif, system-ui, sans-serif" style="font-variant-numer' +
+  'ic: tabular-nums" fill="#969696ff">1</text><text data-part="axis" data-a' +
+  'xis="steps" x="844" y="222" text-anchor="middle" font-size="10" font-fam' +
+  'ily="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: ' +
+  'tabular-nums" fill="#969696ff">2</text><text data-part="axis-title" data' +
+  '-axis="steps" x="52" y="236" text-anchor="start" font-size="9" font-fami' +
+  'ly="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: t' +
+  'abular-nums" fill="#969696ff" font-weight="550" letter-spacing="0.02em">' +
+  "Steps</text></svg>";
 
 /* The surface --------------------------------------------------------------- */
 
