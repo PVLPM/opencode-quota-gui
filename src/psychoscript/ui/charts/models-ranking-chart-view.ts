@@ -49,7 +49,7 @@
  * `group`, `region`, `button`, `link`, `switch`, `checkbox`, `radio`, `tab`, `list`,
  * `listitem`, `heading`, `img`, `status`, `timer`, `alert`), so a table cannot be
  * described even as an empty structure. What is left is the nearest true thing: one
- * group per chart, named `${title} buckets` as 1.4.0's hit list was
+ * list per chart, named `${title} buckets` as 1.4.0's hit list was
  * (`model-usage-chart.tsx:592-596`), and one control per bucket whose name is that
  * bucket's row in full — the printed range, the exact total, each series' `N tokens,
  * cost` in rank order, then the aggregate's estimate. A reader therefore still hears
