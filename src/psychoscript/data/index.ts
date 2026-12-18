@@ -125,6 +125,13 @@ export interface GuiData {
    * the runtime derives from it.
    */
   onCacheObserver(listener: (event: CacheObservation) => void): () => void;
+  /**
+   * The event connection as the host last reported it, or nothing before the
+   * first value: the panel's topbar names the transport in those two states
+   * (`74e8fcfd:src/native/panel.tsx:195-196`), and this is the same reading
+   * `lifecycle` keeps for its own edges (see `lifecycle.ts`).
+   */
+  connected(): boolean | undefined;
   /** Re-reads everything once, on the user's behalf; no timer is involved. */
   retry(): void;
   dispose(): void;
@@ -260,7 +267,15 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
   });
   // The runtime follows the same connection edges `lifecycle` acts on: one gap
   // per drop, one recovery, and a reconnect that re-seeds its model baselines.
-  lifecycle.onConnection((connected) => cacheObserver.connectionChanged(connected));
+  lifecycle.onConnection((connected) => {
+    cacheObserver.connectionChanged(connected);
+    // The connection is read from inside a render — the panel's topbar names
+    // the two states it can be in before it is live
+    // (`74e8fcfd:src/native/panel.tsx:195-196`) — so the edge is the only thing
+    // that asks for the frame drawing it. A baseline asks once too: the first
+    // value replaces `"Connecting…"` with whatever it landed on.
+    options.redraw?.();
+  });
   lifecycle.onReconnect(() => cacheObserver.reconnected());
 
   // One acquisition for the window: the viewers are window-level state, never
@@ -283,6 +298,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     retry: () => {
       lifecycle.retry();
     },
+    connected: () => lifecycle.connected(),
     dispose: () => {
       lifecycle.dispose();
       cacheObserver.dispose();

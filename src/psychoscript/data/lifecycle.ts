@@ -130,6 +130,20 @@ export interface DataLifecycle {
   onConnection(listener: (connected: boolean) => void): () => void;
   /** Reports a false-to-true edge: one per drop that recovered. */
   onReconnect(listener: () => void): () => void;
+  /**
+   * The last value the host reported, or nothing before the first one.
+   *
+   * It is the reading `onConnection` announces, kept for a caller that draws
+   * the connection rather than acting on its edges: the panel's topbar names
+   * the transport's own state while it is not live
+   * (`74e8fcfd:src/native/panel.tsx:195-196`). v1.4.0's connection had four
+   * names (`74e8fcfd:src/native/dashboard-client.ts:55`) and opened on
+   * `"connecting"` (`:201`); the two that outlive a window's first frames are
+   * the host's edges, and `"closed"` is only ever set as the half is disposed
+   * (`:578-588`). So `undefined` is that `"connecting"` — no value has arrived
+   * yet — `true` is `"live"`, and `false` is `"reconnecting"`.
+   */
+  connected(): boolean | undefined;
   dispose(): void;
 }
 
@@ -298,6 +312,11 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
         reconnectListeners.delete(listener);
       };
     },
+
+    // The same value the listeners above are told, read back: a render that
+    // draws the connection asks once per frame instead of keeping a listener
+    // of its own, which is what keeps a render free of side effects.
+    connected: () => previous,
 
     dispose() {
       if (disposed) return;

@@ -286,15 +286,17 @@ describe("the Psychoscript window entry", () => {
     expect(window.signal.Version()).toBe(1);
     expect(window.pill.Refresh).toHaveBeenCalledTimes(1);
 
-    // A first `Connected` value is a baseline, not a recovery.
-    window.connected.emit(true);
-    expect(window.signal.Version()).toBe(1);
-
-    // A reconnect re-reads every token and asks for exactly one more frame,
-    // once the re-read is over — the hole `lifecycle`'s re-read left open.
-    window.connected.emit(false);
+    // A first `Connected` value is a baseline, not a recovery: nothing is
+    // re-read. But the topbar's own name for the transport changes from
+    // "Connecting…", so the surface is asked once for the frame that draws it.
     window.connected.emit(true);
     expect(window.signal.Version()).toBe(2);
+
+    // A drop draws "Reconnecting…", a recovery clears it, and that recovery
+    // re-reads every token and asks for the frame that draws them.
+    window.connected.emit(false);
+    window.connected.emit(true);
+    expect(window.signal.Version()).toBe(5);
   });
 
   it("disposes the data layer with the window and leaves nothing listening", () => {

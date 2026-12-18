@@ -388,16 +388,19 @@ describe("the window's data layer", () => {
     window.invalidated.emit(serverEvent(INVALIDATED_EVENT_TYPE, { topic: "quota.changed", at: 7 }));
     expect(redraw).toHaveBeenCalledTimes(1);
 
-    // A first `Connected` value is a baseline, not a recovery: the setup's own
-    // acquisition already covers it, so nothing is re-read and nothing draws.
-    window.connected.emit(true);
-    expect(redraw).toHaveBeenCalledTimes(1);
-
-    // A false-to-true transition re-reads every token, so it asks for exactly
-    // one frame, and only once the re-read is over.
-    window.connected.emit(false);
+    // A first `Connected` value is a baseline, not a recovery: nothing is
+    // re-read. But the topbar names the transport, and this value is what turns
+    // "Connecting…" into the state it landed on, so the frame that draws it is
+    // asked for exactly once.
     window.connected.emit(true);
     expect(redraw).toHaveBeenCalledTimes(2);
+
+    // A drop draws "Reconnecting…", a recovery clears it, and that recovery
+    // re-reads every token and asks for the frame that draws them: three frames
+    // for the pair — the drop, the recovery, and the answers.
+    window.connected.emit(false);
+    window.connected.emit(true);
+    expect(redraw).toHaveBeenCalledTimes(5);
 
     data.dispose();
   });
