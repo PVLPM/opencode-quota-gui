@@ -40,9 +40,17 @@
  * and quietens its own fill to `fill-opacity` 0.32
  * (`model-usage-chart.tsx:414`), an unselected child slice is `opacity` 0.38
  * (`styles.css:1354-1362`), and the selected one takes the text ink as a one-unit
- * stroke (`styles.css:1364-1368`). The cost line's dark halo
- * (`styles.css:1399-1400`) is a CSS `drop-shadow` the raster has no stylesheet to
- * read, so the line keeps its own ink and no second stroke.
+ * stroke with `paint-order` `stroke` (`styles.css:1364-1368`).
+ *
+ * The cost line's dark halo (`styles.css:1399-1400`) is the fifth, and the one that
+ * is not the same thing: `drop-shadow(0 0 1px rgb(0 0 0 / .75))` is CSS, and this
+ * document has no stylesheet to read it from. What it means as SVG is a filter with
+ * an `feDropShadow` that does not offset and blurs by one unit, which the figure now
+ * declares and the line references (`costHalo`). Whether the host's rasterizer
+ * honours it is unverified — the d.ts documents the *decoder* that takes the
+ * document, not the renderer that paints it (`opencode.d.ts:10671`,
+ * `:10686-10687`) — so this is listed for a manual check; if the filter is ignored,
+ * the line draws exactly as it did before, with no second stroke.
  *
  * Dates and counts come from the shared formatters, which have no `Intl`:
  * `formatBucketTick` reads the payload's own offset table
@@ -892,6 +900,17 @@ export function renderModelUsageChartSvg(
   const inkAt = (seriesIndex: number): string =>
     rankInk(palette, seriesIndex, ranked[seriesIndex]?.kind ?? "other");
 
+  // The cost line's halo, as the one `<defs>` every element that names it shares.
+  // 1.4.0 wrote it as a CSS `drop-shadow(0 0 1px rgb(0 0 0 / .75))` on
+  // `.qg-chart__cost-line` (`74e8fcfd:src/ui/styles.css:1399-1400`) so the amber line
+  // stayed legible over the pale Other bar; the equivalent SVG is a filter with a
+  // shadow that does not offset and a 1-unit blur. Whether the host's rasterizer
+  // honours `feDropShadow` is unverified — the d.ts documents no SVG *renderer* at all,
+  // only the decoder that takes the document (`opencode.d.ts:10671`, `:10686-10687`) —
+  // so this is listed for a manual check, and a decoder that ignores it draws the line
+  // exactly as it did before.
+  if (cost.runs.length > 0) parts.push(costHalo());
+
   // The token axis: its grid across the plot, then the counts it prints.
   for (const tick of geometry.ticks) parts.push(plotGridLine(plot, tick.y, palette.grid));
   for (const tick of geometry.ticks) parts.push(tokenFigure(tick, plot, palette.axisText));
@@ -1032,6 +1051,34 @@ function sliceShape(input: {
   ]);
 }
 
+/** The halo's name inside one document, which is the only scope an SVG id has. */
+const COST_HALO = "qg-cost-halo";
+
+/**
+ * The cost line's halo, as the `defs` that describe it.
+ *
+ * The filter box is grown by two percent a side, because a blur of one unit reaches
+ * past the path's own bounds and a filter region clipped to them would cut the halo
+ * off at the ends of the line.
+ *
+ * `svgElement` escapes content, so the two nested elements are joined here rather
+ * than nested through it: both attribute sets are literals, so there is nothing in
+ * them to escape.
+ */
+function costHalo(): string {
+  const shadow = svgElement("feDropShadow", [
+    ["dx", 0],
+    ["dy", 0],
+    ["stdDeviation", 1],
+    ["flood-color", "#000000"],
+    ["flood-opacity", 0.75],
+  ]);
+  return (
+    `<defs><filter id="${COST_HALO}" x="-2%" y="-2%" width="104%" height="104%">` +
+    `${shadow}</filter></defs>`
+  );
+}
+
 /** One contiguous numeric run of the cost line, as its own smooth path. */
 function costRunShape(run: ModelCostOverlayGeometry["runs"][number], ink: string): string {
   return svgElement("path", [
@@ -1044,6 +1091,8 @@ function costRunShape(run: ModelCostOverlayGeometry["runs"][number], ink: string
     ["stroke-width", 1.25],
     ["stroke-linecap", "round"],
     ["stroke-linejoin", "round"],
+    // The halo above, so the line reads over the bars it annotates.
+    ["filter", `url(#${COST_HALO})`],
   ]);
 }
 

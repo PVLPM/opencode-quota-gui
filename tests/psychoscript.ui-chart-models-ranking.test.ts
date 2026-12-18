@@ -837,7 +837,10 @@ const GOLDEN_SNAPSHOT = snapshotOf({
 const GOLDEN =
   '<svg xmlns="http://www.w3.org/2000/svg" width="900" height="260" viewBox="0 0 ' +
   '900 260" role="img" aria-label="Usage by model. Stacked token usage by model, ' +
-  'with API-equivalent cost on the right axis."><line data-part="grid" x1="48" x2' +
+  'with API-equivalent cost on the right axis."><defs><filter id="qg-cost-halo" x=' +
+  '"-2%" y="-2%" width="104%" height="104%"><feDropShadow dx="0" dy="0" stdDevia' +
+  'tion="1" flood-color="#000000" flood-opacity="0.75"/></filter></defs><line dat' +
+  'a-part="grid" x1="48" x2' +
   '="842" y1="236" y2="236" stroke="#ffffff14" stroke-width="1"/><line data-part=' +
   '"grid" x1="48" x2="842" y1="180" y2="180" stroke="#ffffff14" stroke-width="1"/' +
   '><line data-part="grid" x1="48" x2="842" y1="124" y2="124" stroke="#ffffff14" ' +
@@ -895,7 +898,8 @@ const GOLDEN =
   '.58" y="100.6" width="285.84" height="33.6" rx="1" ry="1" fill="#a684ffff"/><p' +
   'ath data-part="cost-line" data-buckets="0-1" d="M 246.50 62.40 C 378.83 81.07 ' +
   '511.17 99.73 643.50 118.40" fill="none" stroke="#ffb900ff" stroke-width="1.25"' +
-  ' stroke-linecap="round" stroke-linejoin="round"/><text data-part="axis" data-a' +
+  ' stroke-linecap="round" stroke-linejoin="round" filter="url(#qg-cost-halo)"/><' +
+  'text data-part="axis" data-a' +
   'xis="buckets" x="246.5" y="252" text-anchor="middle" font-size="10" font-famil' +
   'y="ui-sans-serif, system-ui, sans-serif" style="font-variant-numeric: tabular-' +
   'nums" fill="#969696ff">09:00</text><text data-part="axis" data-axis="buckets" ' +
@@ -962,7 +966,17 @@ describe("the Models page's chart figure", () => {
       expect(line["stroke-linejoin"]).toBe("round");
       expect(line.fill).toBe("none");
       expect(line["data-partial"]).toBe(run.partial ? "true" : undefined);
+      // The dark halo 1.4.0 set with `drop-shadow(0 0 1px rgb(0 0 0 / .75))`
+      // (`styles.css:1399-1400`), as SVG: the line names the filter, and the figure
+      // declares it once.
+      expect(line.filter).toBe("url(#qg-cost-halo)");
     });
+    expect(svg).toContain('<filter id="qg-cost-halo" x="-2%" y="-2%" width="104%" height="104%">');
+    expect(svg).toContain(
+      '<feDropShadow dx="0" dy="0" stdDeviation="1" flood-color="#000000" flood-opacity="0.75"/>',
+    );
+    // The arm is a different element and never carried the halo (`styles.css:1404-1406`).
+    expect(attributesOf("cost-isolated", svg).every((arm) => arm.filter === undefined)).toBe(true);
     // Four numeric buckets make one run and no isolated mark.
     expect(model.cost.isolated).toHaveLength(0);
     expect(attributesOf("cost-isolated", svg)).toHaveLength(0);
@@ -990,6 +1004,9 @@ describe("the Models page's chart figure", () => {
     expect(Number(arm?.y1)).toBe(Number(arm?.y2));
     expect(arm?.["data-status"]).toBe("priced");
     expect(arm?.["stroke-width"]).toBe("1.5");
+    // A range whose only price is a lone bucket draws no line, so it declares no halo:
+    // the filter belongs to the element that names it.
+    expect(modelsRanking.renderModelUsageChartSvg(isolated)).not.toContain("qg-cost-halo");
   });
 });
 
