@@ -487,18 +487,17 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
    * 1.4.0's legend: a series swatch or a marker glyph, then its name.
    *
    * 1.4.0 drew it as a `<div>` of `<div class="qg-legend__item">`s — a swatch and a
-   * label each (`74e8fcfd:src/ui/components/session-chart.tsx:339-380`) — which is a
-   * list of series said in divs. The host has no `nav`-like role to leave it unnamed
-   * with (`opencode.d.ts:154`), so it says `list`, and a `list` is only honest with
-   * items: every entry is a `listitem`. No entry takes a press, so nothing here needs
-   * the `focusGroup` whose `group` role could not carry items at all.
+   * label each, no list and no name (`74e8fcfd:src/ui/components/session-chart.tsx:339-376`)
+   * — and these are the same plain rows. No entry takes a press, so no role, no
+   * `focusGroup` and no `listitem` belongs here: a list would announce a structure
+   * 1.4.0's divs did not have, and a row of them takes no keys at all.
    */
   const legendRow = (model: SessionChartModel): UiNode =>
     ui.row(
       LEGEND,
-      { key: `${model.key}-legend`, role: "list" },
+      { key: `${model.key}-legend` },
       model.legend.map((entry) =>
-        ui.row(LEGEND_ENTRY, { key: entry.key, role: "listitem" }, [
+        ui.row(LEGEND_ENTRY, { key: entry.key }, [
           legendMark(entry),
           ui.text(entry.label, HINT, { key: "label", truncate: true }),
         ]),

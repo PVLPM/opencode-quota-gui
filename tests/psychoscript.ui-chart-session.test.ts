@@ -1488,12 +1488,16 @@ describe("the session chart's surface", () => {
     );
     expect(entries).toHaveLength(model.legend.length);
     // 1.4.0's legend was a `<div>` of `<div class="qg-legend__item">`s
-    // (`74e8fcfd:src/ui/components/session-chart.tsx:339-380`), a list of series said in
-    // divs; the host says it with a `list` (`opencode.d.ts:154`), which is only honest
-    // when every entry is an item of it.
-    expect(propsOf(legendRow).role).toBe("list");
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:339-376`): plain boxes, no list and
+    // no name. A `list`/`listitem` pair here would announce a structure 1.4.0's divs did
+    // not have, and no entry takes a press, so nothing is focusable either.
+    expect(propsOf(legendRow).role).toBeUndefined();
+    expect(propsOf(legendRow).label).toBeUndefined();
     expect(propsOf(legendRow).focusGroup).toBeUndefined();
-    for (const entry of entries) expect(propsOf(entry).role).toBe("listitem");
+    for (const entry of entries) {
+      expect(propsOf(entry).role).toBeUndefined();
+      expect(propsOf(entry).focusable).toBeUndefined();
+    }
     // A dashed entry is two dashes at the series' ink; a diamond is one rotated box.
     const own = entries.find((entry) => propsOf(entry).key === "legend-own")!;
     // A dashed entry draws two dashes at the series' ink, then its label.
