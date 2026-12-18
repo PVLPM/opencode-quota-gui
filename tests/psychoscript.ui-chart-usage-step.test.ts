@@ -1141,6 +1141,47 @@ describe("the usage step chart surface", () => {
     view.dispose();
   });
 
+  it("keys the figure by the session and week boundaries it steps with", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const input = chartInput();
+    const sessions = sessionSibling();
+    view.render({ ...input, sessions });
+    expect(images.created).toHaveLength(1);
+
+    // The card's own 5h epochs are what a session step opens and closes on: each
+    // point's `startMs`, the reset instant its last reading carries, and each boundary
+    // link's instant (`src/ui/usage-step-grid.ts:146-180`). A payload that moved only
+    // one boundary drew a different figure, so it has to be a different key — the
+    // points, links and intervals of the plotted window are untouched.
+    const movedSession = {
+      ...sessions,
+      links: [
+        sessions.links[0]!,
+        { kind: "boundary" as const, boundary: "reset" as const, atMs: DST_DAY - DAY },
+      ],
+    };
+    view.render({ ...input, sessions: movedSession });
+    expect(images.created).toHaveLength(2);
+
+    // A weekly epoch is the same kind of boundary, from the card's weekly window.
+    const weeks = { points: sessions.points, links: sessions.links };
+    view.render({ ...input, sessions: movedSession, weeks });
+    expect(images.created).toHaveLength(3);
+    const movedWeek = {
+      points: weeks.points.map((point, index) =>
+        index === 0 ? { ...point, startMs: point.startMs - HOUR } : point,
+      ),
+      links: weeks.links,
+    };
+    view.render({ ...input, sessions: movedSession, weeks: movedWeek });
+    expect(images.created).toHaveLength(4);
+    // And a series that did not move still rebuilds nothing.
+    view.render({ ...input, sessions: movedSession, weeks: movedWeek });
+    expect(images.created).toHaveLength(4);
+    view.dispose();
+  });
+
   it("rebuilds when the zone or the window's own metric moves", () => {
     const images = fakeImages();
     const { view } = viewFor(images);

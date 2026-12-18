@@ -38,6 +38,7 @@
  * other way round.
  */
 import type { UtcOffsetSpan } from "../../../contracts/dashboard.js";
+import type { UsageWindowSeries } from "../../../contracts/usage.js";
 import { formatClock, formatDay, type ZoneOffset } from "../../../shared/date-format.js";
 import type {
   UsageDisplayMode,
@@ -243,6 +244,30 @@ function ariaValueText(
 }
 
 /**
+ * The epoch boundaries one sibling window's series give the grid, folded in.
+ *
+ * `buildUsageChartGrid` reads exactly these fields to place a session or week step:
+ * each point's `startMs`, the reset instant the last reading of an epoch carries
+ * (`resetAtMs`), and each link's `kind`/`atMs`, which is where the next epoch opens
+ * (`src/ui/usage-step-grid.ts:146-180`). Nothing else in the series can move a
+ * boundary, so nothing else belongs in the key.
+ */
+function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undefined): string {
+  if (series === undefined) return "";
+  let reading = 0;
+  for (const point of series.points) {
+    reading = (reading * 31 + point.startMs + (point.resetAtMs ?? 0)) % 2_147_483_647;
+  }
+  for (const link of series.links) {
+    // Only a boundary link opens an epoch, and only it carries the instant
+    // (`UsageLink`, `src/contracts/usage.ts:103-106`).
+    if (link.kind !== "boundary") continue;
+    reading = (reading * 31 + (link.atMs ?? 0)) % 2_147_483_647;
+  }
+  return `${series.points.length}:${series.links.length}:${reading}`;
+}
+
+/**
  * A digest of everything the figure is drawn from, so a frame that changes nothing
  * keeps the image it has.
  *
@@ -286,6 +311,11 @@ export function chartVersion(input: UsageStepChartViewInput): string {
     input.mode,
     input.range,
     input.nowMs,
+    // The grid's own boundaries: a five-hour or weekly window's recorded epochs decide
+    // where a session or week step opens and closes (`src/ui/usage-step-grid.ts:226-260`,
+    // `:295-336`), and a payload that moved only them drew a different figure.
+    epochDigest(input.sessions),
+    epochDigest(input.weeks),
     size === undefined ? "" : `${size.width}x${size.height}`,
     Object.values(input.palette).join(","),
     input.runway === undefined
