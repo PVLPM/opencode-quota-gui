@@ -368,7 +368,7 @@ export function offsetSpansFingerprint(
  * for data that has moved, or free one before its replacement is on screen: the
  * host draws what the render returns, so the frame that swaps images still has to
  * have one to draw (`Images.Release` frees an image "once nothing draws it",
- * `opencode.d.ts:10699`).
+ * `opencode.d.ts:10700-10701`).
  */
 export interface SvgChartImages {
   /**

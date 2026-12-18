@@ -34,7 +34,7 @@
  * The image is released when a new one replaces it, and the replacement is created
  * first: the host draws what the render returns, so the frame that swaps images
  * still has one to draw. `Images.Release` frees an image "once nothing draws it"
- * (`opencode.d.ts:10699`), which is why the release follows the swap and not the
+ * (`opencode.d.ts:10700-10701`), which is why the release follows the swap and not the
  * other way round.
  */
 import type { UtcOffsetSpan } from "../../../contracts/dashboard.js";
