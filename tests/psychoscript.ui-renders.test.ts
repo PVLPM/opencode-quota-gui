@@ -36,8 +36,10 @@ import type {
   SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
+import type { CardId, RowId } from "../src/contracts/identity.js";
 import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
-import type { UsageActivitySnapshot } from "../src/contracts/usage.js";
+import type { UsageActivitySnapshot, UsageSnapshot } from "../src/contracts/usage.js";
+import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
 import { createDataTokens } from "../src/psychoscript/data/tokens.js";
 import { createSurface } from "../src/psychoscript/ui/surface.js";
@@ -46,6 +48,7 @@ import type {
   CacheObserverModelMismatch,
   CacheObserverRuntime,
 } from "../src/shared/cache-observer-runtime.js";
+import { createFakeTheme, themeAnswers } from "./helpers/psychoscript-theme.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 /* The fake view ------------------------------------------------------------- */
@@ -346,6 +349,76 @@ const ACTIVITY: UsageActivitySnapshot = {
   importedActivity: [],
 };
 
+/**
+ * The Usage tab's own history: one account, one five-hour window with two
+ * readings. The window's row key names a five-hour window, so its plot is read
+ * per reading (`src/ui/usage-window-kind.ts:72-78`).
+ */
+const USAGE: UsageSnapshot = {
+  generatedAtMs: 1_700_000_000_000,
+  range: "current",
+  timeZone: "UTC",
+  span: { startMs: 1_699_000_000_000, endMs: 1_700_000_000_000 },
+  accounts: [
+    {
+      accountKey: "openai" as CardId,
+      providerId: "openai",
+      providerLabel: "OpenAI",
+      planLabel: "Plus",
+      source: "opencode-poll",
+      windows: [
+        {
+          rowId: "openai#window:five_hour" as RowId,
+          label: "5h session",
+          measurement: "provider-observed",
+          axis: { startMs: 1_699_900_000_000, endMs: 1_700_000_000_000 },
+          coverage: { observedMs: 100_000_000, sampleCount: 2 },
+          points: [
+            {
+              startMs: 1_699_900_000_000,
+              endMs: 1_699_940_000_000,
+              remainingPercent: 80,
+              sampleCount: 1,
+              source: "opencode-poll",
+            },
+            {
+              startMs: 1_699_960_000_000,
+              endMs: 1_700_000_000_000,
+              remainingPercent: 62,
+              sampleCount: 1,
+              source: "opencode-poll",
+            },
+          ],
+          links: [{ kind: "observed" }],
+          intervals: [
+            {
+              fromPoint: 0,
+              toPoint: 1,
+              startMs: 1_699_940_000_000,
+              endMs: 1_699_960_000_000,
+              previousRemainingPercent: 80,
+              currentRemainingPercent: 62,
+              link: "observed",
+              burnPercentPoints: 18,
+              attributedBurnPercentPoints: 0,
+              unattributedBurnPercentPoints: 18,
+              activity: [],
+            },
+          ],
+          totals: {
+            observedBurnPercentPoints: 18,
+            attributedBurnPercentPoints: 0,
+            unattributedBurnPercentPoints: 18,
+          },
+          breakdown: [],
+        },
+      ],
+    },
+  ],
+  models: [],
+  imports: [],
+};
+
 /** The quota answer the session header draws and the panel's tab lists. */
 const QUOTA: QuotaSnapshot = {
   generatedAtMs: 1_700_000_000_000,
@@ -476,6 +549,12 @@ function createHarness(
     /** `Sessions.Open()`'s ids: the sessions of open tabs, which no reveal reads. */
     readonly opened?: readonly string[];
     readonly session?: Partial<SessionSnapshot>;
+    /** The project the drilldown opens, merged over the matching fixture. */
+    readonly project?: Partial<ProjectSnapshot>;
+    /** The Usage tab's own history answer, merged over the matching fixture. */
+    readonly usage?: Partial<UsageSnapshot>;
+    /** The Usage tab's recorded activity, merged over the matching fixture. */
+    readonly activity?: Partial<UsageActivitySnapshot>;
     /** `System.UtcOffset`: the fallback a payload without a table falls back to. */
     readonly windowOffset?: number;
     readonly quota?: Partial<QuotaSnapshot>;
@@ -485,6 +564,11 @@ function createHarness(
     readonly reconnects?: () => number;
     /** The window's render-time clock; the quota answer's instant by default. */
     readonly clock?: { now(): number };
+    /**
+     * The host's chart services. A window given both draws its charts; one
+     * given neither draws none, which is every other test's host.
+     */
+    readonly charts?: { readonly theme: unknown; readonly images: unknown };
     /**
      * Reads held open until `release()` is called, by method. A held read stays
      * in flight, which is how a test sees the stale mark between a reconnect
@@ -529,11 +613,23 @@ function createHarness(
           ? GROUPS_MODEL
           : GROUPS_PROVIDER;
       case "project":
-        return PROJECT;
+        return { ...PROJECT, ...(options.project ?? {}) };
       case "session":
         return { ...SESSION, ...(options.session ?? {}) };
-      case "usageActivity":
-        return ACTIVITY;
+      case "usage": {
+        // The read is keyed by the tab's own range, and the payload echoes it;
+        // a fixture that ignored the input would be another range's answer.
+        const range = (input as { range?: UsageSnapshot["range"] } | undefined)?.range;
+        return { ...USAGE, ...(options.usage ?? {}), ...(range === undefined ? {} : { range }) };
+      }
+      case "usageActivity": {
+        const range = (input as { range?: UsageActivitySnapshot["range"] } | undefined)?.range;
+        return {
+          ...ACTIVITY,
+          ...(options.activity ?? {}),
+          ...(range === undefined ? {} : { range }),
+        };
+      }
       default:
         return undefined;
     }
@@ -615,6 +711,9 @@ function createHarness(
     // The zone seam: a fixture that carries no offset table is formatted with the
     // window's own offset, which is what `System.UtcOffset` supplies in production.
     windowOffset: () => options.windowOffset ?? 0,
+    ...(options.charts === undefined
+      ? {}
+      : { theme: options.charts.theme, images: options.charts.images }),
     // The strip's render-time clock: 1.4.0 read `Date.now()` on every render, and
     // the harness starts that clock at the fixture's own quota instant so every
     // other test's countdown stays what the payload describes. `clock` moves it.
@@ -713,6 +812,23 @@ function textsOf(node: unknown, found: string[] = []): string[] {
   if (!isNode(node)) return found;
   if (node.kind === "text" && typeof node.args[0] === "string") found.push(node.args[0]);
   for (const arg of node.args) textsOf(arg, found);
+  return found;
+}
+
+/** Every region's accessible name in a tree, in draw order. */
+function regionsOf(node: unknown, found: string[] = []): string[] {
+  if (Array.isArray(node)) {
+    for (const child of node) regionsOf(child, found);
+    return found;
+  }
+  if (!isNode(node)) return found;
+  for (const arg of node.args) {
+    if (typeof arg !== "object" || arg === null) continue;
+    if ((arg as { role?: unknown }).role !== "region") continue;
+    const label = (arg as { label?: unknown }).label;
+    if (typeof label === "string") found.push(label);
+  }
+  for (const arg of node.args) regionsOf(arg, found);
   return found;
 }
 
@@ -1181,8 +1297,15 @@ describe("the dates the panel draws", () => {
   });
 
   it("labels a usage bucket as v1.4.0's chart did, in the payload's zone", async () => {
-    const harness = createHarness({ usage: usageWithTable() });
-    showTab(harness, "usage");
+    // The project level still draws the home answer's usage table; the Usage tab
+    // now draws the stored quota history instead (`74e8fcfd:src/ui/views/project.tsx:58-64`).
+    const harness = createHarness(
+      { projects: [PROJECT_ACTIVITY] },
+      {},
+      { project: { usage: usageWithTable() } },
+    );
+    showTab(harness, "analytics");
+    press(await renderPanelSettled(harness), "Open this project");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     const texts = textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS));
@@ -1250,11 +1373,15 @@ describe("the dates the panel draws", () => {
     // No `utcOffsets`: a server older than the field. The window runs two hours
     // ahead, which is a date label neither UTC nor the payload's own zone gives.
     const harness = createHarness(
-      { usage: { ...usageWithTable(), utcOffsets: undefined } },
+      { projects: [PROJECT_ACTIVITY] },
       {},
-      { windowOffset: 7200 },
+      {
+        windowOffset: 7200,
+        project: { usage: { ...usageWithTable(), utcOffsets: undefined } },
+      },
     );
-    showTab(harness, "usage");
+    showTab(harness, "analytics");
+    press(await renderPanelSettled(harness), "Open this project");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     // Three frames: one report, because a server that never sends a table is one fact.
@@ -1704,7 +1831,8 @@ describe("the panel's navigation", () => {
 
   it("draws the Analytics range only where it scopes the route", async () => {
     const harness = createHarness({ projects: [PROJECT_ACTIVITY] });
-    // Quota and Usage are not range-scoped, so neither draws the selector
+    // Quota is not range-scoped and Usage carries its own vocabulary in that
+    // place, so neither draws the Analytics selector
     // (`74e8fcfd:src/ui/routing.ts:235-237`).
     expect(hasControl(await renderPanelSettled(harness), "range")).toBe(false);
     showTab(harness, "usage");
@@ -1780,6 +1908,169 @@ describe("the panel's navigation", () => {
     expect(nodesOf(detail, "virtualList")).toEqual([]);
     expect(nodesOf(detail, "loader")).toEqual([]);
     expect(textsOf(detail)).toEqual(["Quota & Usage"]);
+  });
+});
+
+/* The Usage tab's body ------------------------------------------------------- */
+
+/**
+ * The host's `Images`, with the live count the chart registry promises to bound.
+ *
+ * A chart figure is decoded once per payload and freed when nothing draws it, so
+ * the count this service has handed out minus the count it was told to release is
+ * the images the window is holding right now. A card that left the frame without
+ * giving its figure back shows up here as one too many.
+ */
+function countingImages() {
+  let next = 0;
+  const created: { id: number }[] = [];
+  const released: { id: number }[] = [];
+  return {
+    service: {
+      FromSvg(_svg: string): { id: number } {
+        next += 1;
+        const image = { id: next };
+        created.push(image);
+        return image;
+      },
+      Release(image: unknown): void {
+        released.push(image as { id: number });
+      },
+    },
+    created,
+    released,
+    live: () => created.length - released.length,
+  };
+}
+
+/** The Usage legend, word for word (`74e8fcfd:src/ui/views/usage.tsx:13-24`). */
+const USAGE_LEGEND = [
+  "Monitored usage is the consumption observed within the displayed period.",
+  "Tokens and cost are recorded provider activity; API-equivalent cost is not the charge.",
+  "Dots mark each step's latest reading — one per five-hour session, week or month on a long window — the tooltip names a monitoring gap, amber dashes project runway, green marks a reset.",
+];
+
+describe("the Usage tab's cards", () => {
+  it("draws one account card with 1.4.0's identity, window and legend", async () => {
+    const harness = createHarness();
+    showTab(harness, "usage");
+    const tree = await renderPanelSettled(harness);
+    const texts = textsOf(tree);
+
+    // The tab's own section, the account's card, then the window's named
+    // section (`74e8fcfd:src/ui/views/usage.tsx:78-125`,
+    // `74e8fcfd:src/ui/components/usage-window-chart.tsx:420-430`).
+    expect(regionsOf(tree)).toEqual(["Usage", "OpenAI", "5h session"]);
+    // The identity line, its plan tail, and the window's own header: the name,
+    // then the latest balance (`74e8fcfd:src/ui/components/usage-window-chart.tsx:420-460`).
+    const order = ["OpenAI", "· Plus", "5h session", "62% remaining", "Monitored 18% usage"];
+    const positions = order.map((text) => texts.indexOf(text));
+    expect(positions.every((index) => index >= 0)).toBe(true);
+    expect([...positions].sort((left, right) => left - right)).toEqual(positions);
+
+    // The one legend below every card, never one per card.
+    for (const sentence of USAGE_LEGEND)
+      expect(texts.filter((text) => text === sentence)).toHaveLength(1);
+    // The card's model breakdown is 1.4.0's `<details>`, closed until pressed
+    // (`74e8fcfd:src/ui/components/usage-account.tsx:209-247`).
+    expect(texts.filter((text) => text === "Usage breakdown")).toHaveLength(1);
+    expect(texts).not.toContain("gpt-5");
+    press(tree, "Usage breakdown");
+    const open = renderPanel(harness.surface, harness.view, PANEL_PROPS);
+    expect(textsOf(open)).toContain("gpt-5");
+    press(open, "Usage breakdown");
+    expect(textsOf(renderPanel(harness.surface, harness.view, PANEL_PROPS))).not.toContain("gpt-5");
+    // And the empty states the account keeps out of the way.
+    expect(texts).not.toContain(
+      "No usage history has been collected yet. Open Quota and let the existing provider poll record observations.",
+    );
+    expect(texts).not.toContain("No quota windows have been observed for this account yet.");
+    expect(texts).not.toContain(
+      "Usage history could not be read. Existing observations are unavailable until the history database is readable again.",
+    );
+  });
+
+  it("draws the Usage range selector in 1.4.0's words, order and default", async () => {
+    const harness = createHarness();
+    showTab(harness, "usage");
+    const tree = await renderPanelSettled(harness);
+
+    const range = controlOf(tree, "usage-range");
+    // 1.4.0 named it "Usage range" and drew it on that route alone
+    // (`74e8fcfd:src/native/panel.tsx:336-355`).
+    expect(range.label).toBe("Usage range");
+    expect(range.items?.map((item) => item.id)).toEqual([...USAGE_RANGE_KEYS]);
+    expect(range.items?.map((item) => item.label)).toEqual([
+      "Current",
+      "24h",
+      "7d",
+      "30d",
+      "Lifetime",
+    ]);
+    // `/usage` without a range read `current` (`74e8fcfd:src/ui/routing.ts:105-107`).
+    expect(range.value).toBe("current");
+
+    pick(tree, "usage-range", "30d");
+    expect(harness.surface.router.usageRange()).toBe("30d");
+    const reranged = await renderPanelSettled(harness);
+    expect(controlOf(reranged, "usage-range").value).toBe("30d");
+    // The tab's two reads, over the range it names, and nothing the Analytics
+    // range scopes (`74e8fcfd:src/ui/routes.tsx:486-495`, `:572-581`).
+    expect(harness.requests()).toContain('usage:{"range":"30d"}');
+    expect(harness.countOf("home")).toBe(1);
+    expect(harness.countOf("groups")).toBe(0);
+
+    // Off the tab neither selector stands in for the other.
+    showTab(harness, "quota");
+    const quota = await renderPanelSettled(harness);
+    expect(hasControl(quota, "usage-range")).toBe(false);
+    expect(hasControl(quota, "range")).toBe(false);
+    showTab(harness, "analytics");
+    const analytics = await renderPanelSettled(harness);
+    expect(hasControl(analytics, "usage-range")).toBe(false);
+    expect(controlOf(analytics, "range").label).toBe("Time range");
+  });
+
+  it("keeps one live chart image per drawn placement, through a range change and a card's disappearance", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    // The answer a re-read returns: the test moves it to make a card leave.
+    const usageFixture: Partial<UsageSnapshot> = {};
+    const harness = createHarness(
+      {},
+      {},
+      { charts: { theme, images: images.service }, usage: usageFixture },
+    );
+    showTab(harness, "usage");
+    let tree = await renderPanelSettled(harness);
+
+    // One account, one quota window: one placement, one figure.
+    let placements = nodesOf(tree, "surface").length;
+    expect(placements).toBe(1);
+    expect(images.created).toHaveLength(placements);
+    expect(images.live()).toBe(placements);
+
+    // The chart the range change draws is a new figure for the same placement:
+    // the card stays, its image is replaced, and the one it replaced is freed.
+    pick(tree, "usage-range", "24h");
+    tree = await renderPanelSettled(harness);
+    expect(harness.requests()).toContain('usage:{"range":"24h"}');
+    placements = nodesOf(tree, "surface").length;
+    expect(placements).toBe(1);
+    expect(images.created.length).toBeGreaterThan(1);
+    expect(images.live()).toBe(placements);
+
+    // The account leaves the answer: the card that owns the figure leaves the
+    // frame, and the sweep at that frame's end gives the image back.
+    usageFixture.accounts = [];
+    harness.tokens.invalidate({ topic: "quota.changed", scope: "usage-history", at: 1 });
+    tree = await renderPanelSettled(harness);
+    expect(textsOf(tree)).toContain(
+      "No usage history has been collected yet. Open Quota and let the existing provider poll record observations.",
+    );
+    placements = nodesOf(tree, "surface").length;
+    expect(placements).toBe(0);
+    expect(images.live()).toBe(0);
   });
 });
 
@@ -2068,34 +2359,49 @@ describe("the topbar's reconnect rule", () => {
   });
 });
 
-describe("the stale mark follows the home answer a route draws", () => {
-  it("keeps Usage marked until the home answer after a reconnect lands", async () => {
+describe("the stale mark follows the answers a route draws", () => {
+  it("keeps Usage marked until its own history read after a reconnect lands", async () => {
     let reconnects = 0;
     const harness = createHarness({}, {}, { reconnects: () => reconnects });
     showTab(harness, "usage");
     let tree = await renderPanelSettled(harness);
     expect(textsOf(tree)).not.toContain("Data may be stale");
 
-    // The stream returns while the Usage body's home answer is held: settings
-    // and health land under the new generation, the home answer does not.
+    // The stream returns while the Usage tab's history read is held: settings
+    // and health land under the new generation, the history answer does not.
     reconnects = 1;
-    harness.hold("home");
+    harness.hold("usage");
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
     // 1.4.0's Usage route reported its own read after a reconnect
-    // (`74e8fcfd:src/ui/routes.tsx:583-587`); the read behind today's body is
-    // the home answer, so its freshness is what the mark follows.
+    // (`74e8fcfd:src/ui/routes.tsx:584-586`).
     expect(textsOf(tree)).toContain("Data may be stale");
 
     // The answer asked for under the new generation lands: the mark goes.
-    harness.release("home");
+    harness.release("usage");
     await harness.settleReads();
     tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);
     expect(textsOf(tree)).not.toContain("Data may be stale");
-    // The home answer is chrome as well as this body's: coverage grew, the
-    // request count did not (one for the first frame, one after the reconnect).
-    expect(harness.countOf("home")).toBe(2);
+    // The history read is the tab's own: one for the first frame, one after the
+    // reconnect, and no second request for the chrome that also renders.
+    expect(harness.countOf("usage")).toBe(2);
+  });
+
+  it("marks Analytics from the home payload's own stale flag, as its route did", async () => {
+    const harness = createHarness({ stale: true });
+    showTab(harness, "analytics");
+    // `74e8fcfd:src/ui/routes.tsx:730`: the Analytics route reported the home
+    // payload's `stale` flag itself.
+    expect(textsOf(await renderPanelSettled(harness))).toContain("Data may be stale");
+  });
+
+  it("marks Analytics from the home payload's usage half, as its route did", async () => {
+    const harness = createHarness({ stale: false, usage: { ...HOME.usage, stale: true } });
+    showTab(harness, "analytics");
+    // The same sentence, from the second flag that route read
+    // (`74e8fcfd:src/ui/routes.tsx:730`).
+    expect(textsOf(await renderPanelSettled(harness))).toContain("Data may be stale");
   });
 
   it("keeps Analytics marked until the home answer after a reconnect lands", async () => {
@@ -2123,15 +2429,16 @@ describe("the stale mark follows the home answer a route draws", () => {
     expect(harness.countOf("home")).toBe(2);
   });
 
-  it("marks Usage when a home refresh did not land", async () => {
-    const harness = createHarness({}, {}, { failingAfterFirstAnswer: ["home"] });
+  it("marks Usage when its history refresh did not land", async () => {
+    const harness = createHarness({}, {}, { failingAfterFirstAnswer: ["usage"] });
     showTab(harness, "usage");
     let tree = await renderPanelSettled(harness);
     expect(textsOf(tree)).not.toContain("Data may be stale");
 
-    // The kept home answer is what Usage draws; a refresh that did not land
-    // leaves that answer stale (`src/psychoscript/ui/state.ts`).
-    harness.surface.retry();
+    // A local history change is what asks the tab's charts again; the kept
+    // answer is what the body draws, and the failed refresh leaves the read
+    // failed (`src/psychoscript/ui/state.ts`).
+    harness.tokens.invalidate({ topic: "quota.changed", scope: "usage-history", at: 1 });
     renderPanel(harness.surface, harness.view, PANEL_PROPS);
     await harness.settleReads();
     tree = renderPanel(harness.surface, harness.view, PANEL_PROPS);

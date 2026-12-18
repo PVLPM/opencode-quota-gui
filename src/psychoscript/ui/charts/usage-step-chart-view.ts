@@ -38,8 +38,23 @@
  * other way round.
  */
 import type { UtcOffsetSpan } from "../../../contracts/dashboard.js";
-import type { UsageWindowSeries } from "../../../contracts/usage.js";
+import type {
+  UsageActivityIntervalTotals,
+  UsageActivityWindowTotals,
+  UsageWindowSeries,
+} from "../../../contracts/usage.js";
 import { formatClock, formatDay, type ZoneOffset } from "../../../shared/date-format.js";
+import { formatExactCount } from "../../../shared/number-format.js";
+import { mergeUsageIntervalActivity } from "../../../ui/usage-chart-activity.js";
+import {
+  activityCostText,
+  activityIntervalTokens,
+  activityModelLines,
+  activityTokenTotal,
+  observedChangeText,
+  type UsageActivityCardState,
+  usageActivityStateText,
+} from "../../../ui/usage-model-no-intl.js";
 import type {
   UsageDisplayMode,
   UsageStepGeometry,
@@ -105,6 +120,21 @@ export interface UsageStepChartViewInput extends UsageStepChartInput {
    * offsets themselves rather than by a walk that has to find them.
    */
   utcOffsets?: readonly UtcOffsetSpan[];
+  /**
+   * This card's recorded activity for this window, when the enrichment answered.
+   *
+   * It never changes the figure: the image is built from the history alone. It
+   * changes the readout the inspected step draws, which v1.4.0's tooltip read
+   * from the same payload (`74e8fcfd:src/ui/components/usage-window-chart.tsx:320-337`,
+   * `:662-701`).
+   */
+  activityWindow?: UsageActivityWindowTotals;
+  /**
+   * The state of that enrichment for this card: a step with no matched interval
+   * names it when the read failed, was never recorded, or is still loading
+   * (`74e8fcfd:src/ui/components/usage-window-chart.tsx:345-350`).
+   */
+  activityState?: UsageActivityCardState;
 }
 
 export interface UsageStepChartView {
@@ -178,21 +208,20 @@ function percentText(remainingPercent: number, mode: UsageDisplayMode): string {
 }
 
 /**
- * `−16%` of the allowance, or `+16%` when the plot is read as used: the direction
- * follows the display mode, because one burn raises Used and lowers Remaining. A
- * tenth survives and a trailing zero does not, which is `observedChangeText`
- * (`src/ui/usage-model.ts:44-56`) spelled out here rather than imported, because
- * that module reaches `format.ts` and through it `Intl`.
+ * The change one inspected step draws, when it measured a loss.
+ *
+ * `observedChangeText` is 1.4.0's own formatter
+ * (`src/ui/usage-model-no-intl.ts:56-64`), and it is called only for a positive
+ * burn, which is the row's own condition
+ * (`74e8fcfd:src/ui/components/usage-window-chart.tsx:651-657`): a zero or an
+ * incomparable step reports no change at all.
  */
 function changeText(burnPercentPoints: number | null, mode: UsageDisplayMode): string | undefined {
-  if (burnPercentPoints === null || !Number.isFinite(burnPercentPoints)) return undefined;
-  const rounded = Number(burnPercentPoints.toFixed(1));
-  const magnitude = `${rounded === 0 ? 0 : rounded}`;
-  if (magnitude === "0") return "0%";
-  return mode === "used" ? `+${magnitude}%` : `−${magnitude}%`;
+  if (burnPercentPoints === null || !(burnPercentPoints > 0)) return undefined;
+  return observedChangeText(burnPercentPoints, mode);
 }
 
-/** The step's own state, when it is not simply observed (`usage-window-chart.tsx:81-97`). */
+/** The step's own state, when it is not simply observed (`usage-window-chart.tsx:75-88`). */
 function stateText(step: UsageTimeStep): string | undefined {
   if (step.kind === "observed") return undefined;
   if (step.kind === "unobserved") return "Monitoring gap";
@@ -206,6 +235,82 @@ function stateText(step: UsageTimeStep): string | undefined {
     default:
       return "Uncertain boundary";
   }
+}
+
+/**
+ * The step's recorded totals, summed from the intervals that close in it.
+ *
+ * Entries are matched by the plotted interval's own own bounds first, because
+ * the chart and the enrichment are two reads generated moments apart — a list
+ * that shifted between them proves nothing about what this step recorded
+ * (`74e8fcfd:src/ui/components/usage-window-chart.tsx:320-334`).
+ */
+function stepActivity(
+  input: UsageStepChartViewInput,
+  step: UsageTimeStep,
+  index: number,
+): UsageActivityIntervalTotals | undefined {
+  const activityWindow = input.activityWindow;
+  if (activityWindow === undefined) return undefined;
+  const entries: UsageActivityIntervalTotals[] = [];
+  for (const ordinal of step.intervalIndexes) {
+    const totals = activityWindow.intervals.find((entry) => entry.index === ordinal);
+    if (totals === undefined) continue;
+    const plotted = input.window.intervals[ordinal];
+    if (plotted === undefined) continue;
+    if (plotted.startMs !== totals.startMs || plotted.endMs !== totals.endMs) continue;
+    entries.push(totals);
+  }
+  return mergeUsageIntervalActivity({ entries, span: step, index });
+}
+
+/**
+ * What a step with no matched totals says, in 1.4.0's order of reasons
+ * (`74e8fcfd:src/ui/components/usage-window-chart.tsx:345-350`).
+ *
+ * A state of the read is named; a payload that lists no totals for this window
+ * (its row has no verified billing link) says nothing; a payload whose
+ * intervals do not match this chart's own is never "no activity", because the
+ * mismatch proves nothing about the step.
+ */
+function stepActivityNote(input: UsageStepChartViewInput): string | undefined {
+  const state = input.activityState;
+  if (state !== undefined && state !== "recorded") return usageActivityStateText(state);
+  const activityWindow = input.activityWindow;
+  if (activityWindow === undefined || activityWindow.intervals.length === 0) return undefined;
+  return usageActivityStateText("unavailable");
+}
+
+/** Whether a matched totals recorded anything at all (`:336-337`). */
+function stepHasActivity(totals: UsageActivityIntervalTotals): boolean {
+  return totals.stepCount > 0 || activityTokenTotal(totals.tokens, totals.unidentifiedTokens) > 0;
+}
+
+/**
+ * The recorded figures one inspected step adds to the readout: tokens, cost and
+ * the per-model lines 1.4.0's tooltip printed (`:662-701`). Recorded quantities
+ * only — no share of the observed change is named or implied (D7.2).
+ */
+function activityNodes(totals: UsageActivityIntervalTotals): UiNode[] {
+  if (!stepHasActivity(totals)) return [ui.text("No recorded activity", NOTE, { key: "none" })];
+  const lines = activityModelLines(totals);
+  return [
+    ui.text("Recorded tokens", NOTE, { key: "tokens-label" }),
+    ui.text(activityIntervalTokens(totals), HINT, {
+      key: "tokens",
+      help: formatExactCount(activityTokenTotal(totals.tokens, totals.unidentifiedTokens)),
+    }),
+    ui.text("API equivalent", NOTE, { key: "cost-label" }),
+    ui.text(activityCostText(totals.tokens, totals.incomplete), HINT, { key: "cost" }),
+    ...lines.models.map((line, index) => ui.text(line, HINT, { key: `model-${index}` })),
+    ...(lines.more === undefined ? [] : [ui.text(lines.more, NOTE, { key: "more" })]),
+    ...(lines.unidentified === undefined
+      ? []
+      : [ui.text(lines.unidentified, NOTE, { key: "unidentified" })]),
+    ...(lines.upperBound === undefined
+      ? []
+      : [ui.text(lines.upperBound, NOTE, { key: "upper-bound" })]),
+  ];
 }
 
 /**
@@ -236,7 +341,7 @@ function ariaValueText(
   ];
   const burn = step.burnPercentPoints;
   const change = changeText(burn, mode);
-  if (burn !== null && burn > 0 && change !== undefined) {
+  if (change !== undefined) {
     parts.push(`observed change ${change} of the allowance`);
   }
   parts.push(stateText(step) ?? "Observed");
@@ -408,15 +513,20 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
   const readout = (
     chart: UsageStepChart,
     step: UsageTimeStep,
-    offsetAt: ZoneOffset,
-    mode: UsageDisplayMode,
+    index: number,
+    input: UsageStepChartViewInput,
   ): UiNode => {
-    const change = changeText(step.burnPercentPoints, mode);
+    const change = changeText(step.burnPercentPoints, input.mode);
     const state = stateText(step);
+    const totals = stepActivity(input, step, index);
+    const note = totals === undefined ? stepActivityNote(input) : undefined;
     return ui.row(READOUT, [
-      ui.text(stepTimeText(step, chart.geometry, offsetAt), LABEL),
-      ui.text(percentText(step.remainingPercent, mode), VALUE_LINE),
+      ui.text(stepTimeText(step, chart.geometry, input.offsetAt), LABEL),
+      ui.text(percentText(step.remainingPercent, input.mode), VALUE_LINE),
+      change === undefined ? null : ui.text("Change of allowance", NOTE),
       change === undefined ? null : ui.text(change, HINT),
+      ...(totals === undefined ? [] : activityNodes(totals)),
+      note === undefined ? null : ui.text(note, NOTE),
       state === undefined ? null : ui.text(state, NOTE),
     ]);
   };
@@ -462,7 +572,7 @@ export function createUsageStepChartView(options: UsageStepChartViewOptions): Us
           ? ui.text("No history in this range.", NOTE)
           : step === undefined
             ? null
-            : readout(chart, step, input.offsetAt, input.mode),
+            : readout(chart, step, active as number, input),
       ]);
     },
     dispose() {

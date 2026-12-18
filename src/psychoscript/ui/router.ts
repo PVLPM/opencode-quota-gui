@@ -259,8 +259,8 @@ export interface RouteReads {
    * The answers the drawn route's own body is built from.
    *
    * A chrome answer is listed only on a route whose body draws it too: the
-   * Usage body and the Analytics level's projects list are the home answer's,
-   * so those two routes list it beside how every route's chrome reads it.
+   * Analytics level's projects list is the home answer's, so that route lists
+   * it beside how every route's chrome reads it.
    *
    * It is the same decision `ensure` makes, read rather than acted on: the
    * panel's memo versions the body on it and its topbar asks those answers
@@ -268,6 +268,18 @@ export interface RouteReads {
    * could come to disagree with what the route actually draws.
    */
   answer(): readonly TopicRead<unknown>[];
+  /**
+   * The reads the drawn route's body draws but whose freshness it does not report.
+   *
+   * v1.4.0's Usage route read the shared quota query for its charts' runway
+   * (`74e8fcfd:src/ui/routes.tsx:496-512`) and its recorded activity as a second
+   * read (`:489-495`), and reported only its own history payload to the shell
+   * (`:583-587`), so those answers are started and versioned like the route's
+   * own while the stale mark stays the answers above. The panel's memo versions
+   * the body on these too, because the runway and the recorded figures they
+   * carry are drawn.
+   */
+  support(): readonly TopicRead<unknown>[];
 }
 
 export interface RouteReadsOptions {
@@ -290,6 +302,9 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
   /** Whether the frame before this one was drawn while the tab was visible. */
   let wasVisible = false;
 
+  /** The Usage range the reads below were last started for. */
+  let askedUsageRange: UsageRangeKey | undefined;
+
   /**
    * The answers one route's own body draws.
    *
@@ -297,9 +312,10 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
    * route: the settings file the masthead's Web mark comes from, and the health
    * answer the build badge reports. `readSet` lists those for every route; they
    * are not repeated here. The home answer is chrome too — the status line
-   * reports it on every route — but the Usage body and the Analytics level's
-   * projects list also draw it (`panel.ts:1410`, `:583`), so those routes list
-   * it here: the stale mark follows the answer their body actually draws.
+   * reports it on every route — but the Analytics level's projects list also
+   * draws it (`panel.ts:646-687`, `:685`), so that route lists it here: the
+   * stale mark follows the answer their body actually draws
+   * (`panel.ts:1417`).
    */
   function answerSet(): readonly TopicRead<unknown>[] {
     const route = router.route();
@@ -317,8 +333,11 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
         // The session's own totals, then the recorded activity its page ends with.
         return [reads.session(route.sessionId), reads.usageActivity];
       case "usage":
-        // Usage is the home answer's usage half and nothing else yet.
-        return [reads.home];
+        // The tab's stored history over its own range
+        // (`74e8fcfd:src/ui/routes.tsx:487`). Its recorded activity is drawn
+        // too, but its freshness is reported inside the cards rather than to
+        // the shell, so it is a support read below.
+        return [reads.usage(route.usageRange)];
       default:
         // The two detail pages draw nothing yet.
         return [];
@@ -326,15 +345,37 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
   }
 
   /**
-   * The reads one route's frame draws: the chrome's three, then the route's own.
+   * The answers a route's body draws without reporting their freshness.
    *
-   * The home answer can be both — it is the chrome's status line and, on Usage
-   * and Analytics, the body's own — so the list is deduplicated: coverage grows,
+   * The Usage tab has two. The quota cards its charts project runway from are
+   * read on that route directly (`74e8fcfd:src/ui/routes.tsx:496-512`), while its
+   * own stale report named the history read alone (`:583-587`). The recorded
+   * activity is the same case: 1.4.0's enrichment failure marked the cards and
+   * their tooltips, never the shell (`:493-495`, `:605-610`), and it started
+   * only once the charts had their own payload (`:574`).
+   */
+  function supportSet(): readonly TopicRead<unknown>[] {
+    const route = router.route();
+    if (route.name !== "usage") return [];
+    const history = reads.usage(route.usageRange);
+    const next: TopicRead<unknown>[] = [reads.quota];
+    if (history.data()?.range === route.usageRange) {
+      next.push(reads.usageActivityFor(route.usageRange));
+    }
+    return next;
+  }
+
+  /**
+   * The reads one route's frame draws: the chrome's three, then the route's own
+   * answers and the answers it draws quietly.
+   *
+   * The home answer can be both — it is the chrome's status line and, on
+   * Analytics, the body's own — so the list is deduplicated: coverage grows,
    * the request count does not.
    */
   function readSet(): readonly TopicRead<unknown>[] {
     const next: TopicRead<unknown>[] = [reads.health, reads.home, reads.settings];
-    for (const read of answerSet()) {
+    for (const read of [...answerSet(), ...supportSet()]) {
       if (!next.includes(read)) next.push(read);
     }
     return next;
@@ -362,6 +403,20 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
       if (askedRange !== undefined && askedRange !== range) reads.restartRange();
       askedRange = range;
 
+      // The Usage tab's range is a second vocabulary and restarts only that
+      // tab's reads (`74e8fcfd:src/ui/routing.ts:98-107`). Off the tab there is
+      // nothing to compare: a route it opens falls back to its own default.
+      const route = router.route();
+      const usageRange = route.name === "usage" ? route.usageRange : undefined;
+      if (
+        usageRange !== undefined &&
+        askedUsageRange !== undefined &&
+        askedUsageRange !== usageRange
+      ) {
+        reads.restartUsageRange();
+      }
+      askedUsageRange = usageRange;
+
       const next = readSet();
       // A route change abandons what the place the panel left behind was still
       // waiting for: that answer belongs to a view nothing draws any more.
@@ -373,5 +428,6 @@ export function createRouteReads(options: RouteReadsOptions): RouteReads {
     },
 
     answer: answerSet,
+    support: supportSet,
   };
 }

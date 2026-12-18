@@ -17,6 +17,7 @@ import type { AnalyticsDimension, UtcOffsetSpan } from "../../contracts/dashboar
 import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
 import type { GuiData } from "../data/index.js";
+import { type ChartHost, type ChartView, createChartHost } from "./charts/chart-host.js";
 import { type ChartPalettes, createChartPalette } from "./charts/chart-palette.js";
 import { createRouteReads, createRouter, type RouteReads, type Router } from "./router.js";
 import {
@@ -43,8 +44,10 @@ const ZONE_MISSING =
  * (`./charts/usage-step-chart-view.ts:86-91`) — plus the palette every frame hands
  * it, so a panel builds its views from one object and no view reaches a service
  * itself. The views' own lifetime is `createChartHost`'s
- * (`./charts/chart-host.ts`): which placements exist is the frame's answer, never
- * the window's, so the panel owns that registry and this surface owns the inks.
+ * (`./charts/chart-host.ts`): which placements exist is the frame's answer, so
+ * the panel asks for the keys it draws and sweeps at the end of that frame, and
+ * this surface holds the registries beside the inks and releases both with the
+ * window.
  */
 export interface ChartWorkspace {
   /** The host's image cache: every figure is one `Images.FromSvg` (`opencode.d.ts:10687`). */
@@ -55,7 +58,25 @@ export interface ChartWorkspace {
   palette(): ChartPalettes;
   /** That snapshot's digest, which a view's version key carries. */
   version(): string;
-  /** Stops following the theme. */
+  /**
+   * The views one family of placements draws, created on first ask.
+   *
+   * It is `createChartHost`'s registry (`./charts/chart-host.ts`): the frame
+   * asks for a placement by its stable key and keeps the view it gets; the
+   * family name only keeps two kinds of placement from sharing one registry.
+   * `create` runs once per family, and the first caller's factory is the one
+   * that answers, because a family draws one kind of view.
+   */
+  host<V extends ChartView>(family: string, create: (key: string) => V): ChartHost<V>;
+  /**
+   * Frees every view no frame asked for since the last call.
+   *
+   * Call it where the frame that asked for those placements ends: a card that
+   * left the snapshot is a key nothing asked for, and its figure is released
+   * here (`./charts/chart-host.ts`).
+   */
+  endFrame(): void;
+  /** Stops following the theme and releases every chart view. */
   dispose(): void;
 }
 
@@ -523,11 +544,29 @@ function createChartWorkspace(
 ): ChartWorkspace | undefined {
   const palettes = createChartPalette({ theme, fire });
   if (palettes === undefined) return undefined;
+  // One registry per family, kept here so it is released with the surface: a
+  // window that goes away leaves no image held by a chart it can no longer
+  // draw (`./charts/chart-host.ts:96-102`).
+  const hosts = new Map<string, ChartHost<ChartView>>();
   return {
     images,
     fire,
     palette: () => palettes.current(),
     version: () => palettes.digest(),
-    dispose: () => palettes.dispose(),
+    host<V extends ChartView>(family: string, create: (key: string) => V): ChartHost<V> {
+      const existing = hosts.get(family);
+      if (existing !== undefined) return existing as unknown as ChartHost<V>;
+      const created = createChartHost<V>({ create });
+      hosts.set(family, created as unknown as ChartHost<ChartView>);
+      return created;
+    },
+    endFrame() {
+      for (const host of hosts.values()) host.sweep();
+    },
+    dispose() {
+      for (const host of hosts.values()) host.dispose();
+      hosts.clear();
+      palettes.dispose();
+    },
   };
 }

@@ -48,6 +48,7 @@ export const loader = element("loader");
 export const segmented = element("segmented");
 export const tooltip = element("tooltip");
 export const progressCircle = element("progressCircle");
+export const surface = element("surface");
 export const settingsList = element("settingsList");
 
 export function settingsRow(props: { readonly id?: string }, control?: unknown): RenderedNode {

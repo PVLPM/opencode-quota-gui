@@ -26,6 +26,7 @@ import type {
   UtcOffsetSpan,
 } from "../../contracts/dashboard.js";
 import { RANGE_KEYS, type RangeKey } from "../../contracts/ranges.js";
+import { isUsageRangeKey, USAGE_RANGE_KEYS, type UsageRangeKey } from "../../contracts/usage.js";
 import {
   formatBucketTick,
   formatTimestampMinutes,
@@ -88,6 +89,7 @@ import {
 } from "./state.js";
 import type { Surface } from "./surface.js";
 import { temporalStripNode } from "./temporal-strip.js";
+import { usageCardsNode } from "./usage-cards.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
@@ -128,6 +130,29 @@ const RANGE_ITEMS: UiSegmentedItem[] = RANGE_KEYS.map((range) => ({
   label: RANGE_TITLES[range],
 }));
 
+/**
+ * The Usage tab's five labels, word for word 1.4.0's `USAGE_RANGE_LABELS`
+ * (`74e8fcfd:src/ui/format.ts:306-312`): the tab's own vocabulary, where
+ * `Current` is a window's running epoch and never an Analytics range.
+ *
+ * The control is the one 1.4.0 drew in the topbar's actions for that route
+ * alone, named and ordered as its `SegmentedControl` was
+ * (`74e8fcfd:src/native/panel.tsx:339-355`).
+ */
+const USAGE_RANGE_TITLES: Readonly<Record<UsageRangeKey, string>> = Object.freeze({
+  current: "Current",
+  "24h": "24h",
+  "7d": "7d",
+  "30d": "30d",
+  lifetime: "Lifetime",
+});
+
+const USAGE_RANGE_ITEMS: UiSegmentedItem[] = USAGE_RANGE_KEYS.map((range) => ({
+  id: range,
+  icon: "outline-rotate-clockwise",
+  label: USAGE_RANGE_TITLES[range],
+}));
+
 const DIMENSION_ITEMS: UiSegmentedItem[] = ANALYTICS_DIMENSIONS.map((dimension) => ({
   id: dimension,
   icon: dimension === "provider" ? "globe" : "models",
@@ -147,7 +172,17 @@ const BACK_ICON = "arrow-left";
 
 const TOP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, grow: 1 });
 const HEAD: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, pad: 10, pb: 4 });
-const RANGE_BAR: UiBoxProps = Object.freeze<UiBoxProps>({ px: 10, pb: 6 });
+/**
+ * The rail the range selector stands on. It is one focus group, so the
+ * segmented control's items are one Tab stop that the arrow keys walk
+ * (`opencode.d.ts:1307-1311`), exactly the roving focus v1.4.0's segmented
+ * control had.
+ */
+const RANGE_BAR: UiFrameProps = Object.freeze<UiFrameProps>({
+  px: 10,
+  pb: 6,
+  focusGroup: true,
+});
 const ROW_MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 14, color: "icon-base" });
 const CARD_MARK: UiIconProps = Object.freeze<UiIconProps>({ size: 16, color: "icon-base" });
 const DETAIL_LINE: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center" });
@@ -484,6 +519,40 @@ function failureNotice(view: View, surface: Surface, message: string, key: strin
     ui.icon("circle-exclamation", ROW_MARK, { tone: "warning" }),
     ui.text(message, NOTE, { grow: 1 }),
     retryButton(surface, view),
+  ]);
+}
+
+/**
+ * A failed Usage history read, with the retry that asks that tab again.
+ *
+ * 1.4.0's Usage route re-ran its own query from the failed state
+ * (`74e8fcfd:src/ui/routes.tsx:594-598`), while the panel's shared Retry
+ * refreshed the settings, the health answer, the quota cards and the Analytics
+ * range and never that query
+ * (`74e8fcfd:src/native/panel-state.ts:284-291`). So this press restarts the
+ * history read and nothing else; the enrichment follows it once the history
+ * answers (`74e8fcfd:src/ui/routes.tsx:574`).
+ */
+function usageFailureNotice(
+  view: View,
+  surface: Surface,
+  read: TopicRead<unknown>,
+  message: string,
+): UiNode {
+  return ui.row(MESSAGE, { key: "usage-failed" }, [
+    ui.icon("circle-exclamation", ROW_MARK, { tone: "warning" }),
+    ui.text(message, NOTE, { grow: 1 }),
+    ui.button({
+      key: "usage-retry",
+      text: "Retry",
+      icon: "refresh",
+      variant: "outline",
+      size: "small",
+      onPress: view.Handler(() => {
+        read.restart();
+        surface.fire();
+      }),
+    }),
   ]);
 }
 
@@ -1396,10 +1465,10 @@ function body(surface: Surface, view: View, narrow: boolean, version: string): U
     case "session":
       return sessionSection(surface, view, version, route);
     case "usage":
-      // Usage is what the home answer lists — the range's buckets — and nothing
-      // else on the panel draws it; a Quota tab that waited for it showed a
+      // Usage reads and draws its own history over its own range, and nothing
+      // else on the panel draws it; a Quota tab that waited for it would show a
       // loader for an answer it does not read.
-      return usageBody(surface, status, version);
+      return usageBody(surface, view, status);
     case "model":
     case "provider":
       // W5 draws these pages; no control in this panel reaches them
@@ -1412,21 +1481,64 @@ function body(surface: Surface, view: View, narrow: boolean, version: string): U
   }
 }
 
-/** The Usage tab: the home answer's buckets, or the read that has not landed. */
-function usageBody(surface: Surface, status: UiNode | null, version: string): UiNode {
-  const data = surface.reads.home.data();
-  if (data === undefined) {
-    return ui.col(SECTION, [
-      status,
-      surface.reads.home.failure() === undefined
-        ? ui.loader({ key: "loading", role: "status", label: "Reading quota…" })
-        : null,
-    ]);
-  }
-  return ui.col(STACK, [
-    status,
-    usageSection(usageView(data.usage, dateLabelOf(surface, data.usage.utcOffsets)), version),
-  ]);
+/**
+ * The Usage tab: the stored history over the tab's own range, or the read that
+ * has not landed.
+ *
+ * The quota answer is read here beside the history because the plots project
+ * their runway from the same card rows (`74e8fcfd:src/ui/routes.tsx:499-511`),
+ * and a payload that did not land, or one whose zone was kept from the last
+ * reading, suppresses that projection exactly as the Quota cards do (`:507-512`).
+ */
+function usageBody(surface: Surface, view: View, status: UiNode | null): UiNode {
+  const range = surface.router.usageRange();
+  const read = surface.reads.usage(range);
+  const failure = read.failure();
+  const snapshot = read.data();
+  const activityRead = surface.reads.usageActivityFor(range);
+  const activity = activityRead.data();
+  const shown = activity !== undefined && activity.range === range ? activity : undefined;
+  const quota = surface.reads.quota;
+  const quotaData = quota.data();
+  // A missing or stale quota payload suppresses runway, exactly as on Quota
+  // (`74e8fcfd:src/ui/routes.tsx:505-512`).
+  const cardsStale =
+    quotaData === undefined ||
+    quotaData.stale === true ||
+    quota.failure() !== undefined ||
+    quota.fresh() < surface.reconnectEpoch();
+  const body =
+    snapshot === undefined || snapshot.range !== range
+      ? ui.col(SECTION, [
+          status,
+          failure === undefined
+            ? ui.loader({ key: "loading", role: "status", label: "Loading usage history" })
+            : usageFailureNotice(view, surface, read, failure.message),
+        ])
+      : ui.col(STACK, [
+          status,
+          usageCardsNode({
+            surface,
+            view,
+            snapshot,
+            activity: shown,
+            activityFailed: activityRead.failure() !== undefined,
+            // The two revalidating states 1.4.0 marked busy beside the numbers
+            // they keep (`74e8fcfd:src/ui/routes.tsx:607-611`).
+            usageRefreshing: read.refreshing(),
+            activityRefreshing: activityRead.refreshing() || shown?.stale === true,
+            preferences: preferencesOf(surface.reads.settings.data()),
+            cards: quotaData?.providers.cards,
+            cardsStale,
+          }),
+        ]);
+  // The frame that drew the cards ends here: a card it no longer asked for is
+  // a placement nothing draws, and its figure is released with it
+  // (`./charts/chart-host.ts:45-51`). The memo whose build this is runs exactly
+  // when what the cards draw moved, so a cached frame still has every image it
+  // asked for.
+  surface.charts?.endFrame();
+  return body;
 }
 
 /**
@@ -1448,7 +1560,8 @@ function usageBody(surface: Surface, status: UiNode | null, version: string): Ui
  *   home answer lists; a level below draws its own project or session answer,
  *   and the session one ends with the recorded activity;
  * - Models draws its ranking;
- * - Usage draws the home answer and nothing of its own.
+ * - Usage draws its own history over the tab's range, the recorded activity
+ *   beside it, and the quota cards its charts project runway from.
  */
 export function panelVersion(surface: Surface, narrow: boolean): string {
   const state = surface.state;
@@ -1458,6 +1571,9 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   // The drawn route's own answers, from the one list the stale mark asks too
   // (`routeAnswerReads`).
   for (const read of routeAnswerReads(surface)) parts.push(read.version());
+  // What the body draws without reporting its freshness: the Usage charts'
+  // runway is the quota answer's, so a quota change must redraw them too.
+  for (const read of surface.routeReads.support()) parts.push(read.version());
   // The Quota cards follow the settings answer's display preferences and the
   // lists its eye toggles write, so that answer is part of what the tab draws
   // even though no route's answer is the settings one.
@@ -1486,21 +1602,36 @@ export function renderPanel(surface: Surface, view: View, props: PanelProps): Ui
 
   // Only the routes the Analytics range scopes draw its selector, which is the
   // rule 1.4.0 applied to the same control (`74e8fcfd:src/ui/routing.ts:235-237`).
-  // The Usage tab's own range selector belongs to that tab and arrives with it.
-  const rangeBar = routeUsesRange(route)
-    ? ui.row(RANGE_BAR, [
-        ui.segmented({
-          key: "range",
-          label: "Time range",
-          items: RANGE_ITEMS,
-          value: surface.router.range(),
-          onChange: view.Handler((event) => {
-            const range = RANGE_KEYS.find((candidate) => candidate === event.value);
-            if (range !== undefined) surface.router.setRange(range);
+  // The Usage tab draws its own vocabulary in the same place, on that route
+  // alone, exactly as 1.4.0's topbar did (`74e8fcfd:src/native/panel.tsx:339-355`).
+  const rangeBar =
+    route.name === "usage"
+      ? ui.frame(RANGE_BAR, [
+          ui.segmented({
+            key: "usage-range",
+            label: "Usage range",
+            items: USAGE_RANGE_ITEMS,
+            value: route.usageRange,
+            onChange: view.Handler((event) => {
+              const next = USAGE_RANGE_KEYS.find((candidate) => candidate === event.value);
+              if (isUsageRangeKey(next)) surface.router.setUsageRange(next);
+            }),
           }),
-        }),
-      ])
-    : null;
+        ])
+      : routeUsesRange(route)
+        ? ui.frame(RANGE_BAR, [
+            ui.segmented({
+              key: "range",
+              label: "Time range",
+              items: RANGE_ITEMS,
+              value: surface.router.range(),
+              onChange: view.Handler((event) => {
+                const range = RANGE_KEYS.find((candidate) => candidate === event.value);
+                if (range !== undefined) surface.router.setRange(range);
+              }),
+            }),
+          ])
+        : null;
 
   return ui.col(TOP, [
     masthead(surface, view),

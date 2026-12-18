@@ -23,7 +23,7 @@ import type {
   SettingsSnapshot,
 } from "../../contracts/dashboard.js";
 import type { RangeKey } from "../../contracts/ranges.js";
-import type { UsageActivitySnapshot } from "../../contracts/usage.js";
+import type { UsageActivitySnapshot, UsageRangeKey, UsageSnapshot } from "../../contracts/usage.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
 import type { GuiData } from "../data/index.js";
 import type { ReadFailure, ReadOutcome } from "../data/rpc.js";
@@ -48,6 +48,15 @@ export interface TopicRead<Result> {
    * `src/native/panel-state.ts:260-261`).
    */
   fresh(): number;
+  /**
+   * Whether a newer attempt is in flight over an answer already on screen.
+   *
+   * It is the state v1.4.0's queries called "refreshing": the read keeps
+   * drawing its last answer while the next one is on its way, so the value is
+   * not the loading frame and not a failure (`74e8fcfd:src/ui/routes.tsx:607-611`).
+   * A read before its first answer is loading, never refreshing.
+   */
+  refreshing(): boolean;
   /**
    * Starts a read when the covered topics moved since the last one. Cheap and
    * synchronous: a render calls it every frame.
@@ -140,6 +149,10 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
     failure: () => (settled() ? failure : undefined),
 
     fresh: () => fresh,
+
+    // An answer on screen plus a request for this server on its way: the value
+    // stays drawn and is being updated, which is not the loading frame.
+    refreshing: () => settled() && requesting(),
 
     ensure() {
       const epoch = options.epoch();
@@ -351,10 +364,31 @@ export interface SurfaceReads {
   /** The drilldown's recorded activity, for the whole range. */
   readonly usageActivity: TopicRead<UsageActivitySnapshot>;
   /**
+   * The Usage tab's stored quota history, over that tab's own range.
+   *
+   * It is not the Analytics `RangeKey` read above: 1.4.0 kept a `UsageRangeKey`
+   * on the Usage route and read `client.usage({ range })` for it
+   * (`74e8fcfd:src/ui/routes.tsx:487`), so switching the history range is not
+   * switching the analytics one. The cache is keyed by that range, so a range
+   * the window has already drawn is kept.
+   */
+  usage(range: UsageRangeKey): TopicRead<UsageSnapshot>;
+  /**
+   * The Usage tab's recorded activity, for the same range (D13).
+   *
+   * It is a second read, never the drilldown's own above: that answer follows
+   * session activity alone, while the Usage tab's also follows a local history
+   * write, which the drilldown never shows (`74e8fcfd:src/ui/routes.tsx:494`,
+   * `:565-575`).
+   */
+  usageActivityFor(range: UsageRangeKey): TopicRead<UsageActivitySnapshot>;
+  /**
    * Re-reads every answer scoped to the range: the panel's, both grouped
    * dimensions, the drilldown's project and its activity.
    */
   restartRange(): void;
+  /** Re-reads the Usage tab's two answers: that tab's range moved. */
+  restartUsageRange(): void;
 }
 /**
  * The read for one key: created on first use, then reused, so switching back and
@@ -406,6 +440,9 @@ export function createSurfaceReads(
   const sessions = new Map<string, TopicRead<SessionSnapshot>>();
   const groups = new Map<string, TopicRead<AnalyticsGroupSnapshot>>();
   const projects = new Map<string, TopicRead<ProjectSnapshot>>();
+  /** The Usage tab's answers, keyed by that tab's own range. */
+  const usages = new Map<string, TopicRead<UsageSnapshot>>();
+  const usageActivities = new Map<string, TopicRead<UsageActivitySnapshot>>();
   /** The epoch the caches above were filled under. */
   let cachedEpoch = epoch();
   /** Empties the per-key caches when the window answers from another server. */
@@ -416,6 +453,8 @@ export function createSurfaceReads(
     groups.clear();
     projects.clear();
     sessions.clear();
+    usages.clear();
+    usageActivities.clear();
   }
   const home = createTopicRead<HomeSnapshot>({
     tokens: data.tokens,
@@ -514,6 +553,41 @@ export function createSurfaceReads(
       );
     },
     usageActivity,
+    usage: (range) => {
+      sweep();
+      return cachedRead(usages, range, () =>
+        createTopicRead<UsageSnapshot>({
+          tokens: data.tokens,
+          epoch,
+          freshEpoch,
+          // 1.4.0 re-read the charts' own payload on a settings write, on every
+          // quota invalidation — a local history write included — and on a
+          // reconnect, and never on session activity
+          // (`74e8fcfd:src/native/panel-state.ts:153-172`).
+          topics: ["quota", "usage", "history", "settings"],
+          fire,
+          load: () => data.reads.read<UsageSnapshot>("usage", { range }),
+        }),
+      );
+    },
+    usageActivityFor: (range) => {
+      sweep();
+      return cachedRead(usageActivities, range, () =>
+        createTopicRead<UsageActivitySnapshot>({
+          tokens: data.tokens,
+          epoch,
+          freshEpoch,
+          // The tab's enrichment follows the analytics generation and the
+          // local history writes, which `history` marks apart from every other
+          // quota invalidation (`74e8fcfd:src/native/panel-state.ts:170-171`,
+          // `:165`). `drilldown` is session activity, as it is for the
+          // drilldown's own answer.
+          topics: ["drilldown", "history"],
+          fire,
+          load: () => data.reads.read<UsageActivitySnapshot>("usageActivity", { range }),
+        }),
+      );
+    },
     restartRange() {
       // The range is read inside every request, so a new range has to ask
       // again: the cached reads are restarted in place, never discarded.
@@ -522,6 +596,13 @@ export function createSurfaceReads(
         for (const entry of read.values()) entry.restart();
       }
       usageActivity.restart();
+    },
+    restartUsageRange() {
+      // Same rule, for the tab that owns its own range: these two families and
+      // nothing the Analytics range scopes.
+      for (const read of [usages, usageActivities]) {
+        for (const entry of read.values()) entry.restart();
+      }
     },
   };
 }
