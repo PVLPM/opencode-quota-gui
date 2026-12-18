@@ -621,10 +621,19 @@ describe("the Models page's chart model", () => {
     // The aggregate's own row is one figure, so it has no second column.
     expect(first.details.at(-1)?.trailing).toBeUndefined();
     // The button's own name restates the whole bucket, range and all
-    // (`model-usage-chart.tsx:229-243`).
+    // (`model-usage-chart.tsx:222-243`). Each row reads "count tokens, cost", verbatim:
+    // a reader hears no column, so the unit is part of the sentence.
     expect(first.ariaLabel.startsWith("Inspect ")).toBe(true);
     expect(first.ariaLabel).toContain(" to ");
     expect(first.ariaLabel).toContain(`total ${formatExactCount(estimate.total)} tokens`);
+    for (const entry of ranked) {
+      const at = entry.buckets[0];
+      if (at === undefined || !(at.total > 0)) continue;
+      expect(first.ariaLabel).toContain(
+        `${formatExactCount(at.total)} tokens, ${formatCostText(at)}`,
+      );
+    }
+    expect(first.ariaLabel).not.toContain(" · ");
     expect(first.ariaLabel).toContain(`API-equivalent total ${formatCostText(estimate)}`);
   });
 

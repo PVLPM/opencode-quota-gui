@@ -610,10 +610,12 @@ function defaultFigures(totals: AnalyticsGroupSnapshot["totals"] | undefined): C
 }
 
 /**
- * One bucket's accessible name, as v1.4.0 built it (`model-usage-chart.tsx:229-243`).
+ * One bucket's accessible name, as v1.4.0 built it (`model-usage-chart.tsx:222-243`).
  *
- * The range prints with `" to "` between its ends, the rows carry each series'
- * exact count *and* its estimate, and the aggregate's total closes the sentence.
+ * The range prints with `" to "` between its ends, each row is `${count} tokens,
+ * ${cost}` in that order and with that comma, and the aggregate's total closes the
+ * sentence (`:225`, `:229`). The unit belongs to the sentence: a screen reader hears
+ * no column, so "1,000" alone would not say what it counted.
  * A part that formats to nothing is dropped rather than read as an empty comma.
  */
 function bucketLabel(
@@ -628,7 +630,10 @@ function bucketLabel(
     `total ${formatExactCount(estimate.total)} tokens`,
     ...rows.map(
       (row) =>
-        `${row.label} ${row.value}${row.trailing === undefined ? "" : ` · ${row.trailing.value}`}`,
+        // 1.4.0's own row words, verbatim: "1,000 tokens, ≈ $0.00"
+        // (`model-usage-chart.tsx:225`). The unit is part of the sentence a reader
+        // hears, not something the absent column implied.
+        `${row.label} ${row.value} tokens${row.trailing === undefined ? "" : `, ${row.trailing.value}`}`,
     ),
     `API-equivalent total ${formatCostText(estimate)}`,
   ]
