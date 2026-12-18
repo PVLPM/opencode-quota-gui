@@ -1478,6 +1478,11 @@ describe("the Models page's chart surface", () => {
     expect(legend.kind).toBe("frame");
     expect(propsOf(legend).role).toBe("group");
     expect(propsOf(legend).focusGroup).toBe(true);
+    // And it says what it lists, as 1.4.0's `<ul class="qg-legend"
+    // aria-label={`${dimension()} series`}>` did
+    // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-258`). The dimension is the
+    // payload's, so a page grouped by provider names provider series.
+    expect(propsOf(legend).label).toBe("provider series");
 
     // 1.4.0 drew both marks, the swatch first (`model-usage-chart.tsx:290-302`): the
     // swatch is the series' own ink and the mark says which provider it is.

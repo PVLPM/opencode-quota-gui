@@ -1451,6 +1451,11 @@ describe("the Analytics range chart's emphasis", () => {
     // (`opencode.d.ts:1308`); a `list` would move on Up and Down only.
     expect(propsOf(legend).role).toBe("group");
     expect(propsOf(legend).focusGroup).toBe(true);
+    // No name: 1.4.0's Usage legend was a bare `<ul class="qg-legend">`
+    // (`74e8fcfd:src/ui/components/usage-chart.tsx:273-278`), and only the Models legend
+    // carried `aria-label={`${dimension} series`}`
+    // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-258`).
+    expect(propsOf(legend).label).toBeUndefined();
     view.dispose();
   });
 

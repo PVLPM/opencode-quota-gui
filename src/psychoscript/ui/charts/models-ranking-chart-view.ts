@@ -471,6 +471,11 @@ export function createModelUsageChartView(
         chrome: model,
         body: readingTooltip(model.key, figurePlot(model, shown, hitColumns(model)), reading),
         legend: model.legend.map((item) => legendBadge(item, badges)),
+        // 1.4.0 named this legend and no other: `<ul class="qg-legend"
+        // aria-label={`${dimension()} series`}>`
+        // (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-258`). The Usage
+        // chart's legend was unnamed (`74e8fcfd:src/ui/components/usage-chart.tsx:273-278`).
+        legendLabel: `${model.dimension} series`,
         figureControls: figures,
         ...(input.actions === undefined ? {} : { actions: input.actions }),
       });

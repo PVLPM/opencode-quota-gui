@@ -588,14 +588,28 @@ function legendEntry(item: ChartLegendItem, control: boolean): UiNode {
  * (`opencode.d.ts:1307-1311`) — and a focus group wearing `list` would ignore Left and
  * Right on a row, so it wears `group` and each entry is the button it was (see the
  * module's keyboard note for the Return that costs).
+ *
+ * The name is the caller's, because 1.4.0 named one legend and not the others: the
+ * Models legend carried `aria-label={`${dimension()} series`}`
+ * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-258`), while the Usage
+ * chart's same `.qg-legend` was unnamed (`74e8fcfd:src/ui/components/usage-chart.tsx:273-278`).
  */
-export function legendNode(key: string, items: readonly ChartLegendItem[]): UiNode | null {
+export function legendNode(
+  key: string,
+  items: readonly ChartLegendItem[],
+  label?: string,
+): UiNode | null {
   if (items.length === 0) return null;
   const control = items.some((item) => item.onPress !== undefined || item.onHover !== undefined);
   const entries = items.map((item) => legendEntry(item, control));
+  const named = label === undefined ? {} : { label };
   return control
-    ? ui.frame({ ...LEGEND, direction: "row" }, { key, role: "group", focusGroup: true }, entries)
-    : ui.row(LEGEND, { key, role: "list" }, entries);
+    ? ui.frame(
+        { ...LEGEND, direction: "row" },
+        { key, role: "group", focusGroup: true, ...named },
+        entries,
+      )
+    : ui.row(LEGEND, { key, role: "list", ...named }, entries);
 }
 
 /**
@@ -783,6 +797,16 @@ export interface ChartFrameInput {
   /** The plot, its axes and anything else between the figures and the legend. */
   body: UiNode;
   legend?: readonly ChartLegendItem[];
+  /**
+   * The legend's own accessible name, when 1.4.0 gave it one.
+   *
+   * Only the Models legend carried a name — `${dimension} series`
+   * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:256-258`) — while the Usage
+   * chart's `.qg-legend` was unnamed
+   * (`74e8fcfd:src/ui/components/usage-chart.tsx:273-278`), so a frame given none draws
+   * the unnamed legend that chart drew.
+   */
+  legendLabel?: string;
   /** The range's last instant, when the axis' final bucket carries no label. */
   caption?: string;
   /** A qualification the plot cannot show, such as late descendant traffic. */
@@ -812,7 +836,7 @@ export function chartFrame(input: ChartFrameInput): UiNode {
     );
   } else {
     panel.push(input.body);
-    panel.push(legendNode(`${input.key}-legend`, input.legend ?? []));
+    panel.push(legendNode(`${input.key}-legend`, input.legend ?? [], input.legendLabel));
     if (input.caption !== undefined && input.caption.length > 0) {
       panel.push(ui.text(input.caption, HINT, { key: `${input.key}-caption` }));
     }
@@ -855,6 +879,8 @@ export function modelChartFrame(input: {
   chrome: ChartChrome;
   body: UiNode;
   legend?: readonly ChartLegendItem[];
+  /** As `chartFrame`'s: the legend's own name, which only the Models legend had. */
+  legendLabel?: string;
   actions?: readonly UiNode[];
   /** As `chartFrame`'s: the view's record of which explanation is open. */
   figureControls?: ChartFigureControls;
@@ -866,6 +892,7 @@ export function modelChartFrame(input: {
     figures: chrome.figures,
     body: input.body,
     ...(input.legend === undefined ? {} : { legend: input.legend }),
+    ...(input.legendLabel === undefined ? {} : { legendLabel: input.legendLabel }),
     ...(input.actions === undefined ? {} : { actions: input.actions }),
     ...(input.figureControls === undefined ? {} : { figureControls: input.figureControls }),
     ...(chrome.caption === undefined ? {} : { caption: chrome.caption }),
