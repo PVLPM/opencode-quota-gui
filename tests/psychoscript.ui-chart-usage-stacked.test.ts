@@ -252,7 +252,13 @@ function hitColumns(node: unknown): RenderedNode[] {
 function figureCells(
   node: unknown,
   chartKey: string,
-): { key: string; lines: string[]; text: string[]; minH: Record<string, unknown> }[] {
+): {
+  key: string;
+  lines: string[];
+  text: string[];
+  minH: Record<string, unknown>;
+  lineHeight: Record<string, unknown>;
+}[] {
   // The strip is a row until a figure explains itself and a focus group then, so the
   // cells are read off whichever node it is (`opencode.d.ts:1307-1311`).
   const strip = descendants(node).find((rendered) => {
@@ -270,12 +276,17 @@ function figureCells(
     // absent — which is exactly the difference a reserved line covers.
     const lines = descendants(cell).filter((line) => line.kind === "text");
     const minH: Record<string, unknown> = {};
-    for (const line of lines) minH[String(propsOf(line).key)] = propsOf(line).minH;
+    const lineHeight: Record<string, unknown> = {};
+    for (const line of lines) {
+      minH[String(propsOf(line).key)] = propsOf(line).minH;
+      lineHeight[String(propsOf(line).key)] = propsOf(line).lineHeight;
+    }
     return {
       key: String(props?.key),
       lines: lines.map((line) => String(propsOf(line).key)),
       text: lines.map((line) => String(line.args[0])),
       minH,
+      lineHeight,
     };
   });
 }
@@ -1573,6 +1584,12 @@ describe("the Analytics range chart's composition", () => {
     // carries the same floor, so the two states are one height by one rule.
     expect(reserved.map((cell) => cell.minH.note)).toEqual([14, 14, 14]);
     expect(filled.map((cell) => cell.minH.note)).toEqual([14, 14, 14]);
+    // And the line box itself is 14 in both states. 1.4.0's note was `font-size: 10px`
+    // at `line-height: 1.4` (`74e8fcfd:src/ui/styles.css:1952-1959`), so its line stood
+    // 14 points; a floor alone would leave the filled line to the host's default size
+    // and line height (`opencode.d.ts:1401-1406`) and make the two states two heights.
+    expect(reserved.map((cell) => cell.lineHeight.note)).toEqual([14, 14, 14]);
+    expect(filled.map((cell) => cell.lineHeight.note)).toEqual([14, 14, 14]);
     view.dispose();
   });
 

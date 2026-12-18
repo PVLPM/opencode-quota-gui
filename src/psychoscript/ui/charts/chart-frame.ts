@@ -334,11 +334,15 @@ export function barNode(bar: ChartBar): UiNode {
 }
 
 /**
- * The floor a summary cell's note line keeps, in points.
+ * The line box a summary cell's note keeps, in points.
  *
- * 1.4.0's `min-height` on a reserved note slot (`74e8fcfd:src/ui/styles.css:1962-1964`):
- * one 10 px line at `line-height: 1.4`. It is the floor whether the line is filled or
- * empty, so a cell's height is one number in both states.
+ * 1.4.0's note set `font-size: 10px` at `line-height: 1.4`
+ * (`74e8fcfd:src/ui/styles.css:1952-1959`), so its one line of text stood 14 points
+ * tall, and the reserved slot kept that height with `min-height: 14px` (`:1962-1964`).
+ * The two are separate props here: `lineHeight` makes the line 14 whatever size the
+ * text takes, and `minH` keeps the same 14 when the line is empty. A floor alone left
+ * the filled line to the host's default, so the cell was 14 in one state and taller in
+ * the other — the panel moved under the pointer the reserved slot exists to protect.
  */
 const NOTE_LINE_HEIGHT = 14;
 
@@ -443,7 +447,11 @@ function figureNode(figure: ChartFigure, controls: ChartFigureControls | undefin
         // floor (`opencode.d.ts:1339-1340`). An empty `ui.text` is not documented to
         // draw a line box at all, so without the floor a reserved line could measure
         // nothing and the panel would still move under the pointer that filled it.
-        ui.text(figure.note ?? "", HINT, { key: "note", minH: NOTE_LINE_HEIGHT });
+        ui.text(figure.note ?? "", HINT, {
+          key: "note",
+          minH: NOTE_LINE_HEIGHT,
+          lineHeight: NOTE_LINE_HEIGHT,
+        });
   const label = ui.text(figure.label, HINT, { key: "label" });
   if (explanation === undefined || controls === undefined) {
     return ui.col(FIGURE, { key: figure.key }, [label, value, note]);
