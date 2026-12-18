@@ -111,6 +111,17 @@ export interface ChartFigure {
   title?: string;
   /** A qualification that belongs beside the figure, never in it. */
   note?: string;
+  /**
+   * Locks the note line into the cell even while it has no note.
+   *
+   * v1.4.0's `ChartSummaryItem.noteSlot`
+   * (`74e8fcfd:src/ui/components/chart-shell.tsx:37-41,61-68`): the composition
+   * slot reserves a cell whose note appears on highlight, and a cell that grew a
+   * line when a project was highlighted moved every row under the plot — under the
+   * pointer that highlighted it. The line is drawn empty and keeps the cell's
+   * height, so the reserved cell and the filled one are the same cell.
+   */
+  noteSlot?: boolean;
 }
 
 /** One line of a chart's tooltip: a label at the start, a figure at the end. */
@@ -237,7 +248,14 @@ function figureNode(figure: ChartFigure): UiNode {
       key: "value",
       ...(figure.title === undefined ? {} : { help: figure.title }),
     }),
-    figure.note === undefined ? null : ui.text(figure.note, HINT, { key: "note" }),
+    // A cell with a note slot draws the line filled or empty, so its height does not
+    // depend on whether a transient highlight had something to say: 1.4.0 kept the
+    // empty note's line on screen with a `min-height` rule
+    // (`74e8fcfd:src/ui/styles.css:1962-1964`), and here the line is the same
+    // styled text either way.
+    figure.note === undefined && figure.noteSlot !== true
+      ? null
+      : ui.text(figure.note ?? "", HINT, { key: "note" }),
   ]);
 }
 

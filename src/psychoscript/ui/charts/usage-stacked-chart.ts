@@ -375,6 +375,20 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
     // highlighting a row never moves the rows under the plot.
     figures.push({ key: "composition-slot", label: "", value: "", emphasis: "secondary" });
   }
+  /**
+   * The strip's cells, with one note line locked into every one of them while the
+   * composition slot is reserved.
+   *
+   * 1.4.0 set `noteSlot` on every cell of the strip, not only on the reserved one
+   * (`74e8fcfd:src/ui/components/usage-chart.tsx:202-227`): the project's note
+   * appears on highlight, so the whole row has to be as tall as its filled state
+   * before anything is filled. A page's own figures are cells of the same strip and
+   * take the same slot.
+   */
+  const cells =
+    input.compositionSlot === true
+      ? figures.map((figure): ChartFigure => ({ ...figure, noteSlot: true }))
+      : figures;
 
   const legend: UsageChartLegendItem[] = geometry.visibleCategories.map((category) => ({
     key: category.key,
@@ -434,7 +448,7 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
     palette: input.palette,
     geometry,
     buckets: usage.buckets,
-    figures,
+    figures: cells,
     legend,
     readings,
     ...(input.composition === undefined ? {} : { composition: input.composition }),

@@ -242,6 +242,37 @@ function hitColumns(node: unknown): RenderedNode[] {
   });
 }
 
+/**
+ * The summary strip's cells, in reading order.
+ *
+ * One cell per figure, each with the line keys and the text lines it drew: what a
+ * cell's own height comes from, so two states of the strip can be compared line for
+ * line rather than field by field.
+ */
+function figureCells(
+  node: unknown,
+  chartKey: string,
+): { key: string; lines: string[]; text: string[] }[] {
+  const strip = allOf(node, "row").find(
+    (rendered) => (rendered.args[1] as { key?: string } | undefined)?.key === `${chartKey}-figures`,
+  );
+  expect(strip).toBeDefined();
+  return childrenOf(strip!).map((child) => {
+    const cell = child as RenderedNode;
+    const props = cell.args[1] as { key?: string } | undefined;
+    // A line a cell does not draw is `null` in the child list, which is exactly
+    // the difference a reserved line covers.
+    const lines = childrenOf(cell).filter(
+      (line): line is RenderedNode => (line as RenderedNode | null)?.kind === "text",
+    );
+    return {
+      key: String(props?.key),
+      lines: lines.map((line) => String(propsOf(line).key)),
+      text: lines.map((line) => String(line.args[0])),
+    };
+  });
+}
+
 /** One element's attributes, as the document spells them. */
 function attributesOf(part: string, svg: string): Record<string, string>[] {
   const found = new RegExp(`<[a-z]+ data-part="${part}"([^>]*)/?>`, "gu");
@@ -1254,6 +1285,26 @@ describe("the Analytics range chart's composition", () => {
     });
     expect(highlighted.figures.map((figure) => figure.key)).toContain("composition");
     expect(highlighted.figures.map((figure) => figure.key)).not.toContain("composition-slot");
+
+    // The reserved cell is the filled cell's own shape, line for line. 1.4.0 locked
+    // one note line into every cell of the strip while the composition slot was
+    // reserved (`74e8fcfd:src/ui/components/chart-shell.tsx:37-41,61-68`, set on
+    // every cell at `usage-chart.tsx:202-227`), so the note a project brings on
+    // highlight never makes the strip one line taller.
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const reserved = figureCells(view.render(withSlot), withSlot.key);
+    const filled = figureCells(view.render(highlighted), highlighted.key);
+    const threeLines = ["label", "value", "note"];
+    expect(reserved.map((cell) => cell.lines)).toEqual([threeLines, threeLines, threeLines]);
+    expect(reserved.map((cell) => cell.lines)).toEqual(filled.map((cell) => cell.lines));
+    expect(reserved.at(-1)?.key).toBe("composition-slot");
+    expect(filled.at(-1)?.key).toBe("composition");
+    // The note a project brings is the third line in both states: reserved empty,
+    // filled with the project's cost.
+    expect(filled.at(-1)?.text).toHaveLength(3);
+    expect(filled.at(-1)?.text[2]).toContain("$");
+    view.dispose();
   });
 
   it("frees both figures when the payload moves, after their replacements exist", () => {
