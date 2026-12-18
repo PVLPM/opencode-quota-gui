@@ -3264,6 +3264,12 @@ describe("the Analytics tab's home view", () => {
     // The chart, then the projects: `HomeView`'s own order
     // (`74e8fcfd:src/ui/views/home.tsx:226-231`, `:255-305`).
     expect(texts.indexOf("Daily token usage")).toBeLessThan(texts.indexOf("Projects"));
+    // The projects are one named region, so a reader meets them as a section
+    // (`src/psychoscript/ui/analytics-home.ts:404`).
+    expect(nodeKeyed(tree, "analytics-projects").args[1]).toMatchObject({
+      role: "region",
+      label: "Projects",
+    });
 
     // Activity is 1.4.0's default order, and its own words (`src/ui/sorting.ts:12-17`).
     expect(texts.indexOf("Newer project")).toBeLessThan(texts.indexOf("Older project"));
@@ -3502,6 +3508,9 @@ describe("the Analytics tab's home view", () => {
     expect(texts).toContain("Daily token usage");
     expect(texts).toContain("No tokens were recorded in this range.");
     expect(regionsOf(tree)).toContain("Daily token usage");
+    // No project was recorded in this range, and the section still says what it
+    // is (`src/psychoscript/ui/analytics-home.ts:390`).
+    expect(regionsOf(tree)).toContain("Projects");
   });
 
   it("re-reads the home answer on session activity while that tab draws its projects", async () => {
