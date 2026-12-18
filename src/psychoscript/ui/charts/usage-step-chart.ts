@@ -46,7 +46,12 @@ import {
   type UsageStepGeometry,
 } from "../../../ui/usage-step-geometry.js";
 import { axisFigure, gridLine, svgDocument, svgElement, svgNumber } from "./svg-chart-surface.js";
-import { buildUsageChartGrid, usageStepNoun, usageWindowStepRule } from "./zoned-usage-steps.js";
+import {
+  buildUsageChartGrid,
+  type UsageWindowStepRule,
+  usageStepNoun,
+  usageWindowStepRule,
+} from "./zoned-usage-steps.js";
 
 /**
  * The size 1.4.0 gave a window plot (`usage-window-chart.tsx:66-70`): the compact
@@ -66,6 +71,19 @@ const AXIS_FRACTIONS = [0, 0.5, 1] as const;
 
 /** A span this short labels its ticks with a clock rather than a date. */
 const TIME_ONLY_SPAN_MS = 36 * 60 * 60 * 1_000;
+
+/**
+ * The instants the figure's three time ticks date: the axis start, its middle and
+ * its end.
+ *
+ * The figure's rebuild key asks the zone what it says at these exact instants, so
+ * the key and the drawing read one list: a second copy of the fractions could
+ * move a tick without moving the key.
+ */
+function usageStepTickInstants(axis: UsageStepAxis): number[] {
+  const span = axis.endMs - axis.startMs;
+  return AXIS_FRACTIONS.map((fraction) => axis.startMs + span * fraction);
+}
 
 /**
  * The inks the figure draws with, one per token 1.4.0's stylesheet named, resolved
@@ -160,13 +178,10 @@ export function renderUsageStepChartSvg(input: {
     value,
     y: geometry.yForPercent(mode === "used" ? 100 - value : value),
   }));
-  const time = AXIS_FRACTIONS.map((fraction) => {
-    const ms = axis.startMs + span * fraction;
-    return {
-      x: geometry.xForMs(ms),
-      label: span <= TIME_ONLY_SPAN_MS ? formatClock(ms, offsetAt) : formatDay(ms, offsetAt),
-    };
-  });
+  const time = usageStepTickInstants(axis).map((ms) => ({
+    x: geometry.xForMs(ms),
+    label: span <= TIME_ONLY_SPAN_MS ? formatClock(ms, offsetAt) : formatDay(ms, offsetAt),
+  }));
 
   const parts: string[] = [
     svgElement("rect", [
@@ -314,6 +329,40 @@ export function usageChartLabel(input: {
         : `One dot per ${noun} marks that step's latest stored measurement`;
   const estimate = input.projected ? " An amber dashed line projects runway." : "";
   return `${input.accountLabel} ${input.windowLabel}: ${mode} percent from ${from} to ${to}. ${stepping}, and time outside the stored history stays empty.${estimate}`;
+}
+
+/**
+ * Every instant the figure's own drawing resolves through the zone, ascending and
+ * without repeats: the three axis ticks and each boundary of the step grid the
+ * plot is stepped on.
+ *
+ * It is what a caller keys a rebuild by when the zone is composed from a second
+ * payload: the offset in force at a tick is the date the tick prints, and the
+ * offset in force at a grid boundary is where the boundary, its step and the
+ * readout's step times land. The grid is built by the same builder the figure
+ * uses, with the same axis, width, rule and sibling series, so the instants are
+ * the figure's own and not a second opinion about them.
+ */
+export function usageStepDrawnInstants(input: {
+  axis: UsageStepAxis;
+  /** The plot's own width, in chart units: the width ladder reads it. */
+  plotWidth: number;
+  offsetAt: ZoneOffset;
+  rule?: UsageWindowStepRule;
+  sessions?: Pick<UsageWindowSeries, "points" | "links">;
+  weeks?: Pick<UsageWindowSeries, "points" | "links">;
+}): number[] {
+  const grid = buildUsageChartGrid({
+    axis: input.axis,
+    plotWidth: input.plotWidth,
+    offsetAt: input.offsetAt,
+    ...(input.rule === undefined ? {} : { rule: input.rule }),
+    ...(input.sessions === undefined ? {} : { sessions: input.sessions }),
+    ...(input.weeks === undefined ? {} : { weeks: input.weeks }),
+  });
+  const instants = usageStepTickInstants(input.axis);
+  for (const span of grid.spans) instants.push(span.startMs);
+  return [...new Set(instants)].sort((left, right) => left - right);
 }
 
 /**

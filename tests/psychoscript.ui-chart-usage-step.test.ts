@@ -37,7 +37,7 @@ import {
   buildUsageChartGrid,
   usageWindowStepRule,
 } from "../src/psychoscript/ui/charts/zoned-usage-steps.js";
-import type { ZoneOffset } from "../src/shared/date-format.js";
+import { offsetFromSpansBeyond, type ZoneOffset } from "../src/shared/date-format.js";
 import { plotRect } from "../src/ui/plot-rect.js";
 import { buildUsageStepGeometry as buildDashboardGeometry } from "../src/ui/usage-chart-geometry.js";
 import { buildUsageStepGeometry, type UsageStepGeometry } from "../src/ui/usage-step-geometry.js";
@@ -1069,6 +1069,55 @@ function chartInput(overrides: Partial<ViewInput> = {}): ViewInput {
   };
 }
 
+/**
+ * The reviewer's hand-over fixture: a two-day Usage window ending at the split,
+ * `2026-03-01T00:00Z`, whose runway projection draws the axis out to
+ * `2026-04-30T23:00Z`.
+ *
+ * The drawn axis's middle tick lands at `2026-03-30T23:30Z`, so a quota table
+ * that opens before it dates that tick `+01:00` while one that opens after it
+ * leaves the usage table's clamp (GMT) to date it. Both openings name the same
+ * offset, which is what makes the table's entries alone the wrong key.
+ */
+const HANDOVER = (() => {
+  const splitMs = Date.UTC(2026, 2, 1);
+  const drawnEndMs = Date.UTC(2026, 3, 30, 23);
+  const middleTickMs = Date.UTC(2026, 2, 30, 23, 30);
+  const usageSpans = [{ fromMs: splitMs - 2 * DAY, offsetSeconds: 0 }];
+  const window = buildWindow({
+    label: "5h",
+    rowKey: "five_hour",
+    metric: { kind: "window", window: "five_hour" },
+    axis: { startMs: Date.UTC(2026, 1, 28), endMs: splitMs },
+    points: [{ at: Date.UTC(2026, 1, 28), width: 2 * DAY, remaining: 60 }],
+    links: [],
+  });
+  const base = {
+    window,
+    accountLabel: "Copilot",
+    mode: "remaining" as const,
+    range: "current" as const,
+    nowMs: splitMs,
+    palette: PALETTE,
+    runway: {
+      kind: "lasts_past_reset" as const,
+      resetAtMs: drawnEndMs,
+      projectedRemainingPercent: 10,
+    },
+    utcOffsets: usageSpans,
+  };
+  /** The same figure with one quota table composed past the split. */
+  const withQuota = (openingMs: number) => {
+    const quota = [{ fromMs: openingMs, offsetSeconds: 3600 }];
+    return {
+      ...base,
+      beyondUtcOffsets: quota,
+      offsetAt: offsetFromSpansBeyond(usageSpans, quota, splitMs),
+    };
+  };
+  return { splitMs, drawnEndMs, middleTickMs, withQuota };
+})();
+
 /** The keys a focused surface receives, and the step they land on. */
 function driver(view: View, input: ViewInput) {
   const key = (value: string): void => {
@@ -1309,6 +1358,55 @@ describe("the usage step chart surface", () => {
       utcOffsets: [spans[0]!, { fromMs: Date.UTC(2026, 2, 30, 1), offsetSeconds: 3600 }],
     });
     expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
+  it("rebuilds when a quota table's hand-over crosses a date the figure draws", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    // Both tables name `+01:00`, but only the first is in force at the drawn
+    // middle tick: the second still leaves the usage table's clamp to date it.
+    const before = HANDOVER.withQuota(Date.UTC(2026, 2, 30));
+    const after = HANDOVER.withQuota(Date.UTC(2026, 3, 1));
+
+    // The drawn dates themselves, from the figure's own ticks: `23:30Z` on
+    // 30 March is 00:30 BST on 31 March under the first table and 23:30 GMT on
+    // 30 March under the second. The old key normalized the opening away and
+    // left the first image — and so "31 Mar" — on screen.
+    const drawnBefore = buildUsageStepChart(before);
+    const drawnAfter = buildUsageStepChart(after);
+    expect(drawnBefore.axis.endMs).toBe(HANDOVER.drawnEndMs);
+    expect(drawnBefore.ticks.time.map((tick) => tick.label)).toEqual(["28 Feb", "31 Mar", "1 May"]);
+    expect(drawnAfter.ticks.time.map((tick) => tick.label)).toEqual(["28 Feb", "30 Mar", "1 May"]);
+
+    const beforeKey = viewModule.chartVersion(before);
+    const afterKey = viewModule.chartVersion(after);
+    expect(beforeKey).toContain(`${HANDOVER.middleTickMs}@3600`);
+    expect(afterKey).toContain(`${HANDOVER.middleTickMs}@0`);
+    expect(beforeKey).not.toBe(afterKey);
+
+    view.render(before);
+    view.render(before);
+    expect(images.created).toHaveLength(1);
+    view.render(after);
+    expect(images.created).toHaveLength(2);
+    view.dispose();
+  });
+
+  it("keeps the figure when the quota table's opening moves between drawn dates", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    // Every quota poll rebuilds the table's opening entry (the poll minus its
+    // two-day margin). Both openings sit between the same two drawn instants and
+    // name the same offset, so no date on the figure moves and the image stays.
+    const early = HANDOVER.withQuota(Date.UTC(2026, 2, 30));
+    const later = HANDOVER.withQuota(Date.UTC(2026, 2, 30, 6));
+    expect(early.offsetAt(HANDOVER.middleTickMs)).toBe(3600);
+    expect(later.offsetAt(HANDOVER.middleTickMs)).toBe(3600);
+    expect(viewModule.chartVersion(later)).toBe(viewModule.chartVersion(early));
+    view.render(early);
+    view.render(later);
+    expect(images.created).toHaveLength(1);
     view.dispose();
   });
 

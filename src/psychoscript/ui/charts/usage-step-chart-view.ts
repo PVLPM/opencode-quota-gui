@@ -45,6 +45,7 @@ import type {
 } from "../../../contracts/usage.js";
 import { formatClock, formatDay, type ZoneOffset } from "../../../shared/date-format.js";
 import { formatExactCount } from "../../../shared/number-format.js";
+import { plotRect } from "../../../ui/plot-rect.js";
 import { mergeUsageIntervalActivity } from "../../../ui/usage-chart-activity.js";
 import {
   activityCostText,
@@ -58,6 +59,7 @@ import {
 import { usageRunwayProjection } from "../../../ui/usage-runway.js";
 import type {
   UsageDisplayMode,
+  UsageStepAxis,
   UsageStepGeometry,
   UsageTimeStep,
 } from "../../../ui/usage-step-geometry.js";
@@ -73,10 +75,16 @@ import {
 } from "./svg-chart-surface.js";
 import {
   buildUsageStepChart,
+  USAGE_STEP_CHART_SIZE,
   type UsageStepChart,
   type UsageStepChartInput,
+  usageStepDrawnInstants,
 } from "./usage-step-chart.js";
-import { usageStepNoun } from "./zoned-usage-steps.js";
+import {
+  type UsageWindowStepRule,
+  usageStepNoun,
+  usageWindowStepRule,
+} from "./zoned-usage-steps.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
@@ -395,24 +403,50 @@ function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undef
 }
 
 /**
- * The second table's contribution to the figure's key: its steps over the span a
- * runway projection draws past the usage axis.
+ * The second table's contribution to the figure's key: the zone the composed seam
+ * answers at every instant the figure draws past the usage axis.
  *
- * Only an instant past `splitMs` can read that table at all
- * (`offsetFromSpansBeyond`), and only a projection that extends the axis draws
- * one, so everything the figure cannot draw is dropped. The table's opening entry
- * is the payload's build margin — the quota poll minus two days — which moves on
- * every poll while the offset it names stays the same, so it is keyed as the
- * offset in force at the split rather than by that instant.
+ * Past `splitMs` the caller's seam is `offsetFromSpansBeyond`: the usage table's
+ * clamp until the quota table's opening, and the quota table from that instant on.
+ * Which side of the hand-over an instant falls on is exactly what can change its
+ * date — two quota tables that open at different instants with the same offset
+ * still date a drawn tick differently — so the key is the composed offset at the
+ * drawn instants themselves, not the second table's entries or its opening.
+ *
+ * The instants are the figure's own: `usageStepDrawnInstants` returns the three
+ * axis ticks and the boundaries of the step grid the plot is drawn on, which is
+ * what the builder reads too. An instant at or below `splitMs` is the usage
+ * table's business, already keyed above, and a second table that opens past the
+ * drawn end dates none of them. The table's opening entry is the payload's build
+ * margin — the quota poll minus two days — which moves on every poll while no
+ * drawn instant changes side of it, so keying that instant instead of the drawn
+ * instants would re-decode every figure on every poll.
  */
-function beyondFingerprint(
-  spans: readonly UtcOffsetSpan[],
-  splitMs: number,
-  endMs: number,
-): string {
-  const first = spans[0];
-  if (first === undefined || endMs <= splitMs || first.fromMs > endMs) return "";
-  return offsetSpansFingerprint(spans, { startMs: splitMs, endMs });
+function beyondFingerprint(input: {
+  beyond: readonly UtcOffsetSpan[];
+  axis: UsageStepAxis;
+  splitMs: number;
+  offsetAt: ZoneOffset;
+  plotWidth: number;
+  rule: UsageWindowStepRule;
+  sessions?: Pick<UsageWindowSeries, "points" | "links">;
+  weeks?: Pick<UsageWindowSeries, "points" | "links">;
+}): string {
+  const first = input.beyond[0];
+  if (first === undefined || input.axis.endMs <= input.splitMs || first.fromMs > input.axis.endMs) {
+    return "";
+  }
+  return usageStepDrawnInstants({
+    axis: input.axis,
+    plotWidth: input.plotWidth,
+    offsetAt: input.offsetAt,
+    rule: input.rule,
+    ...(input.sessions === undefined ? {} : { sessions: input.sessions }),
+    ...(input.weeks === undefined ? {} : { weeks: input.weeks }),
+  })
+    .filter((ms) => ms > input.splitMs)
+    .map((ms) => `${ms}@${input.offsetAt(ms)}`)
+    .join("|");
 }
 
 /**
@@ -431,11 +465,12 @@ function beyondFingerprint(
  * caller passes it (`utcOffsets`), which is exact by construction, and otherwise
  * the walk in `zoneFingerprint`, which finds every change instead of sampling one.
  * A caller that composed the zone from a second payload's table past the usage
- * axis (`beyondUtcOffsets`) contributes only the steps that can date an instant
- * the figure draws: the entries clipped from that axis to the end a runway
- * projection reaches, with the table's opening instant normalized away. Keying
- * the whole table would re-decode every figure on each quota poll, because its
- * opening entry is the poll time minus its margin.
+ * axis (`beyondUtcOffsets`) contributes the composed seam's answer at every
+ * instant the figure dates or steps on past that axis — the axis ticks and the
+ * step grid's boundaries, taken from the functions the builder draws with. That
+ * is what a hand-over between the two tables can change: a quota table that opens
+ * where a drawn instant reads it dates that instant, and one that moves only its
+ * build margin changes nothing the figure shows.
  */
 export function chartVersion(input: UsageStepChartViewInput): string {
   const window = input.window;
@@ -470,7 +505,18 @@ export function chartVersion(input: UsageStepChartViewInput): string {
     spans === undefined
       ? zoneFingerprint(input.offsetAt, window.axis)
       : offsetSpansFingerprint(spans, window.axis),
-    beyond === undefined ? "" : beyondFingerprint(beyond, window.axis.endMs, drawnEndMs),
+    beyond === undefined
+      ? ""
+      : beyondFingerprint({
+          beyond,
+          axis: { startMs: window.axis.startMs, endMs: drawnEndMs },
+          splitMs: window.axis.endMs,
+          offsetAt: input.offsetAt,
+          plotWidth: plotRect(size ?? USAGE_STEP_CHART_SIZE).width,
+          rule: usageWindowStepRule(window),
+          ...(input.sessions === undefined ? {} : { sessions: input.sessions }),
+          ...(input.weeks === undefined ? {} : { weeks: input.weeks }),
+        }),
     window.metric === undefined ? "" : JSON.stringify(window.metric),
     window.points.length,
     window.links.length,
