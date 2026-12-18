@@ -39,7 +39,7 @@
  * | lone point | `styles.css:1556-1566` | `data-part="point"`, r 3.5–4.5 |
  * | rate line | `styles.css:1415-1418` | `data-part="rate-line"`, 1.5 |
  * | rate halo | `styles.css:1413-1418` | `data-part="rate-line-halo"`, the shadow |
- * | rate point | `styles.css:1420-1423` | `data-part="rate-point"`, r 2.5 |
+ * | rate point | `styles.css:1383-1386` | `data-part="rate-point"`, r 2.5 |
  * | model change | `styles.css:1426-1429` | `data-kind="model"`, a filled diamond |
  * | effort change | `styles.css:1431-1435` | `data-kind="effort"`, a hollow square |
  * | prompt marker | `styles.css:1439-1442` | `data-kind="input"`, a filled square |
@@ -617,7 +617,7 @@ export function buildSessionChartModel(input: SessionChartInput): SessionChartMo
 
   // 1.4.0's legend carried no press and no emphasis: a plain badge per series, then
   // one per marker kind the chart actually draws
-  // (`74e8fcfd:src/ui/components/session-chart.tsx:552-612`).
+  // (`74e8fcfd:src/ui/components/session-chart.tsx:339-376`).
   const legend: SessionLegendEntry[] = [
     {
       key: "legend-context",

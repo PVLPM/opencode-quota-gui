@@ -427,7 +427,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
 
   /**
    * The aside's counts, above the legend where 1.4.0's column sat
-   * (`74e8fcfd:src/ui/components/session-chart.tsx:520-570`).
+   * (`74e8fcfd:src/ui/components/session-chart.tsx:320-337`).
    */
   const totalsRow = (model: SessionChartModel): UiNode =>
     ui.row(
@@ -476,9 +476,11 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
           focusable: true,
           keys: [...WALK_KEYS],
           onKey: (event: UiEvent) => keyAt(model.readings.length, event.keyName),
-          // A frame reports presses and keys, never the pointer's departure
-          // (`opencode.d.ts:1973-2104`); the slots cover the plot, so leaving the
-          // last one clears the reading the way 1.4.0's `onPointerLeave` did.
+          // A frame reports the pointer's own arrival and departure
+          // (`opencode.d.ts:1207`) beside its keys, and the slots over the plot do
+          // not: a pointer leaving one band enters another, so the frame's departure
+          // is the only report that means the plot as a whole was left, which is
+          // 1.4.0's `onPointerLeave`.
           onHover: (event: UiEvent) => {
             if (event.entered === false) pointAt(undefined);
           },
