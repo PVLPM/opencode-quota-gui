@@ -42,10 +42,18 @@
  * starts with it" — is a list's as well, so a reader who would type the first letter of
  * a provider or a bucket has the arrows alone on one of these rows. No role the host
  * offers gives all three. 1.4.0 answered Return because its controls were separate Tab
- * stops: `<button>`s answered Space and Enter
- * (`74e8fcfd:src/ui/components/estimate.tsx:30-46`) and its links answered Enter. A
- * static legend, which takes no keys at all, keeps 1.4.0's `<ul>`/`<li>` pair instead,
- * with each entry a `listitem` inside its `list`.
+ * stops, and its own were native ones: `<button>`s answered Space and Enter, one per
+ * bucket of the plot's hit surface and one per legend badge
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:465-491`, `:282-301`) — the badge is
+ * where that activation landed, a press pinning its series — and its links answered
+ * Enter. The estimate's `EstimateInfo` was no `<button>`: it wrapped the `@opencode/ui`
+ * tooltip's trigger, a `<div>`
+ * (`node_modules/@opencode/ui/src/overlays/tooltip/tooltip.tsx:127`) that took a Tab
+ * index (`74e8fcfd:src/ui/components/estimate.tsx:36`) and opened its tooltip as it
+ * took focus, its own key capture holding that tooltip shut for an Enter or Space press
+ * rather than activating anything (`:132-135`). A static legend, which takes no keys at
+ * all, keeps 1.4.0's `<ul>`/`<li>` pair instead, with each entry a `listitem` inside
+ * its `list`.
  */
 import { HINT, LABEL, NOTE, PREVIEW_CARD, TITLE, TOOLTIP_ROW, VALUE } from "../design.js";
 
