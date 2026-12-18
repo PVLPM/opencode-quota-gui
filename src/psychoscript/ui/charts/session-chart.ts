@@ -27,23 +27,23 @@
  *
  * | element | 1.4.0 | here |
  * |---|---|---|
- * | grid line | `styles.css:1273-1276` | `data-part="grid"`, `stroke-width` 1 |
+ * | grid line | `styles.css:1275-1278` | `data-part="grid"`, `stroke-width` 1 |
  * | axis figure | `styles.css:1288-1292` | `data-part="axis"`, 10 px, tabular |
  * | axis title | `styles.css:1473-1479` | `data-part="axis-title"`, 550, `0.06em` |
- * | context ink | `styles.css:1497-1500` | `data-axis="context"`, the context ink |
- * | right axis ink | `styles.css:1502-1506` | `data-axis="cumulative"`, muted |
- * | tick mark | `styles.css:1508-1511` | `data-part="tick-mark"`, 4 units wide |
+ * | context ink | `styles.css:1488-1491` | `data-axis="context"`, the context ink |
+ * | right axis ink | `styles.css:1493-1497` | `data-axis="cumulative"`, muted |
+ * | tick mark | `styles.css:1505-1508` | `data-part="tick-mark"`, 4 units wide |
  * | compaction | `styles.css:1466-1470` | `data-part="marker"`, dashed `3 3` |
  * | area | `styles.css:1510-1527` | `data-part="area"`, its own fill opacity |
  * | line | `styles.css:1529-1554` | `data-part="line"`, both cumulatives dashed |
  * | lone point | `styles.css:1556-1566` | `data-part="point"`, r 3.5–4.5 |
  * | rate line | `styles.css:1415-1418` | `data-part="rate-line"`, 1.5 |
  * | rate halo | `styles.css:1413-1418` | `data-part="rate-line-halo"`, the shadow |
- * | rate point | `styles.css:1383-1386` | `data-part="rate-point"`, r 2.5 |
- * | model change | `styles.css:1418-1421` | `data-kind="model"`, a filled diamond |
- * | effort change | `styles.css:1430-1434` | `data-kind="effort"`, a hollow square |
- * | prompt marker | `styles.css:1436-1441` | `data-kind="input"`, a filled square |
- * | steps title | `styles.css:1508-1512` | 9 px, `0.02em`, no upper case |
+ * | rate point | `styles.css:1420-1423` | `data-part="rate-point"`, r 2.5 |
+ * | model change | `styles.css:1426-1429` | `data-kind="model"`, a filled diamond |
+ * | effort change | `styles.css:1431-1435` | `data-kind="effort"`, a hollow square |
+ * | prompt marker | `styles.css:1439-1442` | `data-kind="input"`, a filled square |
+ * | steps title | `styles.css:1499-1503` | 9 px, `0.02em`, no upper case |
  *
  * Dates and counts come from the window's own formatters: `formatTimestamp` reads
  * the payload's offset table (`src/shared/date-format.ts`), and `formatExactCount`
@@ -96,7 +96,7 @@ import {
 
 /**
  * The Steps title's type: `9px` and `0.02em`, and no `text-transform`
- * (`.qg-chart__axis-title--steps`, `74e8fcfd:src/ui/styles.css:1495-1499`).
+ * (`.qg-chart__axis-title--steps`, `74e8fcfd:src/ui/styles.css:1499-1503`).
  *
  * It is written as its own element rather than through `axisFigure` because the
  * axis figure's size is a fixed attribute: an element cannot carry `font-size`
@@ -116,7 +116,7 @@ const STEPS_TITLE_TYPE = Object.freeze({
  */
 const RATE_HALO_INK = "#00000099";
 
-/** The size 1.4.0 gave the chart at a desktop width (`chart-geometry.ts:427`). */
+/** The size 1.4.0 gave the chart at a desktop width (`chart-geometry.ts:428`). */
 export const SESSION_CHART_SIZE: ChartSize = DEFAULT_SESSION_SIZE;
 
 /**
@@ -201,7 +201,7 @@ export interface SessionLegendEntry {
   /**
    * The mark's shape, as 1.4.0's stylesheet drew it: a filled swatch for a series
    * that is a line of one weight, a dashed rule for the two cumulative curves, and
-   * the three marker glyphs (`74e8fcfd:src/ui/styles.css:1808-1851`, `:1444-1463`).
+   * the three marker glyphs (`74e8fcfd:src/ui/styles.css:1853-1867`, `:1444-1465`).
    */
   mark: "swatch" | "dashed" | "diamond" | "hollow-square" | "filled-square";
 }

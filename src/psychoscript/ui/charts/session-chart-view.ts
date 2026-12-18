@@ -13,7 +13,7 @@
  * What 1.4.0 drew into the figure as an active state is a node over it. Its cursor
  * was a white rule from the plot's top to its bottom on the inspected step's x, and
  * its active rate point a 3-unit circle on that step's rate
- * (`74e8fcfd:src/ui/styles.css:1591-1596`, `:1410-1413`); the surface is drawn at the
+ * (`74e8fcfd:src/ui/styles.css:1591-1595`, `:1420-1423`); the surface is drawn at the
  * figure's own shape (`chartFigureBox`), so each is a share of the box and lands on
  * the point it names at every width. Nothing is measured, and nothing is re-decoded.
  *
@@ -45,7 +45,7 @@
  * session legend is the one legend whose entries are shapes: a filled swatch for the
  * two plain series, a dashed rule for the two cumulative curves, a filled diamond
  * for a model change, a hollow square for an effort change and a filled square for a
- * prompt (`74e8fcfd:src/ui/styles.css:1444-1463`). Three neutral marks of one ink
+ * prompt (`74e8fcfd:src/ui/styles.css:1444-1465`). Three neutral marks of one ink
  * would be one mark if they were all squares.
  */
 import { plotInsetShares } from "../../../ui/plot-rect.js";
@@ -75,7 +75,7 @@ const ui: UiLibrary = require("@opencode/ui");
  * v1.4.0's inspection surface was `background: transparent` and it said why: the
  * active step is communicated by the crosshair and the tooltip, never by a
  * full-height hover column that could read as a second crosshair
- * (`74e8fcfd:src/ui/styles.css:1314-1317`). A paint with no alpha keeps the box
+ * (`74e8fcfd:src/ui/styles.css:1313-1317`). A paint with no alpha keeps the box
  * hit-testable without drawing anything.
  */
 const HIT_FILL: Color = "#00000000";
@@ -115,7 +115,7 @@ const POINT_RADIUS = 3;
 /**
  * The legend's own rhythm: `.qg-legend` was a wrapped row with `4px 16px` between
  * entries and `.qg-legend__item` 8 px between a mark and its words
- * (`74e8fcfd:src/ui/styles.css:1800-1823`).
+ * (`74e8fcfd:src/ui/styles.css:1798-1839`).
  */
 const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 16, align: "center", wrap: true });
 const LEGEND_ENTRY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 8, align: "center", minW: 0 });
@@ -237,7 +237,7 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
       model.empty === undefined ? renderSessionSvg(model) : null,
     );
     // The frame that draws the new image is the first one that no longer draws the
-    // old one, so the old one is freed here and not before (`opencode.d.ts:10699`).
+    // old one, so the old one is freed here and not before (`opencode.d.ts:10700-10701`).
     images.retain([model.version]);
     built = { version: model.version, model };
     if (model.readings.length === 0) {
