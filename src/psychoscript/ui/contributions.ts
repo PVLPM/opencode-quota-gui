@@ -122,16 +122,18 @@ export function registerContributions(
   });
 
   // 5. The session's panel menu: the same action, in the session's own region.
-  // 1.4.0's row revealed the panel and navigated nowhere
-  // (`74e8fcfd:src/native/gui.tsx:240-246`).
+  // 1.4.0's row ran `openDashboardPanel(ctx)` with no session — the routed one,
+  // else the first listed one — and navigated nowhere
+  // (`74e8fcfd:src/native/gui.tsx:240-246`). The session the host hands the row
+  // is not what it opens on.
   ctx.AddMenuItem({
     menu: "session.panel",
     id: COMMAND_ID,
     title: "Quota & Usage",
     description: "Quota, usage and provider limits",
     icon: "sliders",
-    run: (target) => {
-      surface.revealPanel(target);
+    run: () => {
+      surface.revealPanel();
     },
   });
 }

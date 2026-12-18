@@ -366,12 +366,14 @@ export function createSurface(options: SurfaceOptions): Surface {
     },
 
     revealPanel(sessionId) {
-      // The routed session first, then a tab the user already has open, then
-      // the newest listed one: a command or the settings page can ask for the
-      // panel on the home screen, where nothing is routed.
+      // The routed session first, then the first listed one: a command or the
+      // settings page can ask for the panel on the home screen, where nothing is
+      // routed, and 1.4.0 fell back to `list()[0]` there too
+      // (`74e8fcfd:src/native/gui.tsx:114-118`). What `List()` orders by is the
+      // host's business (`opencode.d.ts:9817-9821`), so this is the first it
+      // lists and not "the newest"; the sessions of open tabs never stood in.
       const sessions = options.sessions;
-      const target =
-        sessionId ?? sessions?.Routed()?.id ?? sessions?.Open()[0]?.id ?? sessions?.List()[0]?.id;
+      const target = sessionId ?? sessions?.Routed()?.id ?? sessions?.List()[0]?.id;
       if (target === undefined) return;
       // The panel is revealed and nothing else: the route it stands on is kept,
       // as 1.4.0's reveal did for every caller but the cache pill

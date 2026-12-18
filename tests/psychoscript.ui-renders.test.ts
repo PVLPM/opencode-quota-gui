@@ -452,7 +452,12 @@ function createHarness(
     readonly failing?: readonly string[];
     /** Refused from the second request on: the answer stays, the failure is set. */
     readonly failingAfterFirstAnswer?: readonly string[];
+    /** The session the window routes; nothing is routed when it is absent. */
     readonly routed?: string;
+    /** `Sessions.List()`'s ids, in the order the host lists them. */
+    readonly listed?: readonly string[];
+    /** `Sessions.Open()`'s ids: the sessions of open tabs, which no reveal reads. */
+    readonly opened?: readonly string[];
     readonly session?: Partial<SessionSnapshot>;
     /** `System.UtcOffset`: the fallback a payload without a table falls back to. */
     readonly windowOffset?: number;
@@ -548,8 +553,8 @@ function createHarness(
     },
     sessions: {
       Get: () => null,
-      List: () => [],
-      Open: () => [],
+      List: () => (options.listed ?? []).map((id) => ({ id })),
+      Open: () => (options.opened ?? []).map((id) => ({ id })),
       Routed: () => (options.routed === undefined ? null : { id: options.routed }),
     },
     // The zone seam: a fixture that carries no offset table is formatted with the
@@ -1983,10 +1988,34 @@ describe("the session header's peak/off-peak strip", () => {
     expect(harness.surface.router.route()).toEqual({ name: "models" });
   });
 
-  it("reveals on the menu row's session without navigating, as 1.4.0's row did", async () => {
-    // `session.panel`'s row called `openDashboardPanel(ctx)` — the routed
-    // session, revealed, and no route of its own
-    // (`74e8fcfd:src/native/gui.tsx:240-246`).
+  it("reveals in the routed session when there is one", async () => {
+    // 1.4.0 resolved the reveal's session as `current() ?? list()[0]`
+    // (`74e8fcfd:src/native/gui.tsx:114-118`). `Routed()` is contract 1.21's
+    // form of `current()` (`opencode.d.ts:9822-9823`), so it wins whenever this
+    // window shows a session — even with other sessions listed.
+    const harness = createHarness({}, {}, { routed: "ses_routed", listed: ["ses_listed"] });
+    harness.surface.revealPanel();
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_routed" }]);
+  });
+
+  it("reveals in the first listed session where nothing is routed", async () => {
+    // The home screen routes no session, so the reveal falls back to
+    // `list()[0]` as 1.4.0's did. What `List()` orders by is the host's business
+    // (`opencode.d.ts:9817-9821`), so this is the first it lists. An open tab is
+    // not a candidate: `Open()` (`opencode.d.ts:9824-9825`) was never consulted.
+    const harness = createHarness(
+      {},
+      {},
+      { listed: ["ses_listed", "ses_second"], opened: ["ses_open"] },
+    );
+    harness.surface.revealPanel();
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_listed" }]);
+  });
+
+  it("reveals in the routed session from the menu row, not the row's own", async () => {
+    // `session.panel`'s row called `openDashboardPanel(ctx)` with no session:
+    // the routed one, else the first listed one, revealed and with no route of
+    // its own (`74e8fcfd:src/native/gui.tsx:240-246`).
     const harness = createHarness({}, {}, { routed: "ses_routed" });
     const host = createContributionHost();
     registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
@@ -1996,7 +2025,7 @@ describe("the session header's peak/off-peak strip", () => {
     if (row === undefined) throw new Error("no session.panel row was registered");
     row.run("ses_row");
 
-    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_row" }]);
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_routed" }]);
     expect(harness.surface.router.route()).toEqual({ name: "models" });
   });
 
