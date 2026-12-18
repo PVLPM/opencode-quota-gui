@@ -529,7 +529,10 @@ function figureNode(figure: ChartFigure, controls: ChartFigureControls | undefin
  * opening the focused explanation. The role is `group`, so Left and Right move as well
  * — see the module's keyboard note, and Return is the key that choice costs. A strip
  * with nothing to press is a plain row, since a group of one non-control has nothing
- * to move between.
+ * to move between, and it wears no role at all: 1.4.0's summary was a role-less
+ * `<div class="qg-summary">` of `<div class="qg-chart-shell__stat">` cells
+ * (`74e8fcfd:src/ui/components/chart-shell.tsx:38-71`). A role there would announce a
+ * set 1.4.0 never drew, and with nothing to press it is a set of one shape only.
  */
 export function figuresNode(
   key: string,
@@ -539,9 +542,11 @@ export function figuresNode(
   if (figures.length === 0) return null;
   const cells = figures.map((figure) => figureNode(figure, controls));
   // A strip with nothing to press is a plain row, since a group of one non-control has
-  // nothing to move between.
+  // nothing to move between — and a plain row is all 1.4.0's summary was: a `<div>` of
+  // `<div class="qg-chart-shell__stat">` cells, with no role anywhere
+  // (`74e8fcfd:src/ui/components/chart-shell.tsx:38-71`).
   if (controls === undefined || !figures.some((figure) => figure.title !== undefined)) {
-    return ui.row(FIGURES, { key, role: "group" }, cells);
+    return ui.row(FIGURES, { key }, cells);
   }
   // The strip takes the two departures the host does report, because `helpOpen` holds
   // the explanation open through the pointer leaving it: its own hover leaving, and

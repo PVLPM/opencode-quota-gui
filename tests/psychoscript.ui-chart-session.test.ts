@@ -1595,6 +1595,11 @@ describe("the session chart's surface", () => {
     const strip = descendants(tree).find((node) => propsOf(node).key === `${model.key}-figures`)!;
     expect(strip.kind).toBe("row");
     expect(propsOf(strip).focusGroup).toBeUndefined();
+    // And no role either: 1.4.0's summary was a role-less `<div class="qg-summary">` of
+    // `<div class="qg-chart-shell__stat">` cells
+    // (`74e8fcfd:src/ui/components/chart-shell.tsx:38-71`), so a `group` here would
+    // announce a set 1.4.0 never drew, with nothing in it to move between.
+    expect(propsOf(strip).role).toBeUndefined();
 
     // The explanation is a title on the figure's own value line, where 1.4.0 put it, and
     // no state holds it open.
