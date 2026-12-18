@@ -35,9 +35,14 @@
  * no other list-like member (`:154`), so a set is either a list — Up and Down, Space
  * and Return, no Left and Right — or a group: every arrow key and Space, no Return.
  * Each of these sets is a row read left to right, where Left and Right are the first
- * keys a reader reaches for, so the group is the role every one of them takes; Return
- * is the key this costs, and no role the host offers gives both. 1.4.0 answered Return
- * because its controls were separate Tab stops: `<button>`s answered Space and Enter
+ * keys a reader reaches for, so the group is the role every one of them takes. Two
+ * things are the key it costs, and the same sentence (`opencode.d.ts:1308`) names both:
+ * Return presses the focused control "in a list … too", and type-ahead — "In a `list`,
+ * `listbox`, `menu`, `tree` or `tablist`, typing moves to the first control whose label
+ * starts with it" — is a list's as well, so a reader who would type the first letter of
+ * a provider or a bucket has the arrows alone on one of these rows. No role the host
+ * offers gives all three. 1.4.0 answered Return because its controls were separate Tab
+ * stops: `<button>`s answered Space and Enter
  * (`74e8fcfd:src/ui/components/estimate.tsx:30-46`) and its links answered Enter. A
  * static legend, which takes no keys at all, keeps 1.4.0's `<ul>`/`<li>` pair instead,
  * with each entry a `listitem` inside its `list`.
@@ -373,12 +378,14 @@ export interface ChartFigureControls {
   /**
    * Closes whatever is open, which is every path that takes the pointer away.
    *
-   * 1.4.0's tooltip hid on pointer leave and on blur
-   * (`74e8fcfd:src/ui/components/estimate.tsx:29-46`), and `helpOpen` here holds one
-   * open whatever the pointer does (`opencode.d.ts:705-709`), so every departure the
-   * host does report closes it explicitly: the strip's own hover leaving, the press on
-   * the plot that already dismisses the pin, and Escape on the strip
-   * (`keys`/`onKey`, `opencode.d.ts:1313-1321`).
+   * 1.4.0's tooltip hid on pointer leave and on blur because that is what its tooltip
+   * library does: the trigger answers `onPointerLeave` and `onFocusOut`
+   * (`node_modules/@opencode/ui/src/overlays/tooltip/tooltip.tsx:136-137`), and what it
+   * wrapped was the figure's trigger (`74e8fcfd:src/ui/components/estimate.tsx:29-46`).
+   * `helpOpen` here holds one open whatever the pointer does (`opencode.d.ts:705-709`),
+   * so every departure the host does report closes it explicitly: the strip's own hover
+   * leaving, the press on the plot that already dismisses the pin, and Escape on the
+   * strip (`keys`/`onKey`, `opencode.d.ts:1313-1321`).
    */
   close(): void;
 }
@@ -391,8 +398,10 @@ export interface ChartFigureState extends ChartFigureControls {
    * An explanation opened over one payload's text is never left open over another's:
    * the press named a figure whose words have since changed, and a tooltip nobody
    * pressed is worse than a closed one. It is 1.4.0's own rule for its tooltip, which
-   * hid when the pointer left the trigger (`74e8fcfd:src/ui/components/estimate.tsx:30-46`),
-   * applied to the one thing a press leaves open across a redraw.
+   * the tooltip library hid on pointer leave and on blur —
+   * `onPointerLeave`/`onFocusOut` (`node_modules/@opencode/ui/src/overlays/tooltip/tooltip.tsx:136-137`)
+   * on the trigger it wrapped (`74e8fcfd:src/ui/components/estimate.tsx:30-46`) — applied
+   * to the one thing a press leaves open across a redraw.
    */
   draw(version: string): void;
   /** Drops the open explanation, which a view's `dispose` does. */

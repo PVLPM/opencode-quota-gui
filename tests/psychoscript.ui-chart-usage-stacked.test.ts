@@ -1042,7 +1042,7 @@ describe("the Analytics range chart's surface", () => {
 
     // The figure's value carries the whole qualification as its hover title, which
     // is where a host figure puts what 1.4.0's `EstimateInfo` popover said
-    // (`chart-frame.ts:111-123`, `:256-277`).
+    // (`chart-frame.ts:213-221`, `:480-493`).
     const valued = allOf(view.render(model), "text").filter(
       (rendered) => String(rendered.args[0]) === cost?.value,
     );
@@ -1152,9 +1152,10 @@ describe("the Analytics range chart's surface", () => {
     const model = modelOf(usageOf(DAILY), IST);
 
     // A press holds the explanation open with `helpOpen` whatever the pointer does
-    // (`opencode.d.ts:705-709`), so 1.4.0's hide-on-leave
-    // (`74e8fcfd:src/ui/components/estimate.tsx:29-46`) has to be a departure the
-    // strip reports itself.
+    // (`opencode.d.ts:705-709`), so the hide-on-leave and hide-on-blur 1.4.0 got from its
+    // tooltip library (`node_modules/@opencode/ui/src/overlays/tooltip/tooltip.tsx:136-137`,
+    // over the trigger at `74e8fcfd:src/ui/components/estimate.tsx:29-46`) has to be a
+    // departure the strip reports itself.
     (propsOf(stopOf(view.render(model))).onPress as () => void)();
     const open = view.render(model);
     expect(propsOf(explainedLineOf(open)).helpOpen).toBe(true);
@@ -1177,7 +1178,7 @@ describe("the Analytics range chart's surface", () => {
     expect(propsOf(explainedLineOf(open)).helpOpen).toBe(true);
 
     // The press that dismisses the pin is the same press 1.4.0's chart used to hide
-    // its tooltip (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`), so both
+    // its tooltip (`74e8fcfd:src/ui/components/usage-chart.tsx:312-321`), so both
     // departures happen at once — and the reading the press asks for still opens.
     const hit = hitColumns(open)[0]!;
     (propsOf(hit).onPress as () => void)();
@@ -1472,7 +1473,7 @@ describe("the Analytics range chart's emphasis", () => {
     expect(view.emphasis()).toBeDefined();
 
     // 1.4.0 cleared a pinned badge from a click anywhere on the chart
-    // (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`); a hit column is the
+    // (`74e8fcfd:src/ui/components/usage-chart.tsx:312-321`); a hit column is the
     // part of the plot a press lands on here.
     const press = propsOf(hitColumns(view.render(model))[1]!).onPress as () => void;
     press();

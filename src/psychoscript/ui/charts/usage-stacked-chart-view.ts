@@ -238,12 +238,14 @@ export function createUsageStackedChartView(
             },
             // A press is the keyboard's way in — a box has no focus event to answer
             // — and it dismisses a pinned badge on the way, which is what 1.4.0's
-            // chart-wide click did (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`).
+            // chart-wide click did (`74e8fcfd:src/ui/components/usage-chart.tsx:312-321`).
             onPress: () => {
               clearPinned();
-              // The press also dismisses an open explanation: 1.4.0's tooltip hid when
-              // the pointer left its trigger, and a press inside the plot is the plot's
-              // own departure from the strip (`estimate.tsx:29-46`).
+              // The press also dismisses an open explanation: 1.4.0's tooltip library
+              // hid the tooltip when the pointer left its trigger
+              // (`node_modules/@opencode/ui/src/overlays/tooltip/tooltip.tsx:136-137`)
+              // and a press inside the plot is the plot's own departure from the strip's
+              // trigger (`74e8fcfd:src/ui/components/estimate.tsx:29-46`).
               figureControls.close();
               inspect(index);
             },

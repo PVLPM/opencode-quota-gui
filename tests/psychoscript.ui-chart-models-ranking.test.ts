@@ -1438,9 +1438,10 @@ describe("the Models page's chart surface", () => {
     expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBeUndefined();
 
     // A press on the plot closes it too: the plot is where the reader went next, and
-    // 1.4.0 hid the same tooltip when the pointer left its trigger
-    // (`74e8fcfd:src/ui/components/estimate.tsx:29-46`). The press keeps its own job,
-    // which is inspecting the bucket it landed in.
+    // 1.4.0's tooltip hid on pointer leave and on blur
+    // (`node_modules/@opencode/ui/src/overlays/tooltip/tooltip.tsx:136-137`) over the
+    // trigger at `74e8fcfd:src/ui/components/estimate.tsx:29-46`. The press keeps its own
+    // job, which is inspecting the bucket it landed in.
     (propsOf(stopOf(view.render(model))).onPress as () => void)();
     expect(propsOf(valueLineOf(view.render(model))).helpOpen).toBe(true);
     (propsOf(hitColumns(view.render(model))[0]!).onPress as () => void)();

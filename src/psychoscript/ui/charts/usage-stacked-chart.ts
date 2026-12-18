@@ -515,8 +515,8 @@ function bucketLabel(
  * `EstimateInfo` popover beside the figure it qualified (`estimate.tsx:30-46`,
  * `74e8fcfd:src/ui/components/usage-chart.tsx:214-219`). A host figure carries a
  * hover title instead of an info affordance, so the same words are the figure's
- * `title` (`chart-frame.ts:111-123`) and reach the keyboard as its stop's name
- * (`chart-frame.ts:256-277`), claiming nothing twice.
+ * `title` (`chart-frame.ts:213-221`) and reach the keyboard as its stop's name
+ * (`chart-frame.ts:480-493`), claiming nothing twice.
  *
  * The Models summary's `estimateNoteTitle` is a different sentence over a different
  * surface (`src/ui/model-analytics.ts:269-286`): it cites model pricing rather than
