@@ -609,8 +609,11 @@ describe("the Models page's chart model", () => {
     expect(first.details[0]?.title).toBe(`${formatExactCount(tokens.total)} tokens`);
     expect(first.details[0]?.trailing?.value).toBe(formatCostText(tokens));
     // The count reads in the text ink and the estimate in the muted one
-    // (`src/ui/styles.css:2029-2049`), each titled with its own explanation.
-    expect(first.details[0]?.trailing?.color).toBe("text-weak");
+    // (`src/ui/styles.css:2029-2049`), each titled with its own explanation. 1.4.0's
+    // muted ink was `--qg-text-muted` (`:2041`) — the same token as the legend's
+    // provider mark (`:2003-2007`) — so the second column takes the host's
+    // `text-muted` and not the body `text-weak`.
+    expect(first.details[0]?.trailing?.color).toBe("text-muted");
     expect(first.details[0]?.trailing?.title).toBe(
       costValueTitle(tokens, first.details[0]?.label ?? ""),
     );
@@ -1429,7 +1432,9 @@ describe("the Models page's chart surface", () => {
     expect(trailing.map((node) => String(node.args[0]))).toEqual(
       twoColumn.map((detail) => detail.trailing!.value),
     );
-    expect(propsOf(trailing[0]!).color).toBe("text-weak");
+    // `--qg-text-muted` for the estimate column as for the legend's mark
+    // (`src/ui/styles.css:2003-2007`, `:2041`; `opencode.d.ts:24`).
+    expect(propsOf(trailing[0]!).color).toBe("text-muted");
     expect(propsOf(trailing[0]!).help).toBe(twoColumn[0]!.trailing!.title);
     // The count is its own column too, at full ink, titled with its own unit. The head
     // row's total comes first and the aggregate's footer last, and neither has a second
