@@ -10,5 +10,14 @@ minimumReleaseAgeExclude:
   # Pinned to that version: pnpm matches a `name@version` entry exactly, so any
   # later @opencode/plugin release still waits the full minimumReleaseAge.
   - "@opencode/plugin@2.6.0"
+  # 2.6.4 ships plugin contract 1.22, the 2.0.0 GUI's minimum; added 2026-12-18.
+  # The same release's own @opencode packages, which 2.6.4 pins exactly.
+  - "@opencode/plugin@2.6.4"
+  - "@opencode/ai@2.6.4"
+  - "@opencode/client@2.6.4"
+  - "@opencode/protocol@2.6.4"
+  - "@opencode/schema@2.6.4"
+  - "@opencode/util@2.6.4"
+  - "@opencode/theme@2.6.4"
 minimumReleaseAgeIgnoreMissingTime: false
 minimumReleaseAgeStrict: true
