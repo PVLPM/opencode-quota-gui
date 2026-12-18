@@ -387,7 +387,7 @@ function projectsNode(
   if (model.projects.length === 0) {
     // 1.4.0 kept the header, its control included, and replaced only the list
     // (`74e8fcfd:src/ui/views/home.tsx:255-266`).
-    return ui.col(SECTION, { key: "analytics-projects" }, [
+    return ui.col(SECTION, { key: "analytics-projects", role: "region", label: "Projects" }, [
       header,
       ui.col(MESSAGE, { key: "empty" }, [ui.text(PROJECTS_EMPTY, NOTE)]),
     ]);
@@ -401,7 +401,7 @@ function projectsNode(
       .filter((project) => projectCompositionOf(snapshot, project.projectId) !== undefined)
       .map((project) => project.projectId),
   );
-  return ui.col(SECTION, { key: "analytics-projects" }, [
+  return ui.col(SECTION, { key: "analytics-projects", role: "region", label: "Projects" }, [
     header,
     ui.col(PROJECTS_LIST, [
       ui.row(PROJECTS_COLUMNS, [
