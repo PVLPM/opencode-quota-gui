@@ -1344,6 +1344,14 @@ describe("the session chart's surface", () => {
       (rendered) => propsOf(rendered).key === "session-chart-cursor-gap",
     );
     expect(propsOf(gap!).w).toBe(`${model.readings[1]!.xPct}%`);
+    // The rule is a point wide and centred on the step, as 1.4.0's was: its `<line>`
+    // ran from `stepX(active)` to `stepX(active)`
+    // (`74e8fcfd:src/ui/components/session-chart.tsx:577-583`) with a one-point
+    // stroke (`src/ui/styles.css:1591-1595`), so one half of it fell before that x and
+    // one after. A point-wide box can only start on the share, so it moves back by its
+    // own half -- which is the x the ring's own offset already centres it on.
+    expect(propsOf(cursor!).w).toBe(1);
+    expect(propsOf(cursor!).offset).toEqual({ x: -0.5 });
 
     // The point sits where the step's rate puts it: a ring in the figure's own paper
     // around a dot in its rate's ink.

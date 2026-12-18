@@ -417,7 +417,16 @@ export function createSessionChartView(options: SessionChartViewOptions): Sessio
         ? []
         : [
             ui.box({ key: `${model.key}-cursor-gap`, w: percent(reading.xPct) }),
-            ui.box(CROSSHAIR, { key: `${model.key}-cursor` }, []),
+            // Both edges move, not just the left one: a share of the row can only
+            // place an edge, and 1.4.0's rule was centred on the step. Its `<line>`
+            // ran from `stepX(active)` to `stepX(active)`
+            // (`74e8fcfd:src/ui/components/session-chart.tsx:577-583`) with a
+            // one-point stroke (`src/ui/styles.css:1591-1595`), so it covered half a
+            // point either side of that x — the same x the rate point's `cx` took
+            // (`session-chart.tsx:587`). A point-wide box starting on the share would
+            // put its centre half a point right of the ring's, and the two would read
+            // as two steps on a narrow plot.
+            ui.box(CROSSHAIR, { key: `${model.key}-cursor`, offset: { x: -0.5 } }, []),
           ];
     const point =
       reading === undefined || reading.ratePct === null
