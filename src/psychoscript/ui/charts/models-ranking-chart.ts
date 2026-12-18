@@ -32,7 +32,7 @@
  * | segment | `styles.css:1325-1331` | `data-part="segment"`, `rx`/`ry`, no stroke |
  * | child slice | `styles.css:1348-1366` | `data-part="child-slice"`, the shade ladder |
  * | cost line | `styles.css:1393-1402` | `data-part="cost-line"`, 1.25, round joins |
- * | lone cost point | `styles.css:1404-1406` | `data-part="cost-isolated"`, 1.5, ±3 units |
+ * | lone cost point | `styles.css:1404-1406` | `data-part="cost-isolated"`, 1.5, ±3 units, the line's halo (`model-usage-chart.tsx:559`) |
  *
  * Four things 1.4.0 expressed as stylesheet rules rather than elements travel as
  * attribute values instead: a series the legend did not emphasise is `opacity`
@@ -911,12 +911,14 @@ export function renderModelUsageChartSvg(
   // stayed legible over the pale Other bar; the equivalent SVG is a filter with a
   // shadow that does not offset and a 0.5-unit standard deviation, because a CSS blur
   // radius is twice the deviation that draws it — `1px` is `stdDeviation` 0.5, not 1.
-  // Whether the host's rasterizer
-  // honours `feDropShadow` is unverified — the d.ts documents no SVG *renderer* at all,
-  // only the decoder that takes the document (`opencode.d.ts:10671`, `:10686-10687`) —
-  // so this is listed for a manual check, and a decoder that ignores it draws the line
-  // exactly as it did before.
-  if (cost.runs.length > 0) parts.push(costHalo(plot));
+  // A lone bucket's arm carried the same class as the line — `"qg-chart__cost-line
+  // qg-chart__cost-isolated"` (`model-usage-chart.tsx:559`) — so it wore the halo too,
+  // and it names it here for the same reason. Whether the host's rasterizer honours
+  // `feDropShadow` is unverified — the d.ts documents no SVG *renderer* at all, only
+  // the decoder that takes the document (`opencode.d.ts:10671`, `:10686-10687`) — so
+  // this is listed for a manual check, and a decoder that ignores it draws both marks
+  // exactly as they were.
+  if (cost.runs.length + cost.isolated.length > 0) parts.push(costHalo(plot));
 
   // The token axis: its grid across the plot, then the counts it prints.
   for (const tick of geometry.ticks) parts.push(plotGridLine(plot, tick.y, palette.grid));
@@ -1124,7 +1126,14 @@ function costRunShape(run: ModelCostOverlayGeometry["runs"][number], ink: string
   ]);
 }
 
-/** One isolated cost bucket: a short arm at the plot's baseline when it has no y. */
+/**
+ * One isolated cost bucket: a short arm at the plot's baseline when it has no y.
+ *
+ * It wore both of 1.4.0's classes — `"qg-chart__cost-line qg-chart__cost-isolated"`
+ * (`74e8fcfd:src/ui/components/model-usage-chart.tsx:559`) — so the 1.5-wide arm and
+ * the halo the line carries are both the line's, and only the width is its own
+ * (`styles.css:1404-1406`).
+ */
 function costPointShape(
   point: ModelCostOverlayGeometry["isolated"][number],
   baseline: number,
@@ -1142,6 +1151,7 @@ function costPointShape(
     ["stroke", ink],
     ["stroke-width", 1.5],
     ["stroke-linecap", "round"],
+    ["filter", `url(#${COST_HALO})`],
   ]);
 }
 

@@ -1000,8 +1000,12 @@ describe("the Models page's chart figure", () => {
     expect(svg).toContain(
       '<feDropShadow dx="0" dy="0" stdDeviation="0.5" flood-color="#000000" flood-opacity="0.75"/>',
     );
-    // The arm is a different element and never carried the halo (`styles.css:1404-1406`).
-    expect(attributesOf("cost-isolated", svg).every((arm) => arm.filter === undefined)).toBe(true);
+    // A lone bucket's arm carried both of 1.4.0's classes — `"qg-chart__cost-line
+    // qg-chart__cost-isolated"` (`model-usage-chart.tsx:559`) — so it wore the same
+    // halo, and only its 1.5-unit width was its own (`styles.css:1404-1406`).
+    expect(
+      attributesOf("cost-isolated", svg).every((arm) => arm.filter === "url(#qg-cost-halo)"),
+    ).toBe(true);
     // Four numeric buckets make one run and no isolated mark.
     expect(model.cost.isolated).toHaveLength(0);
     expect(attributesOf("cost-isolated", svg)).toHaveLength(0);
@@ -1029,9 +1033,12 @@ describe("the Models page's chart figure", () => {
     expect(Number(arm?.y1)).toBe(Number(arm?.y2));
     expect(arm?.["data-status"]).toBe("priced");
     expect(arm?.["stroke-width"]).toBe("1.5");
-    // A range whose only price is a lone bucket draws no line, so it declares no halo:
-    // the filter belongs to the element that names it.
-    expect(modelsRanking.renderModelUsageChartSvg(isolated)).not.toContain("qg-cost-halo");
+    // A range whose only price is a lone bucket draws no line, and still declares the
+    // halo: the arm names it too, and the filter belongs to the element that names it.
+    const armOnly = modelsRanking.renderModelUsageChartSvg(isolated);
+    expect(attributesOf("cost-isolated", armOnly)).toHaveLength(1);
+    expect(arm?.filter).toBe("url(#qg-cost-halo)");
+    expect(haloOf(armOnly).filterUnits).toBe("userSpaceOnUse");
   });
 
   it("keeps a constant cost line visible, whose path has no bounding box", () => {
