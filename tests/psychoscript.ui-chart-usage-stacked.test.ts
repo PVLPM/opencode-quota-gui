@@ -34,6 +34,8 @@ import type { ZoneOffset } from "../src/shared/date-format.js";
 import { formatExactCount } from "../src/shared/number-format.js";
 import { buildUsageGeometry, DEFAULT_USAGE_SIZE } from "../src/ui/chart-geometry.js";
 import { formatPercentTick, formatTokenCount } from "../src/ui/format.js";
+import type { ProjectChartComposition } from "../src/ui/project-composition.js";
+import { compositionTokenShare } from "../src/ui/project-composition.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 /* Fixtures ------------------------------------------------------------------ */
@@ -849,5 +851,267 @@ describe("the Analytics range chart's surface", () => {
       expect(swatches.some((swatch) => propsOf(swatch).fill === entry.fill)).toBe(true);
     }
     view.dispose();
+  });
+});
+
+/* Emphasis ------------------------------------------------------------------ */
+
+/** One project's aligned slice of the same buckets, at a fixed share of each. */
+function compositionOf(usage: Usage, share = 0.5): ProjectChartComposition {
+  const buckets = usage.buckets.map((bucket) =>
+    costed({
+      cacheRead: Math.floor(bucket.tokens.cacheRead * share),
+      input: Math.floor(bucket.tokens.input * share),
+      reasoning: 0,
+      output: Math.floor(bucket.tokens.output * share),
+      cacheWrite: 0,
+    }),
+  );
+  const totals = buckets.reduce<CostedTokens>((sum, bucket) => {
+    sum.cacheRead += bucket.cacheRead;
+    sum.input += bucket.input;
+    sum.cacheWrite += bucket.cacheWrite;
+    sum.output += bucket.output;
+    sum.reasoning += bucket.reasoning;
+    sum.total += bucket.total;
+    sum.apiEquivalentCostUsd = (sum.apiEquivalentCostUsd ?? 0) + (bucket.apiEquivalentCostUsd ?? 0);
+    return sum;
+  }, emptyCostedTokens());
+  return { projectId: "prj_atlas", label: "atlas", buckets, totals };
+}
+
+describe("the Analytics range chart's emphasis", () => {
+  it("quietens every other series in the figure and keeps the emphasised one at full ink", () => {
+    const model = modelOf(usageOf(DAILY), IST);
+    const quiet = attributesOf("segment", renderUsageStackedSvg(model, "cacheRead"));
+
+    // `.qg-chart[data-highlight] .qg-chart__segment:not([data-highlighted])`: every
+    // other series dims to 0.42 (`74e8fcfd:src/ui/styles.css:1370-1372`).
+    let index = 0;
+    for (const bar of model.geometry.bars) {
+      for (const segment of bar.segments) {
+        const rect = quiet[index]!;
+        expect(rect["data-category"]).toBe(segment.key);
+        expect(rect.opacity).toBe(segment.key === "cacheRead" ? undefined : "0.42");
+        index += 1;
+      }
+    }
+    // The unemphasised figure carries no opacity at all: it is one picture, not a
+    // quiet one with nothing highlighted.
+    for (const rect of attributesOf("segment", renderUsageStackedSvg(model))) {
+      expect(rect.opacity).toBeUndefined();
+    }
+  });
+
+  it("rebuilds the figure on a badge's arrival and departure, and only then", () => {
+    const images = fakeImages();
+    const { view, fires } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+    view.render(model);
+    expect(images.created).toHaveLength(1);
+
+    // The pointer arriving on a badge emphasises that category: one more decode.
+    view.hover("input");
+    expect(view.emphasis()).toBe("input");
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    // Leaving it draws the quiet figure again, which is still on screen.
+    view.hover(undefined);
+    expect(view.emphasis()).toBeUndefined();
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    // Arriving again is the same variant, so no decode: the two figures are held.
+    view.hover("input");
+    view.render(model);
+    expect(images.created).toHaveLength(2);
+    // A third category needs a third document — and frees the one nothing draws any
+    // more, after the new one exists: at most two figures are ever held.
+    view.hover("output");
+    view.render(model);
+    expect(images.created).toHaveLength(3);
+    expect(images.order).toEqual(["FromSvg", "FromSvg", "FromSvg", "Release"]);
+    // A move within one badge is not a change: the emphasis is on the edges.
+    const changes = fires.length;
+    view.hover("output");
+    expect(fires).toHaveLength(changes);
+    view.dispose();
+  });
+
+  it("turns the legend into badges that pin, and reports the pin as selected", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+    const badges = () =>
+      allOf(view.render(model), "row").filter((rendered) =>
+        String(propsOf(rendered).label ?? "").startsWith("Highlight "),
+      );
+
+    const drawn = badges();
+    expect(drawn).toHaveLength(model.legend.length);
+    model.legend.forEach((item, index) => {
+      const props = propsOf(drawn[index]!);
+      // v1.4.0's badge: a button named after the category it highlights.
+      expect(props.label).toBe(`Highlight ${item.label}`);
+      expect(props.onPress).toBeTypeOf("function");
+      expect(props.onHover).toBeTypeOf("function");
+      expect(props.selected).toBeUndefined();
+      expect(props.border).toBeUndefined();
+    });
+
+    const first = propsOf(badges()[0]!);
+    (first.onPress as () => void)();
+    expect(view.emphasis()).toBe(model.legend[0]!.category);
+    const pinned = propsOf(badges()[0]!);
+    // Pressed in: reported as selected, framed as 1.4.0's `[data-pinned]` frame was.
+    expect(pinned.selected).toBe(true);
+    expect(pinned.border).toBe("border-weak");
+    // The badge's swatch is the ink the figure paints that category with.
+    const swatch = descendants(badges()[0]!).find(
+      (rendered) => typeof propsOf(rendered).fill === "string",
+    );
+    expect(propsOf(swatch!).fill).toBe(model.legend[0]!.fill);
+
+    // Pressing it again unpins it, so the same press resets the bars.
+    (pinned.onPress as () => void)();
+    expect(view.emphasis()).toBeUndefined();
+    expect(propsOf(badges()[0]!).selected).toBeUndefined();
+    view.dispose();
+  });
+
+  it("clears the pin when the plot is pressed, as 1.4.0's chart did", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const model = modelOf(usageOf(DAILY), IST);
+    const badge = propsOf(
+      allOf(view.render(model), "row").find((rendered) =>
+        String(propsOf(rendered).label ?? "").startsWith("Highlight "),
+      )!,
+    );
+    (badge.onPress as () => void)();
+    expect(view.emphasis()).toBeDefined();
+
+    // 1.4.0 cleared a pinned badge from a click anywhere on the chart
+    // (`74e8fcfd:src/ui/components/usage-chart.tsx:463-471`); a hit column is the
+    // part of the plot a press lands on here.
+    const press = propsOf(hitColumns(view.render(model))[1]!).onPress as () => void;
+    press();
+    expect(view.emphasis()).toBeUndefined();
+    // The press still inspects its own bucket.
+    expect(view.inspected()).toBe(1);
+    view.dispose();
+  });
+});
+
+/* Composition --------------------------------------------------------------- */
+
+describe("the Analytics range chart's composition", () => {
+  it("quiets the stack and draws the project's share over it", () => {
+    const usage = usageOf(DAILY);
+    const composition = compositionOf(usage);
+    const model = modelOf(usage, IST, { composition });
+    const svg = renderUsageStackedSvg(model);
+
+    const segments = attributesOf("segment", svg);
+    // `.qg-chart__segment[data-composition="base"]`: the stack keeps its geometry and
+    // only its tone moves (`74e8fcfd:src/ui/styles.css:1331-1335`).
+    for (const segment of segments) {
+      expect(segment["data-composition"]).toBe("base");
+      expect(segment.opacity).toBe("0.3");
+    }
+
+    const overlays = attributesOf("composition", svg);
+    // One inset rect per segment the project has tokens in, at the segment's own
+    // bottom edge and its own radius.
+    const expected = model.geometry.bars.flatMap((bar) =>
+      bar.segments.flatMap((segment) => {
+        const bucket = composition.buckets[segment.bucketIndex]!;
+        const share = compositionTokenShare(bucket[segment.key], segment.value);
+        if (share === undefined) return [];
+        return [{ segment, share }];
+      }),
+    );
+    expect(overlays).toHaveLength(expected.length);
+    expected.forEach(({ segment, share }, index) => {
+      const rect = overlays[index]!;
+      const height = segment.height * share;
+      expect(rect["data-category"]).toBe(segment.key);
+      expect(Number(rect["data-bucket"])).toBe(segment.bucketIndex);
+      expect(Number(rect.y)).toBeCloseTo(segment.y + segment.height - height, 2);
+      expect(Number(rect.height)).toBeCloseTo(height, 2);
+      // The share is drawn at full ink over the quieted stack.
+      expect(rect.opacity).toBeUndefined();
+      expect(rect.fill).toBe(PALETTE.categories[segment.key]);
+    });
+  });
+
+  it("names the project in the tooltip, the accessible name and the figures", () => {
+    const usage = usageOf(DAILY);
+    const composition = compositionOf(usage);
+    const model = modelOf(usage, IST, { composition });
+
+    const first = model.readings[0]!;
+    // 1.4.0 read the project's own part last, after the rate.
+    expect(first.ariaLabel).toContain(
+      `atlas ${formatExactCount(composition.buckets[0]!.total)} tokens, API-equivalent`,
+    );
+    const row = first.details.find((detail) => detail.label === "atlas");
+    expect(row).toBeDefined();
+    expect(row?.value).toContain(formatExactCount(composition.buckets[0]!.total));
+    // An outline swatch, as `.qg-tooltip__swatch--project` drew it.
+    expect(row?.swatch).toEqual({ fill: PALETTE.axisText, mark: "outline" });
+
+    const figure = model.figures.find((item) => item.label === "atlas");
+    expect(figure?.value).toContain(`${formatTokenCount(composition.totals.total)} tokens`);
+    expect(figure?.note).toContain("of estimate");
+
+    // The tooltip itself carries the row, with its mark.
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const tree = view.render(model);
+    (propsOf(hitColumns(tree)[0]!).onPress as () => void)();
+    const body = childrenOf(allOf(view.render(model), "tooltip")[0]!)[1];
+    expect(texts(body)).toContain("atlas");
+    view.dispose();
+  });
+
+  it("keeps the summary slot when nothing is highlighted", () => {
+    const usage = usageOf(DAILY);
+    const withSlot = modelOf(usage, IST, { compositionSlot: true });
+    // The reserved slot holds the panel's height while no project is active.
+    expect(withSlot.figures.map((figure) => figure.key)).toContain("composition-slot");
+
+    const highlighted = modelOf(usage, IST, {
+      composition: compositionOf(usage),
+      compositionSlot: true,
+    });
+    expect(highlighted.figures.map((figure) => figure.key)).toContain("composition");
+    expect(highlighted.figures.map((figure) => figure.key)).not.toContain("composition-slot");
+  });
+
+  it("frees both figures when the payload moves, after their replacements exist", () => {
+    const images = fakeImages();
+    const { view } = viewFor(images);
+    const usage = usageOf(DAILY);
+    const quiet = modelOf(usage, IST);
+    view.render(quiet);
+    view.hover("cacheRead");
+    view.render(quiet);
+    // A quiet figure and one drawn for the emphasised category, both held.
+    expect(images.created).toHaveLength(2);
+    expect(images.released).toHaveLength(0);
+
+    // Another selection is another drawing, so both figures are rebuilt — and the
+    // two the old payload drew are freed only once their replacements exist.
+    const composed = modelOf(usage, IST, { composition: compositionOf(usage) });
+    view.render(composed);
+    expect(images.created).toHaveLength(4);
+    expect(images.released).toHaveLength(2);
+
+    view.dispose();
+    // Every image the view ever decoded is freed exactly once.
+    expect(images.released).toHaveLength(4);
+    expect(new Set(images.released.map((image) => JSON.stringify(image))).size).toBe(4);
+    view.dispose();
+    expect(images.released).toHaveLength(4);
   });
 });

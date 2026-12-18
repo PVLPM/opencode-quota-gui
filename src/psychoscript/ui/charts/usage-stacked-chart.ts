@@ -55,6 +55,12 @@ import {
   usageChartTitle,
 } from "../../../ui/format-no-intl.js";
 import { formatCostText } from "../../../ui/model-analytics.js";
+import {
+  compositionBucket,
+  compositionTokenShare,
+  costContribution,
+  type ProjectChartComposition,
+} from "../../../ui/project-composition.js";
 import type { ChartDetail, ChartFigure, ChartLegendItem } from "./chart-frame.js";
 import {
   asColor,
@@ -151,6 +157,21 @@ export interface UsageStackedChartInput {
   /** The model's identity in the tree; a page can name its own. */
   key?: string;
   /**
+   * One project's aligned contribution, shown transiently over the stack.
+   *
+   * v1.4.0's Project page passed the row the pointer was over
+   * (`74e8fcfd:src/ui/views/home.tsx:248`): the selected project's share of each
+   * segment is drawn over the quieted stack, so one project's part of every bar is
+   * readable without a second plot.
+   */
+  composition?: ProjectChartComposition;
+  /**
+   * Reserve the composition summary slot even while nothing is highlighted, so
+   * highlighting a row never moves the rows below the plot
+   * (`74e8fcfd:src/ui/components/usage-chart.tsx:196-232`).
+   */
+  compositionSlot?: boolean;
+  /**
    * The raster density the host will draw the figure at, when a caller knows it.
    *
    * Contract 1.21 exposes no device scale, so the figure is drawn in chart units
@@ -158,6 +179,18 @@ export interface UsageStackedChartInput {
    * rebuild through this rather than through a second chart.
    */
   deviceScale?: number;
+}
+
+/**
+ * One legend entry, with the category it stands for.
+ *
+ * v1.4.0's badges carried a swatch at the category's own ink and a press that
+ * emphasised that category, so the entry knows which key it pins
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:176-206`).
+ */
+export interface UsageChartLegendItem extends ChartLegendItem {
+  /** The token category the entry stands for, which its press pins. */
+  category: keyof TokenStack;
 }
 
 export interface UsageStackedChartModel {
@@ -182,14 +215,35 @@ export interface UsageStackedChartModel {
   /** The buckets, in the payload's order, left to right. */
   buckets: readonly Bucket[];
   figures: readonly ChartFigure[];
-  legend: readonly ChartLegendItem[];
+  legend: readonly UsageChartLegendItem[];
   /** One reading per bucket, in the same order: the hit columns and the tooltips. */
   readings: readonly UsageBucketReading[];
+  /** The project whose share is drawn over the stack, when one is selected. */
+  composition?: ProjectChartComposition;
   /** The range's last instant, when the axis' final bucket is unlabelled. */
   caption?: string;
   /** The sentence a range with no bucket shows instead of a plot. */
   empty?: string;
 }
+
+/**
+ * How far a segment the legend has not emphasised quietens.
+ *
+ * `.qg-chart[data-highlight] .qg-chart__segment:not([data-highlighted="true"])`
+ * (`74e8fcfd:src/ui/styles.css:1370-1372`) dimmed every other series to `0.42`, so
+ * one legend badge read as a filter over the same picture rather than a new one.
+ */
+const EMPHASIS_QUIET = 0.42;
+
+/**
+ * How far the stack quiets under a selected project's share.
+ *
+ * `.qg-chart__segment[data-composition="base"]` set `0.3` and drew the project's
+ * own share over it at full ink, so the bars keep their geometry and only their
+ * tone moves (`74e8fcfd:src/ui/styles.css:1331-1345`). The emphasis rule outranks
+ * it in the stylesheet, so a legend badge quietens both.
+ */
+const COMPOSITION_QUIET = 0.3;
 
 /**
  * The last instant a half-open bucket includes.
@@ -241,12 +295,20 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
   const unit = usage.bucketUnit;
   const size = input.size ?? USAGE_STACKED_SIZE;
   const geometry = buildUsageGeometry([...usage.buckets], size);
-  const labelIndexes = new Set(geometry.labelIndexes);
   const readings: UsageBucketReading[] = usage.buckets.map((bucket, bucketIndex) => {
     const rate = cacheHitRate(bucket.tokens);
+    const project = compositionBucket(input.composition, bucketIndex);
     return {
       key: `bucket-${bucketIndex}`,
-      ariaLabel: bucketLabel(bucket, geometry.visibleCategories, unit, input.zone, rate),
+      ariaLabel: bucketLabel(
+        bucket,
+        geometry.visibleCategories,
+        unit,
+        input.zone,
+        rate,
+        input.composition,
+        bucketIndex,
+      ),
       head: {
         key: `bucket-${bucketIndex}-head`,
         label: bucketRangeText(bucket.startMs, bucket.endMs, unit, input.zone),
@@ -257,11 +319,23 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
           key: `bucket-${bucketIndex}-${category.key}`,
           label: category.label,
           value: formatExactCount(bucket.tokens[category.key]),
+          swatch: { fill: asColor(input.palette.categories[category.key]) },
         })),
+        ...(project === undefined || input.composition === undefined
+          ? []
+          : [
+              {
+                key: `bucket-${bucketIndex}-composition`,
+                label: input.composition.label,
+                value: `${formatExactCount(project.total)} · ${formatCostText(project)}`,
+                swatch: { fill: asColor(input.palette.axisText), mark: "outline" as const },
+              },
+            ]),
         {
           key: `bucket-${bucketIndex}-rate`,
           label: "Cache rate",
           value: formatPercentExact(rate),
+          swatch: { fill: asColor(input.palette.rate), mark: "line" as const },
         },
       ],
       rateText: formatPercentExact(rate),
@@ -282,9 +356,17 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
     },
     ...(input.figures ?? []),
   ];
+  const project = compositionFigure(input.composition, usage.totals);
+  if (project !== undefined) figures.push(project);
+  else if (input.compositionSlot === true) {
+    // The slot keeps the panel's height while nothing is highlighted, so
+    // highlighting a row never moves the rows under the plot.
+    figures.push({ key: "composition-slot", label: "", value: "", emphasis: "secondary" });
+  }
 
-  const legend: ChartLegendItem[] = geometry.visibleCategories.map((category) => ({
+  const legend: UsageChartLegendItem[] = geometry.visibleCategories.map((category) => ({
     key: category.key,
+    category: category.key,
     label: category.label,
     value: formatTokenCount(usage.totals[category.key]),
     fill: asColor(input.palette.categories[category.key]),
@@ -325,6 +407,11 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
       input.palette.grid,
       input.palette.axisText,
       input.deviceScale ?? 1,
+      // The overlay is drawn from the project's own buckets, so a selection that
+      // moves redraws the figure rather than dimming nothing.
+      input.composition === undefined
+        ? ""
+        : `${input.composition.projectId}|${input.composition.label}|${input.composition.totals.total}|${input.composition.buckets.length}`,
       bucketDigest(usage.buckets, geometry.visibleCategories),
     ].join("|"),
     title: usageChartTitle(unit),
@@ -338,6 +425,7 @@ export function buildUsageStackedChartModel(input: UsageStackedChartInput): Usag
     figures,
     legend,
     readings,
+    ...(input.composition === undefined ? {} : { composition: input.composition }),
     ...(caption === undefined ? {} : { caption }),
     ...(usage.buckets.length === 0 ? { empty: input.empty ?? "No activity in this range." } : {}),
   };
@@ -371,16 +459,57 @@ function bucketLabel(
   unit: BucketUnit,
   zone: ZoneOffset,
   rate: number | null,
+  composition: ProjectChartComposition | undefined,
+  bucketIndex: number,
 ): string {
   const parts = categories.map(
     (category) => `${category.label} ${formatExactCount(bucket.tokens[category.key])}`,
   );
   const tick = formatBucketTick(bucket.startMs, unit, zone);
+  const project = compositionBucket(composition, bucketIndex);
+  // 1.4.0 read the selected project's own part last, after the rate
+  // (`74e8fcfd:src/ui/components/usage-chart.tsx:242-254`).
+  const share =
+    project === undefined || composition === undefined
+      ? ""
+      : `, ${composition.label} ${formatExactCount(project.total)} tokens, API-equivalent ${formatCostText(project)}`;
   return [
     `${tick}: total ${formatExactCount(bucket.tokens.total)} tokens`,
     ...parts,
     `cache rate ${formatPercentExact(rate)}`,
-  ].join(", ");
+  ]
+    .join(", ")
+    .concat(share);
+}
+
+/**
+ * The selected project's figure in the summary strip.
+ *
+ * v1.4.0 added one row while a project was highlighted: its tokens and its share
+ * of the range, then its cost and its share of the estimate
+ * (`74e8fcfd:src/ui/components/usage-chart.tsx:196-232`). The estimate's own
+ * explanation was an `EstimateInfo` popover beside the figure; a host figure
+ * carries a note and a hover title, not an info affordance, so the qualification
+ * travels in the note and nothing is claimed twice.
+ */
+function compositionFigure(
+  composition: ProjectChartComposition | undefined,
+  totals: Usage["totals"],
+): ChartFigure | undefined {
+  if (composition === undefined) return undefined;
+  const tokenShare = compositionTokenShare(composition.totals.total, totals.total);
+  const contribution = costContribution(composition.totals, totals);
+  const costShare =
+    contribution.share === undefined
+      ? ""
+      : ` · ${formatPercentExact(contribution.share * 100)} of estimate`;
+  return {
+    key: "composition",
+    label: composition.label,
+    value: `${formatTokenCount(composition.totals.total)} tokens · ${formatPercentExact(tokenShare === undefined ? undefined : tokenShare * 100)}`,
+    emphasis: "secondary",
+    note: `${formatCostText(composition.totals)}${costShare}`,
+  };
 }
 
 /**
@@ -390,10 +519,20 @@ function bucketLabel(
  * the view hold one image until the payload moves. Tooltips, hit columns and the
  * legend are absent by design, because they are nodes over the surface.
  */
-export function renderUsageStackedSvg(model: UsageStackedChartModel): string {
-  const { size, geometry, palette, bucketUnit, zone, buckets } = model;
+export function renderUsageStackedSvg(
+  model: UsageStackedChartModel,
+  emphasis?: keyof TokenStack,
+): string {
+  const { size, geometry, palette, bucketUnit, zone, buckets, composition } = model;
   const plot = geometry.plot;
   const parts: string[] = [];
+  /** One segment's share of the ink the stack keeps under the current emphasis. */
+  const segmentOpacity = (key: keyof TokenStack): number | undefined => {
+    if (emphasis !== undefined) return key === emphasis ? undefined : EMPHASIS_QUIET;
+    return composition === undefined ? undefined : COMPOSITION_QUIET;
+  };
+  const overlayOpacity = (key: keyof TokenStack): number | undefined =>
+    emphasis !== undefined && key !== emphasis ? EMPHASIS_QUIET : undefined;
 
   for (const tick of geometry.ticks) {
     parts.push(
@@ -462,6 +601,7 @@ export function renderUsageStackedSvg(model: UsageStackedChartModel): string {
         svgElement("rect", [
           ["data-part", "segment"],
           ["data-category", segment.key],
+          ["data-composition", composition === undefined ? undefined : "base"],
           ["x", svgNumber(segment.x)],
           ["y", svgNumber(segment.y)],
           ["width", svgNumber(segment.width)],
@@ -469,6 +609,36 @@ export function renderUsageStackedSvg(model: UsageStackedChartModel): string {
           ["rx", svgNumber(segment.radius)],
           ["ry", svgNumber(segment.radius)],
           ["fill", palette.categories[segment.key]],
+          ["opacity", segmentOpacity(segment.key)],
+        ]),
+      );
+    }
+  }
+
+  // The selected project's part of every segment, drawn over the quieted stack at
+  // its own bottom edge: v1.4.0's inset overlay, at the segment's own radius
+  // (`74e8fcfd:src/ui/components/usage-chart.tsx:222-256`).
+  for (const bar of geometry.bars) {
+    for (const segment of bar.segments) {
+      const bucket = compositionBucket(composition, segment.bucketIndex);
+      if (bucket === undefined) continue;
+      const share = compositionTokenShare(bucket[segment.key], segment.value);
+      if (share === undefined) continue;
+      const height = segment.height * share;
+      if (!(height > 0)) continue;
+      parts.push(
+        svgElement("rect", [
+          ["data-part", "composition"],
+          ["data-category", segment.key],
+          ["data-bucket", segment.bucketIndex],
+          ["x", svgNumber(segment.x)],
+          ["y", svgNumber(segment.y + segment.height - height)],
+          ["width", svgNumber(segment.width)],
+          ["height", svgNumber(height)],
+          ["rx", svgNumber(Math.min(segment.radius, height / 2))],
+          ["ry", svgNumber(Math.min(segment.radius, height / 2))],
+          ["fill", palette.categories[segment.key]],
+          ["opacity", overlayOpacity(segment.key)],
         ]),
       );
     }

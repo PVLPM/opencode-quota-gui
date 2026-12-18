@@ -53,7 +53,25 @@ const FIGURES: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 16, align: "start",
 const FIGURE: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 1, minW: 72 });
 const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 10, align: "center", wrap: true });
 const LEGEND_ENTRY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
+/**
+ * A legend entry that is a control.
+ *
+ * 1.4.0's badge was a `<button>` with `padding: 4px 8px`, a corner radius and a
+ * border that only appeared under emphasis (`src/ui/styles.css:1808-1851`): a
+ * pressable entry reads as a control, a plain one does not.
+ */
+const LEGEND_CONTROL: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 4,
+  align: "center",
+  minW: 0,
+  px: 8,
+  py: 4,
+  radius: 6,
+  cursor: "pointer",
+});
 const SWATCH: UiBoxProps = Object.freeze<UiBoxProps>({ w: 8, h: 8, radius: 2 });
+/** The derived rate's mark: a short line, as `.qg-tooltip__swatch--line` drew it. */
+const SWATCH_LINE: UiBoxProps = Object.freeze<UiBoxProps>({ w: 12, h: 2, radius: 1 });
 const AXIS: UiBoxProps = Object.freeze<UiBoxProps>({
   w: 36,
   h: PLOT_HEIGHT,
@@ -100,6 +118,20 @@ export interface ChartDetail {
   key: string;
   label: string;
   value: string;
+  /**
+   * The row's swatch: the ink the series is drawn with, and the mark it is drawn
+   * as.
+   *
+   * 1.4.0's tooltip carried one per row — a filled square for a token category, a
+   * short line for the derived rate, an outline for a project's share
+   * (`74e8fcfd:src/ui/styles.css:1759-1785`) — so a reader could match a figure to
+   * the ink above it. A theme token would not do it: the figure's inks are the
+   * resolved `#RRGGBBAA` strings, so the swatch takes that exact string.
+   */
+  swatch?: {
+    fill: Color;
+    mark?: "square" | "line" | "outline";
+  };
 }
 
 /** One legend entry: a swatch — or a provider's own mark — and its figures. */
@@ -111,6 +143,19 @@ export interface ChartLegendItem {
   fill: Color;
   /** A provider's logo key, as `resolveProviderPresentation` names it. */
   logoKey?: string;
+  /**
+   * The entry's press, when it is a control rather than a label: v1.4.0's legend
+   * badges pinned a category's emphasis (`usage-chart.tsx:180-198`).
+   */
+  onPress?: UiHandler;
+  /** The pointer arriving and leaving the entry, which emphasised it while over. */
+  onHover?: UiHandler;
+  /** The control's accessible name, as the button's `aria-label` was. */
+  ariaLabel?: string;
+  /** Emphasised right now: the frame 1.4.0 drew under the pointer and on a pin. */
+  framed?: boolean;
+  /** Pressed in: painted and reported to assistive technology as selected. */
+  selected?: boolean;
 }
 
 /** A bar: a box whose size is its share of the plot. */
@@ -190,7 +235,18 @@ export function figuresNode(key: string, figures: readonly ChartFigure[]): UiNod
 
 /** One legend entry: its swatch (or logo), its label and its figure. */
 function legendEntry(item: ChartLegendItem): UiNode {
-  return ui.row(LEGEND_ENTRY, { key: item.key }, [
+  const control = item.onPress !== undefined || item.onHover !== undefined;
+  const interaction: UiBoxProps = {
+    ...(item.onPress === undefined ? {} : { onPress: item.onPress }),
+    ...(item.onHover === undefined ? {} : { onHover: item.onHover }),
+    ...(item.ariaLabel === undefined ? {} : { label: item.ariaLabel }),
+    ...(item.selected === true ? { selected: true } : {}),
+    // 1.4.0 framed a badge under the pointer and again while it was pinned
+    // (`src/ui/styles.css:1838-1851`); the host draws a border only where one is
+    // asked for, so the frame travels with the emphasis.
+    ...(item.framed === true ? { border: "border-weak" as Color } : {}),
+  };
+  return ui.row(control ? LEGEND_CONTROL : LEGEND_ENTRY, { key: item.key, ...interaction }, [
     item.logoKey === undefined
       ? ui.box(SWATCH, { key: "swatch", fill: item.fill })
       : ui.icon(item.logoKey, MARK, { key: "mark" }),
@@ -321,6 +377,14 @@ export function tooltipLines(
   for (const detail of details) {
     lines.push(
       ui.row(TOOLTIP_ROW, { key: detail.key }, [
+        detail.swatch === undefined
+          ? null
+          : ui.box(detail.swatch.mark === "line" ? SWATCH_LINE : SWATCH, {
+              key: "swatch",
+              ...(detail.swatch.mark === "outline"
+                ? { border: "border-weak" as Color }
+                : { fill: detail.swatch.fill }),
+            }),
         ui.text(detail.label, LABEL, { key: "label", grow: 1, truncate: true }),
         ui.text(detail.value, VALUE, { key: "value" }),
       ]),
