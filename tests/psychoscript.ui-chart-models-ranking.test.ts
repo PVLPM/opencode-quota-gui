@@ -627,7 +627,7 @@ describe("the Models page's chart model", () => {
     expect(first.details[0]?.trailing?.value).toBe(formatCostText(tokens));
     // The count reads in the text ink and the estimate in the muted one
     // (`src/ui/styles.css:2029-2049`), each titled with its own explanation. 1.4.0's
-    // `--qg-text-muted` was #969696 (`:2041`), which is the body's `text-weak`; the
+    // `--qg-text-muted` was #969696 (`:2043`), which is the body's `text-weak`; the
     // chrome's `text-muted` (`opencode.d.ts:24`) is another scale, and a tooltip is
     // not chrome.
     expect(first.details[0]?.trailing?.color).toBe("text-weak");
@@ -1033,7 +1033,7 @@ describe("the Models page's chart figure", () => {
       expect(line.d).toBe(run.path);
       expect(line.stroke).toBe(PALETTE.cost);
       // `.qg-chart__cost-line`: 1.25 wide, round joins, no fill
-      // (`src/ui/styles.css:1393-1402`).
+      // (`src/ui/styles.css:1393-1401`).
       expect(line["stroke-width"]).toBe("1.25");
       expect(line["stroke-linecap"]).toBe("round");
       expect(line["stroke-linejoin"]).toBe("round");
@@ -1599,7 +1599,7 @@ describe("the Models page's chart surface", () => {
       twoColumn.map((detail) => detail.trailing!.value),
     );
     // `--qg-text-muted` #969696 is this window's `text-weak`
-    // (`src/ui/styles.css:2041`); `text-muted` is the chrome's scale.
+    // (`src/ui/styles.css:2043`); `text-muted` is the chrome's scale.
     expect(propsOf(trailing[0]!).color).toBe("text-weak");
     expect(propsOf(trailing[0]!).help).toBe(twoColumn[0]!.trailing!.title);
     // Both columns are the row's 12 here, and a row that prints `Unpriced` takes the

@@ -488,7 +488,7 @@ export function buildModelUsageChartModel(input: ModelUsageChartInput): ModelUsa
           // columns of one row (`model-usage-chart.tsx:640-663`): the count in the
           // text ink titled with its own unit, the estimate muted with its own
           // qualification (`src/ui/styles.css:2029-2049`). The estimate's ink was
-          // `--qg-text-muted`, #969696 (`:2041`), which is this window's `text-weak`:
+          // `--qg-text-muted`, #969696 (`:2043`), which is this window's `text-weak`:
           // the body's quiet secondary text. `text-muted` is the chrome's own scale
           // (`opencode.d.ts:24`) and a tooltip is not chrome.
           value: formatExactCount(tokens.total),
