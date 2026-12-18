@@ -34,6 +34,7 @@ import type {
   QuotaSnapshot,
   SessionSnapshot,
   SettingsSnapshot,
+  UtcOffsetSpan,
 } from "../src/contracts/dashboard.js";
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
@@ -2051,6 +2052,44 @@ function recordedActivity(total: number): Partial<UsageActivitySnapshot> {
   };
 }
 
+/**
+ * The quota answer the runway tests date against: one OpenAI five-hour row whose
+ * `lasts_past_reset` projection ends at `resetAtMs`.
+ */
+function runwayQuota(
+  resetAtMs: number,
+  utcOffsets: readonly UtcOffsetSpan[],
+): Partial<QuotaSnapshot> {
+  return {
+    timeZone: "Europe/London",
+    utcOffsets,
+    providers: {
+      cards: [
+        {
+          cardId: "openai",
+          providerId: "openai",
+          providerLabel: "OpenAI",
+          labelSource: "provider",
+          rows: [
+            {
+              rowId: FIVE_HOUR_ROW,
+              label: "5h limit",
+              kind: "percent",
+              resultType: "quota",
+              percentRemaining: 70,
+              resetAtIso: new Date(resetAtMs).toISOString(),
+              runway: { kind: "lasts_past_reset", projectedRemainingPercent: 10 },
+            },
+          ],
+          errors: [],
+        },
+      ],
+      enabledProviders: "auto",
+      polledAtMs: resetAtMs,
+    },
+  };
+}
+
 /** One harness's imported section, in the shape `usage-imported` drew. */
 function importedSection(harness: UsageImportHarness, total: number): UsageImportedActivity {
   return {
@@ -2243,34 +2282,10 @@ describe("the Usage tab's cards", () => {
     const { theme } = createFakeTheme(themeAnswers());
     const axis = { startMs: Date.UTC(2026, 2, 10, 7, 0), endMs: Date.UTC(2026, 2, 10, 12, 0) };
     const resetAtMs = Date.UTC(2026, 3, 10, 23, 30);
-    const quotaFixture: Partial<QuotaSnapshot> = {
-      timeZone: "Europe/London",
-      utcOffsets: utcOffsetTable([axis.endMs, resetAtMs], "Europe/London"),
-      providers: {
-        cards: [
-          {
-            cardId: "openai",
-            providerId: "openai",
-            providerLabel: "OpenAI",
-            labelSource: "provider",
-            rows: [
-              {
-                rowId: FIVE_HOUR_ROW,
-                label: "5h limit",
-                kind: "percent",
-                resultType: "quota",
-                percentRemaining: 70,
-                resetAtIso: new Date(resetAtMs).toISOString(),
-                runway: { kind: "lasts_past_reset", projectedRemainingPercent: 10 },
-              },
-            ],
-            errors: [],
-          },
-        ],
-        enabledProviders: "auto",
-        polledAtMs: axis.endMs,
-      },
-    };
+    const quotaFixture = runwayQuota(
+      resetAtMs,
+      utcOffsetTable([axis.endMs, resetAtMs], "Europe/London"),
+    );
     const harness = createHarness(
       {},
       {},
@@ -2292,14 +2307,118 @@ describe("the Usage tab's cards", () => {
     expect(images.documents[0]).toContain("11 Apr");
     expect(images.documents[0]).not.toContain("10 Apr");
 
-    // The table is part of the figure's key: a re-read that moves only it redraws
-    // the figure, so the date cannot stay behind the payload it dates.
+    // A quota re-read that moves the offset in force at the projection's end
+    // redraws the figure: this table reads that instant as GMT, so the date it
+    // dates changes and the figure cannot keep the old one.
     quotaFixture.utcOffsets = [{ fromMs: axis.endMs, offsetSeconds: 0 }];
     harness.tokens.invalidate({ topic: "quota.changed", at: 1 });
     await renderPanelSettled(harness);
     expect(images.created).toHaveLength(2);
     expect(images.live()).toBe(1);
     expect(images.documents[1]).toContain("10 Apr");
+  });
+
+  it("does not re-decode a figure when only the quota table's opening instant moves", async () => {
+    // Every quota poll rebuilds the table's opening entry (the poll minus its
+    // two-day margin). The offsets it names, and the instant the projection ends
+    // at, do not move, so the figure keeps its image.
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const axis = { startMs: Date.UTC(2026, 2, 10, 7, 0), endMs: Date.UTC(2026, 2, 10, 12, 0) };
+    const resetAtMs = Date.UTC(2026, 3, 10, 23, 30);
+    const quotaFixture = runwayQuota(
+      resetAtMs,
+      utcOffsetTable([axis.endMs, resetAtMs], "Europe/London"),
+    );
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: images.service },
+        usage: {
+          ...usageOnAxis(axis),
+          timeZone: "Europe/London",
+          utcOffsets: utcOffsetTable([axis.startMs, axis.endMs], "Europe/London"),
+        },
+        quota: quotaFixture,
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(1);
+
+    quotaFixture.utcOffsets = utcOffsetTable([axis.endMs + 86_400_000, resetAtMs], "Europe/London");
+    harness.tokens.invalidate({ topic: "quota.changed", at: 1 });
+    await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(1);
+    expect(images.live()).toBe(1);
+  });
+
+  it("does not re-decode a window with no runway when only the quota table moves", async () => {
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const axis = { startMs: Date.UTC(2026, 2, 10, 7, 0), endMs: Date.UTC(2026, 2, 10, 12, 0) };
+    // The default quota cards carry no runway row for this window, so its axis
+    // stops at the usage answer and no drawn instant reads the quota table.
+    const quotaFixture: Partial<QuotaSnapshot> = {
+      utcOffsets: utcOffsetTable([axis.endMs], "Europe/London"),
+    };
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: images.service },
+        usage: {
+          ...usageOnAxis(axis),
+          timeZone: "Europe/London",
+          utcOffsets: utcOffsetTable([axis.startMs, axis.endMs], "Europe/London"),
+        },
+        quota: quotaFixture,
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(1);
+
+    quotaFixture.utcOffsets = utcOffsetTable([axis.endMs], "Asia/Tokyo");
+    harness.tokens.invalidate({ topic: "quota.changed", at: 1 });
+    await renderPanelSettled(harness);
+    expect(images.created).toHaveLength(1);
+  });
+
+  it("dates an instant before the quota table's first entry in the usage answer's zone", async () => {
+    // A stale usage answer and a quota answer polled after the reset: the quota
+    // table opens after the projection's only drawn instant, so the offset it
+    // opens with is that poll's margin, not a reading of this instant.
+    const images = countingImages();
+    const { theme } = createFakeTheme(themeAnswers());
+    const axis = {
+      startMs: Date.UTC(2026, 2, 28, 6, 0),
+      endMs: Date.UTC(2026, 2, 28, 11, 0),
+    };
+    const resetAtMs = Date.UTC(2026, 2, 28, 13, 0);
+    const harness = createHarness(
+      {},
+      {},
+      {
+        charts: { theme, images: images.service },
+        usage: {
+          ...usageOnAxis(axis),
+          timeZone: "Europe/London",
+          utcOffsets: utcOffsetTable([axis.startMs, axis.endMs], "Europe/London"),
+        },
+        quota: runwayQuota(resetAtMs, [
+          { fromMs: Date.UTC(2026, 2, 29, 12, 0), offsetSeconds: 3600 },
+        ]),
+      },
+    );
+    showTab(harness, "usage");
+    await renderPanelSettled(harness);
+
+    // 13:00Z on 28 March is still GMT; clamping the quota table's opening entry
+    // (BST, two days before its own poll) would date the axis end 14:00.
+    expect(images.documents[0]).toContain("13:00");
+    expect(images.documents[0]).not.toContain("14:00");
   });
 
   it("switches the Usage axis offset at a DST change the table names", async () => {

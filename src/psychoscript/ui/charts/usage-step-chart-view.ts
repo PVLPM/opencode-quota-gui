@@ -55,6 +55,7 @@ import {
   type UsageActivityCardState,
   usageActivityStateText,
 } from "../../../ui/usage-model-no-intl.js";
+import { usageRunwayProjection } from "../../../ui/usage-runway.js";
 import type {
   UsageDisplayMode,
   UsageStepGeometry,
@@ -126,7 +127,11 @@ export interface UsageStepChartViewInput extends UsageStepChartInput {
    *
    * It is what the caller composed `offsetAt` from past the usage axis, where a
    * runway projection can land (`../usage-cards.ts`, `offsetFromSpansBeyond`), so
-   * its entries are part of what the figure is drawn from.
+   * its entries are part of what the figure is drawn from. The caller passes it
+   * only for a window whose runway projection extends the axis past
+   * `window.axis.endMs`: no other window reads an instant the usage table cannot
+   * date, and a table keyed for every window would re-decode every figure on each
+   * quota poll.
    */
   beyondUtcOffsets?: readonly UtcOffsetSpan[];
   /**
@@ -390,6 +395,27 @@ function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undef
 }
 
 /**
+ * The second table's contribution to the figure's key: its steps over the span a
+ * runway projection draws past the usage axis.
+ *
+ * Only an instant past `splitMs` can read that table at all
+ * (`offsetFromSpansBeyond`), and only a projection that extends the axis draws
+ * one, so everything the figure cannot draw is dropped. The table's opening entry
+ * is the payload's build margin — the quota poll minus two days — which moves on
+ * every poll while the offset it names stays the same, so it is keyed as the
+ * offset in force at the split rather than by that instant.
+ */
+function beyondFingerprint(
+  spans: readonly UtcOffsetSpan[],
+  splitMs: number,
+  endMs: number,
+): string {
+  const first = spans[0];
+  if (first === undefined || endMs <= splitMs || first.fromMs > endMs) return "";
+  return offsetSpansFingerprint(spans, { startMs: splitMs, endMs });
+}
+
+/**
  * A digest of everything the figure is drawn from, so a frame that changes nothing
  * keeps the image it has.
  *
@@ -405,8 +431,11 @@ function epochDigest(series: Pick<UsageWindowSeries, "points" | "links"> | undef
  * caller passes it (`utcOffsets`), which is exact by construction, and otherwise
  * the walk in `zoneFingerprint`, which finds every change instead of sampling one.
  * A caller that composed the zone from a second payload's table past the usage
- * axis (`beyondUtcOffsets`) keys that table whole: its entries are what date the
- * runway end, and the axis that would bound them is the one they extend.
+ * axis (`beyondUtcOffsets`) contributes only the steps that can date an instant
+ * the figure draws: the entries clipped from that axis to the end a runway
+ * projection reaches, with the table's opening instant normalized away. Keying
+ * the whole table would re-decode every figure on each quota poll, because its
+ * opening entry is the poll time minus its margin.
  */
 export function chartVersion(input: UsageStepChartViewInput): string {
   const window = input.window;
@@ -418,6 +447,20 @@ export function chartVersion(input: UsageStepChartViewInput): string {
   const size = input.size;
   const spans = input.utcOffsets;
   const beyond = input.beyondUtcOffsets;
+  const projection = usageRunwayProjection({
+    last: window.points.at(-1),
+    hint: input.runway,
+    axis: window.axis,
+    range: input.range,
+    nowMs: input.nowMs,
+  });
+  // The axis the figure actually draws: a Current range extends it to the
+  // runway's end, which is the only span past the usage axis a second table can
+  // date.
+  const drawnEndMs =
+    projection !== undefined && projection.endMs > window.axis.endMs
+      ? projection.endMs
+      : window.axis.endMs;
   return [
     input.version ?? "",
     window.rowId,
@@ -427,9 +470,7 @@ export function chartVersion(input: UsageStepChartViewInput): string {
     spans === undefined
       ? zoneFingerprint(input.offsetAt, window.axis)
       : offsetSpansFingerprint(spans, window.axis),
-    beyond === undefined
-      ? ""
-      : beyond.map((span) => `${span.fromMs}@${span.offsetSeconds}`).join(","),
+    beyond === undefined ? "" : beyondFingerprint(beyond, window.axis.endMs, drawnEndMs),
     window.metric === undefined ? "" : JSON.stringify(window.metric),
     window.points.length,
     window.links.length,

@@ -224,4 +224,36 @@ describe("a payload's offset table", () => {
     expect(offsetAt(6_000)).toBe(7200);
     expect(offsetAt(9_999)).toBe(7200);
   });
+
+  it("keeps the first table's clamp before the second table's build range starts", () => {
+    // The quota answer was polled more than the table margin after the usage
+    // answer was generated, so its table opens weeks after the split. The entry it
+    // opens with is that poll minus two days — a margin, not a reading — and it
+    // says nothing about 11 March, which Europe/London still reads as GMT.
+    const usage = [{ fromMs: Date.UTC(2026, 2, 8, 12, 0), offsetSeconds: 0 }];
+    const beyond = [{ fromMs: Date.UTC(2026, 2, 29, 12, 0), offsetSeconds: 3600 }];
+    const offsetAt = offsetFromSpansBeyond(usage, beyond, Date.UTC(2026, 2, 10, 12, 0));
+
+    expect(offsetAt(Date.UTC(2026, 2, 11, 0, 30))).toBe(0);
+    expect(offsetAt(Date.UTC(2026, 2, 29, 12, 0) - 1)).toBe(0);
+    // From the entry the second table actually opens on, it dates the instant.
+    expect(offsetAt(Date.UTC(2026, 2, 29, 12, 0))).toBe(3600);
+  });
+
+  it("hands over at the second table's opening entry, not at the split", () => {
+    const usage = [{ fromMs: 0, offsetSeconds: 0 }];
+    const beyond = [
+      { fromMs: 6_000, offsetSeconds: 3600 },
+      { fromMs: 9_000, offsetSeconds: 7200 },
+    ];
+    const offsetAt = offsetFromSpansBeyond(usage, beyond, 5_000);
+
+    // Past the split but before the second table's own range: the first table's
+    // clamp, which is what this read before the second table existed.
+    expect(offsetAt(5_001)).toBe(0);
+    expect(offsetAt(5_999)).toBe(0);
+    // From the table's opening entry on, the second table dates it.
+    expect(offsetAt(6_000)).toBe(3600);
+    expect(offsetAt(9_000)).toBe(7200);
+  });
 });

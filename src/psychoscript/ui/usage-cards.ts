@@ -59,7 +59,12 @@ import {
   type WindowRecordedTotals,
   windowHeaderStats,
 } from "../../ui/usage-model-no-intl.js";
-import { type UsageRunwayHint, usageRunwayIndex, usageRunwayKey } from "../../ui/usage-runway.js";
+import {
+  type UsageRunwayHint,
+  usageRunwayIndex,
+  usageRunwayKey,
+  usageRunwayProjection,
+} from "../../ui/usage-runway.js";
 import { usageWindowKind } from "../../ui/usage-window-kind.js";
 import { createUsageStepChartView } from "./charts/usage-step-chart-view.js";
 import { HINT, NOTE, PRESSABLE, SUBTITLE, severityColor, TITLE, VALUE_LINE } from "./design.js";
@@ -386,20 +391,36 @@ function windowChartNode(
     input.quotaUtcOffsets === undefined || input.quotaUtcOffsets.length === 0
       ? undefined
       : input.quotaUtcOffsets;
+  const usageOffsetAt = surface.zoneOf(utcOffsets);
   // The payload's table is the server zone, which is what 1.4.0 dated the chart's
   // axis in. A server older than the field (`UsageSnapshot.utcOffsets` is
   // additive) can only provide the window's own offset, which is what this card
   // has always drawn (`./surface.ts:166`, `:275-276`); routing it through
   // `zoneOf(undefined)` is also what reports the missing field once
-  // (`./surface.ts:343-356`). The quota answer, when it carries a table too, dates
-  // the instants past the usage axis — the runway projection can end at a reset a
-  // week or a month out, beyond the usage table's own margin
-  // (`../../gui/time-zone.ts:37`), and both tables name the same server zone.
-  const usageOffsetAt = surface.zoneOf(utcOffsets);
+  // (`./surface.ts:343-356`). The quota answer, when it carries a table too and
+  // this window's runway projection extends the axis past the usage table's own
+  // margin, dates the instants past that axis — the projection can end at a reset
+  // a week or a month out (`../../gui/time-zone.ts:37`), and both tables name the
+  // same server zone. A window whose projection stays inside the axis reads no
+  // instant past it, so its figure takes no second table and is not re-decoded
+  // when the quota answer is re-read.
+  const projection = usageRunwayProjection({
+    last: window.points.at(-1),
+    hint: runway,
+    axis: window.axis,
+    range: snapshot.range,
+    nowMs: snapshot.generatedAtMs,
+  });
+  const beyond =
+    quotaUtcOffsets !== undefined &&
+    projection !== undefined &&
+    projection.endMs > window.axis.endMs
+      ? quotaUtcOffsets
+      : undefined;
   const offsetAt =
-    utcOffsets === undefined || quotaUtcOffsets === undefined
+    utcOffsets === undefined || beyond === undefined
       ? usageOffsetAt
-      : offsetFromSpansBeyond(utcOffsets, quotaUtcOffsets, window.axis.endMs);
+      : offsetFromSpansBeyond(utcOffsets, beyond, window.axis.endMs);
   return view.render({
     window,
     accountLabel,
@@ -409,9 +430,9 @@ function windowChartNode(
     offsetAt,
     ...(utcOffsets === undefined ? {} : { utcOffsets }),
     // The table keys the figure's rebuild beside the usage one
-    // (`./charts/usage-step-chart-view.ts:399-437`): a re-read that moved only it
+    // (`./charts/usage-step-chart-view.ts:397-471`): a re-read that moved only it
     // can move the projection's end date.
-    ...(quotaUtcOffsets === undefined ? {} : { beyondUtcOffsets: quotaUtcOffsets }),
+    ...(beyond === undefined ? {} : { beyondUtcOffsets: beyond }),
     ...(sessions === undefined ? {} : { sessions }),
     ...(weeks === undefined ? {} : { weeks }),
     ...(runway === undefined ? {} : { runway }),

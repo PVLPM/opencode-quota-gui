@@ -386,6 +386,13 @@ describe("the v1.4.0 client guards still accept the payloads", () => {
     expect(isQuotaSnapshotV140({ ...quota, utcOffsets: nonsense })).toBe(true);
     expect(isQuotaSnapshot({ ...quota, utcOffsets: nonsense })).toBe(false);
 
+    // The Usage guard is the same kind of guard, not a stub that says yes: a
+    // payload whose own fields are malformed fails both the vendored release's
+    // guard and the current one.
+    const usage = buildSyntheticUsageSnapshot({ range: "current", nowMs: NOW });
+    expect(isUsageSnapshotV140({ ...usage, generatedAtMs: "now" })).toBe(false);
+    expect(isUsageSnapshot({ ...usage, generatedAtMs: "now" })).toBe(false);
+
     const session = analytics().session("session-1");
     expect(isSessionSnapshotV140({ ...session, focusSessionId: 7 })).toBe(false);
     expect(isSessionSnapshotV140({ ...session, utcOffsets: nonsense })).toBe(true);

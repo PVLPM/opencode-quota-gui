@@ -75,12 +75,21 @@ export function offsetFromSpans(spans: readonly UtcOffsetSpan[]): ZoneOffset {
  * One server's zone read from two payloads' tables, split at an instant.
  *
  * A table can only claim the span its payload dates: `utcOffsetTable`
- * (`../gui/time-zone.ts:120-154`) stops two days past the latest instant it was
- * given, and `offsetFromSpans` clamps beyond that. A Usage answer's table covers
- * the axes it plots; a Quota answer from the same host covers the reset instants
- * its rows carry, which is where the Usage chart's runway projection ends. So an
- * instant up to `splitMs` is dated by the first table, and a later one by the
- * second — the same zone, read from whichever payload actually dates it.
+ * (`../gui/time-zone.ts:120-154`) starts two days before the earliest instant it
+ * was given and stops two days past the latest, and `offsetFromSpans` clamps
+ * beyond either end. A Usage answer's table covers the axes it plots; a Quota
+ * answer from the same host covers the reset instants its rows carry, which is
+ * where the Usage chart's runway projection ends. So an instant up to `splitMs`
+ * is dated by the first table, and a later one by the second — the same zone,
+ * read from whichever payload actually dates it.
+ *
+ * The second table has a start of its own, which a quota answer polled well after
+ * the Usage answer was generated puts past `splitMs`: its opening entry is then
+ * that poll minus the build margin, not a reading of the instants before it. An
+ * instant after `splitMs` but before that entry is dated by the first table,
+ * whose clamp is what this read before a second table existed. Where neither
+ * table reaches an instant, the first table's nearest entry remains the closest
+ * claim either payload makes.
  *
  * This is a composition of `offsetFromSpans`, not another offset rule: both
  * tables are built by the host from the same zone name, so where both reach an
@@ -93,7 +102,9 @@ export function offsetFromSpansBeyond(
 ): ZoneOffset {
   const within = offsetFromSpans(spans);
   const past = offsetFromSpans(beyond);
-  return (ms) => (ms <= splitMs ? within(ms) : past(ms));
+  const beyondStartMs = beyond[0]?.fromMs;
+  return (ms) =>
+    beyondStartMs !== undefined && ms > splitMs && ms >= beyondStartMs ? past(ms) : within(ms);
 }
 
 function pad(value: number, width = 2): string {
