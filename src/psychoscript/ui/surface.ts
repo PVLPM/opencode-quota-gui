@@ -130,11 +130,25 @@ export interface Surface {
   /** Writes one settings patch and remembers the outcome. */
   patch(values: SettingsPatch): void;
   hideCard(cardId: string, hidden: boolean): void;
-  /** Opens the dashboard panel, for one session or for the routed one. */
+  /**
+   * Opens the dashboard panel, for one session or for the routed one.
+   *
+   * A session the caller names is also the session the panel opens *on*: its
+   * own page, which is the route the cache pill already carried 1.4.0 to
+   * (`74e8fcfd:src/native/gui.tsx:163-170`). Without one — a palette command or
+   * the settings page — the route is left where it stands, as 1.4.0's
+   * `revealDashboardPanel` deliberately did: "reveals the dashboard tab without
+   * resetting the Panel's internal route"
+   * (`74e8fcfd:src/native/panel-open.ts:6-14`).
+   */
   revealPanel(sessionId?: string): void;
   /** Opens the settings page. */
   openSettings(): void;
-  /** Opens a session and reveals the panel in it — the composer pill's action. */
+  /**
+   * Opens a session and reveals the panel in it, on that session's own page —
+   * the composer pill's action (`74e8fcfd:src/native/gui.tsx:163-170`: navigate
+   * to `/session/<id>`, then reveal the panel).
+   */
   openSessionPanel(sessionId: string): void;
   /**
    * Releases what this surface owns beyond the data layer: the charts' theme
@@ -358,6 +372,11 @@ export function createSurface(options: SurfaceOptions): Surface {
       const target =
         sessionId ?? sessions?.Routed()?.id ?? sessions?.Open()[0]?.id ?? sessions?.List()[0]?.id;
       if (target === undefined) return;
+      // Only a link that named a session opens that session's page. A command
+      // that named none keeps the route the panel stands on, which is what
+      // 1.4.0's reveal did for every caller but the cache pill
+      // (`74e8fcfd:src/native/panel-open.ts:6-14`).
+      if (sessionId !== undefined) router.open({ name: "session", sessionId });
       options.layout.OpenPanel(PANEL_ID, { sessionId: target });
     },
 
@@ -366,6 +385,10 @@ export function createSurface(options: SurfaceOptions): Surface {
     },
 
     openSessionPanel(sessionId) {
+      // The pill's row names one session, so the panel it reveals opens that
+      // session's page — the route 1.4.0's pill navigated to before revealing
+      // (`74e8fcfd:src/native/gui.tsx:163-170`).
+      router.open({ name: "session", sessionId });
       options.tabs.Open({ sessionId, focus: true });
       options.layout.OpenPanel(PANEL_ID, { sessionId });
     },

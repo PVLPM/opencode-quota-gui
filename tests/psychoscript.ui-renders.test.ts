@@ -468,6 +468,7 @@ function createHarness(
   const answered = new Set<string>();
   const panels: { panelId: string; sessionId?: string }[] = [];
   const settingsPages: string[] = [];
+  const openedTabs: { sessionId: string; focus?: boolean }[] = [];
   const warnings: string[] = [];
   let redraws = 0;
 
@@ -540,7 +541,11 @@ function createHarness(
         settingsPages.push(pageId);
       },
     },
-    tabs: { Open: () => {} },
+    tabs: {
+      Open: (options: { sessionId: string; focus?: boolean }) => {
+        openedTabs.push(options);
+      },
+    },
     sessions: {
       Get: () => null,
       List: () => [],
@@ -595,6 +600,10 @@ function createHarness(
     /** Every settings page the surface asked the host to open. */
     settingsPages(): string[] {
       return [...settingsPages];
+    },
+    /** Every session tab the surface opened, with the focus it asked for. */
+    openedTabs(): { sessionId: string; focus?: boolean }[] {
+      return [...openedTabs];
     },
     /** Every line the surface asked the plugin console to record. */
     warnings(): string[] {
@@ -1940,5 +1949,28 @@ describe("the session header's peak/off-peak strip", () => {
 
     press(tree, "Quota unavailable");
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
+    // And the panel it revealed opens that session's own page: a link that names
+    // a session says which page it means.
+    expect(harness.surface.router.route()).toEqual({ name: "session", sessionId: "ses_other" });
+  });
+
+  it("leaves the route alone for a reveal that named no session", async () => {
+    // The palette command and the settings page reveal the panel where it is:
+    // 1.4.0's reveal kept its internal route (`panel-open.ts:6-14`).
+    const harness = createHarness({}, {}, { routed: "ses_routed" });
+    harness.surface.router.open({ name: "models" });
+    harness.surface.revealPanel();
+    expect(harness.surface.router.route()).toEqual({ name: "models" });
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_routed" }]);
+  });
+
+  it("opens the pill's session on its own page, as 1.4.0's pill navigated to", () => {
+    // The pill's row named one session, and 1.4.0 navigated to `/session/<id>`
+    // before revealing the panel (`74e8fcfd:src/native/gui.tsx:163-170`).
+    const harness = createHarness();
+    harness.surface.openSessionPanel("ses_pill");
+    expect(harness.surface.router.route()).toEqual({ name: "session", sessionId: "ses_pill" });
+    expect(harness.openedTabs()).toEqual([{ sessionId: "ses_pill", focus: true }]);
+    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_pill" }]);
   });
 });
