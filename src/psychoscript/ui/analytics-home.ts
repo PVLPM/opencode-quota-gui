@@ -335,6 +335,11 @@ function projectRow(
     {
       key: project.projectId,
       role: "button",
+      // 1.4.0's row was one `<a class="qg-list__row" href=...>`
+      // (`74e8fcfd:src/ui/views/home.tsx:279-300`), so Tab reached it and Return
+      // opened it. Focus is opt-in (`opencode.d.ts:929-930`); without it this
+      // pressable row was skipped by Tab.
+      focusable: true,
       label: `${project.name}: ${tokens} tokens. Open this project.`,
       onHover: view.Handler((event: UiEvent) => {
         if (event.entered === false) {

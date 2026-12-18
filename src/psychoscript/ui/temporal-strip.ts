@@ -703,6 +703,11 @@ function chipNode(surface: Surface, view: View, chip: TemporalChipView): UiNode 
         {
           key: chip.key,
           role: "button",
+          // 1.4.0's chip was an `InteractivePopover` trigger, a `<button>` the
+          // keyboard could reach (`74e8fcfd:src/ui/components/interactive-popover.tsx:201-209`,
+          // `:215-221`; drawn at `src/ui/components/temporal-status.tsx:435-447`).
+          // Focus is opt-in here (`opencode.d.ts:929-930`).
+          focusable: true,
           label: chip.ariaLabel,
           // 1.4.0's press pinned the disclosure, and a second press closed it
           // (`src/ui/components/interactive-popover.tsx:161-181`).

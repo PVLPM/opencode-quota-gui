@@ -285,6 +285,10 @@ function breakdownNode(
       {
         key: `${key}-summary`,
         role: "button",
+        // 1.4.0 drew this disclosure as a `<details>` whose `<summary>` was the
+        // stop (`74e8fcfd:src/ui/components/usage-account.tsx:209-222`); focus is
+        // opt-in here (`opencode.d.ts:929-930`).
+        focusable: true,
         label: `Usage breakdown, ${meta.plain}. ${open ? "Hide" : "Show"} the models.`,
         onPress: view.Handler(() => {
           surface.toggleDetail(key);
@@ -689,6 +693,11 @@ function importedSection(
               {
                 key: `${key}-summary`,
                 role: "button",
+                // 1.4.0's imported-model disclosure was a `<details>` whose
+                // `<summary>` was the stop
+                // (`74e8fcfd:src/ui/components/usage-imported.tsx:74-83`); focus
+                // is opt-in here (`opencode.d.ts:929-930`).
+                focusable: true,
                 label: `${identity}, ${tokensText(model.tokens.total)}, ${cost}. ${open ? "Hide" : "Show"} the effort breakdown.`,
                 onPress: view.Handler(() => {
                   surface.toggleDetail(key);

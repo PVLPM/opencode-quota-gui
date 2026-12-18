@@ -573,6 +573,10 @@ function groupItemNode(surface: Surface, view: View, item: GroupItem, label: str
     {
       key: item.key,
       role: "button",
+      // 1.4.0's breakdown row was an `<a class="qg-breakdown__row" href=...>`
+      // (`74e8fcfd:src/ui/components/analytics-breakdown.tsx:289-306`), a Tab
+      // stop of its own; focus is opt-in (`opencode.d.ts:929-930`).
+      focusable: true,
       label: `${label}. ${item.row.label}: ${item.row.tokens} tokens, ${item.row.cost}. ${
         item.open ? "Hide" : "Show"
       } ${item.row.children.length} ${item.row.children.length === 1 ? "row" : "rows"}.`,
@@ -828,6 +832,10 @@ function projectSection(surface: Surface, view: View, version: string, projectId
           {
             key: root.key,
             role: "button",
+            // 1.4.0's root row was an `<a class="qg-list__row" href=...>`
+            // (`74e8fcfd:src/ui/views/project.tsx:104-108`), so Tab reached it;
+            // focus is opt-in here (`opencode.d.ts:929-930`).
+            focusable: true,
             label: `${root.title}${root.worktree === undefined ? "" : `, ${root.worktree}`}: ${
               root.tokens
             } tokens. Open this session.`,
@@ -882,6 +890,10 @@ function sessionNodeNode(surface: Surface, view: View, node: SessionNodeView): U
       {
         key: `${key}|row`,
         role: "button",
+        // 1.4.0's session-tree row was an `<a class="qg-node__link" href=...>`
+        // (`74e8fcfd:src/ui/views/session.tsx:269-287`), so Tab reached it;
+        // focus is opt-in here (`opencode.d.ts:929-930`).
+        focusable: true,
         label: `${node.title}: ${facts}. ${open ? "Hide" : "Show"} ${node.models.length} model ${
           node.models.length === 1 ? "configuration" : "configurations"
         }.`,
@@ -1045,6 +1057,10 @@ function activityItemNode(surface: Surface, view: View, item: ActivityItem): UiN
           {
             key: `${item.key}|row`,
             role: "button",
+            // 1.4.0's ranked row was an `<a class="qg-breakdown__row" href=...>`
+            // (`74e8fcfd:src/ui/components/analytics-breakdown.tsx:289-306`);
+            // focus is opt-in here (`opencode.d.ts:929-930`).
+            focusable: true,
             label: `${item.label}: ${facts}. ${item.note} ${item.open ? "Hide" : "Show"} ${
               item.models.length
             } ${item.models.length === 1 ? "model" : "models"}.`,

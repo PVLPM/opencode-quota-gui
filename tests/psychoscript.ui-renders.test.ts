@@ -3280,6 +3280,20 @@ describe("the Analytics tab's home view", () => {
     expect(sorted.indexOf("Older project")).toBeLessThan(sorted.indexOf("Newer project"));
   });
 
+  it("makes a project row a keyboard stop, as 1.4.0's link was", async () => {
+    const harness = createHarness(homeWithBuckets());
+    showTab(harness, "analytics");
+    const tree = await renderPanelSettled(harness);
+
+    // 1.4.0's row was an `<a href>` (`74e8fcfd:src/ui/views/home.tsx:279-300`),
+    // so Tab reached it; a host row is focusable only when it says so
+    // (`opencode.d.ts:929-930`).
+    expect(nodeKeyed(tree, "proj_new").args[1]).toMatchObject({
+      role: "button",
+      focusable: true,
+    });
+  });
+
   it("draws a failed home read's own error card on Analytics, with a retry that re-reads it", async () => {
     const harness = createHarness({}, {}, { failing: ["home"] });
     showTab(harness, "analytics");

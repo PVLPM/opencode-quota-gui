@@ -776,6 +776,10 @@ export function createCachePill(
         {
           key: `body-${sessionId}`,
           role: "button",
+          // 1.4.0 opened the session from a `<button class="qg-cache-identity">`
+          // (`74e8fcfd:src/native/cache-composer-pill.tsx:957-982`), so Tab
+          // reached it; focus is opt-in here (`opencode.d.ts:929-930`).
+          focusable: true,
           label: spoken.join(" "),
           onPress: view.Handler(() => {
             host.openSession(sessionId);
