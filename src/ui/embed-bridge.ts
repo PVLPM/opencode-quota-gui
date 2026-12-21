@@ -3,7 +3,7 @@ import {
   EMBED_BRIDGE_PROTOCOL,
   type EmbedBridgeMessage,
   type EmbedBridgeRequest,
-} from "../shared/embed-bridge-protocol";
+} from "../contracts/embed-bridge-protocol";
 import type { ActiveViewScope } from "./dashboard-client";
 
 /**

@@ -35,7 +35,7 @@ import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
 import {
   EMBED_BRIDGE_PROTOCOL,
   type EmbedBridgeResponse,
-} from "../../shared/embed-bridge-protocol.js";
+} from "../../contracts/embed-bridge-protocol.js";
 import { type DashboardRpcRequest, type DataReadMethod, requestOptions } from "../data/rpc.js";
 
 /**

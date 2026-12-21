@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
-import type { DashboardRpcRequest } from "../src/psychoscript/data/rpc.js";
-import { createEmbedRelay, RELAY_METHODS } from "../src/psychoscript/embed/relay.js";
-import { DashboardRpc } from "../src/rpc.js";
 import {
   EMBED_BRIDGE_PROTOCOL,
   type EmbedBridgeRequest,
   type EmbedBridgeResponse,
-} from "../src/shared/embed-bridge-protocol.js";
+} from "../src/contracts/embed-bridge-protocol.js";
+import type { DashboardRpcRequest } from "../src/psychoscript/data/rpc.js";
+import { createEmbedRelay, RELAY_METHODS } from "../src/psychoscript/embed/relay.js";
+import { DashboardRpc } from "../src/rpc.js";
 
 /**
  * The relay the embedded dashboard reads through.

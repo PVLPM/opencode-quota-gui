@@ -243,7 +243,9 @@ describe("build identity generation", () => {
       "copy-data.mjs",
       "vite.js",
       // The browser UI and the Psychoscript GUI are two Vite builds in one
-      // artifact, and the Psychoscript manifest is copied in beside them.
+      // artifact, the panel's embedded copy of the UI is a third, and the
+      // Psychoscript manifest is copied in beside them.
+      "vite.js",
       "vite.js",
       "copy-psychoscript-manifest.mjs",
     ]);

@@ -25,7 +25,7 @@ import {
   type EmbedBridgeConnection,
   type EmbedBridgeEvent,
   type EmbedBridgeMessage,
-} from "../../shared/embed-bridge-protocol.js";
+} from "../../contracts/embed-bridge-protocol.js";
 import type { DashboardRpcRequest } from "../data/rpc.js";
 import { createEmbedRelay, type EmbedRelay } from "./relay.js";
 

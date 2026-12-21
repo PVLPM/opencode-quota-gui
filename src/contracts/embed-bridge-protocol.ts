@@ -9,8 +9,10 @@
  * `Embeds.PostMessage` (`opencode.d.ts:13530-13534`), which arrives in the page
  * as an `opencode:message` CustomEvent.
  *
- * It lives in `src/shared` because both sides import it: the page's bundle may
- * not reach `src/gui`, and the window VM may not reach `src/ui`
+ * It lives in the contract layer because both sides import it and that is the
+ * one folder both may read: the page's bundle reaches `src/ui`, `src/contracts`
+ * and the library and nothing else (`tests/gui.import-graph.test.ts:118-142`),
+ * and the window half may not reach `src/ui`, `src/gui` or `src/lib`
  * (`tests/psychoscript.data-boundary.test.ts:168-182`). Only shapes and one
  * version literal are here, so either side can load it without pulling the
  * other's world in.
