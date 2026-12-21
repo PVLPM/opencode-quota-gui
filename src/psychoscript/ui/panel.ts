@@ -1640,12 +1640,15 @@ function embedPanel(surface: Surface): UiNode | undefined {
 }
 
 export function renderPanel(surface: Surface, view: View, props: PanelProps): UiNode {
+  // The embed draws its own body and starts its own reads through the page, so
+  // the native panel's read pass runs only when the native panel is what this
+  // frame draws. Asking first would have the same heavy reads started twice.
+  const embedded = embedPanel(surface);
+  if (embedded !== undefined) return embedded;
+
   // Every read this frame draws was started by the route it draws, and only
   // while the host is showing the tab (`1.4.0:src/ui/routes.tsx:158`).
   surface.ensureReads(props.active);
-
-  const embedded = embedPanel(surface);
-  if (embedded !== undefined) return embedded;
 
   const narrow = props.placement === "mobile" || props.width < 340;
   const version = panelVersion(surface, narrow);
