@@ -204,8 +204,16 @@ describe("the Psychoscript data layer boundary", () => {
     const violations: string[] = [];
     for (const { file, source } of loaded) {
       const code = stripComments(source);
+      /**
+       * A quoted string is not a global: the dashboard's own fixed messages name
+       * the words its readers see ("Writes require application/json"), and a
+       * message reaching into `require` is a sentence, not a call.
+       */
+      const withoutStrings = code.replace(/"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'/gu, '""');
       for (const name of forbidden) {
-        if (new RegExp(`\\b${name}\\b`, "u").test(code)) violations.push(`${file} → ${name}`);
+        if (new RegExp(`\\b${name}\\b`, "u").test(withoutStrings)) {
+          violations.push(`${file} → ${name}`);
+        }
       }
       for (const name of domGlobals) {
         if (new RegExp(`\\b${name}\\s*[.[(]`, "u").test(code)) violations.push(`${file} → ${name}`);
