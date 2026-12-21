@@ -78,6 +78,7 @@ describe("dashboard RPC definition", () => {
     expect(Object.keys(methods)).toEqual([
       "health",
       "diagnostics",
+      "embedDocument",
       "quota",
       "usage",
       "usageActivity",
