@@ -357,6 +357,27 @@ describe("the embedded page's transport", () => {
     delete root.dataset.colorScheme;
   });
 
+  it("drops a kind it does not know instead of reading it as a connection", async () => {
+    const { bridge } = await load();
+    const transport = bridge.createEmbedTransport();
+    const stream = transport.eventSourceFactory("/api/v1/events");
+    let opened = 0;
+    stream.onopen = () => {
+      opened += 1;
+    };
+
+    window.dispatchEvent(
+      new CustomEvent("opencode:message", {
+        detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "a-newer-kind", connected: true },
+      }),
+    );
+
+    // A newer window half's message must never open the page's stream: only a
+    // real `connection` kind says anything about it.
+    expect(opened).toBe(0);
+    transport.dispose();
+  });
+
   it("keeps a navigate message for the app, before and after it listens", async () => {
     const { bridge } = await load();
     const navigation = await import("../src/ui/embed/navigation.js");
