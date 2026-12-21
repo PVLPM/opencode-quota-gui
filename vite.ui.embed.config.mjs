@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import solid from "vite-plugin-solid";
+import { buildEmbedTheme } from "./scripts/build-embed-theme.mjs";
 import { SOLID_JSX_SOURCES } from "./vite.ui.config.mjs";
 
 /**
@@ -20,21 +21,26 @@ import { SOLID_JSX_SOURCES } from "./vite.ui.config.mjs";
  *    would be a fetch the page cannot make - it has no origin, and no document
  *    URL to resolve a relative path against. The browser build keeps its lazy
  *    popover chunk; this one folds it in.
- * 3. **Self-containment.** Two things a served page gets from its origin are
- *    missing in an embed, and both are answered at build time:
+ * 3. **Self-containment.** Three things a served page gets from its origin are
+ *    missing in an embed, and all are answered at build time:
  *    - **Provider marks.** The catalog asks for them by their served path
  *      (`src/ui/provider-catalog.ts:15`), and an embed has no server to answer
  *      it. `src/ui/provider-logo-source.ts` is replaced here with a table of
- *      `data:` URIs, so the marks the bundle carries draw in both.
+ *      `data:` URIs covering every mark the package ships, so nothing the
+ *      catalog can name is left as a URL the page cannot load.
  *    - **KaTeX.** `@opencode/ui`'s stylesheet imports KaTeX's CSS
  *      (`node_modules/@opencode/ui/src/styles/index.css:7`), whose 20
  *      `@font-face` rules point at separate font files. The dashboard draws no
  *      math, so the stylesheet is omitted rather than the fonts inlined.
+ *    - **The app's colour scheme.** The library selects its fallback palette
+ *      with `prefers-color-scheme`, which inside an embed follows the OS, not
+ *      OpenCode. `scripts/build-embed-theme.mjs` rewrites that block under
+ *      `[data-color-scheme]`, and the module below carries it.
  *
  * The output is `dist/ui-embed`, next to - never over - the served dashboard in
  * `dist/ui`, because that build's file list is recorded and verified on its own
  * (`scripts/verify-ui-bundle.mjs`). `scripts/build-embed-html.mjs` then inlines
- * the two assets into one document for the plugin.
+ * the two assets into one document, which the plugin serves to the window half.
  */
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -45,18 +51,14 @@ const PROVIDER_LOGO_SOURCE_MODULE = "src/ui/provider-logo-source.ts";
 const PROVIDER_LOGO_FALLBACK = "generic.svg";
 
 /**
- * How much of `init.js` the inlined marks may take, in bytes of data URI.
+ * The embed's theme module, answered from the library's own stylesheet.
  *
- * The host caps one plugin file at 2 MiB
- * (`scripts/verify-psychoscript-bundle.mjs:112-115`), and the page ships inside
- * `init.js`, so the marks compete with the dashboard's own code and document for
- * a budget that is already more than two thirds spent. 300 KiB keeps the entry
- * near 1.9 MiB - a tenth of the cap in reserve - and pays for the marks of the
- * common providers, which are the small ones. A mark the budget does not reach
- * falls back to the neutral `generic` mark, which is what the catalog already
- * draws for a provider it does not know.
+ * The specifier is relative on purpose: the page imports it beside its other
+ * stylesheets, and the resolver below claims it before the file system is
+ * asked, so no generated file ever sits in `src/`.
  */
-const EMBED_PROVIDER_LOGO_BUDGET = 300 * 1024;
+const EMBED_THEME_SPECIFIER = "./embed/opencode-theme.css";
+const EMBED_THEME_ID = "\0opencode-quota-embed-theme.css";
 
 /**
  * The one file `@opencode/ui`'s stylesheet pulls KaTeX's fonts from, and the
@@ -76,13 +78,14 @@ function isProviderLogoSource(id) {
 }
 
 /**
- * Every mark the budget allows, as `served path -> data: URI`.
+ * Every mark the package ships, as `served path -> data: URI`.
  *
- * Chosen by size, smallest first, so the budget buys the most marks: the
- * providers a dashboard shows most often have small art, and one oversized
- * drawing would otherwise cost a dozen ordinary marks. The order is total - size,
- * then name - so two builds of the same checkout produce the same table.
- * `generic.svg` is always included: it is the fallback every other miss draws.
+ * All of them, not a budgeted subset: the embed has no origin to fetch a mark
+ * from, so a mark left out is a provider card drawn with the neutral fallback
+ * forever. The table is keyed by the same served path the catalog asks for
+ * (`/assets/providers/<file>.svg`), so the lookup is unchanged and only its
+ * answer differs. The directory is read in sorted order, so two builds of the
+ * same checkout produce the same table.
  */
 function inlinedProviderLogos() {
   const files = readdirSync(PROVIDER_LOGO_DIR, { withFileTypes: true })
@@ -94,23 +97,15 @@ function inlinedProviderLogos() {
       `The provider logo directory is missing its ${PROVIDER_LOGO_FALLBACK} fallback`,
     );
   }
-  const encoded = new Map(
-    files.map((name) => [
-      name,
-      `data:image/svg+xml;base64,${readFileSync(path.join(PROVIDER_LOGO_DIR, name)).toString("base64")}`,
-    ]),
-  );
-  const ordered = files
-    .map((name) => ({ name, bytes: encoded.get(name).length }))
-    .sort((left, right) => left.bytes - right.bytes || (left.name < right.name ? -1 : 1));
   const inlined = {};
   let total = 0;
-  for (const { name, bytes } of ordered) {
-    if (total + bytes > EMBED_PROVIDER_LOGO_BUDGET && name !== PROVIDER_LOGO_FALLBACK) continue;
-    inlined[`${PROVIDER_LOGO_SERVED_PREFIX}${name}`] = encoded.get(name);
-    total += bytes;
+  for (const name of files) {
+    const bytes = readFileSync(path.join(PROVIDER_LOGO_DIR, name));
+    const uri = `data:image/svg+xml;base64,${bytes.toString("base64")}`;
+    inlined[`${PROVIDER_LOGO_SERVED_PREFIX}${name}`] = uri;
+    total += uri.length;
   }
-  return { inlined, bytes: total, skipped: files.length - Object.keys(inlined).length };
+  return { inlined, bytes: total, count: files.length };
 }
 
 /**
@@ -129,17 +124,45 @@ function embedAssets() {
       if (!isProviderLogoSource(id)) return undefined;
       logos ??= inlinedProviderLogos();
       this.info(
-        `embedded provider marks: ${Object.keys(logos.inlined).length} inlined (${(logos.bytes / 1024).toFixed(1)} KiB), ${logos.skipped} fall back to ${PROVIDER_LOGO_FALLBACK}`,
+        `embedded provider marks: ${logos.count} inlined (${(logos.bytes / 1024).toFixed(1)} KiB)`,
       );
       return [
-        "/** Generated by vite.ui.embed.config.mjs: the marks this bundle carries. */",
+        "/** Generated by vite.ui.embed.config.mjs: every mark the package ships. */",
         `const INLINED = ${JSON.stringify(logos.inlined)};`,
+        `const FALLBACK = INLINED[${JSON.stringify(`${PROVIDER_LOGO_SERVED_PREFIX}${PROVIDER_LOGO_FALLBACK}`)}];`,
         "",
         "export function providerLogoUrl(servedPath) {",
-        "  return Object.hasOwn(INLINED, servedPath) ? INLINED[servedPath] : servedPath;",
+        "  // The catalog only names marks this table carries; anything else draws",
+        "  // the neutral mark rather than a URL the embed could never load.",
+        "  return Object.hasOwn(INLINED, servedPath) ? INLINED[servedPath] : FALLBACK;",
         "}",
         "",
       ].join("\n");
+    },
+  };
+}
+
+/**
+ * The embed's fallback theme, as a virtual stylesheet.
+ *
+ * `scripts/build-embed-theme.mjs` rewrites the library's OS-based palette
+ * selection under `[data-color-scheme]`, the attribute the window half sets from
+ * `Theme.IsDark()`. A virtual module keeps the generated file out of `src/` and
+ * off disk entirely; the page imports it like any other stylesheet.
+ */
+function embedTheme() {
+  return {
+    name: "opencode-quota-gui:embed-theme",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (source !== EMBED_THEME_SPECIFIER) return undefined;
+      const from = (importer ?? "").split("\\").join("/");
+      if (!from.endsWith("/src/ui/embed-main.tsx")) return undefined;
+      return EMBED_THEME_ID;
+    },
+    load(id) {
+      if (id !== EMBED_THEME_ID) return undefined;
+      return buildEmbedTheme(rootDir);
     },
   };
 }
@@ -148,7 +171,7 @@ export default defineConfig({
   root: path.resolve(rootDir, "src/ui"),
   base: "/",
   publicDir: false,
-  plugins: [embedAssets(), solid({ include: SOLID_JSX_SOURCES })],
+  plugins: [embedAssets(), embedTheme(), solid({ include: SOLID_JSX_SOURCES })],
   resolve: {
     dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"],
     alias: [{ find: KATEX_CSS, replacement: KATEX_OMITTED_CSS }],

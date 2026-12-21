@@ -17,6 +17,10 @@
  * a history the document does not have (`./app.tsx`).
  */
 import "./opencode-ui";
+// The library's fallback palette under the app's scheme rather than the OS's:
+// a generated module, answered by `vite.ui.embed.config.mjs`
+// (`scripts/build-embed-theme.mjs`).
+import "./embed/opencode-theme.css";
 import "./styles.css";
 import "./base.css";
 

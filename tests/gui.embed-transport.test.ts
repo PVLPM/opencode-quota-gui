@@ -209,6 +209,230 @@ describe("the embedded page's transport", () => {
     }
   });
 
+  it("keeps a burst well under the host's 64-slot queue", async () => {
+    const { bridge, relay } = await load();
+    const host = fakeWindowHalf(relay, () => ({
+      ok: true,
+      status: 200,
+      json: { output: { contractVersion: 22 } },
+      text: "",
+    }));
+    const outstanding = new Set<string>();
+    let peak = 0;
+    // An answer frees its request's slot, as the page's own listener sees it.
+    const onAnswer = (event: Event): void => {
+      const message = (event as CustomEvent).detail as { kind?: string; id?: string };
+      if (message?.kind === "response" && message.id !== undefined) outstanding.delete(message.id);
+    };
+    window.addEventListener("opencode:message", onAnswer);
+    windowWithApi().opencode = {
+      postMessage: (payload) => {
+        const message = payload as { kind?: string; id?: string };
+        if (message.kind === "request" && message.id !== undefined) {
+          outstanding.add(message.id);
+          peak = Math.max(peak, outstanding.size);
+        }
+        return host.post(payload);
+      },
+    };
+    const transport = bridge.createEmbedTransport();
+    // The relay answers asynchronously, so this only tracks arrivals.
+    const answers = Array.from({ length: 100 }, (_, index) => {
+      const answer = transport.fetchImpl(index % 2 === 0 ? "/api/v1/health" : "/api/v1/quota");
+      // Answers free their slot; the delivered responses arrive as events.
+      return answer;
+    });
+    // Right after the burst: requests are queued, not all posted.
+    const postedNow = host.posted.filter(
+      (payload) => (payload as { kind?: string }).kind === "request",
+    ).length;
+    expect(postedNow).toBeGreaterThan(1);
+    expect(postedNow).toBeLessThan(64);
+
+    await Promise.all(answers);
+    // Every request went out in the end, and the peak never neared the queue.
+    expect(
+      host.posted.filter((payload) => (payload as { kind?: string }).kind === "request"),
+    ).toHaveLength(100);
+    expect(peak).toBeLessThan(64);
+    window.removeEventListener("opencode:message", onAnswer);
+  });
+
+  it("measures an outbound request in UTF-8 bytes, as the host's drain does", async () => {
+    const { bridge, client, relay } = await load();
+    const host = fakeWindowHalf(relay, () => ({
+      ok: true,
+      status: 200,
+      json: { output: {} },
+      text: "",
+    }));
+    windowWithApi().opencode = { postMessage: (payload) => host.post(payload) };
+    const transport = bridge.createEmbedTransport();
+
+    // 600k characters, 1.2 MB of UTF-8: under the cap by `.length`, over it by
+    // the host's own measure (`embeds/bridge.rs:285-289`).
+    const wide = "é".repeat(600 * 1024);
+    const refused: unknown = await transport
+      .fetchImpl("/api/v1/settings", {
+        method: "PUT",
+        body: JSON.stringify({ patch: { pad: wide } }),
+      })
+      .then(
+        () => undefined,
+        (reason: unknown) => reason,
+      );
+    expect(refused).toBeInstanceOf(client.DashboardError);
+    expect(refused).toMatchObject({ code: "bad-request" });
+
+    // The same character count of ASCII is well inside the cap and goes out.
+    const narrow = "x".repeat(600 * 1024);
+    await transport.fetchImpl("/api/v1/settings", {
+      method: "PUT",
+      body: JSON.stringify({ patch: { pad: narrow } }),
+    });
+  });
+
+  it("never lets a burst evict its ready handshake from the host's queue", async () => {
+    const { bridge } = await load();
+    // The host's queue, as `BRIDGE_INSTALL_JS` keeps it (`embeds/bridge.rs:180`):
+    // 64 messages and 1 MiB, evicting the oldest on overflow.
+    const queue: string[] = [];
+    const evicted: string[] = [];
+    let bytes = 0;
+    const maxTotal = 1024 * 1024;
+    windowWithApi().opencode = {
+      postMessage: (payload) => {
+        const text = JSON.stringify(payload);
+        if (typeof text !== "string" || text.length > maxTotal) return;
+        while ((queue.length >= 64 || bytes + text.length > maxTotal) && queue.length > 0) {
+          const oldest = queue.shift();
+          if (oldest !== undefined) {
+            bytes -= oldest.length;
+            evicted.push(oldest);
+          }
+        }
+        queue.push(text);
+        bytes += text.length;
+      },
+    };
+    const transport = bridge.createEmbedTransport();
+    const body = JSON.stringify({ patch: { pad: "x".repeat(200 * 1024) } });
+    const requests = Array.from({ length: 100 }, () =>
+      transport.fetchImpl("/api/v1/settings", { method: "PUT", body }).catch(() => undefined),
+    );
+
+    // The handshake is the first message and nothing pushed it out, even
+    // though 100 large requests were queued behind the flow control.
+    expect(queue[0]).toContain('"kind":"ready"');
+    expect(evicted.some((message) => message.includes('"kind":"ready"'))).toBe(false);
+    expect(evicted).toEqual([]);
+
+    transport.dispose();
+    await Promise.all(requests);
+  });
+
+  it("follows the window's scheme message on the document's attribute", async () => {
+    const { bridge } = await load();
+    const transport = bridge.createEmbedTransport();
+    const root = document.documentElement;
+    const theme = (dark: boolean): CustomEvent =>
+      new CustomEvent("opencode:message", {
+        detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "theme", dark },
+      });
+
+    window.dispatchEvent(theme(true));
+    expect(root.dataset.colorScheme).toBe("dark");
+    window.dispatchEvent(theme(false));
+    expect(root.dataset.colorScheme).toBe("light");
+
+    transport.dispose();
+    delete root.dataset.colorScheme;
+  });
+
+  describe("reassembling a split answer", () => {
+    type Page = Awaited<ReturnType<typeof load>> & {
+      transport: ReturnType<BridgeModule["createEmbedTransport"]>;
+    };
+
+    async function page(): Promise<Page> {
+      const loaded = await load();
+      windowWithApi().opencode = { postMessage: () => true };
+      return { ...loaded, transport: loaded.bridge.createEmbedTransport() };
+    }
+
+    function deliver(kind: "chunk" | "response", id: string, fields: object): void {
+      window.dispatchEvent(
+        new CustomEvent("opencode:message", {
+          detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind, id, ...fields },
+        }),
+      );
+    }
+
+    it("refuses a body with a missing part", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"a":' });
+      deliver("response", "embed-1", { status: 200, chunks: 2 });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("refuses a part sent twice", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"a":' });
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"a":' });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("refuses an index outside the promised count", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 2, total: 2, part: "x" });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("refuses a body whose total changes between parts", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"a":' });
+      deliver("chunk", "embed-1", { index: 1, total: 3, part: "1}" });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("refuses a body that is never terminated", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"a":' });
+      deliver("response", "embed-1", { status: 200 });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("ignores parts for an id it never minted", async () => {
+      const { transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-99", { index: 0, total: 1, part: "{}" });
+      deliver("response", "embed-99", { status: 200, chunks: 1 });
+      deliver("chunk", "embed-1", { index: 0, total: 1, part: '{"a":1}' });
+      deliver("response", "embed-1", { status: 200, chunks: 1 });
+      const body = (await (await answer).json()) as unknown;
+      expect(body).toEqual({ a: 1 });
+    });
+
+    it("keeps two interleaved bodies apart", async () => {
+      const { transport } = await page();
+      const first = transport.fetchImpl("/api/v1/health");
+      const second = transport.fetchImpl("/api/v1/quota");
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"who":' });
+      deliver("chunk", "embed-2", { index: 0, total: 2, part: '{"who":' });
+      deliver("chunk", "embed-2", { index: 1, total: 2, part: '"two"}' });
+      deliver("chunk", "embed-1", { index: 1, total: 2, part: '"one"}' });
+      deliver("response", "embed-2", { status: 200, chunks: 2 });
+      deliver("response", "embed-1", { status: 200, chunks: 2 });
+      expect(await (await first).json()).toEqual({ who: "one" });
+      expect(await (await second).json()).toEqual({ who: "two" });
+    });
+  });
+
   it("refuses a request the page's own bridge would drop", async () => {
     const { bridge, client, relay } = await load();
     const host = fakeWindowHalf(relay, () => ({

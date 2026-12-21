@@ -123,6 +123,16 @@ export interface EmbedRelayOptions {
   readonly request: DashboardRpcRequest;
   /** Posts one message into the page; the host's `Embeds.PostMessage`, whose result it reports. */
   readonly post: (message: EmbedBridgeMessage) => boolean;
+  /**
+   * Called once when the embed stops accepting messages.
+   *
+   * Every message this half posts is smaller than a quarter of the host's
+   * per-message cap (`POST_LIMIT_BYTES`), so a refusal is not a payload the host
+   * thought was too large: it is an embed that has closed. Nothing this half
+   * sends can arrive after that, and a page waiting for an answer would wait
+   * forever, so the window half is told to drop the surface (`./host.ts`).
+   */
+  readonly abort?: () => void;
 }
 
 export interface EmbedRelay {
@@ -181,14 +191,56 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
   /** The ids the host is working on; a second request under one is refused. */
   const inFlight = new Set<string>();
 
+  /** Set once the embed refused a message: no later message can arrive either. */
+  let aborted = false;
+
+  /** One raw post, reporting only whether the host accepted it. */
+  function raw(message: EmbedBridgeMessage): boolean {
+    try {
+      return options.post(message) === true;
+    } catch {
+      // A closed embed swallows its messages.
+      return false;
+    }
+  }
+
+  /** Declares the transport dead, once; the host drops the surface. */
+  function abortOnce(): void {
+    if (aborted) return;
+    aborted = true;
+    try {
+      options.abort?.();
+    } catch {
+      // The window is going anyway.
+    }
+  }
+
+  /**
+   * Posts one piece of an answer, giving up on the whole answer when refused.
+   *
+   * The last thing tried is a small terminal error: if the host refused a piece
+   * because of its size the page can still be told, and its read fails instead
+   * of waiting; if even that is refused the embed is gone and only the host can
+   * be told (`abortOnce`).
+   */
+  function postPiece(id: string, message: EmbedBridgeMessage): boolean {
+    if (aborted) return false;
+    if (raw(message)) return true;
+    const terminal = answer(id, 500, refusal("internal", DASHBOARD_ERROR_MESSAGES.internal));
+    if (raw(terminal)) return false;
+    abortOnce();
+    return false;
+  }
+
   /** The refusal the page reads as its own 400 for a malformed request. */
   const badRequest = (id: string) =>
-    options.post(answer(id, 400, refusal(BAD_REQUEST, BAD_REQUEST_MESSAGE)));
+    postPiece(id, answer(id, 400, refusal(BAD_REQUEST, BAD_REQUEST_MESSAGE)));
 
   /** One failure, in the page's vocabulary and at the page's own status. */
   function postFailure(id: string, status: number, json: unknown): void {
     const failure = dashboardFailureFromRpc(status, json);
-    options.post(
+    postPiece(
+      id,
       answer(id, failure.status, {
         error: {
           code: failure.code,
@@ -210,11 +262,13 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
       body.length <= CHUNK_PART_BYTES &&
       escapedBytes(body, CHUNK_PART_BYTES) <= CHUNK_PART_BYTES
     ) {
-      options.post(answer(id, status, output));
+      postPiece(id, answer(id, status, output));
       return;
     }
     // The body is too large for one message: send its JSON in pieces the page
-    // joins in order, then the answer that carries no body of its own.
+    // joins in order, then the answer that carries no body of its own. Every
+    // piece is checked: a refusal part way through would otherwise leave the
+    // page holding a body that can never be finished.
     const parts = chunkText(body);
     for (let index = 0; index < parts.length; index += 1) {
       const chunk: EmbedBridgeChunk = {
@@ -227,21 +281,29 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
         // part is a string; the index is inside the array.
         part: parts[index] as string,
       };
-      if (!options.post(chunk)) {
-        // The host refused this piece, so the page can never complete the body.
-        // Nothing can be said to a page whose messages are being refused; the
-        // request stays unanswered here rather than being answered with half a
-        // body.
-        return;
-      }
+      if (!postPiece(id, chunk)) return;
     }
-    options.post({
+    postPiece(id, {
       protocol: EMBED_BRIDGE_PROTOCOL,
       kind: "response",
       id,
       status,
       chunks: parts.length,
     });
+  }
+
+  /** The answer a dead loopback dashboard would have sent: status 0. */
+  function postUnreachable(id: string): void {
+    postPiece(
+      id,
+      answer(id, 0, {
+        error: {
+          code: "internal",
+          message: DASHBOARD_ERROR_MESSAGES.internal,
+          unreachable: true,
+        },
+      }),
+    );
   }
 
   async function relay(id: string, method: string, input: unknown): Promise<void> {
@@ -258,15 +320,15 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
       // page is told exactly what a dead loopback dashboard tells it, a status 0,
       // and the body repeats the dashboard's own fixed sentence rather than the
       // host's.
-      options.post(
-        answer(id, 0, {
-          error: {
-            code: "internal",
-            message: DASHBOARD_ERROR_MESSAGES.internal,
-            unreachable: true,
-          },
-        }),
-      );
+      postUnreachable(id);
+      return;
+    }
+    // `Server.RpcAsync` resolves for every outcome, including the one where
+    // nothing answered: status 0 with `ok: false` (`opencode.d.ts:8202-8212`).
+    // That is the same "unreachable" a thrown call is, and the page must see it
+    // as such instead of as a server that answered 0.
+    if (response.status === 0) {
+      postUnreachable(id);
       return;
     }
     if (response.ok === true) {
@@ -285,6 +347,8 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
 
   return {
     receive(payload: unknown): void {
+      // After the first refusal there is nowhere to answer: the page is gone.
+      if (aborted) return;
       if (!isRecord(payload)) return;
       if (payload.protocol !== EMBED_BRIDGE_PROTOCOL || payload.kind !== "request") return;
       const id =

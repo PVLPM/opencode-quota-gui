@@ -109,10 +109,12 @@ describe("the embedded dashboard's relay", () => {
       // A method this plugin does not declare cannot be answered by the host at all.
       expect(declared).toContain(method);
     }
-    // The three the relay withholds are window-level, not page-level.
+    // The four the relay withholds are window-level, not page-level: the page
+    // never asks for itself, and the window holds the watch.
     expect(RELAY_METHODS).not.toContain("watch");
     expect(RELAY_METHODS).not.toContain("diagnostics");
     expect(RELAY_METHODS).not.toContain("cacheObserverHistory");
+    expect(RELAY_METHODS).not.toContain("embedDocument");
   });
 
   it("answers each request under the id it carried, in the order the host answered", async () => {
@@ -410,5 +412,116 @@ describe("the embedded dashboard's relay", () => {
 
     expect(answer.chunks).toBeUndefined();
     expect(answer.body).toEqual({ contractVersion: 22 });
+  });
+
+  it("reports a resolved answer with status 0 as unreachable, as a rejected call is", async () => {
+    // `Server.RpcAsync` resolves for every outcome: when nothing answered it
+    // is `{ ok: false, status: 0 }` (`opencode.d.ts:8202-8212`), not a rejection.
+    const fake = fakeRequest({ ok: false, status: 0, json: undefined, text: "" });
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    relay.receive(request("gone", "health", {}));
+    const answer = await takeResponse(sink);
+
+    expect(answer.status).toBe(0);
+    expect(answer.body).toEqual({
+      error: { code: "internal", message: "Internal dashboard error", unreachable: true },
+    });
+  });
+
+  describe("when the embed stops accepting messages", () => {
+    interface FailingSink {
+      readonly post: (message: EmbedBridgeMessage) => boolean;
+      readonly abort: () => void;
+      readonly posted: EmbedBridgeMessage[];
+      readonly aborts: () => number;
+      readonly settled: Promise<void>;
+    }
+
+    function failingSink(
+      fail: (message: EmbedBridgeMessage, call: number) => boolean,
+    ): FailingSink {
+      const posted: EmbedBridgeMessage[] = [];
+      let calls = 0;
+      let aborts = 0;
+      let settle: () => void = () => undefined;
+      const settled = new Promise<void>((resolve) => {
+        settle = resolve;
+      });
+      return {
+        posted,
+        aborts: () => aborts,
+        settled,
+        post: (message) => {
+          calls += 1;
+          if (fail(message, calls)) return false;
+          posted.push(message);
+          if (message.kind === "response" && message.status >= 500) settle();
+          return true;
+        },
+        abort: () => {
+          aborts += 1;
+          settle();
+        },
+      };
+    }
+
+    const big = "x".repeat(POST_LIMIT_BYTES + 1024);
+
+    async function runFailing(
+      fail: (message: EmbedBridgeMessage, call: number) => boolean,
+    ): Promise<FailingSink> {
+      const fake = fakeRequest(output({ text: big }));
+      const sink = failingSink(fail);
+      const relay = createEmbedRelay({
+        request: fake.request,
+        post: sink.post,
+        abort: sink.abort,
+      });
+      relay.receive(request("large", "usageActivity", { range: "30d" }));
+      await sink.settled;
+      return sink;
+    }
+
+    it("tells the page with a terminal error when the first chunk is refused", async () => {
+      const sink = await runFailing((_message, call) => call === 1);
+
+      expect(sink.aborts()).toBe(0);
+      expect(sink.posted).toHaveLength(1);
+      expect(sink.posted[0]).toMatchObject({
+        kind: "response",
+        id: "large",
+        status: 500,
+        body: { error: { code: "internal" } },
+      });
+    });
+
+    it("tells the page with a terminal error when a middle chunk is refused", async () => {
+      const sink = await runFailing((message) => message.kind === "chunk" && message.index === 1);
+
+      expect(sink.aborts()).toBe(0);
+      const last = sink.posted.at(-1);
+      expect(last).toMatchObject({ kind: "response", id: "large", status: 500 });
+      // The first chunk arrived, the second did not, and no later one follows.
+      expect(sink.posted.filter((message) => message.kind === "chunk")).toHaveLength(1);
+    });
+
+    it("tells the page with a terminal error when the final answer is refused", async () => {
+      const sink = await runFailing(
+        (message) => message.kind === "response" && message.chunks !== undefined,
+      );
+
+      expect(sink.aborts()).toBe(0);
+      expect(sink.posted.at(-1)).toMatchObject({ kind: "response", status: 500 });
+      expect(sink.posted.some((message) => message.kind === "chunk")).toBe(true);
+    });
+
+    it("aborts the surface once when even the terminal error is refused", async () => {
+      const sink = await runFailing(() => true);
+
+      expect(sink.aborts()).toBe(1);
+      expect(sink.posted).toHaveLength(0);
+    });
   });
 });

@@ -6,7 +6,6 @@ import {
 } from "../contracts/dashboard-errors";
 import {
   EMBED_BRIDGE_PROTOCOL,
-  type EmbedBridgeInbound,
   type EmbedBridgeMessage,
   type EmbedBridgeRequest,
 } from "../contracts/embed-bridge-protocol";
@@ -35,17 +34,21 @@ import { type ActiveViewScope, DashboardError } from "./dashboard-client";
  * the page cannot ask the window for anything outside the dashboard's own
  * surface.
  *
- * Two host behaviours shape the live half:
+ * Three host behaviours shape the live half:
  *
  * - `window.opencode` is installed on a *later* ready sync than the document the
  *   host wrote (`embeds/poll.rs:320-363`, `embeds/bridge.rs:147-180` at v2.6.4),
- *   so at mount there may be no API to post to. Outgoing messages wait in a
- *   queue that the install drains, and the page then posts `ready` so the window
+ *   so at mount there may be no API to post to. Requests wait in this module's
+ *   own queue until it exists, and the page then posts `ready` so the window
  *   half knows a listener exists and answers with the state it already holds.
- * - A payload over 1 MiB is dropped by the in-page queue
- *   (`embeds/bridge.rs:180`), so a request that large is refused here instead of
- *   waiting for an answer that cannot come, and an answer that arrives in
- *   `{ kind: "chunk" }` pieces is joined before it is decoded.
+ * - The host's page→window queue is small — 64 messages, 1 MiB — and evicts the
+ *   oldest (`embeds/bridge.rs:180`). This module keeps far fewer requests in
+ *   flight than that (`MAX_IN_FLIGHT`), so nothing the page sends is ever
+ *   evicted, `ready` included.
+ * - A payload over 1 MiB, measured in UTF-8 bytes by the host's drain
+ *   (`embeds/bridge.rs:283-289`), is dropped. A request that large is refused
+ *   here instead of waiting for an answer that cannot come, and an answer that
+ *   arrives in `{ kind: "chunk" }` pieces is joined before it is decoded.
  */
 /** The one API the host installs in an embed page: outbound messages only. */
 interface EmbedWindow {
@@ -206,6 +209,96 @@ function groupedCallFor(parsed: URL, range: string | null): BridgeCall | undefin
 }
 
 /**
+ * The host's own page→window queue.
+ *
+ * `BRIDGE_INSTALL_JS` keeps at most 64 messages and 1 MiB of JSON and drops the
+ * oldest when either bound is reached (`embeds/bridge.rs:180` at v2.6.4); the
+ * host then drains at most 64 at a time, refusing a message whose UTF-8 length
+ * exceeds 1 MiB alone or accumulated (`embeds/bridge.rs:283-289`).
+ */
+const HOST_QUEUE_MESSAGES = 64;
+const HOST_QUEUE_BYTES = 1024 * 1024;
+
+/**
+ * How many requests may be on the wire at once.
+ *
+ * Half the host's queue, so a burst never fills it: `ready` sits in that queue
+ * for the rest of the window's life and is the first thing an eviction would
+ * take, and the remaining half is room for it and every control message the page
+ * posts. A request is posted only when an answer frees a slot, so a burst waits
+ * here — in this page's own unbounded array, which drops nothing — instead of in
+ * a queue that evicts.
+ */
+const MAX_IN_FLIGHT = HOST_QUEUE_MESSAGES / 2;
+
+/**
+ * Room kept for `ready` and any control message beside the requests.
+ *
+ * `ready` is one short object (`{"protocol":...,"kind":"ready"}`, under 64
+ * bytes), so 4 KiB is two orders of magnitude more than it needs. It exists
+ * because the host's queue evicts by total bytes as well as by count
+ * (`embeds/bridge.rs:180` at v2.6.4): a request that filled the queue to its
+ * last byte would push `ready` out, and `ready` is the message the window half
+ * needs to answer at all.
+ */
+const READY_RESERVE_BYTES = 4 * 1024;
+
+/** The bytes requests may hold in the host's queue at once. */
+const MAX_IN_FLIGHT_BYTES = HOST_QUEUE_BYTES - READY_RESERVE_BYTES;
+
+/**
+ * The largest serialized payload one request may be.
+ *
+ * The host's page-side queue refuses a message whose serialized JSON is over
+ * 1 MiB and its drain measures the same cap in UTF-8 bytes
+ * (`embeds/bridge.rs:180, 283-289` at v2.6.4). The two measurements differ for
+ * non-ASCII text: `.length` counts UTF-16 code units, while the drain — the
+ * comparison that actually decides — counts UTF-8 bytes, up to three per
+ * character. Sizing on UTF-8 bytes is the stricter of the two.
+ *
+ * It is the in-flight budget rather than the host's whole cap: a request larger
+ * than the budget could never be posted without evicting something, so it is
+ * refused up front instead of waiting for a slot that never comes.
+ */
+const MAX_OUTBOUND_BYTES = MAX_IN_FLIGHT_BYTES;
+
+/**
+ * The UTF-8 byte length of a serialized payload.
+ *
+ * A UTF-16 code unit is never more than three UTF-8 bytes, and a surrogate pair
+ * — one character — is four; `JSON.stringify` writes an unpaired surrogate as a
+ * six-character `\uXXXX` escape, so the string measured here has no lone halves.
+ * No `TextEncoder` dependency: this module is bundled for a page that may lack
+ * nothing, but the count is one loop either way.
+ */
+function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) {
+      bytes += 4;
+      index += 1;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
+/** One request waiting for a free slot in the host's queue. */
+interface Outbound {
+  readonly message: EmbedBridgeRequest;
+  /** The serialized size the flow control reserves, in UTF-8 bytes. */
+  readonly bytes: number;
+  /** Rejects the caller when this request can never be posted. */
+  readonly refuse: (error: unknown) => void;
+}
+
+/**
  * The page's queue in front of the host's API.
  *
  * `window.opencode` appears on the host's ready sync, which can come before or
@@ -213,46 +306,85 @@ function groupedCallFor(parsed: URL, range: string | null): BridgeCall | undefin
  * one CDP evaluation (`embeds/mod.rs:307-320` at v2.6.4) and the bridge is
  * installed by another (`embeds/bridge.rs:147-180`). So a message posted at
  * mount may have nowhere to go yet. The page installs its own `postMessage`
- * first: it queues, and the host's own `Object.assign(window.opencode || {}, {
- * postMessage })` (`bridge.rs:180`) overwrites it through the setter below,
- * which is the signal that the API exists — no timer and no polling.
+ * first: the host's own `Object.assign(window.opencode || {}, { postMessage })`
+ * (`bridge.rs:180`) overwrites it through the setter below, which is the signal
+ * that the API exists — no timer and no polling.
+ *
+ * The same queue is the flow control (`MAX_IN_FLIGHT`): a request is posted when
+ * there is a slot, and an answer frees one.
  */
-const queued: EmbedBridgeInbound[] = [];
+const waiting: Outbound[] = [];
+/** The request ids posted to the host and not yet answered, and their bytes. */
+const posted = new Map<string, number>();
+/** The sum of `posted`'s values, kept so release() does not walk the map. */
+let postedBytes = 0;
 let hostPost: ((payload: unknown) => unknown) | undefined;
 let readySent = false;
 let installed = false;
 
-/** Posts one message into the window half, or keeps it until there is one. */
-function deliver(message: EmbedBridgeInbound): void {
+/** Posts one message into the window half, reporting whether it could be sent. */
+function send(payload: unknown): boolean {
   const post = hostPost;
-  if (post === undefined) {
-    queued.push(message);
-    return;
+  if (post === undefined) return false;
+  try {
+    post(payload);
+    return true;
+  } catch {
+    return false;
   }
-  post(message);
 }
 
-/** Tells the window half that this page is listening, once. */
+/** Tells the window half that this page is listening, once, before anything else. */
 function sendReady(): void {
-  if (readySent) return;
-  readySent = true;
-  deliver({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+  if (readySent || hostPost === undefined) return;
+  // Only a ready the host accepted counts: a throwing post leaves it unsent so
+  // the next release tries again.
+  if (send({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" })) readySent = true;
 }
 
-/** Takes the host's own `postMessage` and releases everything that waited for it. */
+/**
+ * Posts as many waiting requests as the host's queue has room for.
+ *
+ * Both bounds are the host's own: at most `MAX_IN_FLIGHT` requests (half of its
+ * 64-slot queue) and at most `MAX_IN_FLIGHT_BYTES` across them, which leaves the
+ * reserve for `ready`. Nothing is posted before the host installs its function:
+ * until then the queue has nowhere to drain to, and a request is refused only
+ * when the host's own function throws.
+ */
+function release(): void {
+  if (hostPost === undefined) return;
+  while (posted.size < MAX_IN_FLIGHT && waiting.length > 0) {
+    const next = waiting[0];
+    if (next === undefined) return;
+    if (postedBytes + next.bytes > MAX_IN_FLIGHT_BYTES) {
+      // The head is larger than the free budget. It is never larger than the
+      // whole budget (`MAX_OUTBOUND_BYTES`), so it goes once the in-flight ones
+      // are answered; posting a later one first would reorder the page's reads.
+      return;
+    }
+    waiting.shift();
+    if (!send(next.message)) {
+      // The host's own function threw: this request has nowhere to go.
+      next.refuse(bridgeFailure("internal"));
+      continue;
+    }
+    posted.set(next.message.id, next.bytes);
+    postedBytes += next.bytes;
+  }
+}
+
+/** Takes the host's own `postMessage` and releases what waited for it. */
 function acceptHostPost(value: unknown): void {
   if (typeof value !== "function") return;
   hostPost = value as (payload: unknown) => unknown;
+  // The handshake first: it is the one message that must never be evicted.
   sendReady();
-  while (queued.length > 0 && hostPost !== undefined) {
-    const next = queued.shift();
-    if (next !== undefined) hostPost(next);
-  }
+  release();
 }
 
-/** The function this page exposes while the host's own is missing. */
+/** The function this page exposes once the host's own is installed. */
 function queueingPost(payload: unknown): void {
-  deliver(payload as EmbedBridgeInbound);
+  send(payload);
 }
 
 function installBridgeQueue(): void {
@@ -282,16 +414,6 @@ function installBridgeQueue(): void {
 function bridgeFailure(code: DashboardErrorCode): DashboardError {
   return new DashboardError(code, DASHBOARD_ERROR_STATUS[code], DASHBOARD_ERROR_MESSAGES[code]);
 }
-
-/**
- * The largest payload the page's own bridge accepts.
- *
- * `BRIDGE_INSTALL_JS` drops any message whose serialized JSON is over 1 MiB and
- * keeps at most 1 MiB across its 64-slot queue
- * (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:180` at
- * v2.6.4). A message over that cap would vanish, so it is refused here instead.
- */
-const MAX_OUTBOUND_CHARS = 1024 * 1024;
 
 /** What `embed-main.tsx` hands the client. */
 export interface EmbedTransport {
@@ -327,6 +449,12 @@ function isMessage(value: unknown): value is EmbedBridgeMessage {
   return typeof value === "object" && value !== null && "kind" in value && "protocol" in value;
 }
 
+/** One body being reassembled, and the count the window half promised. */
+interface Buffered {
+  readonly total: number;
+  readonly parts: Array<string | undefined>;
+}
+
 /**
  * The live transport: one request map, one listener, one stream.
  *
@@ -342,47 +470,110 @@ export function createEmbedTransport(): EmbedTransport {
     string,
     { resolve(response: Response): void; reject(error: unknown): void }
   >();
-  /** Bodies being reassembled from `chunk` messages, by request id. */
-  const chunks = new Map<string, string[]>();
+  const chunks = new Map<string, Buffered>();
   const streams = new Set<EmbedStream>();
   let sequence = 0;
 
+  /**
+   * Releases one request: its waiter, its buffer and its slot in the host queue.
+   *
+   * Releasing the slot is what lets the next queued request go, so every path
+   * that settles or refuses a request ends here.
+   */
+  function finish(
+    id: string,
+  ): { resolve(response: Response): void; reject(error: unknown): void } | undefined {
+    const waiter = pending.get(id);
+    pending.delete(id);
+    chunks.delete(id);
+    postedBytes -= posted.get(id) ?? 0;
+    posted.delete(id);
+    release();
+    return waiter;
+  }
+
+  /** Refuses one request whose answer cannot be reconstructed. */
+  function fail(id: string): void {
+    const waiter = finish(id);
+    waiter?.reject(bridgeFailure("internal"));
+  }
+
   function settle(message: EmbedBridgeMessage): void {
     if (message.kind === "chunk") {
-      const buffer = chunks.get(message.id) ?? [];
-      // The window half posts the parts in order; a gap would join a body in
-      // the wrong shape, so the buffer is dropped and the answer that follows
-      // is refused.
-      if (
-        !Number.isInteger(message.index) ||
-        !Number.isInteger(message.total) ||
-        message.total <= 0 ||
-        message.index !== buffer.length ||
-        typeof message.part !== "string"
-      ) {
+      // Only a request this page is waiting for can carry chunks: an id it never
+      // minted is not its own, and one already answered has no body left to
+      // finish.
+      if (!pending.has(message.id)) {
         chunks.delete(message.id);
         return;
       }
-      buffer.push(message.part);
-      chunks.set(message.id, buffer);
+      const total = message.total;
+      const index = message.index;
+      if (
+        !Number.isInteger(total) ||
+        total <= 0 ||
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= total ||
+        typeof message.part !== "string"
+      ) {
+        fail(message.id);
+        return;
+      }
+      const buffered = chunks.get(message.id);
+      if (buffered === undefined) {
+        // A sparse array: a body arrives in order today, but an out-of-order
+        // index costs nothing to place and the count is what decides.
+        const parts: Array<string | undefined> = [];
+        parts[index] = message.part;
+        chunks.set(message.id, { total, parts });
+        return;
+      }
+      if (buffered.total !== total || buffered.parts[index] !== undefined) {
+        // A body split two different ways, or the same index twice, is not an
+        // answer this page can join faithfully.
+        fail(message.id);
+        return;
+      }
+      buffered.parts[index] = message.part;
       return;
     }
     if (message.kind === "response") {
-      const waiter = pending.get(message.id);
-      const buffered = chunks.get(message.id);
-      chunks.delete(message.id);
+      const waitingChunks = chunks.get(message.id);
+      const waiter = finish(message.id);
       if (waiter === undefined) return;
-      pending.delete(message.id);
       let body = message.body;
+      if (waitingChunks !== undefined && message.chunks === undefined) {
+        // Parts arrived but the final answer does not say how many: the body
+        // was never terminated, so it is refused rather than half-read.
+        waiter.reject(bridgeFailure("internal"));
+        return;
+      }
       if (message.chunks !== undefined) {
         // The body did not fit in one host message: join the parts the window
-        // half sent, in order, and decode the JSON they spell.
-        if (buffered === undefined || buffered.length !== message.chunks) {
+        // half sent and decode the JSON they spell.
+        //
+        // No byte ceiling is checked here, and none should be: a body's size is
+        // already bounded by the number of requests that may be in flight
+        // (`MAX_IN_FLIGHT`) and by the host's own 1 MiB cap on every message it
+        // carries (`embeds/bridge.rs:40`). A second, page-side limit would only
+        // refuse bodies the server legitimately produced.
+        if (waitingChunks === undefined || waitingChunks.total !== message.chunks) {
           waiter.reject(bridgeFailure("internal"));
           return;
         }
+        const parts: string[] = [];
+        for (let index = 0; index < waitingChunks.total; index += 1) {
+          const part = waitingChunks.parts[index];
+          if (part === undefined) {
+            // A gap: this answer was never completed.
+            waiter.reject(bridgeFailure("internal"));
+            return;
+          }
+          parts.push(part);
+        }
         try {
-          body = JSON.parse(buffered.join("")) as unknown;
+          body = JSON.parse(parts.join("")) as unknown;
         } catch {
           waiter.reject(bridgeFailure("internal"));
           return;
@@ -407,6 +598,15 @@ export function createEmbedTransport(): EmbedTransport {
       }
       return;
     }
+    if (message.kind === "theme") {
+      // The library's palettes follow this attribute, not the operating system's
+      // media query (`EmbedBridgeTheme`); the embed's fallback stylesheet is
+      // written against it.
+      if (typeof document !== "undefined") {
+        document.documentElement.dataset.colorScheme = message.dark ? "dark" : "light";
+      }
+      return;
+    }
     const event = new Event(message.connected ? "open" : "error");
     for (const stream of [...streams]) {
       if (message.connected) stream.onopen?.(event);
@@ -427,7 +627,7 @@ export function createEmbedTransport(): EmbedTransport {
   // that can already hear the answer.
   installBridgeQueue();
 
-  /** Posts one request, or reports why it can never be answered. */
+  /** Queues one request, or reports why it can never be answered. */
   function postRequest(message: EmbedBridgeRequest, refuse: (error: unknown) => void): void {
     let text: string;
     try {
@@ -437,15 +637,13 @@ export function createEmbedTransport(): EmbedTransport {
       refuse(bridgeFailure("bad-request"));
       return;
     }
-    if (text.length > MAX_OUTBOUND_CHARS) {
+    const bytes = utf8Bytes(text);
+    if (bytes > MAX_OUTBOUND_BYTES) {
       refuse(bridgeFailure("bad-request"));
       return;
     }
-    try {
-      deliver(message);
-    } catch {
-      refuse(bridgeFailure("internal"));
-    }
+    waiting.push({ message, bytes, refuse });
+    release();
   }
 
   return {
@@ -479,6 +677,8 @@ export function createEmbedTransport(): EmbedTransport {
         (error) => {
           const waiter = pending.get(id);
           pending.delete(id);
+          postedBytes -= posted.get(id) ?? 0;
+          posted.delete(id);
           waiter?.reject(error);
         },
       );
@@ -508,6 +708,12 @@ export function createEmbedTransport(): EmbedTransport {
       }
       pending.clear();
       chunks.clear();
+      posted.clear();
+      postedBytes = 0;
+      for (const next of waiting) {
+        next.refuse(new TypeError("The dashboard bridge was closed"));
+      }
+      waiting.length = 0;
       streams.clear();
     },
   };
