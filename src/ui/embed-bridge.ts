@@ -1,19 +1,25 @@
 import { decodeAnalyticsEntityToken } from "../contracts/analytics-entity";
 import {
+  DASHBOARD_ERROR_MESSAGES,
+  DASHBOARD_ERROR_STATUS,
+  type DashboardErrorCode,
+} from "../contracts/dashboard-errors";
+import {
   EMBED_BRIDGE_PROTOCOL,
+  type EmbedBridgeInbound,
   type EmbedBridgeMessage,
   type EmbedBridgeRequest,
 } from "../contracts/embed-bridge-protocol";
-import type { ActiveViewScope } from "./dashboard-client";
+import { type ActiveViewScope, DashboardError } from "./dashboard-client";
 
 /**
  * The dashboard's transport inside the plugin's embed.
  *
- * The page is the same dashboard the browser serves (`main.tsx`), rendered in
- * the host's isolated embed context. That context has no origin to fetch from
- * and no cookie or credential of its own, so its reads go through the plugin
- * window instead: one `window.opencode.postMessage` per request, one
- * `opencode:message` CustomEvent per answer
+ * The page is the same dashboard the browser serves, mounted by the embed's own
+ * entry (`./embed-main.tsx`), in the host's isolated embed context. That context
+ * has no origin to fetch from and no cookie or credential of its own, so its
+ * reads go through the plugin window instead: one `window.opencode.postMessage`
+ * per request, one `opencode:message` CustomEvent per answer
  * (`node_modules/@opencode/plugin/gui-experimental/opencode.d.ts:13530-13546`),
  * and everything else in `src/ui` stays exactly what it was.
  *
@@ -28,8 +34,19 @@ import type { ActiveViewScope } from "./dashboard-client";
  * A URL this module does not map is answered 404 and never reaches the plugin:
  * the page cannot ask the window for anything outside the dashboard's own
  * surface.
+ *
+ * Two host behaviours shape the live half:
+ *
+ * - `window.opencode` is installed on a *later* ready sync than the document the
+ *   host wrote (`embeds/poll.rs:320-363`, `embeds/bridge.rs:147-180` at v2.6.4),
+ *   so at mount there may be no API to post to. Outgoing messages wait in a
+ *   queue that the install drains, and the page then posts `ready` so the window
+ *   half knows a listener exists and answers with the state it already holds.
+ * - A payload over 1 MiB is dropped by the in-page queue
+ *   (`embeds/bridge.rs:180`), so a request that large is refused here instead of
+ *   waiting for an answer that cannot come, and an answer that arrives in
+ *   `{ kind: "chunk" }` pieces is joined before it is decoded.
  */
-
 /** The one API the host installs in an embed page: outbound messages only. */
 interface EmbedWindow {
   readonly opencode?: { readonly postMessage?: (payload: unknown) => unknown };
@@ -188,7 +205,95 @@ function groupedCallFor(parsed: URL, range: string | null): BridgeCall | undefin
   };
 }
 
-/** What `main.tsx` hands the client when the page is an embed. */
+/**
+ * The page's queue in front of the host's API.
+ *
+ * `window.opencode` appears on the host's ready sync, which can come before or
+ * after this page's script runs: the document is written into `about:blank` by
+ * one CDP evaluation (`embeds/mod.rs:307-320` at v2.6.4) and the bridge is
+ * installed by another (`embeds/bridge.rs:147-180`). So a message posted at
+ * mount may have nowhere to go yet. The page installs its own `postMessage`
+ * first: it queues, and the host's own `Object.assign(window.opencode || {}, {
+ * postMessage })` (`bridge.rs:180`) overwrites it through the setter below,
+ * which is the signal that the API exists — no timer and no polling.
+ */
+const queued: EmbedBridgeInbound[] = [];
+let hostPost: ((payload: unknown) => unknown) | undefined;
+let readySent = false;
+let installed = false;
+
+/** Posts one message into the window half, or keeps it until there is one. */
+function deliver(message: EmbedBridgeInbound): void {
+  const post = hostPost;
+  if (post === undefined) {
+    queued.push(message);
+    return;
+  }
+  post(message);
+}
+
+/** Tells the window half that this page is listening, once. */
+function sendReady(): void {
+  if (readySent) return;
+  readySent = true;
+  deliver({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+}
+
+/** Takes the host's own `postMessage` and releases everything that waited for it. */
+function acceptHostPost(value: unknown): void {
+  if (typeof value !== "function") return;
+  hostPost = value as (payload: unknown) => unknown;
+  sendReady();
+  while (queued.length > 0 && hostPost !== undefined) {
+    const next = queued.shift();
+    if (next !== undefined) hostPost(next);
+  }
+}
+
+/** The function this page exposes while the host's own is missing. */
+function queueingPost(payload: unknown): void {
+  deliver(payload as EmbedBridgeInbound);
+}
+
+function installBridgeQueue(): void {
+  if (installed || typeof window === "undefined") return;
+  installed = true;
+  const holder = window as unknown as { opencode?: { postMessage?: unknown } };
+  const existing = holder.opencode;
+  if (existing !== undefined && typeof existing.postMessage === "function") {
+    // The host installed before this script ran, and the transport already
+    // attached its listener, so nothing has to wait.
+    acceptHostPost(existing.postMessage.bind(existing));
+    return;
+  }
+  const api: { postMessage?: unknown } = existing ?? {};
+  Object.defineProperty(api, "postMessage", {
+    configurable: true,
+    enumerable: true,
+    // Absent until the host installs its own, which is exactly what
+    // `hasEmbedBridge` reports.
+    get: () => (hostPost === undefined ? undefined : queueingPost),
+    set: (value: unknown) => acceptHostPost(value),
+  });
+  if (existing === undefined) holder.opencode = api;
+}
+
+/** A controlled failure the page's own error class carries. */
+function bridgeFailure(code: DashboardErrorCode): DashboardError {
+  return new DashboardError(code, DASHBOARD_ERROR_STATUS[code], DASHBOARD_ERROR_MESSAGES[code]);
+}
+
+/**
+ * The largest payload the page's own bridge accepts.
+ *
+ * `BRIDGE_INSTALL_JS` drops any message whose serialized JSON is over 1 MiB and
+ * keeps at most 1 MiB across its 64-slot queue
+ * (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:180` at
+ * v2.6.4). A message over that cap would vanish, so it is refused here instead.
+ */
+const MAX_OUTBOUND_CHARS = 1024 * 1024;
+
+/** What `embed-main.tsx` hands the client. */
 export interface EmbedTransport {
   readonly fetchImpl: typeof fetch;
   readonly eventSourceFactory: (url: string) => EventSource;
@@ -228,25 +333,61 @@ function isMessage(value: unknown): value is EmbedBridgeMessage {
  * Requests are correlated by an id the page mints; the answers may arrive in any
  * order, and the one for an unknown id is dropped rather than delivered to
  * another caller. No timer is involved: an answer that never comes leaves its
- * caller pending, exactly as a `fetch` to a server that stopped answering does.
+ * caller pending, exactly as a `fetch` to a server that stopped answering does —
+ * but a request that can never be sent at all is refused at once with the
+ * dashboard's own error instead.
  */
 export function createEmbedTransport(): EmbedTransport {
   const pending = new Map<
     string,
     { resolve(response: Response): void; reject(error: unknown): void }
   >();
+  /** Bodies being reassembled from `chunk` messages, by request id. */
+  const chunks = new Map<string, string[]>();
   const streams = new Set<EmbedStream>();
   let sequence = 0;
 
-  function post(message: EmbedBridgeRequest): void {
-    embedWindow()?.opencode?.postMessage?.(message);
-  }
-
   function settle(message: EmbedBridgeMessage): void {
+    if (message.kind === "chunk") {
+      const buffer = chunks.get(message.id) ?? [];
+      // The window half posts the parts in order; a gap would join a body in
+      // the wrong shape, so the buffer is dropped and the answer that follows
+      // is refused.
+      if (
+        !Number.isInteger(message.index) ||
+        !Number.isInteger(message.total) ||
+        message.total <= 0 ||
+        message.index !== buffer.length ||
+        typeof message.part !== "string"
+      ) {
+        chunks.delete(message.id);
+        return;
+      }
+      buffer.push(message.part);
+      chunks.set(message.id, buffer);
+      return;
+    }
     if (message.kind === "response") {
       const waiter = pending.get(message.id);
+      const buffered = chunks.get(message.id);
+      chunks.delete(message.id);
       if (waiter === undefined) return;
       pending.delete(message.id);
+      let body = message.body;
+      if (message.chunks !== undefined) {
+        // The body did not fit in one host message: join the parts the window
+        // half sent, in order, and decode the JSON they spell.
+        if (buffered === undefined || buffered.length !== message.chunks) {
+          waiter.reject(bridgeFailure("internal"));
+          return;
+        }
+        try {
+          body = JSON.parse(buffered.join("")) as unknown;
+        } catch {
+          waiter.reject(bridgeFailure("internal"));
+          return;
+        }
+      }
       if (message.status === 0) {
         // What a dead loopback server raises: the client turns it into a failed read.
         waiter.reject(new TypeError("The dashboard bridge is not connected"));
@@ -256,7 +397,7 @@ export function createEmbedTransport(): EmbedTransport {
         waiter.reject(new TypeError(`The dashboard bridge answered ${message.status}`));
         return;
       }
-      waiter.resolve(jsonResponse(message.status, message.body));
+      waiter.resolve(jsonResponse(message.status, body));
       return;
     }
     if (message.kind === "event") {
@@ -282,6 +423,30 @@ export function createEmbedTransport(): EmbedTransport {
     receive(event);
   };
   window.addEventListener("opencode:message", listener);
+  // After the listener: the handshake this may send is only useful to a page
+  // that can already hear the answer.
+  installBridgeQueue();
+
+  /** Posts one request, or reports why it can never be answered. */
+  function postRequest(message: EmbedBridgeRequest, refuse: (error: unknown) => void): void {
+    let text: string;
+    try {
+      text = JSON.stringify(message);
+    } catch {
+      // The request cannot be serialized, so nothing would arrive.
+      refuse(bridgeFailure("bad-request"));
+      return;
+    }
+    if (text.length > MAX_OUTBOUND_CHARS) {
+      refuse(bridgeFailure("bad-request"));
+      return;
+    }
+    try {
+      deliver(message);
+    } catch {
+      refuse(bridgeFailure("internal"));
+    }
+  }
 
   return {
     fetchImpl(input, init) {
@@ -294,7 +459,8 @@ export function createEmbedTransport(): EmbedTransport {
       }
       if ("view" in call) {
         // The window holds both scopes for its whole life
-        // (`src/psychoscript/data/index.ts:289`), so the advisory is already true.
+        // (`src/psychoscript/data/index.ts:313-315`), so the advisory is already
+        // true.
         return Promise.resolve(jsonResponse(200, { scope: call.view }));
       }
       sequence += 1;
@@ -302,13 +468,20 @@ export function createEmbedTransport(): EmbedTransport {
       const answer = new Promise<Response>((resolve, reject) => {
         pending.set(id, { resolve, reject });
       });
-      post({
-        protocol: EMBED_BRIDGE_PROTOCOL,
-        kind: "request",
-        id,
-        method: call.method,
-        ...(call.input === undefined ? {} : { input: call.input }),
-      });
+      postRequest(
+        {
+          protocol: EMBED_BRIDGE_PROTOCOL,
+          kind: "request",
+          id,
+          method: call.method,
+          ...(call.input === undefined ? {} : { input: call.input }),
+        },
+        (error) => {
+          const waiter = pending.get(id);
+          pending.delete(id);
+          waiter?.reject(error);
+        },
+      );
       return answer;
     },
 
@@ -334,6 +507,7 @@ export function createEmbedTransport(): EmbedTransport {
         waiter.reject(new TypeError("The dashboard bridge was closed"));
       }
       pending.clear();
+      chunks.clear();
       streams.clear();
     },
   };
