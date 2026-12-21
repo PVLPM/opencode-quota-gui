@@ -95,6 +95,8 @@ const requiredFiles = new Set([
   // package (`src/gui/embed-document.ts`), not a build-time inline, so leaving
   // it out of the artifact breaks the panel with nothing in `init.js` missing.
   "dist/ui-embed/dashboard.html",
+  // The OFL notice for the Inter face inlined into that document.
+  "dist/ui-embed/OFL.txt",
   "dist/provider-logos/UPSTREAM-MIT.txt",
   "dist/provider-logos/NOTICE.md",
 ]);

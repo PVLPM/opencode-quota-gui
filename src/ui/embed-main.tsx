@@ -21,6 +21,9 @@ import "./opencode-ui";
 // a generated module, answered by `vite.ui.embed.config.mjs`
 // (`scripts/build-embed-theme.mjs`).
 import "./embed/opencode-theme.css";
+// Inter, inlined as a data: @font-face by `vite.ui.embed.config.mjs`: the
+// embed's Chromium has no app font of its own, and 1.4.0's text was Inter.
+import "./embed/inter-font.css";
 import "./styles.css";
 import "./base.css";
 // 1.4.0's Desktop panel layer, last so its panel rules win over the page's.

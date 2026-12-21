@@ -61,6 +61,20 @@ const EMBED_THEME_SPECIFIER = "./embed/opencode-theme.css";
 const EMBED_THEME_ID = "\0opencode-quota-embed-theme.css";
 
 /**
+ * The embed's text face, inlined from the UI library's own Inter.
+ *
+ * 1.4.0's text was Inter, supplied by the Desktop document around the panel.
+ * The embed is a private Chromium document with no app fonts, so the same
+ * family has to travel inside it: the font is read once here and written as a
+ * `data:` `@font-face` (a variable face, hence the 100-900 weight range), which
+ * `embed-main.tsx` imports as a stylesheet. Its OFL notice ships beside the
+ * document (`scripts/build-embed-html.mjs`).
+ */
+const INTER_FONT_SPECIFIER = "./embed/inter-font.css";
+const INTER_FONT_ID = "\0opencode-quota-embed-inter.css";
+const INTER_FONT_FILE = "node_modules/@opencode/ui/src/assets/fonts/Inter.ttf";
+
+/**
  * The one file `@opencode/ui`'s stylesheet pulls KaTeX's fonts from, and the
  * empty stylesheet this build answers it with.
  *
@@ -167,11 +181,67 @@ function embedTheme() {
   };
 }
 
+/** The embed's Inter, as a virtual stylesheet carrying the font as a data URL. */
+function embedFont() {
+  return {
+    name: "opencode-quota-gui:embed-font",
+    enforce: "pre",
+    resolveId(source, importer) {
+      if (source !== INTER_FONT_SPECIFIER) return undefined;
+      const from = (importer ?? "").split("\\").join("/");
+      if (!from.endsWith("/src/ui/embed-main.tsx")) return undefined;
+      return INTER_FONT_ID;
+    },
+    load(id) {
+      if (id !== INTER_FONT_ID) return undefined;
+      const bytes = readFileSync(path.join(rootDir, INTER_FONT_FILE));
+      this.info(`embedded Inter: ${(bytes.length / 1024).toFixed(1)} KiB`);
+      return [
+        `@font-face {`,
+        `  font-family: "Inter";`,
+        `  font-style: normal;`,
+        `  font-weight: 100 900;`,
+        `  font-display: block;`,
+        `  src: url("data:font/ttf;base64,${bytes.toString("base64")}") format("truetype");`,
+        `}`,
+        "",
+      ].join("\n");
+    },
+  };
+}
+
+/**
+ * Ships Inter's OFL notice beside the document that inlines the font.
+ *
+ * The npm artifact carries the font's bytes inside `dashboard.html`, so the
+ * license text travels with it; `scripts/verify-package-contents.mjs` requires
+ * `dist/ui-embed/OFL.txt` in the package.
+ */
+const INTER_FONT_NOTICE_SPECIFIER = "src/ui/embed/INTER-OFL.txt";
+function embedFontNotice() {
+  return {
+    name: "opencode-quota-gui:embed-font-notice",
+    generateBundle() {
+      this.emitFile({
+        type: "asset",
+        fileName: "OFL.txt",
+        source: readFileSync(path.join(rootDir, INTER_FONT_NOTICE_SPECIFIER), "utf8"),
+      });
+    },
+  };
+}
+
 export default defineConfig({
   root: path.resolve(rootDir, "src/ui"),
   base: "/",
   publicDir: false,
-  plugins: [embedAssets(), embedTheme(), solid({ include: SOLID_JSX_SOURCES })],
+  plugins: [
+    embedAssets(),
+    embedTheme(),
+    embedFont(),
+    embedFontNotice(),
+    solid({ include: SOLID_JSX_SOURCES }),
+  ],
   resolve: {
     dedupe: ["solid-js", "solid-js/web", "solid-js/store", "@solidjs/meta"],
     alias: [{ find: KATEX_CSS, replacement: KATEX_OMITTED_CSS }],
