@@ -2,6 +2,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
+import { buildEmbedDocument } from "./scripts/build-embed-html.mjs";
 import { resolveBuildIdentity, validateBuildIdentity } from "./scripts/build-identity.mjs";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
@@ -80,6 +81,59 @@ function providerIcons() {
 }
 
 /**
+ * Inlines the embedded dashboard into the plugin's only page.
+ *
+ * The panel draws the 1.4.0 dashboard in a `ui.embed` node, and the page it
+ * draws has to be a document the window can hand to the host as a string: the
+ * window VM cannot read its own plugin folder, and the folder may hold one
+ * script — this entry. So `src/psychoscript/embed/document.ts` carries the frame
+ * with one marker in it, and this plugin swaps that marker for the built
+ * dashboard's inlined script and stylesheet.
+ *
+ * A marker that survives into the bundle is the failure this guards: the page
+ * would load with no dashboard in it and no error anywhere. Both ends are
+ * checked — the source must contain the marker, and the emitted chunks must not.
+ */
+const EMBED_ASSETS_MARKER = "<!--quota-embed-assets-->";
+const EMBED_DOCUMENT_SOURCE = "src/psychoscript/embed/document.ts";
+
+function formatBytes(bytes) {
+  return bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KiB`;
+}
+
+function embedDocumentPlugin() {
+  return {
+    name: "psychoscript-embed-document",
+    apply: "build",
+    transform(code, id) {
+      if (!id.split("\\").join("/").endsWith(EMBED_DOCUMENT_SOURCE)) return undefined;
+      const marker = `"${EMBED_ASSETS_MARKER}"`;
+      if (!code.includes(marker)) {
+        throw new Error(
+          `${EMBED_DOCUMENT_SOURCE} no longer carries ${EMBED_ASSETS_MARKER}, so the embedded dashboard cannot be inlined`,
+        );
+      }
+      const built = buildEmbedDocument(rootDir);
+      this.info(
+        `embedded dashboard: ${formatBytes(built.bytes)} inlined into ${EMBED_DOCUMENT_SOURCE}`,
+      );
+      // A function replacement: the document is JSON, and a `$` in the CSS would
+      // otherwise be read as a replacement pattern.
+      return { code: code.replace(marker, () => JSON.stringify(built.document)), map: null };
+    },
+    generateBundle(_options, bundle) {
+      for (const [file, output] of Object.entries(bundle)) {
+        if (output.type === "chunk" && output.code.includes(EMBED_ASSETS_MARKER)) {
+          throw new Error(
+            `${file} still contains ${EMBED_ASSETS_MARKER}; the embedded dashboard was not inlined`,
+          );
+        }
+      }
+    },
+  };
+}
+
+/**
  * Psychoscript GUI build (OpenCode Desktop 2.6+).
  *
  * The host loads the built folder itself: `plugin.toml` names it, and the file
@@ -94,7 +148,7 @@ export default defineConfig({
   // window compares it with the server's health answer (1.4.0's native build
   // did this at `74e8fcfd:vite.native.config.mjs:5,27-29,32`).
   define: { __OPENCODE_QUOTA_BUILD_IDENTITY__: JSON.stringify(buildIdentity) },
-  plugins: [providerIcons()],
+  plugins: [embedDocumentPlugin(), providerIcons()],
   build: {
     lib: {
       entry: "src/psychoscript/init.ts",

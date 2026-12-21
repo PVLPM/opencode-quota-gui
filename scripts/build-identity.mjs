@@ -112,6 +112,9 @@ export function runBuild(root, env = process.env) {
   writeBuildIdentity(root, identity);
   run("scripts/copy-data.mjs");
   run("node_modules/vite/bin/vite.js", "build", "--config", "vite.ui.config.mjs");
+  // The embedded build of the same dashboard: one script, no code splitting,
+  // which the Psychoscript build then inlines into the plugin's page.
+  run("node_modules/vite/bin/vite.js", "build", "--config", "vite.ui.embed.config.mjs");
   // The Psychoscript GUI is part of the same artifact: one package, one server
   // plugin, one `./gui-experimental` entry. Its folder is built after the
   // browser UI, and its manifest is copied in once the folder exists.
