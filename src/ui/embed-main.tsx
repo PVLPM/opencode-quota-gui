@@ -33,11 +33,15 @@ import { render } from "solid-js/web";
 import { DEFAULT_RANGE_KEY } from "../contracts/ranges";
 import { App } from "./app";
 import { createHttpDashboardClient } from "./dashboard-client";
-import { createEmbedTransport } from "./embed-bridge";
+import { installEmbedClipboard } from "./embed/clipboard";
+import { createEmbedTransport, postEmbedCopy } from "./embed-bridge";
 import { parseLocation } from "./routing";
 
 const root = document.getElementById("root");
 if (root) {
+  // The host refuses a clipboard write from a page without a trusted origin,
+  // so the page's write becomes a message the window half copies.
+  installEmbedClipboard(postEmbedCopy);
   const transport = createEmbedTransport();
   // The embed starts on the dashboard's home route — the same place the panel's
   // first tab opens — because its own navigation takes over from there.
@@ -49,7 +53,7 @@ if (root) {
   render(
     () => (
       <div class="qg-native qg-panel-root">
-        <App client={client} location={location} />
+        <App client={client} location={location} embedded />
       </div>
     ),
     root,

@@ -27,6 +27,7 @@ import { ReloadRequired } from "./components/states";
 import { TemporalStatusStrip } from "./components/temporal-status";
 import { createToaster, ToastRegion } from "./components/toast";
 import type { ActiveViewScope, ConnectionState, DashboardClient } from "./dashboard-client";
+import { onNavigate as onHostNavigate, takePendingNavigate } from "./embed/navigation";
 import { RANGE_LABELS, USAGE_RANGE_LABELS } from "./format";
 import { analyticsTabForRoute, viewScopeForRoute } from "./navigation-model";
 import { Icon, SegmentedControl, SegmentedControlItem, Tooltip } from "./opencode-ui";
@@ -111,7 +112,15 @@ function browserStorage(): Storage | undefined {
   }
 }
 
-export function App(props: { client: DashboardClient; location?: Location }): JSX.Element {
+export function App(props: {
+  client: DashboardClient;
+  location?: Location;
+  /**
+   * Set by the plugin embed (`embed-main.tsx`): the page runs inside
+   * `ui.embed`, not in a browser of its own.
+   */
+  embedded?: boolean;
+}): JSX.Element {
   // A page that was handed its own starting route is the embed: its document has
   // no URL to rewrite, so every route is kept in memory (`writeHistory`).
   const inMemoryHistory = props.location !== undefined;
@@ -239,6 +248,15 @@ export function App(props: { client: DashboardClient; location?: Location }): JS
     writeHistory(canonical, "push", inMemoryHistory);
     writeStoredRange(browserStorage(), next.range);
     setLocation(next);
+  }
+
+  if (props.embedded) {
+    // The window may have sent a route before this app existed (it answers the
+    // page's `ready`, which is posted before the first render). Apply it once,
+    // then follow every later one through the same parse-and-navigate path.
+    const queued = takePendingNavigate();
+    if (queued !== undefined) navigate(queued);
+    onCleanup(onHostNavigate(navigate));
   }
 
   /** Grouping is view state, so it replaces the current history entry, not adds one. */

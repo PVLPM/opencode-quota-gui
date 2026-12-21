@@ -349,6 +349,64 @@ describe("the embedded page's transport", () => {
     delete root.dataset.colorScheme;
   });
 
+  it("keeps a navigate message for the app, before and after it listens", async () => {
+    const { bridge } = await load();
+    const navigation = await import("../src/ui/embed/navigation.js");
+    const transport = bridge.createEmbedTransport();
+    const navigate = (path: string): void => {
+      window.dispatchEvent(
+        new CustomEvent("opencode:message", {
+          detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "navigate", path },
+        }),
+      );
+    };
+
+    // Before the app exists: the latest route waits for it.
+    navigate("/settings");
+    navigate("/usage");
+    expect(navigation.takePendingNavigate()).toBe("/usage");
+    expect(navigation.takePendingNavigate()).toBeUndefined();
+
+    const seen: string[] = [];
+    const stop = navigation.onNavigate((path) => seen.push(path));
+    navigate("/quota");
+    expect(seen).toEqual(["/quota"]);
+    stop();
+    transport.dispose();
+  });
+
+  it("posts copy for the clipboard the host refuses the page", async () => {
+    const { bridge } = await load();
+    const posted: unknown[] = [];
+    windowWithApi().opencode = {
+      postMessage: (payload) => {
+        posted.push(payload);
+        return true;
+      },
+    };
+    const transport = bridge.createEmbedTransport();
+
+    bridge.postEmbedCopy("quota diagnostics");
+    expect(posted.at(-1)).toEqual({
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "copy",
+      text: "quota diagnostics",
+    });
+
+    transport.dispose();
+  });
+
+  it("replaces the page's clipboard write with the bridge", async () => {
+    const clipboard = await import("../src/ui/embed/clipboard.js");
+    const written: string[] = [];
+    clipboard.installEmbedClipboard((text) => written.push(text));
+
+    await navigator.clipboard.writeText("copied through the window");
+    expect(written).toEqual(["copied through the window"]);
+
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
   describe("reassembling a split answer", () => {
     type Page = Awaited<ReturnType<typeof load>> & {
       transport: ReturnType<BridgeModule["createEmbedTransport"]>;

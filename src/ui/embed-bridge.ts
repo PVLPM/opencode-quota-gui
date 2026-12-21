@@ -10,6 +10,7 @@ import {
   type EmbedBridgeRequest,
 } from "../contracts/embed-bridge-protocol";
 import { type ActiveViewScope, DashboardError } from "./dashboard-client";
+import { deliverNavigate } from "./embed/navigation";
 
 /**
  * The dashboard's transport inside the plugin's embed.
@@ -79,6 +80,17 @@ function embedWindow(): EmbedWindow | undefined {
 /** True in a page the host created as an embed, false in a browser. */
 export function hasEmbedBridge(): boolean {
   return typeof embedWindow()?.opencode?.postMessage === "function";
+}
+
+/**
+ * Asks the window half to copy text.
+ *
+ * The page's own clipboard write is refused by the host (no trusted origin),
+ * so `embed-main.tsx` installs this as `navigator.clipboard.writeText`
+ * (`./embed/clipboard.ts`).
+ */
+export function postEmbedCopy(text: string): void {
+  send({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text });
 }
 
 /** A JSON body the client sent, or nothing when the request carried none. */
@@ -596,6 +608,10 @@ export function createEmbedTransport(): EmbedTransport {
       for (const stream of [...streams]) {
         stream.onmessage?.({ data } as MessageEvent);
       }
+      return;
+    }
+    if (message.kind === "navigate") {
+      if (typeof message.path === "string") deliverNavigate(message.path);
       return;
     }
     if (message.kind === "connection") {
