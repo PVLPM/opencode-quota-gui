@@ -48,6 +48,10 @@ export interface EmbedBridgeRequest {
  * `fetch` raises. `body` is that response's JSON body — a decoded DTO on
  * success, `{ error: { code, message, details? } }` on failure, which is the
  * envelope `src/ui/dashboard-client.ts:2332-2356` reads.
+ *
+ * `chunks` is set when the body was too large for one message and was sent as
+ * that many `EmbedBridgeChunk` messages immediately before this one; `body` is
+ * then absent and the page joins the parts.
  */
 export interface EmbedBridgeResponse {
   readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
@@ -55,6 +59,25 @@ export interface EmbedBridgeResponse {
   readonly id: string;
   readonly status: number;
   readonly body?: unknown;
+  readonly chunks?: number;
+}
+
+/**
+ * One piece of a response body that did not fit in one message.
+ *
+ * The host caps a payload at 1 MiB of JSON
+ * (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:39-40`
+ * at v2.6.4) and refuses a larger one with `false`, so the window half splits
+ * the body's JSON text and the page joins `part` in `index` order before
+ * decoding the answer.
+ */
+export interface EmbedBridgeChunk {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "chunk";
+  readonly id: string;
+  readonly index: number;
+  readonly total: number;
+  readonly part: string;
 }
 
 /**
@@ -78,5 +101,28 @@ export interface EmbedBridgeConnection {
   readonly connected: boolean;
 }
 
+/**
+ * The page's half of the handshake, posted once its message listener is
+ * attached and `window.opencode` exists.
+ *
+ * Neither side can assume the other is listening: the host installs
+ * `window.opencode` on a later ready sync than the document it wrote
+ * (`embeds/poll.rs:320-363`, `embeds/bridge.rs:147-180` at v2.6.4), and a
+ * message the host posts before the page's listener exists is delivered to a
+ * page that drops it. So the page says it is listening, and the host answers
+ * with the state it already holds.
+ */
+export interface EmbedBridgeReady {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "ready";
+}
+
+/** Everything the page posts into the window half. */
+export type EmbedBridgeInbound = EmbedBridgeRequest | EmbedBridgeReady;
+
 /** Everything the window half posts into the page. */
-export type EmbedBridgeMessage = EmbedBridgeResponse | EmbedBridgeEvent | EmbedBridgeConnection;
+export type EmbedBridgeMessage =
+  | EmbedBridgeResponse
+  | EmbedBridgeChunk
+  | EmbedBridgeEvent
+  | EmbedBridgeConnection;

@@ -97,7 +97,19 @@ export interface EmbedHost {
   dispose(): void;
 }
 
-/** The stylesheet the host injects: the resolved meaning of every mapped token. */
+/**
+ * The stylesheet the host injects: the resolved meaning of every mapped token,
+ * plus the scheme the library's own tokens follow.
+ *
+ * `@opencode/ui` picks its palette with `@media (prefers-color-scheme: dark)`
+ * and sets `color-scheme` per scheme (`node_modules/@opencode/ui/src/styles/theme.css:
+ * 91, 361-365`). Inside the embed that media query follows the operating
+ * system, not the app, so the library's controls read light on a light OS even
+ * when OpenCode is dark. Declaring `color-scheme` on the page's root sets the
+ * used scheme, and the used scheme is what `prefers-color-scheme` reports, so
+ * the library follows the host's own answer instead —
+ * `Theme.IsDark()` (`opencode.d.ts:12632-12650`, `api.md` v2.6.4:894-956).
+ */
 function themeSheet(theme: ThemeService | undefined): string | undefined {
   if (theme === undefined) return undefined;
   const declarations = THEME_TOKENS.map(
@@ -105,6 +117,14 @@ function themeSheet(theme: ThemeService | undefined): string | undefined {
   );
   const font = theme.Font("sans");
   if (font.length > 0) declarations.push(`  --font-family-sans: ${font};`);
+  let dark: boolean | undefined;
+  try {
+    dark = theme.IsDark();
+  } catch {
+    // A host that cannot answer keeps the library's own scheme selection.
+    dark = undefined;
+  }
+  if (dark !== undefined) declarations.unshift(`  color-scheme: ${dark ? "dark" : "light"};`);
   return `:root {\n${declarations.join("\n")}\n}\n`;
 }
 
@@ -120,13 +140,35 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
   let themeChanged: Connection | undefined;
   let disposed = false;
 
-  function post(message: EmbedBridgeMessage): void {
-    if (embedId === undefined || disposed) return;
+  function post(message: EmbedBridgeMessage): boolean {
+    if (embedId === undefined || disposed) return false;
     try {
-      options.embeds.PostMessage(embedId, message);
+      // `false` is the host refusing this payload: over the 1 MiB cap, or an
+      // embed that closed between the write and this message
+      // (`embeds/service.rs:120-141` at v2.6.4).
+      return options.embeds.PostMessage(embedId, message) === true;
     } catch {
       // A closed embed swallows its messages; the page is gone with it.
+      return false;
     }
+  }
+
+  /** The state the page would have drawn from its own stream, and now cannot miss. */
+  function sendConnection(): void {
+    const connected = options.connectedNow();
+    if (connected === undefined) return;
+    post({
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "connection",
+      connected,
+    });
+  }
+
+  /** The page's handshake: its listener is attached, so the state can be sent. */
+  function isReady(payload: unknown): boolean {
+    if (typeof payload !== "object" || payload === null) return false;
+    const candidate = payload as { protocol?: unknown; kind?: unknown };
+    return candidate.protocol === EMBED_BRIDGE_PROTOCOL && candidate.kind === "ready";
   }
 
   /** Re-injects the sheet after a theme change, replacing the one before it. */
@@ -164,6 +206,12 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     try {
       messages = options.embeds.Message.Connect((from, payload) => {
         if (from !== embedId) return;
+        // The page says it is listening; that is the one moment this half can
+        // tell it anything the page would otherwise have missed.
+        if (isReady(payload)) {
+          sendConnection();
+          return;
+        }
         relay.receive(payload);
       });
     } catch {
@@ -175,23 +223,13 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       } catch {
         // A theme that cannot be followed keeps the colours it started with.
       }
-    }
-    // The page is drawing now, so tell it where the window's event connection
-    // already stands: a page that started while it was down draws "reconnecting"
-    // until the next edge, which is what the browser dashboard does too.
-    try {
-      const connected = options.connectedNow();
-      if (connected !== undefined) {
-        const message: EmbedBridgeConnection = {
-          protocol: EMBED_BRIDGE_PROTOCOL,
-          kind: "connection",
-          connected,
-        };
-        options.embeds.PostMessage(id, message);
-      }
-    } catch {
-      // A host that refuses this first message still draws the page; its stream
-      // then reports the next edge it sees.
+      // The initial sheet is applied here rather than passed as
+      // `CreateAsync({ css })`: the host tracks that one as `css-0`
+      // (`embeds/create.rs:163-173` at v2.6.4) and hands out no key for it, so
+      // the first `InsertCss` on a theme change would stack a second sheet
+      // instead of replacing the first. Inserting once the id exists keeps the
+      // key with this half, which is what makes every later change a replace.
+      applyTheme();
     }
     options.fire();
   }
@@ -217,7 +255,6 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
         title: "Quota & Usage",
         // The app's own base surface, so the first painted frame is not white.
         backgroundColor: "bg-base",
-        css: themeSheet(options.theme),
       });
     } catch (error) {
       state = "unavailable";
@@ -226,6 +263,9 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       return;
     }
     created.then(ready, (error: unknown) => {
+      // The window may have gone while the host was still building the surface;
+      // there is then no panel to fall back and no warning worth writing.
+      if (disposed) return;
       // The one documented refusal is a policy or engine failure; the panel
       // falls back to its native body rather than drawing an empty frame.
       state = "unavailable";

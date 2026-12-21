@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   EMBED_BRIDGE_PROTOCOL,
+  type EmbedBridgeMessage,
   type EmbedBridgeRequest,
   type EmbedBridgeResponse,
 } from "../src/contracts/embed-bridge-protocol.js";
@@ -14,32 +15,40 @@ import { DashboardRpc } from "../src/rpc.js";
  * It is the one place a page can reach the server from, so what it refuses
  * matters as much as what it answers: only its own allowlist, only with the
  * options the method carries, and always with the id the page minted. The cases
- * below pin those three, plus the two failure shapes the page's decoders already
- * know — the RPC route's `RpcError` body, and a call that never reached a server.
+ * below pin those three, plus the answer shapes the page's decoders already
+ * know — the RPC route's `{ output }` envelope unwrapped into the DTO, the
+ * dashboard's own error vocabulary (never the host's wording), and a call that
+ * never reached a server.
  *
  * Nothing here waits on a clock: the collector's `next()` resolves when the
  * relay posts, which is the event under test.
  */
 
+/** The host cap one `Embeds.PostMessage` payload may use (bridge.rs:39-40). */
+const HOST_MESSAGE_BYTES = 1024 * 1024;
+/** The relay's own per-message budget: a quarter of the host's cap. */
+const POST_LIMIT_BYTES = HOST_MESSAGE_BYTES / 4;
+
 interface Collector {
-  post(message: EmbedBridgeResponse): void;
-  take(): Promise<EmbedBridgeResponse>;
-  readonly posted: EmbedBridgeResponse[];
+  post(message: EmbedBridgeMessage): boolean;
+  take(): Promise<EmbedBridgeMessage>;
+  readonly posted: EmbedBridgeMessage[];
 }
 
 /** Collects what the relay posts, and hands back each answer when it arrives. */
 function relayed(): Collector {
-  const posted: EmbedBridgeResponse[] = [];
+  const posted: EmbedBridgeMessage[] = [];
   let wake: (() => void) | undefined;
   return {
     posted,
-    post(message: EmbedBridgeResponse): void {
+    post(message: EmbedBridgeMessage): boolean {
       posted.push(message);
       const resume = wake;
       wake = undefined;
       resume?.();
+      return true;
     },
-    async take(): Promise<EmbedBridgeResponse> {
+    async take(): Promise<EmbedBridgeMessage> {
       if (posted.length === 0) {
         await new Promise<void>((resolve) => {
           wake = resolve;
@@ -50,6 +59,13 @@ function relayed(): Collector {
       return message;
     },
   };
+}
+
+/** The collector's next message, known to be an answer. */
+async function takeResponse(sink: Collector): Promise<EmbedBridgeResponse> {
+  const message = await sink.take();
+  if (message.kind !== "response") throw new Error(`expected a response, got ${message.kind}`);
+  return message;
 }
 
 function request(id: string, method: string, input?: unknown): EmbedBridgeRequest {
@@ -81,6 +97,11 @@ function fakeRequest(answer: ServerResponse): { request: DashboardRpcRequest; ca
   };
 }
 
+/** The RPC route's success envelope: `output === undefined ? {} : { output }`. */
+function output(json: unknown): ServerResponse {
+  return { ok: true, status: 200, json: { output: json }, text: "" };
+}
+
 describe("the embedded dashboard's relay", () => {
   it("relays every method the dashboard client calls, and nothing else", () => {
     const declared = Object.keys(DashboardRpc.methods);
@@ -108,26 +129,40 @@ describe("the embedded dashboard's relay", () => {
     relay.receive(request("second", "quota", {}));
 
     // The second answer first: correlation is the id's, not the arrival order's.
-    pending[1]?.({ ok: true, status: 200, json: { providers: "second" }, text: "" });
-    pending[0]?.({ ok: true, status: 200, json: { app: "first" }, text: "" });
+    pending[1]?.({ ok: true, status: 200, json: { output: { providers: "second" } }, text: "" });
+    pending[0]?.({ ok: true, status: 200, json: { output: { app: "first" } }, text: "" });
 
-    const one = await sink.take();
-    const two = await sink.take();
+    const one = await takeResponse(sink);
+    const two = await takeResponse(sink);
     expect([one.id, two.id]).toEqual(["second", "first"]);
     expect(one.body).toEqual({ providers: "second" });
     expect(two.body).toEqual({ app: "first" });
     expect(one).toMatchObject({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "response", status: 200 });
   });
 
+  it("unwraps the RPC's envelope and answers with the DTO alone", async () => {
+    const fake = fakeRequest(output({ contractVersion: 22 }));
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    relay.receive(request("health", "health", {}));
+    const answer = await takeResponse(sink);
+
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual({ contractVersion: 22 });
+    // The envelope's key never reaches the page, which would decode it as a DTO.
+    expect(JSON.stringify(answer.body)).not.toContain("output");
+  });
+
   it("passes a heavy read the deadline its method carries and a light one none", async () => {
-    const fake = fakeRequest({ ok: true, status: 200, json: {}, text: "" });
+    const fake = fakeRequest(output({}));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("a", "usage", { range: "7d" }));
-    await sink.take();
+    await takeResponse(sink);
     relay.receive(request("b", "quota", {}));
-    await sink.take();
+    await takeResponse(sink);
 
     expect(fake.calls[0]).toMatchObject({
       rpcId: "opencode-quota-gui.dashboard",
@@ -137,24 +172,25 @@ describe("the embedded dashboard's relay", () => {
     expect(fake.calls[1]?.options).toBeUndefined();
   });
 
-  it("turns the RPC's typed failure into the envelope the page's decoder reads", async () => {
+  it("turns a declared RPC failure into the dashboard's code, status and fixed message", async () => {
     const fake = fakeRequest({
       ok: false,
       status: 400,
       text: "",
       json: {
         type: "config-changed",
-        message: "Config changed since the last revision",
-        data: { key: "dashboard.range" },
+        message: "config file /home/someone not writable: EACCES",
+        data: { key: "dashboard.range", secret: "never forwarded" },
       },
     });
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("write", "saveSettings", { patch: {}, expectedRevision: "r1" }));
-    const answer = await sink.take();
+    const answer = await takeResponse(sink);
 
-    expect(answer.status).toBe(400);
+    // The dashboard answers a revision conflict with 409, not the RPC route's 400.
+    expect(answer.status).toBe(409);
     expect(answer.body).toEqual({
       error: {
         code: "config-changed",
@@ -164,43 +200,111 @@ describe("the embedded dashboard's relay", () => {
     });
   });
 
+  it("translates the RPC service's own types into the dashboard's vocabulary", async () => {
+    const cases: Array<{
+      readonly type: string;
+      readonly status: number;
+      readonly code: string;
+      readonly dashboardStatus: number;
+    }> = [
+      // The RPC service was closed: a retry can succeed, so it is `internal`.
+      { type: "rpc.unavailable", status: 400, code: "internal", dashboardStatus: 500 },
+      { type: "rpc.invalid_input", status: 400, code: "bad-request", dashboardStatus: 400 },
+      { type: "rpc.method_not_found", status: 400, code: "bad-request", dashboardStatus: 400 },
+      { type: "rpc.internal", status: 500, code: "internal", dashboardStatus: 500 },
+      { type: "rpc.invalid_output", status: 500, code: "internal", dashboardStatus: 500 },
+    ];
+    for (const entry of cases) {
+      const fake = fakeRequest({
+        ok: false,
+        status: entry.status,
+        text: "",
+        json: { type: entry.type, message: "host wording that must not surface" },
+      });
+      const sink = relayed();
+      const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+      relay.receive(request("one", "health", {}));
+      const answer = await takeResponse(sink);
+      expect(answer.status).toBe(entry.dashboardStatus);
+      expect(answer.body).toMatchObject({ error: { code: entry.code } });
+      expect(JSON.stringify(answer.body)).not.toContain("host wording");
+    }
+  });
+
+  it("never puts the host's sentence in the message", async () => {
+    const fake = fakeRequest({
+      ok: false,
+      status: 500,
+      text: "connect to 127.0.0.1:4096 failed: ECONNREFUSED",
+      json: { type: "internal", message: "database corrupt at /home/someone/.local" },
+    });
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    relay.receive(request("x", "health", {}));
+    const answer = await takeResponse(sink);
+
+    expect(answer.body).toEqual({
+      error: { code: "internal", message: "Internal dashboard error" },
+    });
+  });
+
+  it("refuses a 2xx answer that is not the RPC's envelope", async () => {
+    const cases = [
+      // The route's undefined output.
+      {},
+      // A DTO body, which is what treating `json` as data used to answer with.
+      { contractVersion: 22 },
+    ];
+    for (const json of cases) {
+      const fake = fakeRequest({ ok: true, status: 200, json, text: "" });
+      const sink = relayed();
+      const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+      relay.receive(request("bad", "health", {}));
+      const answer = await takeResponse(sink);
+      expect(answer.status).toBe(500);
+      expect(answer.body).toEqual({
+        error: { code: "internal", message: "Internal dashboard error" },
+      });
+    }
+  });
+
   it("reports a call that never reached a server as the status a failed fetch has", async () => {
     const sink = relayed();
     const relay = createEmbedRelay({
-      request: () => Promise.reject(new Error("no transport")),
+      request: () => Promise.reject(new Error("no transport to /home/someone")),
       post: sink.post,
     });
 
     relay.receive(request("dead", "health", {}));
-    const answer = await sink.take();
+    const answer = await takeResponse(sink);
 
     expect(answer.status).toBe(0);
-    expect(answer.body).toMatchObject({
-      error: { code: "internal", message: "no transport", unreachable: true },
+    expect(answer.body).toEqual({
+      error: { code: "internal", message: "Internal dashboard error", unreachable: true },
     });
   });
 
   it("refuses a method outside its allowlist without calling the host", async () => {
-    const fake = fakeRequest({ ok: true, status: 200, json: {}, text: "" });
+    const fake = fakeRequest(output({}));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("probe", "watch", { scope: "quota" }));
-    const answer = await sink.take();
+    const answer = await takeResponse(sink);
 
     expect(fake.calls).toHaveLength(0);
     expect(answer.id).toBe("probe");
     expect(answer.status).toBe(400);
     expect(answer.body).toEqual({
-      error: {
-        code: "bad-request",
-        message: "The embedded dashboard sent a request this plugin does not relay",
-      },
+      error: { code: "bad-request", message: "Malformed request" },
     });
   });
 
   it("drops a payload that is not a request of this protocol, and answers none", () => {
-    const fake = fakeRequest({ ok: true, status: 200, json: {}, text: "" });
+    const fake = fakeRequest(output({}));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
@@ -214,5 +318,97 @@ describe("the embedded dashboard's relay", () => {
 
     expect(sink.posted).toHaveLength(0);
     expect(fake.calls).toHaveLength(0);
+  });
+
+  it("bounds the id it echoes and refuses one that is already in flight", async () => {
+    const pending: Array<(response: ServerResponse) => void> = [];
+    const calls: string[] = [];
+    const request_: DashboardRpcRequest = (_rpcId, method) => {
+      calls.push(method);
+      return new Promise<ServerResponse>((resolve) => {
+        pending.push(resolve);
+      });
+    };
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: request_, post: sink.post });
+
+    // An id longer than any request this page mints is dropped, not reflected.
+    relay.receive(request("x".repeat(65), "health", {}));
+    relay.receive(request("id with spaces", "health", {}));
+    expect(sink.posted).toHaveLength(0);
+
+    // A second request under an id still in flight is refused before the host is
+    // asked twice.
+    relay.receive(request("dup", "health", {}));
+    relay.receive(request("dup", "quota", {}));
+    expect(calls).toEqual(["health"]);
+    const refusal = await takeResponse(sink);
+    expect(refusal).toMatchObject({ id: "dup", status: 400 });
+
+    // The first request's own answer still arrives, and its id is free again.
+    pending[0]?.({ ok: true, status: 200, json: { output: {} }, text: "" });
+    expect((await takeResponse(sink)).id).toBe("dup");
+
+    relay.receive(request("dup", "quota", {}));
+    expect(calls).toEqual(["health", "quota"]);
+    pending[1]?.({ ok: true, status: 200, json: { output: {} }, text: "" });
+    expect((await takeResponse(sink)).id).toBe("dup");
+  });
+
+  it("answers ids that name objects without treating them as keys", async () => {
+    const fake = fakeRequest(output({ contractVersion: 22 }));
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    for (const id of ["__proto__", "constructor", "prototype"]) {
+      relay.receive(request(id, "health", {}));
+      const answer = await takeResponse(sink);
+      expect(answer.id).toBe(id);
+      expect(answer.body).toEqual({ contractVersion: 22 });
+    }
+    expect(fake.calls).toHaveLength(3);
+  });
+
+  it("splits an answer larger than one host message into ordered chunks", async () => {
+    const big = "x".repeat(POST_LIMIT_BYTES + 1024);
+    const fake = fakeRequest(output({ text: big }));
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    relay.receive(request("large", "usageActivity", { range: "30d" }));
+
+    const parts: string[] = [];
+    let chunks = 0;
+    for (;;) {
+      const message = await sink.take();
+      // Every message the host receives is inside the cap it enforces.
+      expect(JSON.stringify(message).length).toBeLessThanOrEqual(POST_LIMIT_BYTES);
+      if (message.kind === "chunk") {
+        expect(message.index).toBe(parts.length);
+        expect(message.id).toBe("large");
+        parts.push(message.part);
+        chunks = message.total;
+        continue;
+      }
+      expect(message).toMatchObject({ kind: "response", id: "large", status: 200, chunks });
+      expect(chunks).toBe(parts.length);
+      // The page joins the parts back into the body it was promised.
+      expect(JSON.parse(parts.join(""))).toEqual({ text: big });
+      break;
+    }
+    expect(chunks).toBeGreaterThan(1);
+    expect(sink.posted).toHaveLength(0);
+  });
+
+  it("keeps a small answer in one message", async () => {
+    const fake = fakeRequest(output({ contractVersion: 22 }));
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    relay.receive(request("small", "health", {}));
+    const answer = await takeResponse(sink);
+
+    expect(answer.chunks).toBeUndefined();
+    expect(answer.body).toEqual({ contractVersion: 22 });
   });
 });

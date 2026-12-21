@@ -24,18 +24,30 @@
  * The answer is shaped like the loopback dashboard's HTTP answer is
  * (`src/gui/server.ts`), because the page decodes it with the code it already
  * had: a DTO body on success, `{ error: { code, message, details? } }` on
- * failure (`src/ui/dashboard-client.ts:2332-2356`). The RPC's own failure shape
- * is a `RpcError` carrying `{ type, message, data? }` with status 400 and 500
- * (`packages/protocol/src/errors.ts` at v2.6.4), so `type` becomes `code` and
- * `data` becomes `details` — the same fixed vocabulary `src/gui/rpc.ts:234-247`
- * put there.
+ * failure (`src/ui/dashboard-client.ts:2332-2356`). The RPC's own answer is an
+ * envelope, `{ output }` or `{}` (`../../contracts/rpc-response.ts`), and its
+ * failure is a `RpcError` carrying `{ type, message, data? }` with status 400 or
+ * 500 (`packages/protocol/src/errors.ts:21-39` at v2.6.4). Both are translated
+ * into the page's vocabulary, and the message is always the dashboard's fixed
+ * one: the host's own sentence never reaches the page.
+ *
+ * Large answers are split: one `Embeds.PostMessage` payload is capped at 1 MiB
+ * of JSON (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:39-40`,
+ * enforced at `embeds/service.rs:120-127`), and a send over the cap is refused
+ * with `false` rather than delivered. `postResponse` sends the body as
+ * `{ kind: "chunk" }` pieces the page reassembles, each message a quarter of the
+ * cap.
  */
 
 import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
+import { DASHBOARD_ERROR_MESSAGES } from "../../contracts/dashboard-errors.js";
 import {
   EMBED_BRIDGE_PROTOCOL,
+  type EmbedBridgeChunk,
+  type EmbedBridgeMessage,
   type EmbedBridgeResponse,
 } from "../../contracts/embed-bridge-protocol.js";
+import { dashboardFailureFromRpc, decodeRpcOutput } from "../../contracts/rpc-response.js";
 import { type DashboardRpcRequest, type DataReadMethod, requestOptions } from "../data/rpc.js";
 
 /**
@@ -45,7 +57,7 @@ import { type DashboardRpcRequest, type DataReadMethod, requestOptions } from ".
  * (`src/contracts/dashboard.ts:920-963`), which is what the page calls: one
  * method per member, with the same input. The three members it leaves out are
  * window-level, not page-level: `watch` is held by the window for its whole life
- * (`../data/index.ts:289`), `subscribe` is pushed to the page as events, and
+ * (`../data/index.ts:313-315`), `subscribe` is pushed to the page as events, and
  * `diagnostics`/`cacheObserverHistory` are read by the native panel alone.
  */
 export const RELAY_METHODS: readonly DataReadMethod[] = [
@@ -66,15 +78,51 @@ export const RELAY_METHODS: readonly DataReadMethod[] = [
   "deleteImportedHistory",
 ];
 
+/**
+ * The ids a request may carry.
+ *
+ * The id is echoed back inside a host message and kept as a key on both sides,
+ * so it is bounded and limited to a charset with no naming significance: the
+ * page mints `embed-<n>` (`../../ui/embed-bridge.ts`), and nothing longer than
+ * this could name a request that page made. An id outside the shape is dropped
+ * without an answer — answering it would reflect an unbounded string back into
+ * the page, which is the one thing this bound exists to prevent.
+ */
+const REQUEST_ID = /^[A-Za-z0-9._-]{1,64}$/u;
+
 /** What the relay hands back when it refuses a request of its own accord. */
 const BAD_REQUEST = "bad-request";
-const BAD_REQUEST_MESSAGE = "The embedded dashboard sent a request this plugin does not relay";
+const BAD_REQUEST_MESSAGE = DASHBOARD_ERROR_MESSAGES[BAD_REQUEST];
+
+/**
+ * The largest serialized payload `Embeds.PostMessage` accepts: 1 MiB
+ * (`embeds/bridge.rs:39-40` at v2.6.4, checked in `embeds/service.rs:120-127`).
+ */
+const HOST_MESSAGE_BYTES = 1024 * 1024;
+
+/**
+ * The largest message this relay posts.
+ *
+ * A quarter of the host's cap, not the cap itself: the host re-serializes the
+ * payload with its own writer before comparing sizes
+ * (`embeds/service.rs:120-127`), and the two encodings need not be byte-equal —
+ * escaping, numbers and non-ASCII text can all differ. At a quarter, a
+ * fourfold difference between the two encoders still fits, and a body worth
+ * presenting is delivered in a handful of messages.
+ */
+const POST_LIMIT_BYTES = HOST_MESSAGE_BYTES / 4;
+
+/** Room for the chunk message's own fields: protocol, kind, id, index, total. */
+const CHUNK_ENVELOPE_BYTES = 512;
+
+/** The part budget one chunk's text may use. */
+const CHUNK_PART_BYTES = POST_LIMIT_BYTES - CHUNK_ENVELOPE_BYTES;
 
 export interface EmbedRelayOptions {
   /** The host call the native layer makes too: `Server.RpcAsync` narrowed. */
   readonly request: DashboardRpcRequest;
-  /** Posts one answer into the page; the host's `Embeds.PostMessage`. */
-  readonly post: (message: EmbedBridgeResponse) => void;
+  /** Posts one message into the page; the host's `Embeds.PostMessage`, whose result it reports. */
+  readonly post: (message: EmbedBridgeMessage) => boolean;
 }
 
 export interface EmbedRelay {
@@ -86,33 +134,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** One field of the RPC's failure body, when it carries that field as text. */
-function textField(value: unknown, field: string): string | undefined {
-  if (!isRecord(value)) return undefined;
-  const entry = value[field];
-  return typeof entry === "string" && entry.length > 0 ? entry : undefined;
+/** The UTF-8 size of one character, as JSON's own encoders write it. */
+function escapedCharBytes(code: number): number {
+  if (code === 0x22 || code === 0x5c) return 2;
+  if (code < 0x20) {
+    // `\n`, `\t`, `\r`, `\b` and `\f` are two bytes; every other control
+    // character is written as `\u00XX`, six.
+    return code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d
+      ? 2
+      : 6;
+  }
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (code >= 0xd800 && code <= 0xdbff) return 4;
+  return 3;
 }
 
-/**
- * The failure body the page's decoder reads.
- *
- * `response.json` is the RPC route's `RpcError` when the host serialised one.
- * Everything it does not say keeps `internal`: a transport failure has no code
- * of its own, and the page's own fallback is the same code
- * (`src/ui/dashboard-client.ts:2333-2338`).
- */
-function failureBody(status: number, failure: { readonly text?: string; readonly json?: unknown }) {
-  const code = textField(failure.json, "type") ?? "internal";
-  const message = textField(failure.json, "message") ?? failure.text ?? "Internal dashboard error";
-  const details = isRecord(failure.json) ? failure.json.data : undefined;
-  return {
-    error: {
-      code,
-      message,
-      ...(isRecord(details) ? { details } : {}),
-      ...(status === 0 ? { unreachable: true } : {}),
-    },
-  };
+/** The UTF-8 size one string takes inside a JSON string literal. */
+function escapedBytes(text: string, limit: number): number {
+  let bytes = 0;
+  for (let index = 0; index < text.length && bytes <= limit; index += 1) {
+    const code = text.charCodeAt(index);
+    bytes += escapedCharBytes(code);
+    // A surrogate pair is one character: the low half adds no bytes of its own.
+    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) index += 1;
+  }
+  return bytes;
 }
 
 /** The envelope the page's error decoder reads, built from fixed text. */
@@ -131,9 +178,71 @@ function answer(id: string, status: number, body?: unknown): EmbedBridgeResponse
 }
 
 export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
+  /** The ids the host is working on; a second request under one is refused. */
+  const inFlight = new Set<string>();
+
   /** The refusal the page reads as its own 400 for a malformed request. */
   const badRequest = (id: string) =>
     options.post(answer(id, 400, refusal(BAD_REQUEST, BAD_REQUEST_MESSAGE)));
+
+  /** One failure, in the page's vocabulary and at the page's own status. */
+  function postFailure(id: string, status: number, json: unknown): void {
+    const failure = dashboardFailureFromRpc(status, json);
+    options.post(
+      answer(id, failure.status, {
+        error: {
+          code: failure.code,
+          message: failure.message,
+          ...(failure.details === undefined ? {} : { details: failure.details }),
+        },
+      }),
+    );
+  }
+
+  /** One success: the DTO itself, or the chunks that carry it. */
+  function postSuccess(id: string, status: number, output: unknown): void {
+    const body = JSON.stringify(output);
+    if (body === undefined) {
+      postFailure(id, 500, undefined);
+      return;
+    }
+    if (
+      body.length <= CHUNK_PART_BYTES &&
+      escapedBytes(body, CHUNK_PART_BYTES) <= CHUNK_PART_BYTES
+    ) {
+      options.post(answer(id, status, output));
+      return;
+    }
+    // The body is too large for one message: send its JSON in pieces the page
+    // joins in order, then the answer that carries no body of its own.
+    const parts = chunkText(body);
+    for (let index = 0; index < parts.length; index += 1) {
+      const chunk: EmbedBridgeChunk = {
+        protocol: EMBED_BRIDGE_PROTOCOL,
+        kind: "chunk",
+        id,
+        index,
+        total: parts.length,
+        // SAFETY: `chunkText` only ever slices the string it was given, so every
+        // part is a string; the index is inside the array.
+        part: parts[index] as string,
+      };
+      if (!options.post(chunk)) {
+        // The host refused this piece, so the page can never complete the body.
+        // Nothing can be said to a page whose messages are being refused; the
+        // request stays unanswered here rather than being answered with half a
+        // body.
+        return;
+      }
+    }
+    options.post({
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "response",
+      id,
+      status,
+      chunks: parts.length,
+    });
+  }
 
   async function relay(id: string, method: string, input: unknown): Promise<void> {
     let response: ServerResponse;
@@ -144,52 +253,97 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
         input,
         requestOptions(method as DataReadMethod, undefined),
       );
-    } catch (error) {
+    } catch {
       // A rejection is a transport defect the contract says cannot happen; the
-      // page is told exactly what a dead loopback dashboard tells it, a status 0.
+      // page is told exactly what a dead loopback dashboard tells it, a status 0,
+      // and the body repeats the dashboard's own fixed sentence rather than the
+      // host's.
       options.post(
-        answer(id, 0, failureBody(0, { text: error instanceof Error ? error.message : undefined })),
+        answer(id, 0, {
+          error: {
+            code: "internal",
+            message: DASHBOARD_ERROR_MESSAGES.internal,
+            unreachable: true,
+          },
+        }),
       );
-      return;
-    }
-    if (response.ok === true && response.json !== null && response.json !== undefined) {
-      options.post(answer(id, response.status, response.json));
       return;
     }
     if (response.ok === true) {
-      // A 2xx with no JSON body carries nothing to present; the HTTP surface
-      // never answers one, and the page's decoders would fail on `null`.
-      options.post(
-        answer(id, 500, failureBody(500, { text: `${method}: the answer carried no JSON body` })),
-      );
+      const decoded = decodeRpcOutput(response.json);
+      if (decoded.kind === "output") {
+        postSuccess(id, response.status, decoded.output);
+        return;
+      }
+      // `{}` is an undefined return and any other body is not this route's
+      // answer; a dashboard read always has a DTO, so neither is data.
+      postFailure(id, 500, undefined);
       return;
     }
-    options.post(
-      answer(
-        id,
-        response.status,
-        failureBody(response.status, {
-          text: response.error,
-          json: response.json,
-        }),
-      ),
-    );
+    postFailure(id, response.status, response.json);
   }
 
   return {
     receive(payload: unknown): void {
       if (!isRecord(payload)) return;
       if (payload.protocol !== EMBED_BRIDGE_PROTOCOL || payload.kind !== "request") return;
-      const id = typeof payload.id === "string" && payload.id.length > 0 ? payload.id : undefined;
+      const id =
+        typeof payload.id === "string" && REQUEST_ID.test(payload.id) ? payload.id : undefined;
       // Nothing correlates an answer without an id, and answering one would be a
       // message the page never asked for.
       if (id === undefined) return;
+      if (inFlight.has(id)) {
+        // One id names one request; a page that reuses one while its answer is
+        // pending is refused before the host is asked twice.
+        badRequest(id);
+        return;
+      }
       const method = typeof payload.method === "string" ? payload.method : "";
       if (!RELAY_METHODS.includes(method as DataReadMethod)) {
         badRequest(id);
         return;
       }
-      void relay(id, method, payload.input);
+      inFlight.add(id);
+      void run(id, method, payload.input);
     },
   };
+
+  /** One request, with its id released however the call ends. */
+  async function run(id: string, method: string, input: unknown): Promise<void> {
+    try {
+      await relay(id, method, input);
+    } finally {
+      inFlight.delete(id);
+    }
+  }
+}
+
+/**
+ * Splits one JSON body into parts whose escaped size fits a chunk message.
+ *
+ * The scan measures each character the way a JSON encoder writes it, so a part
+ * full of quotes or backslashes still fits: measuring the raw string would
+ * under-count exactly those bodies.
+ */
+function chunkText(text: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  while (start < text.length) {
+    let bytes = 0;
+    let end = start;
+    while (end < text.length) {
+      const code = text.charCodeAt(end);
+      const step = escapedCharBytes(code);
+      if (bytes + step > CHUNK_PART_BYTES) break;
+      bytes += step;
+      // A surrogate pair is one character; its low half adds no bytes of its own.
+      if (code >= 0xd800 && code <= 0xdbff && end + 1 < text.length) end += 1;
+      end += 1;
+    }
+    // One character is at most six escaped bytes, so this cannot loop forever.
+    if (end === start) end = start + 1;
+    parts.push(text.slice(start, end));
+    start = end;
+  }
+  return parts;
 }
