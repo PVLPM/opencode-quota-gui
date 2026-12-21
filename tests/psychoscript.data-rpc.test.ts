@@ -35,12 +35,45 @@ describe("the read seam", () => {
   it("moves a decoded body into the caller's result and forgets the last failure", async () => {
     const { request, reads } = createRequest();
     const snapshot = { cards: [] };
-    request.mockResolvedValueOnce({ ok: true, status: 200, json: snapshot, text: "" });
+    request.mockResolvedValueOnce({ ok: true, status: 200, json: { output: snapshot }, text: "" });
 
     const outcome = await reads.read<typeof snapshot>("quota", {});
     expect(outcome).toEqual({ ok: true, data: snapshot });
     expect(reads.failure("quota")).toBeUndefined();
     expect(request).toHaveBeenCalledWith(DASHBOARD_RPC_ID, "quota", {}, undefined);
+  });
+
+  it("reads the route's envelope rather than the body it wraps", async () => {
+    // `Server.RpcAsync` answers `{ output }`, not the DTO
+    // (packages/server/src/handlers/rpc.ts:10-18 at v2.6.4): taking the envelope
+    // for data would hand every view an object its decoders reject.
+    const { request, reads } = createRequest();
+    request.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: { output: { cards: [] } },
+      text: "",
+    });
+    expect(await reads.read("quota", {})).toEqual({ ok: true, data: { cards: [] } });
+  });
+
+  it("refuses a body that is not the envelope, and one that answers no output", async () => {
+    const { request, reads } = createRequest();
+    const message = `${ENDPOINT}/quota: the answer carried no RPC output`;
+
+    // A DTO body is not this route's shape, so it is not data.
+    request.mockResolvedValueOnce({ ok: true, status: 200, json: { cards: [] }, text: "" });
+    expect(await reads.read("quota", {})).toEqual({
+      ok: false,
+      error: { kind: "malformed", status: 200, message },
+    });
+
+    // `{}` is the route's undefined output, and a dashboard read always has a DTO.
+    request.mockResolvedValueOnce({ ok: true, status: 200, json: {}, text: "" });
+    expect(await reads.read("quota", {})).toEqual({
+      ok: false,
+      error: { kind: "malformed", status: 200, message },
+    });
   });
 
   it("maps a rejected answer to a typed failure instead of data", async () => {
@@ -56,7 +89,7 @@ describe("the read seam", () => {
     expect(reads.failure("quota")).toEqual({ kind: "rejected", status: 500, message });
 
     // The next success clears it.
-    request.mockResolvedValueOnce({ ok: true, status: 200, json: {}, text: "" });
+    request.mockResolvedValueOnce({ ok: true, status: 200, json: { output: {} }, text: "" });
     await reads.read("quota", {});
     expect(reads.failure("quota")).toBeUndefined();
   });
@@ -71,7 +104,7 @@ describe("the read seam", () => {
       error: {
         kind: "malformed",
         status: 200,
-        message: `${ENDPOINT}/settings: the answer carried no JSON body`,
+        message: `${ENDPOINT}/settings: the answer carried no RPC output`,
       },
     });
   });
@@ -151,7 +184,7 @@ describe("the read seam", () => {
 
   it("asks for the long deadline on the four heavy reads only", async () => {
     const { request, reads } = createRequest();
-    request.mockResolvedValue({ ok: true, status: 200, json: {}, text: "" });
+    request.mockResolvedValue({ ok: true, status: 200, json: { output: {} }, text: "" });
 
     for (const method of ["usage", "usageActivity", "home", "groups"] as const) {
       await reads.read(method, {});
@@ -166,7 +199,7 @@ describe("the read seam", () => {
 
   it("passes the caller's directory without inventing a deadline", async () => {
     const { request, reads } = createRequest();
-    request.mockResolvedValue({ ok: true, status: 200, json: {}, text: "" });
+    request.mockResolvedValue({ ok: true, status: 200, json: { output: {} }, text: "" });
 
     await reads.read("session", { sessionId: "s1" }, { directory: "/workspace" });
     expect(request).toHaveBeenLastCalledWith(
@@ -187,7 +220,12 @@ describe("the read seam", () => {
 
   it("holds a viewer with the scoped input and the longest deadline", async () => {
     const { request, reads } = createRequest();
-    request.mockResolvedValueOnce({ ok: true, status: 200, json: { active: true }, text: "" });
+    request.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: { output: { active: true } },
+      text: "",
+    });
 
     const outcome = await reads.watch({ scope: "analytics", attemptNonce: "a1-abcd" });
     expect(outcome).toEqual({ ok: true, data: { active: true } });

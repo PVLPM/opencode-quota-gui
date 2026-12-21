@@ -2,11 +2,12 @@
  * The one seam every dashboard read goes through.
  *
  * `Server.RpcAsync` answers with a `ServerResponse`, not with data: it resolves
- * for a timeout, a refused connection and a server error alike. Unwrapping it
- * in one place is what keeps "there is no data" from ever being mistaken for
- * data — an `ok: false` answer and a 2xx answer with no JSON body are both
- * typed failures here, and a caller's success branch only ever holds decoded
- * JSON.
+ * for a timeout, a refused connection and a server error alike, and its `json`
+ * is the RPC route's `{ output }` envelope rather than the DTO
+ * (`../../contracts/rpc-response.ts`). Unwrapping it in one place is what keeps
+ * "there is no data" from ever being mistaken for data — an `ok: false` answer
+ * and a 2xx answer that is not the envelope are both typed failures here, and a
+ * caller's success branch only ever holds decoded JSON.
  *
  * The seam also owns the transport timing the RPC contract leaves to callers:
  * the four reads that aggregate history get a 180 s deadline, everything else
@@ -20,6 +21,7 @@
  * reads again.
  */
 import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
+import { decodeRpcOutput } from "../../contracts/rpc-response.js";
 
 /** Every method the dashboard RPC definition registers. */
 export type DataReadMethod =
@@ -65,7 +67,7 @@ export type ReadFailureKind =
   | "unreachable"
   /** The server answered with a non-2xx status. */
   | "rejected"
-  /** The server answered 2xx with no JSON body, so there is nothing to present. */
+  /** The server answered 2xx without the RPC's `{ output }` envelope, so there is nothing to present. */
   | "malformed";
 
 export interface ReadFailure {
@@ -169,26 +171,34 @@ function classify(
 ): ReadFailure {
   const sent =
     typeof response.error === "string" && response.error.length > 0 ? response.error : undefined;
-  if (response.ok !== true) {
-    if (response.status === 0) {
-      return {
-        kind: deadline ? "timeout" : "unreachable",
-        status: 0,
-        message: sent ?? `${readEndpoint(method)}: no answer`,
-      };
-    }
+  if (response.status === 0) {
     return {
-      kind: "rejected",
-      status: response.status,
-      message: sent ?? `${readEndpoint(method)}: HTTP ${response.status}`,
+      kind: deadline ? "timeout" : "unreachable",
+      status: 0,
+      message: sent ?? `${readEndpoint(method)}: no answer`,
     };
   }
-  // A 2xx with no JSON body carries nothing to present; it is a failure, not
-  // an empty result.
+  return {
+    kind: "rejected",
+    status: response.status,
+    message: sent ?? `${readEndpoint(method)}: HTTP ${response.status}`,
+  };
+}
+
+/**
+ * What a 2xx answer that is not the RPC's `{ output }` envelope means: nothing
+ * to present.
+ *
+ * The route doubles as its own absence of output — `{}` is an undefined
+ * return — and any other body is not this route's answer at all. A dashboard
+ * read always has a DTO, so both are failures here, never empty data
+ * (`../../contracts/rpc-response.ts`).
+ */
+function unexplained(method: DataReadMethod, status: number): ReadFailure {
   return {
     kind: "malformed",
-    status: response.status,
-    message: `${readEndpoint(method)}: the answer carried no JSON body`,
+    status,
+    message: `${readEndpoint(method)}: the answer carried no RPC output`,
   };
 }
 
@@ -215,9 +225,17 @@ export function createDashboardReads(request: DashboardRpcRequest): DashboardRea
       return { ok: false, error: failure };
     }
 
-    if (response.ok === true && response.json !== null && response.json !== undefined) {
-      failures.delete(method);
-      return { ok: true, data: response.json };
+    if (response.ok === true) {
+      // The envelope, not its body: `{ output: X }` carries X, and `{}` carries
+      // no output at all.
+      const decoded = decodeRpcOutput(response.json);
+      if (decoded.kind === "output") {
+        failures.delete(method);
+        return { ok: true, data: decoded.output };
+      }
+      const failure = unexplained(method, response.status);
+      failures.set(method, failure);
+      return { ok: false, error: failure };
     }
 
     const failure = classify(method, response, options?.timeout !== undefined);

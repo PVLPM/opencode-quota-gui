@@ -109,7 +109,8 @@ function createWindow(
       readMethods.push(`${rpcId}/${method}`);
       if (method === "watch") return new Promise(() => undefined);
       if (method === "settings" && options.settings !== undefined) {
-        return Promise.resolve({ ok: true, status: 200, json: options.settings() });
+        // The route wraps the DTO in `{ output }` (packages/server/src/handlers/rpc.ts:10-18).
+        return Promise.resolve({ ok: true, status: 200, json: { output: options.settings() } });
       }
       return Promise.resolve({ ok: false, status: 0, error: "this test reads nothing" });
     }),
