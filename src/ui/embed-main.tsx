@@ -23,6 +23,8 @@ import "./opencode-ui";
 import "./embed/opencode-theme.css";
 import "./styles.css";
 import "./base.css";
+// 1.4.0's Desktop panel layer, last so its panel rules win over the page's.
+import "./embed/panel-root.css";
 
 import { render } from "solid-js/web";
 import { DEFAULT_RANGE_KEY } from "../contracts/ranges";
@@ -41,5 +43,12 @@ if (root) {
     fetchImpl: transport.fetchImpl,
     eventSourceFactory: transport.eventSourceFactory,
   });
-  render(() => <App client={client} location={location} />, root);
+  render(
+    () => (
+      <div class="qg-native qg-panel-root">
+        <App client={client} location={location} />
+      </div>
+    ),
+    root,
+  );
 }
