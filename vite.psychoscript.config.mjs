@@ -1,8 +1,9 @@
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, rmSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { resolveBuildIdentity, validateBuildIdentity } from "./scripts/build-identity.mjs";
+import { writeMarks } from "./scripts/lib/provider-marks.mjs";
 
 const rootDir = path.dirname(fileURLToPath(import.meta.url));
 const buildIdentity =
@@ -10,71 +11,37 @@ const buildIdentity =
     ? resolveBuildIdentity(rootDir)
     : validateBuildIdentity(JSON.parse(process.env.OPENCODE_QUOTA_BUILD_IDENTITY));
 
-const ICON_SOURCE = "src/ui/assets/provider-logos";
+/** The catalog's mark artwork, and where the window loads it from. */
+const MARK_SOURCE = "src/ui/assets/provider-logos";
+const MARK_TARGET = "dist/gui-psychoscript/marks";
+/** The plugin's own app icons, beside the marks. */
+const ICON_SOURCE = "src/psychoscript/icons";
 const ICON_TARGET = "dist/gui-psychoscript/icons";
 
 /**
- * The marks whose art is one ink, so drawing it in `currentColor` keeps the
- * shape and lets `ui.icon`'s colour and the theme decide the ink. Each one is
- * listed here rather than matched by pattern: the rest of the directory either
- * already uses `currentColor`, paints a second ink that carries the drawing, or
- * is an embedded bitmap, and only a look at the art tells those apart.
+ * Ships the provider marks as image files beside the entry.
  *
- * Left alone, with the reason each one keeps its literals:
- * - `302ai`, `zenmux`: a second ink is the drawing (302ai's white knockouts,
- *   zenmux's light disc behind the glyph), so one ink would fill it in.
- * - `atomic-chat`, `hpc-ai`, `orcarouter`, `wafer.ai`: an embedded PNG, which no
- *   fill can recolour.
- */
-const MONOCHROME_MARKS = new Set(["novita-ai", "regolo-ai", "zeldoc"]);
-
-/** A colour written into a mark: hex, a CSS colour keyword or an `rgb()` call. */
-const LITERAL_INK = "(#[0-9a-fA-F]{3,8}|black|white|rgb\\([^)]*\\))";
-
-/**
- * Rewrites a monochrome mark's painted ink to `currentColor`, as either an
- * attribute (`fill="#303030"`) or a style declaration (`fill:#303030`). Anything
- * that is not a fill or a stroke — Inkscape's `pagecolor`, say — is untouched.
- */
-function themedMark(text) {
-  return text
-    .replace(new RegExp(`(\\bfill\\s*=\\s*")${LITERAL_INK}(")`, "gu"), "$1currentColor$3")
-    .replace(new RegExp(`(\\bstroke\\s*=\\s*")${LITERAL_INK}(")`, "gu"), "$1currentColor$3")
-    .replace(new RegExp(`(\\bfill\\s*:\\s*)${LITERAL_INK}`, "gu"), "$1currentColor")
-    .replace(new RegExp(`(\\bstroke\\s*:\\s*)${LITERAL_INK}`, "gu"), "$1currentColor");
-}
-
-/**
- * Ships the provider marks beside the entry.
- *
- * The host resolves a plugin's own icon by its file name from the plugin
- * folder's `icons/` directory, so the marks travel as files rather than as data
+ * The window draws a mark with `ui.image`, which loads a file of the plugin's
+ * folder by its relative path, so the marks travel as files rather than as data
  * URLs inlined into the entry: `init.js` stays small enough for the host's VM to
  * parse, and a mark is loaded only when a provider names it.
  *
- * The target is emptied first: a mark renamed or removed upstream must stop
- * shipping, and copying over a directory that outlives the source leaves it
- * there for every later build. Only this folder is cleared — `init.js` and
- * `plugin.toml` are the build's own output in the same `outDir` and stay put.
+ * Each mark's ink is baked in (`scripts/lib/provider-marks.mjs`): an image
+ * inherits no theme colour, so `currentColor` would draw nothing.
+ *
+ * `icons/` holds only the plugin's own app icons now. It is emptied first so a
+ * file deleted from the source stops shipping, and left absent when there is
+ * none. Only those two folders are cleared: `init.js` and `plugin.toml` are the
+ * build's own output in the same `outDir` and stay put.
  */
-function providerIcons() {
+function providerMarks() {
   return {
-    name: "psychoscript-provider-icons",
+    name: "psychoscript-provider-marks",
     closeBundle() {
+      const marks = writeMarks(MARK_SOURCE, MARK_TARGET);
       rmSync(ICON_TARGET, { recursive: true, force: true });
-      mkdirSync(ICON_TARGET, { recursive: true });
-      const marks = readdirSync(ICON_SOURCE, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && entry.name.endsWith(".svg"))
-        .map((entry) => entry.name);
-      for (const mark of marks) {
-        const text = readFileSync(path.join(ICON_SOURCE, mark), "utf8");
-        const name = path.basename(mark, ".svg");
-        writeFileSync(
-          path.join(ICON_TARGET, mark),
-          MONOCHROME_MARKS.has(name) ? themedMark(text) : text,
-        );
-      }
-      this.info(`provider icons: ${ICON_TARGET} (${marks.length} marks)`);
+      if (existsSync(ICON_SOURCE)) cpSync(ICON_SOURCE, ICON_TARGET, { recursive: true });
+      this.info(`provider marks: ${MARK_TARGET} (${marks.length} marks)`);
     },
   };
 }
@@ -86,15 +53,15 @@ function providerIcons() {
  * the host runs is the schema's default `entry`, `init.js` — no key in the
  * manifest names it, so the build has to write that name. It runs in the host's
  * own VM rather than through Node's module loader. So the build is one CommonJS
- * file with `@opencode/*` and the Rune runtime left to the host, plus the icons/
- * the same folder ships.
+ * file with `@opencode/*` and the Rune runtime left to the host, plus the marks
+ * and icons the same folder ships.
  */
 export default defineConfig({
   // The same build literal the browser UI and the packed backend receive: the
   // window compares it with the server's health answer (1.4.0's native build
   // did this at `74e8fcfd:vite.native.config.mjs:5,27-29,32`).
   define: { __OPENCODE_QUOTA_BUILD_IDENTITY__: JSON.stringify(buildIdentity) },
-  plugins: [providerIcons()],
+  plugins: [providerMarks()],
   build: {
     lib: {
       entry: "src/psychoscript/init.ts",

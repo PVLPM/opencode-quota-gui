@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { catalogMarkNames, GENERIC_MARK, MAX_MARKS } from "./lib/provider-marks.mjs";
 
 /**
  * Verifies the built Psychoscript GUI folder.
@@ -26,12 +27,13 @@ import { fileURLToPath } from "node:url";
  * `require(variable)` is a broken artifact even though no module name appears in
  * the text.
  *
- * The folder's `icons/` shadows the host's own icon catalog by file name, so a
- * mark named after an icon the window draws would replace that icon everywhere
- * this plugin asks for it. Both name sets are read from the tree: the files the
- * folder ships, and the names the window's own sources pass to `ui.icon` or an
- * `icon:` property. A provider's logo key is passed as a variable and is meant
- * to be one of the shipped marks, so it is not read as an app icon.
+ * The folder's `marks/` are image files the page loads by relative path, not
+ * entries in the host's icon catalog (which caps plugin icons at 64). Every
+ * mark has to exist for the key the provider catalog can name, the generic
+ * fallback among them, and every mark has to carry its ink baked in: an image
+ * inherits no theme colour, so a `currentColor` fill draws nothing. The host
+ * walks a plugin folder up to 512 files, so the marks folder is held to a
+ * smaller cap that leaves room for the entry, manifest and icons.
  *
  * `package.json`'s `./gui-experimental` export has to resolve to exactly this
  * folder's `plugin.toml`: the host classifies the resolved file, so any other
@@ -448,49 +450,6 @@ function listFiles(dir, prefix = "") {
   return files;
 }
 
-/**
- * The icon names the plugin folder ships, by file name.
- *
- * The host resolves a plugin's own icon from this directory, so the file name is
- * the name it shadows.
- */
-function shippedIconNames(directory) {
-  return listFiles(directory)
-    .filter((file) => file.startsWith("icons/") && file.toLowerCase().endsWith(".svg"))
-    .map((file) => path.posix.basename(file, path.posix.extname(file)));
-}
-
-/**
- * The icon names the window's own code draws.
- *
- * `IconName` is `string` in the host's typings (`opencode.d.ts:349`), so there is
- * no catalog type to check against; the names that matter are the literals the
- * sources pass to `ui.icon(...)` and to an `icon:` property, plus the constants
- * they bind and pass indirectly (`ui.icon(open ? OPEN_GLYPH : CLOSED_GLYPH, …)`).
- */
-function appIconNames() {
-  const sources = path.join(repoRoot, "src", "psychoscript");
-  if (!existsSync(sources)) return [];
-  const names = new Set();
-  for (const file of listFiles(sources).filter((entry) => entry.endsWith(".ts"))) {
-    const text = readFileSync(path.join(sources, file), "utf8");
-    const constants = new Map();
-    for (const match of text.matchAll(/\b(?:const|let)\s+([A-Za-z0-9_$]+)\s*=\s*"([^"]+)"/gu)) {
-      constants.set(match[1], match[2]);
-    }
-    for (const match of text.matchAll(/(?:\bicon\s*:\s*|ui\.icon\(\s*)"([^"]+)"/gu)) {
-      names.add(match[1]);
-    }
-    for (const match of text.matchAll(/ui\.icon\(\s*([^,]+),/gu)) {
-      for (const identifier of match[1].matchAll(/[A-Za-z_$][A-Za-z0-9_$]*/gu)) {
-        const value = constants.get(identifier[0]);
-        if (value !== undefined) names.add(value);
-      }
-    }
-  }
-  return [...names].sort();
-}
-
 function formatBytes(bytes) {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
@@ -565,6 +524,7 @@ if (manifest !== undefined) {
 // --- the entry --------------------------------------------------------------
 let entryText;
 let requires = [];
+let markFiles = [];
 if (outDirExists) {
   const scripts = files.filter((file) => {
     const extension = path.extname(file);
@@ -654,17 +614,36 @@ if (outDirExists) {
     );
   }
 
-  // --- the icons that would shadow the host's catalog ------------------------
-  // A plugin's own icon wins over the host's by file name, so a provider mark
-  // named after an app icon draws that mark wherever the window asks for the
-  // icon. The app names are read from the shipped sources rather than kept
-  // here, so an icon a view starts drawing joins the rule by itself.
-  const appIcons = new Set(appIconNames());
-  const shippedIcons = shippedIconNames(outDir);
-  for (const name of shippedIcons) {
-    if (!appIcons.has(name)) continue;
+  // --- the provider marks the page loads as images --------------------------
+  // `ui.image` reads a file of the plugin's folder by its relative path, so a
+  // mark is a file the host walks rather than an entry in its 64-icon catalog.
+  markFiles = files.filter(
+    (file) => file.startsWith("marks/") && file.toLowerCase().endsWith(".svg"),
+  );
+  const markKeys = new Set(markFiles.map((file) => path.posix.basename(file, ".svg")));
+  if (!markKeys.has(GENERIC_MARK)) {
     problems.push(
-      `${folder}/icons/${name}.svg shadows the "${name}" icon the window draws, and a plugin icon overrides the host's catalog, so every ui.icon("${name}") would render the mark`,
+      `${folder}/marks/${GENERIC_MARK}.svg is missing; it is the mark every unknown provider draws`,
+    );
+  }
+  for (const key of catalogMarkNames(packageRoot)) {
+    if (!markKeys.has(key)) {
+      problems.push(
+        `${folder}/marks/${key}.svg is missing, but the provider catalog can name "${key}"`,
+      );
+    }
+  }
+  for (const file of markFiles) {
+    const text = readFileSync(path.join(outDir, file), "utf8");
+    if (/currentcolor/iu.test(text)) {
+      problems.push(
+        `${folder}/${file} paints currentColor, which an image has no theme ink for; the build bakes the ink in`,
+      );
+    }
+  }
+  if (markFiles.length > MAX_MARKS) {
+    problems.push(
+      `${folder}/marks holds ${markFiles.length} files; the host walks at most ${MAX_FILES} plugin files, so ${MAX_MARKS} marks leave room for the entry, manifest and icons`,
     );
   }
 }
@@ -716,5 +695,5 @@ console.log(
   `Export: package.json "./gui-experimental" resolves to ${EXPECTED_EXPORT}, this package's own manifest, which is what the host classifies as a Psychoscript GUI.`,
 );
 console.log(
-  `Icons: none of the ${shippedIconNames(outDir).length} shipped marks shares a name with an icon the window draws, so the folder shadows none of the host's catalog.`,
+  `Marks: ${markFiles.length} provider marks in ${folder}/marks, including ${GENERIC_MARK}.svg; every logo key the catalog names has one, none paints currentColor, and the folder is under the ${MAX_MARKS}-mark cap.`,
 );

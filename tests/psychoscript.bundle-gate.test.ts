@@ -77,8 +77,13 @@ function buildFixture(
     readonly manifest?: string;
     readonly entry?: string;
     readonly packageJson?: Record<string, unknown>;
-    /** Marks the folder ships, by file name without the extension. */
-    readonly icons?: readonly string[];
+    /** Marks the folder ships: file name without the extension -> its text. */
+    readonly marks?: Readonly<Record<string, string>>;
+    /** The provider catalog the package carries, by logo key. */
+    readonly catalog?: {
+      readonly generated?: readonly string[];
+      readonly local?: readonly string[];
+    };
   } = {},
 ): Fixture {
   const root = mkdtempSync(path.join(tmpdir(), "psychoscript-bundle-gate-"));
@@ -87,12 +92,24 @@ function buildFixture(
   mkdirSync(folder, { recursive: true });
   writeFileSync(path.join(folder, "plugin.toml"), overrides.manifest ?? MANIFEST, "utf8");
   writeFileSync(path.join(folder, "init.js"), overrides.entry ?? VALID_ENTRY, "utf8");
-  if (overrides.icons !== undefined && overrides.icons.length > 0) {
-    mkdirSync(path.join(folder, "icons"), { recursive: true });
-    for (const name of overrides.icons) {
-      writeFileSync(path.join(folder, "icons", `${name}.svg`), "<svg/>", "utf8");
-    }
+  const marks = overrides.marks ?? { generic: "<svg/>" };
+  mkdirSync(path.join(folder, "marks"), { recursive: true });
+  for (const [name, text] of Object.entries(marks)) {
+    writeFileSync(path.join(folder, "marks", `${name}.svg`), text, "utf8");
   }
+  const catalogEntry = (key: string) => ({
+    label: key,
+    url: `/assets/providers/${key}.svg`,
+  });
+  const writeCatalog = (relative: string, keys: readonly string[] | undefined) => {
+    if (keys === undefined) return;
+    const file = path.join(root, relative);
+    mkdirSync(path.dirname(file), { recursive: true });
+    const logos = Object.fromEntries(keys.map((key) => [key, catalogEntry(key)]));
+    writeFileSync(file, JSON.stringify({ logos }), "utf8");
+  };
+  writeCatalog("src/ui/provider-logos.generated.json", overrides.catalog?.generated);
+  writeCatalog("src/ui/assets/provider-logos/local-overrides.json", overrides.catalog?.local);
   const manifest = path.join(root, "package.json");
   writeFileSync(manifest, JSON.stringify({ ...VALID_PACKAGE, ...overrides.packageJson }), "utf8");
   return { folder, manifest };
@@ -178,22 +195,61 @@ describe("the Psychoscript bundle gate", () => {
     expectSingleProblem(result, "never assigns module.exports");
   });
 
-  it("accepts a folder whose marks shadow no icon the window draws", () => {
-    // The shipped catalog names a provider mark after the provider, and the
-    // window draws the host's own icons beside it: neither set overlaps, and a
-    // rule that failed here would fail every real build.
-    const result = verify(buildFixture({ icons: ["anthropic", "openai", "zai"] }));
+  it("accepts a folder whose marks cover the catalog it carries", () => {
+    // The real folder has one mark per catalog key; a rule that failed here
+    // would fail every real build.
+    const result = verify(
+      buildFixture({
+        marks: {
+          generic: "<svg/>",
+          anthropic: "<svg/>",
+          openai: "<svg/>",
+          "claude-agent": "<svg/>",
+        },
+        catalog: { generated: ["anthropic", "openai"], local: ["claude-agent"] },
+      }),
+    );
 
     expect(problems(result)).toEqual([]);
     expect(result.status).toBe(0);
   });
 
-  it("rejects a mark that shadows an icon the window draws", () => {
-    // `sliders` is drawn by the panel's header, the settings page and the two
-    // contributions; a mark with that file name replaces it everywhere.
-    const result = verify(buildFixture({ icons: ["anthropic", "sliders"] }));
+  it("rejects a folder with no generic mark", () => {
+    // The page draws this file for every provider it cannot name, so its
+    // absence is a gap rather than a missing decoration.
+    const result = verify(buildFixture({ marks: { anthropic: "<svg/>" } }));
 
-    expectSingleProblem(result, "dist/gui-psychoscript/icons/sliders.svg shadows the");
+    expectSingleProblem(result, "dist/gui-psychoscript/marks/generic.svg is missing");
+  });
+
+  it("rejects a mark the catalog names but the folder lacks", () => {
+    const result = verify(
+      buildFixture({
+        marks: { generic: "<svg/>", anthropic: "<svg/>" },
+        catalog: { generated: ["anthropic", "openai"] },
+      }),
+    );
+
+    expectSingleProblem(result, "dist/gui-psychoscript/marks/openai.svg is missing");
+  });
+
+  it("rejects a mark that still paints currentColor", () => {
+    // An image inherits no theme ink: the fill would draw nothing.
+    const result = verify(
+      buildFixture({ marks: { generic: '<svg><path fill="currentColor"/></svg>' } }),
+    );
+
+    expectSingleProblem(result, "marks/generic.svg paints currentColor");
+  });
+
+  it("rejects a marks folder past the host's file walk", () => {
+    // 501 marks including the generic one: one file past the cap, and every
+    // other rule satisfied, so the count is the reason it fails.
+    const marks: Record<string, string> = { generic: "<svg/>" };
+    for (let index = 0; index < 500; index += 1) marks[`mark-${index}`] = "<svg/>";
+    const result = verify(buildFixture({ marks }));
+
+    expectSingleProblem(result, "dist/gui-psychoscript/marks holds 501 files");
   });
 
   it("rejects an indirect require", () => {
