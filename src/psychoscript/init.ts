@@ -20,7 +20,7 @@
  * page is a whole document the host serves from its own build output and the
  * window hands to `Embeds.CreateAsync`; it reads back through `./embed/relay.js`.
  * A host without an embed engine, one that refuses the surface, and a document
- * another build wrote all keep the native panel the rest of this folder draws.
+ * another build wrote all draw the panel's unavailable notice instead.
  */
 import { createGuiData } from "./data/index.js";
 import { createEmbedHost, type EmbedHost } from "./embed/host.js";
@@ -92,12 +92,6 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
     // absent or not: asking again here is how one of the two would end up with a
     // service the other was told does not exist.
     sessions: data.sessions,
-    // The charts' two services, asked for the same way and absent for the same
-    // reason: a host that exposes one and not the other draws no chart, and
-    // nothing here invents a palette or an image for it (`ChartWorkspace`,
-    // `./ui/surface.ts`).
-    theme: absent(() => ctx.GetService("Theme")),
-    images: absent(() => ctx.GetService("Images")),
     windowOffset: (ms) => system.UtcOffset(ms),
     warn: (message) => {
       log.Warn(message);
@@ -128,6 +122,5 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   ctx.Disposing.Connect(() => {
     embed?.dispose();
     data.dispose();
-    surface?.dispose();
   });
 });
