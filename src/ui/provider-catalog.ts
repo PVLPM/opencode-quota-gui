@@ -1,4 +1,5 @@
 import localOverrides from "./assets/provider-logos/local-overrides.json";
+import { providerLogoUrl } from "./provider-logo-source";
 import generatedCatalog from "./provider-logos.generated.json";
 
 /**
@@ -179,7 +180,7 @@ export function resolveProviderPresentation(rawId: string): ProviderPresentation
         providerId: rawId,
         label: ownValue(PROVIDER_LABEL_OVERRIDES, rawId) ?? direct.label,
         logoKey,
-        logoSrc,
+        logoSrc: providerLogoUrl(logoSrc),
         hasSpecificLogo: true,
       };
     }
@@ -187,7 +188,7 @@ export function resolveProviderPresentation(rawId: string): ProviderPresentation
       providerId: rawId,
       label: ownValue(PROVIDER_LABEL_OVERRIDES, rawId) ?? direct.label,
       logoKey: PROVIDER_LOGO_FALLBACK_KEY,
-      logoSrc: PROVIDER_LOGO_FALLBACK_URL,
+      logoSrc: providerLogoUrl(PROVIDER_LOGO_FALLBACK_URL),
       hasSpecificLogo: false,
     };
   }
@@ -201,7 +202,7 @@ export function resolveProviderPresentation(rawId: string): ProviderPresentation
         providerId: rawId,
         label: alias.label,
         logoKey: target.key,
-        logoSrc,
+        logoSrc: providerLogoUrl(logoSrc),
         hasSpecificLogo: true,
       };
     }
@@ -209,7 +210,7 @@ export function resolveProviderPresentation(rawId: string): ProviderPresentation
       providerId: rawId,
       label: alias.label,
       logoKey: PROVIDER_LOGO_FALLBACK_KEY,
-      logoSrc: PROVIDER_LOGO_FALLBACK_URL,
+      logoSrc: providerLogoUrl(PROVIDER_LOGO_FALLBACK_URL),
       hasSpecificLogo: false,
     };
   }
@@ -218,7 +219,7 @@ export function resolveProviderPresentation(rawId: string): ProviderPresentation
     providerId: rawId,
     label: fallbackLabel(rawId),
     logoKey: PROVIDER_LOGO_FALLBACK_KEY,
-    logoSrc: PROVIDER_LOGO_FALLBACK_URL,
+    logoSrc: providerLogoUrl(PROVIDER_LOGO_FALLBACK_URL),
     hasSpecificLogo: false,
   };
 }

@@ -49,6 +49,12 @@ describe("the embedded page", () => {
     // The embed entry imports the bridge, whose listener name is in the bundle.
     expect(document).toContain("opencode:message");
     expect(document).toContain("<style>");
+    // Provider marks travel as data URIs: an embed has no `/assets` to fetch.
+    expect(document).toContain("data:image/svg+xml;base64,");
+    expect(document).toContain("/assets/providers/generic.svg");
+    // KaTeX's stylesheet and fonts are omitted: the dashboard draws no math.
+    expect(document.toLowerCase()).not.toContain("katex");
+    expect(document).not.toMatch(/\/assets\/[A-Za-z0-9_-]+\.(?:woff2?|ttf)/u);
   });
 
   it("keeps the plugin's skeleton free of a second document", () => {
