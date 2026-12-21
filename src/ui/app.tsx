@@ -23,7 +23,7 @@ import { AnalyticsTabs, QuotaUsageTabs } from "./components/analytics-tabs";
 import { BuildMismatchStatus } from "./components/build-info";
 import { AnalyticsIcon, QuotaIcon } from "./components/icons";
 import { RangeLabel } from "./components/range-label";
-import { ReloadRequired } from "./components/states";
+import { ErrorCard, ReloadRequired } from "./components/states";
 import { TemporalStatusStrip } from "./components/temporal-status";
 import { createToaster, ToastRegion } from "./components/toast";
 import type { ActiveViewScope, ConnectionState, DashboardClient } from "./dashboard-client";
@@ -52,6 +52,7 @@ import {
   isStaleAfterReconnect,
   shouldRefetchOnReconnect,
 } from "./view-model";
+import { QuotaLoading } from "./views/home";
 import {
   catalogFromQuotaSnapshot,
   mergeVisibilityCatalog,
@@ -153,6 +154,7 @@ export function App(props: {
   /** Bumped on every reconnection: it refetches each route and anchors staleness. */
   const [reconnectEpoch, setReconnectEpoch] = createSignal(0);
   const [settingsFreshEpoch, setSettingsFreshEpoch] = createSignal(0);
+
   const toaster = createToaster();
   onCleanup(() => analyticsStore.dispose());
 
@@ -257,6 +259,77 @@ export function App(props: {
     const queued = takePendingNavigate();
     if (queued !== undefined) navigate(queued);
     onCleanup(onHostNavigate(navigate));
+  }
+
+  /** True when the settings payload is failed or older than the last reconnect. */
+  const settingsStale = (): boolean =>
+    settingsQuery.error() !== undefined ||
+    isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch());
+
+  /**
+   * The one status label.
+   *
+   * The embed follows 1.4.0's Desktop panel (`native/panel.tsx` at 74e8fcfd):
+   * connection first, then display settings (which gate the Quota cards), then
+   * anything else that may be out of date. The browser page keeps its own
+   * order, and marks settings stale only while the Settings route is open, so
+   * `embedded` selects between the two and the browser dashboard does not move.
+   */
+  const staleLabel = (): string | undefined => {
+    if (props.embedded) {
+      if (connection() === "connecting") return "Connecting…";
+      if (connection() === "reconnecting") return "Reconnecting…";
+      if (settingsStale()) {
+        return settingsQuery.data() === undefined
+          ? "Display settings unavailable"
+          : "Display settings may be stale";
+      }
+      if (
+        connection() !== "live" ||
+        routeStale() ||
+        quotaQuery.error() !== undefined ||
+        healthError() !== undefined
+      ) {
+        return "Data may be stale";
+      }
+      return undefined;
+    }
+    if (
+      connection() !== "live" ||
+      quotaQuery.error() !== undefined ||
+      healthError() !== undefined ||
+      (route().name === "settings" ? settingsStale() : routeStale())
+    ) {
+      return connection() === "connecting"
+        ? "Connecting…"
+        : connection() === "reconnecting"
+          ? "Reconnecting…"
+          : "Data may be stale";
+    }
+    return undefined;
+  };
+
+  /**
+   * 1.4.0's panel Retry: the shell reads first, then the active route.
+   *
+   * Every route token is bumped, but only the mounted route reads on them, so
+   * this re-runs exactly the settings, health and active-route reads the panel
+   * showed.
+   */
+  function retryEmbedded(): void {
+    void settingsQuery.run();
+    void props.client
+      .health()
+      .then((currentHealth) => {
+        setHealth(currentHealth);
+        setHealthError(undefined);
+        setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
+      })
+      .catch(setHealthError);
+    setReloadToken((token) => token + 1);
+    setQuotaReloadToken((token) => token + 1);
+    setUsageReloadToken((token) => token + 1);
+    setActivityReloadToken((token) => token + 1);
   }
 
   /** Grouping is view state, so it replaces the current history entry, not adds one. */
@@ -417,24 +490,33 @@ export function App(props: {
         </nav>
         <div class="qg-topbar__actions">
           <BuildMismatchStatus message={buildWarning()} />
-          <Show
-            when={
-              connection() !== "live" ||
-              quotaQuery.error() !== undefined ||
-              healthError() !== undefined ||
-              (route().name === "settings"
-                ? isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch()) ||
-                  settingsQuery.error() !== undefined
-                : routeStale())
-            }
-          >
-            <span class="qg-stale" aria-live="polite">
-              {connection() === "connecting"
-                ? "Connecting…"
-                : connection() === "reconnecting"
-                  ? "Reconnecting…"
-                  : "Data may be stale"}
-            </span>
+          <Show when={staleLabel()}>
+            {(label) => (
+              <Show
+                when={props.embedded}
+                fallback={
+                  <span class="qg-stale" aria-live="polite">
+                    {label()}
+                  </span>
+                }
+              >
+                <div class="qg-stale-group">
+                  <span class="qg-stale" aria-live="polite">
+                    {label()}
+                  </span>
+                  <Show when={connection() !== "connecting"}>
+                    <button
+                      type="button"
+                      class="qg-stale__retry"
+                      aria-label="Retry dashboard data"
+                      onClick={retryEmbedded}
+                    >
+                      Retry
+                    </button>
+                  </Show>
+                </div>
+              </Show>
+            )}
           </Show>
           <Tooltip value="Settings" forceOpen={navTooltip() === "settings"}>
             <a
@@ -543,29 +625,51 @@ export function App(props: {
           >
             <Switch>
               <Match when={route().name === "home"}>
-                <QuotaRoute
-                  client={props.client}
-                  quotaQuery={quotaQuery}
-                  reloadToken={quotaReloadToken()}
-                  reconnectEpoch={reconnectEpoch()}
-                  preferences={preferences()}
-                  hiddenCards={settingsQuery.data()?.visibility.hiddenCards ?? []}
-                  hiddenRows={settingsQuery.data()?.visibility.hiddenRows ?? []}
-                  onSnapshot={setHomeSnapshot}
-                  onStale={setRouteStale}
-                  onRetryShell={() => {
-                    void settingsQuery.run();
-                    setReloadToken((token) => token + 1);
-                    void props.client
-                      .health()
-                      .then((currentHealth) => {
-                        setHealth(currentHealth);
-                        setHealthError(undefined);
-                        setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
-                      })
-                      .catch(setHealthError);
-                  }}
-                />
+                {/*
+                  The embed waits for the first settings read, as 1.4.0's panel
+                  did: hidden cards and display preferences come only from a real
+                  payload, so mounting earlier would draw defaults. A failed first
+                  read shows the retry instead; a later failure keeps the
+                  last-known payload and the route stays.
+                */}
+                <Show
+                  when={!props.embedded || settingsQuery.data() !== undefined}
+                  fallback={
+                    <Show when={settingsQuery.error() !== undefined} fallback={<QuotaLoading />}>
+                      <ErrorCard
+                        message="Display settings could not be loaded. Quota cards are unavailable until the settings read succeeds."
+                        retryable
+                        onRetry={retryEmbedded}
+                      />
+                    </Show>
+                  }
+                >
+                  <QuotaRoute
+                    client={props.client}
+                    quotaQuery={quotaQuery}
+                    reloadToken={quotaReloadToken()}
+                    reconnectEpoch={reconnectEpoch()}
+                    preferences={preferences()}
+                    hiddenCards={settingsQuery.data()?.visibility.hiddenCards ?? []}
+                    hiddenRows={settingsQuery.data()?.visibility.hiddenRows ?? []}
+                    onSnapshot={setHomeSnapshot}
+                    onStale={setRouteStale}
+                    onRetryShell={() => {
+                      void settingsQuery.run();
+                      setReloadToken((token) => token + 1);
+                      void props.client
+                        .health()
+                        .then((currentHealth) => {
+                          setHealth(currentHealth);
+                          setHealthError(undefined);
+                          setContractMismatch(
+                            contractMismatchMessage(currentHealth.contractVersion),
+                          );
+                        })
+                        .catch(setHealthError);
+                    }}
+                  />
+                </Show>
               </Match>
               <Match when={usageRoute()}>
                 {(usageRoute) => (
