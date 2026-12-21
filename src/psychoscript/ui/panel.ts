@@ -89,6 +89,14 @@ import { usageCardsNode } from "./usage-cards.js";
 const ui: UiLibrary = require("@opencode/ui");
 
 /**
+ * The node key of the embedded page and of the frame that opens it.
+ *
+ * One key for both, so the frame that swapped a loader for the page is a
+ * replacement of the same region rather than a second body beside it.
+ */
+const EMBED_PANEL = "dashboard-embed";
+
+/**
  * The Quota group's two peers, in v1.4.0's order and with its own words
  * (`74e8fcfd:src/ui/components/analytics-tabs.tsx:81-93`).
  *
@@ -1598,10 +1606,46 @@ export function panelVersion(surface: Surface, narrow: boolean): string {
   return parts.join("|");
 }
 
+/**
+ * The embedded 1.4.0 dashboard, or nothing.
+ *
+ * The panel's whole region is the page once the host has built it: the dashboard
+ * carries its own navigation, ranges and views, so drawing the native topbar and
+ * range bar beside it would be a second, disagreeing set of controls. A page
+ * that is still being created keeps the native panel for the frame or two it
+ * takes; a host that cannot embed at all keeps it for good (`../embed/host.ts`).
+ */
+function embedPanel(surface: Surface): UiNode | undefined {
+  const embed = surface.embed;
+  if (embed === undefined) return undefined;
+  const id = embed.id();
+  if (id !== undefined) {
+    return ui.col(PANEL_BODY, { key: EMBED_PANEL }, [
+      ui.embed({
+        embed: id,
+        label: "Quota & Usage dashboard",
+        grow: 1,
+        w: "full",
+        h: "full",
+      }),
+    ]);
+  }
+  // Starting: the host is still building the surface. Declined: the native panel
+  // draws, because that is what the window always drew.
+  return embed.state() === "starting"
+    ? ui.col(PANEL_BODY, { key: EMBED_PANEL }, [
+        ui.loader({ key: "embed", role: "status", label: "Opening the dashboard." }),
+      ])
+    : undefined;
+}
+
 export function renderPanel(surface: Surface, view: View, props: PanelProps): UiNode {
   // Every read this frame draws was started by the route it draws, and only
   // while the host is showing the tab (`1.4.0:src/ui/routes.tsx:158`).
   surface.ensureReads(props.active);
+
+  const embedded = embedPanel(surface);
+  if (embedded !== undefined) return embedded;
 
   const narrow = props.placement === "mobile" || props.width < 340;
   const version = panelVersion(surface, narrow);

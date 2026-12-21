@@ -18,6 +18,7 @@ import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { BreakdownSort } from "../../ui/model-analytics.js";
 import type { SortMode } from "../../ui/sorting.js";
 import type { GuiData } from "../data/index.js";
+import type { EmbedHost } from "../embed/host.js";
 import { type ChartHost, type ChartView, createChartHost } from "./charts/chart-host.js";
 import { type ChartPalettes, createChartPalette } from "./charts/chart-palette.js";
 import { createRouteReads, createRouter, type RouteReads, type Router } from "./router.js";
@@ -145,6 +146,15 @@ export interface Surface {
    * the window with no chart rather than with a palette it never answered for.
    */
   readonly charts: ChartWorkspace | undefined;
+  /**
+   * The embedded 1.4.0 dashboard the panel draws instead of its native body.
+   *
+   * Absent on a host with no `Embeds` service or no embed engine, and the panel
+   * then draws its native routes (`./panel.ts`, `renderPanel`). It is the whole
+   * page rather than a part of it: the dashboard's own navigation, ranges and
+   * views live inside it, so the panel hands it the region.
+   */
+  readonly embed: EmbedHost | undefined;
   /**
    * The zone a payload's dates are written in.
    *
@@ -293,6 +303,14 @@ export interface SurfaceOptions {
    * (`opencode.d.ts:10687`), and there is no second way to draw one.
    */
   readonly images?: ImagesService;
+  /**
+   * The embedded dashboard, from `../embed/host.js`.
+   *
+   * Absent on a host with no `Embeds` service or no embed engine. The setup
+   * builds it from the same services the window already reads, so a window that
+   * cannot embed loses nothing else.
+   */
+  readonly embed?: EmbedHost;
   /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
   readonly windowOffset: ZoneOffset;
   /**
@@ -428,6 +446,7 @@ export function createSurface(options: SurfaceOptions): Surface {
     tabs: options.tabs,
     sessions: options.sessions,
     charts,
+    embed: options.embed,
     zoneOf,
     windowOffset: options.windowOffset,
     fire,

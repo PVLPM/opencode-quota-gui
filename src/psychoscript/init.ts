@@ -15,8 +15,15 @@
  * layer takes a callback, the setup hands it the surface's `fire` once the
  * surface exists, and until then the signal itself is asked: a frame is a
  * redraw, and a memo the tokens did not move costs no script call.
+ *
+ * The panel's body is the 1.4.0 dashboard in an embed (`./embed/host.js`). The
+ * page is a whole document the window hands to `Embeds.CreateAsync`, and it reads
+ * back through `./embed/relay.js`; a host without an embed engine, or one that
+ * refuses the surface, keeps the native panel the rest of this folder draws.
  */
 import { createGuiData } from "./data/index.js";
+import { EMBED_DOCUMENT } from "./embed/document.js";
+import { createEmbedHost, type EmbedHost } from "./embed/host.js";
 import { registerContributions } from "./ui/contributions.js";
 import { createSurface, type Surface } from "./ui/surface.js";
 
@@ -55,6 +62,29 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   const system = ctx.GetService("System");
   const log = ctx.GetService("Console");
 
+  // The embedded dashboard, built from the two services it needs: the host's
+  // embed engine and the window's own RPC. It is not created here — `id()` starts
+  // it on the first panel frame that asks, so a window whose panel never opens
+  // never builds a web surface.
+  const embeds = absent(() => ctx.GetService("Embeds"));
+  const embed: EmbedHost | undefined =
+    embeds === undefined
+      ? undefined
+      : createEmbedHost({
+          embeds,
+          request: (rpcId, method, input, options) =>
+            ctx.GetService("Server").RpcAsync(rpcId, method, input, options),
+          document: EMBED_DOCUMENT,
+          theme: absent(() => ctx.GetService("Theme")),
+          connectedNow: () => data.connected(),
+          warn: (message) => {
+            log.Warn(message);
+          },
+          // Late-bound for the same reason the data layer's redraw is: the host
+          // is created before the surface it asks for frames from.
+          fire: () => surface?.fire(),
+        });
+
   surface = createSurface({
     data,
     layout: ctx.GetService("Layout"),
@@ -74,7 +104,20 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
       log.Warn(message);
     },
     signal,
+    embed,
   });
+
+  // The page is not drawn by the window's tokens: it reads through the bridge, so
+  // the two things it cannot ask for — that something changed, and that the event
+  // connection moved — are forwarded to it as they happen.
+  if (embed !== undefined) {
+    data.onInvalidated((event) => {
+      embed.event(event);
+    });
+    data.onConnected((connected) => {
+      embed.connected(connected);
+    });
+  }
 
   // The cache observer is the layer's own runtime, so the contributions take it
   // as an argument: no host service answers the same question, and the pill
@@ -84,6 +127,7 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   // The window's half is going away; the event stream, the held viewers and the
   // notification policy stop with it rather than outliving the interface.
   ctx.Disposing.Connect(() => {
+    embed?.dispose();
     data.dispose();
     surface?.dispose();
   });

@@ -3,4 +3,4 @@ name = "Quota & Usage"
 version = "1.4.0"
 contract = "1.22"
 description = "Quota, token usage, and provider limits inside OpenCode Desktop."
-capabilities = ["server-rpc"]
+capabilities = ["server-rpc", "embeds"]

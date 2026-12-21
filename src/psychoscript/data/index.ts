@@ -40,6 +40,7 @@
  * (reconnect, switch, retry). It is not a timer: the redraw is the invalidation's
  * own consequence, and a memo the tokens did not move costs no read.
  */
+import type { DashboardEvent } from "../../contracts/dashboard.js";
 import type { NotificationHost } from "../../shared/quota-notification-presenter.js";
 import { createWindowCacheObserver, type WindowCacheObserver } from "./cache-observer.js";
 import { createServerEpoch, type ServerEpoch } from "./epoch.js";
@@ -125,6 +126,23 @@ export interface GuiData {
    * the runtime derives from it.
    */
   onCacheObserver(listener: (event: CacheObservation) => void): () => void;
+  /**
+   * Subscribes to every invalidation the pump drained, one per topic and scope.
+   *
+   * The window's own readers re-read on the tokens this moved; this seam is for
+   * a consumer that is not drawn by the window and cannot read those tokens — the
+   * embedded page, which is told to re-read over the bridge
+   * (`../embed/host.ts`).
+   */
+  onInvalidated(listener: (event: DashboardEvent) => void): () => void;
+  /**
+   * Subscribes to the host's event-connection values, one per edge.
+   *
+   * `connected()` reports the last value; a page that draws its own connection
+   * state needs the edges instead, since the value it already read is not a
+   * change it can notice.
+   */
+  onConnected(listener: (connected: boolean) => void): () => void;
   /**
    * The event connection as the host last reported it, or nothing before the
    * first value: the panel's topbar names the transport in those two states
@@ -228,6 +246,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
   });
   const viewers = createScopedViewers({ read: reads });
   const observations = new Set<(event: CacheObservation) => void>();
+  const invalidations = new Set<(event: DashboardEvent) => void>();
   const pump = startDataEvents({
     source: server,
     tokens,
@@ -238,6 +257,13 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       // The token this event bumped is read from inside a render, so nothing
       // would ask for one: the invalidation asks for its own frame.
       options.redraw?.();
+      for (const listener of [...invalidations]) {
+        try {
+          listener(event);
+        } catch {
+          // One invalidation listener never drops the others, or this drain.
+        }
+      }
     },
     onQuotaNotification: (payload) => {
       notifications.quota(payload);
@@ -301,6 +327,15 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
         observations.delete(listener);
       };
     },
+    onInvalidated(listener) {
+      invalidations.add(listener);
+      return () => {
+        invalidations.delete(listener);
+      };
+    },
+    onConnected(listener) {
+      return pump.onConnected(listener);
+    },
     retry: () => {
       lifecycle.retry();
     },
@@ -314,6 +349,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       notifications.stop();
       session.dispose();
       observations.clear();
+      invalidations.clear();
       const connection = focusConnection;
       focusConnection = undefined;
       try {
