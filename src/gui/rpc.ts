@@ -58,6 +58,7 @@ import {
   isDashboardSourceErrorCode,
   sanitizeDashboardErrorDetails,
 } from "./dashboard-errors.js";
+import { readEmbedDocument } from "./embed-document.js";
 import { createGuiLogger, type GuiLogger } from "./log.js";
 import type { QuotaNotificationObserver } from "./quota-notification-observer.js";
 import {
@@ -327,6 +328,10 @@ function createHandlers(
         ...(runtime.usage !== undefined ? { usage: runtime.usage } : {}),
         ...(runtime.analyticsState !== undefined ? { analyticsState: runtime.analyticsState } : {}),
       }),
+    // The built embed page: a fixed file from this package, read at the moment a
+    // window asks for it, and never cached here so a rebuilt package is served
+    // as it is now (`./embed-document.ts`).
+    embedDocument: (_input, context) => guard(context, () => readEmbedDocument()),
     quota: (input, context) => guard(context, () => runtime.snapshots.quota(input)),
     usage: (input, context) => guard(context, () => runtime.snapshots.usage(input)),
     usageActivity: (input, context) => guard(context, () => runtime.snapshots.usageActivity(input)),

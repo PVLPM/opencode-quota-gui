@@ -1,7 +1,9 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
+import { HOST_MAX_INLINE_HTML_BYTES } from "../scripts/build-embed-html.mjs";
+import { documentBuild, readEmbedDocument } from "../src/gui/embed-document.js";
 
 /**
  * The built page the panel embeds, as an artifact.
@@ -10,12 +12,12 @@ import { describe, expect, it } from "vitest";
  * })`), so "one document" is a property of the build, not of the caller: the
  * page's own skeleton must not be wrapped around the built page, or the embed
  * carries two doctypes and two `#root` elements. This test reads the artifact
- * the build writes and the source that holds the marker.
+ * the build writes, and checks it against the host limits the build asserts.
  */
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const documentFile = path.join(repoRoot, "dist/ui-embed/dashboard.html");
-const skeletonFile = path.join(repoRoot, "src/psychoscript/embed/document.ts");
+const logoDir = path.join(repoRoot, "src/ui/assets/provider-logos");
 
 function count(haystack: string, needle: string): number {
   return haystack.split(needle).length - 1;
@@ -44,26 +46,58 @@ describe("the embedded page", () => {
     expect(document).not.toContain('<script type="module" src=');
   });
 
+  it("stays under the host's inline HTML cap", () => {
+    // The same constant the build asserts against (`embeds/machine.rs:22`).
+    expect(Buffer.byteLength(builtDocument(), "utf8")).toBeLessThanOrEqual(
+      HOST_MAX_INLINE_HTML_BYTES,
+    );
+  });
+
+  it("names the build that wrote it", () => {
+    const document = builtDocument();
+    const meta = /<meta name="opencode-quota-embed-build" content="([^"]+)">/u.exec(document);
+
+    // `version|build`, the two bounded literals `BuildIdentity` carries.
+    expect(meta?.[1]).toMatch(/^[^|]+\|[^|]+$/u);
+  });
+
   it("carries the dashboard's own bundle, not just a frame", () => {
     const document = builtDocument();
     // The embed entry imports the bridge, whose listener name is in the bundle.
     expect(document).toContain("opencode:message");
     expect(document).toContain("<style>");
-    // Provider marks travel as data URIs: an embed has no `/assets` to fetch.
+    // Provider marks travel as data URIs: an embed has no `/assets` to fetch,
+    // and every mark the package ships is carried.
     expect(document).toContain("data:image/svg+xml;base64,");
-    expect(document).toContain("/assets/providers/generic.svg");
+    const marks = readdirSync(logoDir, { withFileTypes: true }).filter(
+      (entry) => entry.isFile() && entry.name.endsWith(".svg"),
+    ).length;
+    expect(count(document, "data:image/svg+xml;base64,")).toBeGreaterThanOrEqual(marks);
     // KaTeX's stylesheet and fonts are omitted: the dashboard draws no math.
     expect(document.toLowerCase()).not.toContain("katex");
     expect(document).not.toMatch(/\/assets\/[A-Za-z0-9_-]+\.(?:woff2?|ttf)/u);
   });
 
-  it("keeps the plugin's skeleton free of a second document", () => {
-    // `document.ts` is what the build replaces wholesale, so a tag in it would
-    // be a second document around the page it inlines.
-    const skeleton = readFileSync(skeletonFile, "utf8");
-    expect(skeleton.toLowerCase()).not.toContain("<!doctype");
-    expect(skeleton).not.toContain("<html");
-    expect(skeleton).not.toContain('id="root"');
-    expect(skeleton).toContain("<!--quota-embed-assets-->");
+  it("is served only under the build it names", async () => {
+    const document = builtDocument();
+    const named = documentBuild(document);
+    expect(named).toBeDefined();
+    const [version, build] = (named as string).split("|");
+
+    const payload = await readEmbedDocument({ version: version as string, build: build as string });
+    expect(payload.document).toBe(document);
+
+    // A document left behind by another build is refused, never handed on.
+    await expect(
+      readEmbedDocument({ version: version as string, build: "0000000" }),
+    ).rejects.toThrow(/not built by this package/u);
+  });
+
+  it("selects the library palette by the app's scheme", () => {
+    const document = builtDocument();
+    // The generated sheet (`scripts/build-embed-theme.mjs`) is in the document;
+    // the minifier may drop the selector's quotes, so both spellings pass.
+    expect(document).toMatch(/data-color-scheme=(?:"?light"?)/u);
+    expect(document).toMatch(/data-color-scheme=(?:"?dark"?)/u);
   });
 });

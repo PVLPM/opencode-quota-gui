@@ -17,12 +17,12 @@
  * redraw, and a memo the tokens did not move costs no script call.
  *
  * The panel's body is the 1.4.0 dashboard in an embed (`./embed/host.js`). The
- * page is a whole document the window hands to `Embeds.CreateAsync`, and it reads
- * back through `./embed/relay.js`; a host without an embed engine, or one that
- * refuses the surface, keeps the native panel the rest of this folder draws.
+ * page is a whole document the host serves from its own build output and the
+ * window hands to `Embeds.CreateAsync`; it reads back through `./embed/relay.js`.
+ * A host without an embed engine, one that refuses the surface, and a document
+ * another build wrote all keep the native panel the rest of this folder draws.
  */
 import { createGuiData } from "./data/index.js";
-import { EMBED_DOCUMENT } from "./embed/document.js";
 import { createEmbedHost, type EmbedHost } from "./embed/host.js";
 import { registerContributions } from "./ui/contributions.js";
 import { createSurface, type Surface } from "./ui/surface.js";
@@ -74,7 +74,6 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
           embeds,
           request: (rpcId, method, input, options) =>
             ctx.GetService("Server").RpcAsync(rpcId, method, input, options),
-          document: EMBED_DOCUMENT,
           theme: absent(() => ctx.GetService("Theme")),
           connectedNow: () => data.connected(),
           warn: (message) => {

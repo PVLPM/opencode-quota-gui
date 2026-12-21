@@ -75,6 +75,9 @@ function requiredPackageFiles(): string[] {
     // The host runs the `init.js` beside the manifest, so both ship and
     // verify-package-contents requires the pair.
     "dist/gui-psychoscript/init.js",
+    // The page the window half reads over the `embedDocument` RPC and hands to
+    // `Embeds.CreateAsync`; without it the panel falls back to the native body.
+    "dist/ui-embed/dashboard.html",
   ]);
   for (const id of Object.keys(providerLogoManifest.logos)) {
     paths.add(`dist/ui/assets/providers/${id}.svg`);

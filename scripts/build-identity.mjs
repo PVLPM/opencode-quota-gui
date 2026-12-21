@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { buildEmbedDocument } from "./build-embed-html.mjs";
 
 const SHA_PATTERN = /^[a-fA-F0-9]{7,40}$/;
 const BUILD_PATTERN = /^[a-f0-9]{7,40}(?:-dirty)?$/;
@@ -113,8 +114,11 @@ export function runBuild(root, env = process.env) {
   run("scripts/copy-data.mjs");
   run("node_modules/vite/bin/vite.js", "build", "--config", "vite.ui.config.mjs");
   // The embedded build of the same dashboard: one script, no code splitting,
-  // which the Psychoscript build then inlines into the plugin's page.
+  // inlined into the one document the plugin serves over its `embedDocument`
+  // RPC at runtime (`src/gui/embed-document.ts`). Its identity is written into
+  // the document so a stale artifact is refused instead of drawn.
   run("node_modules/vite/bin/vite.js", "build", "--config", "vite.ui.embed.config.mjs");
+  buildEmbedDocument(root, identity);
   // The Psychoscript GUI is part of the same artifact: one package, one server
   // plugin, one `./gui-experimental` entry. Its folder is built after the
   // browser UI, and its manifest is copied in once the folder exists.

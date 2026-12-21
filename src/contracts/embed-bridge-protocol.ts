@@ -102,6 +102,31 @@ export interface EmbedBridgeConnection {
 }
 
 /**
+ * The app's colour scheme, as the window resolved it.
+ *
+ * `color-scheme` does not change `prefers-color-scheme` media queries: declaring
+ * it only tells the engine which scheme native controls and the canvas use.
+ * `@opencode/ui` still picks its palette with
+ * `@media (prefers-color-scheme: dark)` (`node_modules/@opencode/ui/src/styles/theme.css:361-365`),
+ * which inside an embed follows the operating system — so a light OS with a dark
+ * app painted light library controls on a dark dashboard. Declaring
+ * `color-scheme` was never going to fix that.
+ *
+ * So the window sends the scheme `Theme.IsDark()` reports
+ * (`opencode.d.ts:12636`, `api.md` v2.6.4:368) and the page carries it as
+ * `data-color-scheme` on its root, which is the attribute the library's v2
+ * tokens already answer (`styles/tokens/theme.css:259-261, 385-387`) and the one
+ * the embed's own fallback stylesheet is written against
+ * (`scripts/build-embed-theme.mjs`). Sent once at the page's `ready` and again on
+ * `Theme.Changed`.
+ */
+export interface EmbedBridgeTheme {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "theme";
+  readonly dark: boolean;
+}
+
+/**
  * The page's half of the handshake, posted once its message listener is
  * attached and `window.opencode` exists.
  *
@@ -125,4 +150,5 @@ export type EmbedBridgeMessage =
   | EmbedBridgeResponse
   | EmbedBridgeChunk
   | EmbedBridgeEvent
-  | EmbedBridgeConnection;
+  | EmbedBridgeConnection
+  | EmbedBridgeTheme;

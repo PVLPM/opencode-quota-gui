@@ -90,6 +90,11 @@ const requiredFiles = new Set([
   // the `init.js` beside it, so both must ship.
   "dist/gui-psychoscript/plugin.toml",
   "dist/gui-psychoscript/init.js",
+  // The page the window half hands to `Embeds.CreateAsync`, served over the
+  // plugin's `embedDocument` RPC. It is a runtime file read from the installed
+  // package (`src/gui/embed-document.ts`), not a build-time inline, so leaving
+  // it out of the artifact breaks the panel with nothing in `init.js` missing.
+  "dist/ui-embed/dashboard.html",
   "dist/provider-logos/UPSTREAM-MIT.txt",
   "dist/provider-logos/NOTICE.md",
 ]);

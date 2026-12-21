@@ -1,29 +1,43 @@
 /**
- * The document the panel embeds.
+ * The window half's read of the page it embeds.
  *
- * It is one marker, and the build replaces it with the whole page: the built
- * embed's own HTML document with its script and stylesheet inlined
- * (`scripts/build-embed-html.mjs`). Emitting the document here as well would
- * nest one complete HTML document inside another — two doctypes and two `#root`
- * elements — so this file carries no skeleton of its own.
+ * The document itself is a build artifact of this package, served by the
+ * plugin's own RPC (`embedDocument`, `src/rpc.ts`) and fetched before the embed
+ * is created. It is not in this bundle: the window VM cannot read its own plugin
+ * folder — the one read it offers is confined to the plugin's data directory
+ * (`api.md` v2.6.4:400) — and a folder may hold one script, this entry
+ * (`scripts/verify-psychoscript-bundle.mjs:565-579`). Shipping the page inside
+ * `init.js` would also have meant parsing a second megabyte at every window open.
  *
- * The result is what the host is handed, and the only shape that works here:
- *
- * - the window VM has no way to read a file from its own plugin folder: the one
- *   read it offers is confined to the plugin's data directory
- *   (`api.md` v2.6.4:400), and a folder may hold one script file, this entry
- *   (`scripts/verify-psychoscript-bundle.mjs:565-579`);
- * - a URL the page could load has no stable address: the loopback dashboard is
- *   off by default on 2.6+ and does not exist on this machine when OpenCode runs
- *   remotely, which is the case GUI plugins must keep working on.
- *
- * The marker is a string literal so the build can find it in the source it is
- * transforming, and the built entry must not still contain it — the build plugin
- * fails if it does.
+ * This module only turns the host's answer into the payload. It is the same
+ * `{ output }` envelope every other dashboard call is read through
+ * (`../../contracts/rpc-response.ts`): `Server.RpcAsync` resolves for a refused
+ * connection and a server error alike, so an answer is data only when it is a
+ * 2xx carrying exactly that envelope, and the payload must be a document with
+ * the build that wrote it.
  */
 
-/** Replaced by the built page at build time; never shipped literally. */
-export const EMBED_ASSETS = "<!--quota-embed-assets-->";
+import {
+  type EmbedDocumentPayload,
+  isEmbedDocumentPayload,
+} from "../../contracts/embed-document.js";
+import { decodeRpcOutput } from "../../contracts/rpc-response.js";
 
-/** The page's whole document, one document, replaced at build time. */
-export const EMBED_DOCUMENT = EMBED_ASSETS;
+/**
+ * The document one `embedDocument` answer carries, or a failure worth a
+ * warning.
+ *
+ * The thrown sentence names the step, never the host's wording: the notice the
+ * window writes is the same whichever way the read failed, and a host message
+ * could carry a path from the machine that answered.
+ */
+export function embedDocumentFrom(response: ServerResponse): EmbedDocumentPayload {
+  if (response.ok !== true || response.status < 200 || response.status > 299) {
+    throw new Error("The dashboard document was not answered");
+  }
+  const decoded = decodeRpcOutput(response.json);
+  if (decoded.kind !== "output" || !isEmbedDocumentPayload(decoded.output)) {
+    throw new Error("The dashboard document answer is not a document");
+  }
+  return decoded.output;
+}

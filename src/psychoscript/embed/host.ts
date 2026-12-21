@@ -9,24 +9,31 @@
  * starts the creation, and the resolution asks the window for one more frame —
  * the node is drawn by the frame that has an id.
  *
- * The page it creates is a complete document (`./document.ts`): the built
- * dashboard with its script and stylesheet inlined, so the embed loads with no
- * network, no origin and no dashboard server — which is what makes it work on a
- * remote OpenCode server too, where the loopback dashboard does not exist on
- * this machine. Everything it reads comes back through `./relay.ts`.
+ * The page it creates is a complete document read from this package's own
+ * build output through the plugin's RPC (`./document.ts`), so the embed loads
+ * with no network, no origin and no dashboard server — which is what makes it
+ * work on a remote OpenCode server too, where the loopback dashboard does not
+ * exist on this machine. Everything the page reads comes back through
+ * `./relay.ts`.
  *
- * The host declines in one case only: `Embeds.Available()` false, which is the
+ * The host declines in three cases: `Embeds.Available()` false, which is the
  * contract's own "this build or platform has no web embed engine"
- * (`opencode.d.ts:13502-13503`). The panel then draws its native body, so a
- * host without embeds is slower to look at, never blank.
+ * (`opencode.d.ts:13502-13503`); a document that could not be read; and a
+ * document built by another build than this window half. The panel then draws
+ * its native body, so a host without embeds is slower to look at, never blank.
  */
+
+import { BUILD_IDENTITY } from "../../contracts/build-identity.js";
+import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
 import {
   EMBED_BRIDGE_PROTOCOL,
   type EmbedBridgeConnection,
   type EmbedBridgeEvent,
   type EmbedBridgeMessage,
 } from "../../contracts/embed-bridge-protocol.js";
+import { EMBED_DOCUMENT_METHOD } from "../../contracts/embed-document.js";
 import type { DashboardRpcRequest } from "../data/rpc.js";
+import { embedDocumentFrom } from "./document.js";
 import { createEmbedRelay, type EmbedRelay } from "./relay.js";
 
 /**
@@ -37,15 +44,15 @@ import { createEmbedRelay, type EmbedRelay } from "./relay.js";
  * 1278, 1508, 2142, 2883, 3095): they are `@opencode/ui` variables that the
  * Desktop window defines on its own root, which a panel in the host's document
  * inherits for free. An isolated embed inherits nothing, so only the library's
- * fallback values are in scope there — and those follow the OS scheme rather
- * than the app's. Resolving the same meanings from `Theme.Resolve`
- * (`api.md` v2.6.4:361-373, 894-956) puts the host's own colours back on the
- * page in both schemes.
+ * fallback values are in scope there. Resolving the same meanings from
+ * `Theme.Resolve` (`api.md` v2.6.4:361-373, 894-956) puts the host's own colours
+ * back on the page in both schemes.
  *
  * The list is the dashboard's own nine surfaces plus the four status inks it
  * paints with; it is not a general theme bridge. Library components the page
- * mounts (the segmented range control, switches, inputs) keep their fallback
- * tokens, which is the one visible difference from the in-panel 1.4.0 look.
+ * mounts (the segmented range control, switches, inputs) keep the library's
+ * tokens, which the embed's fallback stylesheet now selects by the app's scheme
+ * rather than the operating system's (`scripts/build-embed-theme.mjs`).
  */
 const THEME_TOKENS: readonly Readonly<{ variable: string; token: SemanticToken }>[] = [
   { variable: "--text-interactive-base", token: "text-interactive" },
@@ -67,10 +74,8 @@ export type EmbedHostState = "idle" | "starting" | "ready" | "unavailable";
 
 export interface EmbedHostOptions {
   readonly embeds: EmbedsService;
-  /** The host call the relay makes: the window's own dashboard RPC. */
+  /** The host call the relay makes, and the one this half reads the page with. */
   readonly request: DashboardRpcRequest;
-  /** The whole page: the built dashboard with its assets inlined. */
-  readonly document: string;
   /** Absent on a host that does not expose the theme; then no CSS is injected. */
   readonly theme: ThemeService | undefined;
   /**
@@ -98,17 +103,20 @@ export interface EmbedHost {
 }
 
 /**
- * The stylesheet the host injects: the resolved meaning of every mapped token,
- * plus the scheme the library's own tokens follow.
+ * The stylesheet the host injects: the resolved meaning of every mapped token.
  *
- * `@opencode/ui` picks its palette with `@media (prefers-color-scheme: dark)`
- * and sets `color-scheme` per scheme (`node_modules/@opencode/ui/src/styles/theme.css:
- * 91, 361-365`). Inside the embed that media query follows the operating
- * system, not the app, so the library's controls read light on a light OS even
- * when OpenCode is dark. Declaring `color-scheme` on the page's root sets the
- * used scheme, and the used scheme is what `prefers-color-scheme` reports, so
- * the library follows the host's own answer instead —
- * `Theme.IsDark()` (`opencode.d.ts:12632-12650`, `api.md` v2.6.4:894-956).
+ * The selector is `:root[data-color-scheme]` rather than `:root` on purpose. The
+ * embed's fallback stylesheet writes the library's light and dark blocks under
+ * `:root[data-color-scheme="light"|"dark"]` (`scripts/build-embed-theme.mjs`),
+ * which outranks a plain `:root` by specificity; at equal specificity this sheet
+ * is later in the document and wins, so a resolved token always beats a fallback
+ * and never the other way around.
+ *
+ * The scheme itself is not declared here. `color-scheme` does not change
+ * `prefers-color-scheme` media queries, so the library's own dark block is
+ * selected by the page's `data-color-scheme` attribute instead — the theme
+ * message (`EmbedBridgeTheme`) carries it from `Theme.IsDark()`
+ * (`opencode.d.ts:12636`, `api.md` v2.6.4:368).
  */
 function themeSheet(theme: ThemeService | undefined): string | undefined {
   if (theme === undefined) return undefined;
@@ -117,21 +125,18 @@ function themeSheet(theme: ThemeService | undefined): string | undefined {
   );
   const font = theme.Font("sans");
   if (font.length > 0) declarations.push(`  --font-family-sans: ${font};`);
-  let dark: boolean | undefined;
-  try {
-    dark = theme.IsDark();
-  } catch {
-    // A host that cannot answer keeps the library's own scheme selection.
-    dark = undefined;
-  }
-  if (dark !== undefined) declarations.unshift(`  color-scheme: ${dark ? "dark" : "light"};`);
-  return `:root {\n${declarations.join("\n")}\n}\n`;
+  return `:root[data-color-scheme] {\n${declarations.join("\n")}\n}\n`;
 }
 
 export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
   const relay: EmbedRelay = createEmbedRelay({
     request: options.request,
     post: (message) => post(message),
+    // Every post this relay makes is under a quarter of the host's per-message
+    // cap, so a refusal is a closed embed rather than an oversized payload
+    // (`embeds/service.rs:120-141` at v2.6.4). A page waiting for an answer it
+    // can never be given should not be drawn at all.
+    abort: () => gone(),
   });
   let state: EmbedHostState = "idle";
   let embedId: string | undefined;
@@ -164,6 +169,23 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     });
   }
 
+  /** The app's scheme, as the page's `data-color-scheme` (`EmbedBridgeTheme`). */
+  function schemeDark(): boolean | undefined {
+    if (options.theme === undefined) return undefined;
+    try {
+      return options.theme.IsDark();
+    } catch {
+      // A host that cannot answer keeps the library's own scheme selection.
+      return undefined;
+    }
+  }
+
+  function sendTheme(): void {
+    const dark = schemeDark();
+    if (dark === undefined) return;
+    post({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "theme", dark });
+  }
+
   /** The page's handshake: its listener is attached, so the state can be sent. */
   function isReady(payload: unknown): boolean {
     if (typeof payload !== "object" || payload === null) return false;
@@ -191,6 +213,65 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     }
   }
 
+  /** Releases the surface: signals first, then the sheet, then the embed itself. */
+  function release(): void {
+    for (const connection of [messages, themeChanged]) {
+      try {
+        connection?.Disconnect();
+      } catch {
+        // A signal the host already withdrew.
+      }
+    }
+    messages = undefined;
+    themeChanged = undefined;
+    if (embedId === undefined) return;
+    if (cssKey !== undefined) {
+      try {
+        options.embeds.RemoveCss(embedId, cssKey);
+      } catch {
+        // The embed went away with the sheet.
+      }
+      cssKey = undefined;
+    }
+    try {
+      options.embeds.Close(embedId);
+    } catch {
+      // The host closed it with the window.
+    }
+    embedId = undefined;
+  }
+
+  /**
+   * The embed stopped accepting messages, so the page can never be answered.
+   *
+   * Drawing it would leave every read pending forever; the native panel is what
+   * the window drew before, and the notice names the one thing worth knowing.
+   */
+  function gone(): void {
+    if (disposed || embedId === undefined) return;
+    release();
+    state = "unavailable";
+    options.warn(
+      "The embedded dashboard stopped accepting messages; showing the native panel instead.",
+    );
+    options.fire();
+  }
+
+  /** Reads the page, refusing one that another build wrote. */
+  async function loadDocument(): Promise<string> {
+    const response = await options.request(DASHBOARD_RPC_ID, EMBED_DOCUMENT_METHOD, {}, undefined);
+    const payload = embedDocumentFrom(response);
+    if (
+      payload.identity.version !== BUILD_IDENTITY.version ||
+      payload.identity.build !== BUILD_IDENTITY.build
+    ) {
+      throw new Error(
+        "The embedded dashboard was built by a different version of this plugin; showing the native panel until OpenCode restarts",
+      );
+    }
+    return payload.document;
+  }
+
   function ready(id: string): void {
     if (disposed) {
       // The window closed while the host was still building the surface.
@@ -209,6 +290,7 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
         // The page says it is listening; that is the one moment this half can
         // tell it anything the page would otherwise have missed.
         if (isReady(payload)) {
+          sendTheme();
           sendConnection();
           return;
         }
@@ -219,7 +301,10 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     }
     if (options.theme !== undefined) {
       try {
-        themeChanged = options.theme.Changed.Connect(() => applyTheme());
+        themeChanged = options.theme.Changed.Connect(() => {
+          sendTheme();
+          applyTheme();
+        });
       } catch {
         // A theme that cannot be followed keeps the colours it started with.
       }
@@ -248,10 +333,30 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       options.fire();
       return;
     }
+    void create();
+  }
+
+  async function create(): Promise<void> {
+    let document: string;
+    try {
+      document = await loadDocument();
+    } catch (error) {
+      // The window may have gone while the document was in flight; there is then
+      // no panel to fall back and no warning worth writing.
+      if (disposed) return;
+      state = "unavailable";
+      options.warn(`The embedded dashboard could not be loaded: ${describe(error)}`);
+      options.fire();
+      return;
+    }
+    if (disposed) {
+      // Disposed during the fetch: no surface is wanted, and none was created.
+      return;
+    }
     let created: Promise<string>;
     try {
       created = options.embeds.CreateAsync({
-        html: options.document,
+        html: document,
         title: "Quota & Usage",
         // The app's own base surface, so the first painted frame is not white.
         backgroundColor: "bg-base",
@@ -303,23 +408,7 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      for (const connection of [messages, themeChanged]) {
-        try {
-          connection?.Disconnect();
-        } catch {
-          // A signal the host already withdrew.
-        }
-      }
-      messages = undefined;
-      themeChanged = undefined;
-      if (embedId !== undefined) {
-        try {
-          options.embeds.Close(embedId);
-        } catch {
-          // The host closed it with the window.
-        }
-      }
-      embedId = undefined;
+      release();
       state = "idle";
     },
   };

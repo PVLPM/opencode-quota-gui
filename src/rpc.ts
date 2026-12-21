@@ -37,6 +37,7 @@ import {
   isUsageActivitySnapshot,
   isUsageSnapshot,
 } from "./contracts/dto-guards.js";
+import { isEmbedDocumentPayload } from "./contracts/embed-document.js";
 import { hasControlCharacters, hasExactKeys, hasOnlyKeys } from "./contracts/guards.js";
 import { isRangeKey, type RangeKey } from "./contracts/ranges.js";
 import {
@@ -409,6 +410,22 @@ export const DashboardRpc = {
     diagnostics: {
       input: NO_INPUT,
       output: output(isDashboardServerFacts),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    /**
+     * The built embed page, for the window half to hand to
+     * `Embeds.CreateAsync` (`opencode.d.ts:11269-11290`).
+     *
+     * Fixed and input-free on purpose: the file is this package's own build
+     * output, never a caller's path, and the answer names the build that wrote
+     * it so a window half from another build refuses it instead of drawing it
+     * (`src/psychoscript/embed/host.ts`). The page never calls it — it is not in
+     * the relay's allowlist — so this is a window-level method like
+     * `diagnostics`.
+     */
+    embedDocument: {
+      input: NO_INPUT,
+      output: output(isEmbedDocumentPayload),
       errors: DASHBOARD_RPC_ERRORS,
     },
     quota: {
