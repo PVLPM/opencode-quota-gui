@@ -4,12 +4,16 @@ import path from "node:path";
 /**
  * Inlines the embedded dashboard into the plugin's one HTML document.
  *
- * `vite.ui.embed.config.mjs` builds the dashboard as a single chunk into
- * `dist/ui-embed`; that folder's `index.html` still references its script and
- * stylesheet by URL. The embed has no origin to resolve those against — the page
+ * `vite.ui.embed.config.mjs` builds the dashboard from `src/ui/embed.html` into
+ * `dist/ui-embed` as a single chunk; that page's script and stylesheet are still
+ * referenced by URL. The embed has no origin to resolve those against — the page
  * is handed to the host as a string (`Embeds.CreateAsync({ html })`) — so both
  * are inlined here, and the result is written out as `dashboard.html` beside the
  * build so the artifact is inspectable without reading the plugin bundle.
+ *
+ * The built page is already a complete document, and it is the only one: the
+ * result is that document with its two asset references replaced, never a second
+ * document wrapped around it (`src/psychoscript/embed/document.ts`).
  *
  * The plugin's window entry then receives that same text with its
  * `EMBED_ASSETS` marker replaced (`src/psychoscript/embed/document.ts`), which
@@ -22,6 +26,7 @@ import path from "node:path";
  */
 
 export const EMBED_OUT_DIR = "dist/ui-embed";
+export const EMBED_INDEX_FILE = "embed.html";
 export const EMBED_DOCUMENT_FILE = "dashboard.html";
 
 const STYLESHEET_LINK = /<link\b[^>]*\brel="stylesheet"[^>]*>/iu;
@@ -54,7 +59,7 @@ function readAsset(file) {
  */
 export function buildEmbedDocument(root) {
   const directory = path.join(root, EMBED_OUT_DIR);
-  const indexFile = path.join(directory, "index.html");
+  const indexFile = path.join(directory, EMBED_INDEX_FILE);
   const html = readFileSync(indexFile, "utf8");
 
   const stylesheet = assetPath(html, STYLESHEET_LINK, indexFile, directory);

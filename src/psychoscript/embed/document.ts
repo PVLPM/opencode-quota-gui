@@ -1,10 +1,13 @@
 /**
  * The document the panel embeds.
  *
- * This is the page's skeleton, and the one build step that has to touch it: the
- * Psychoscript build replaces `EMBED_ASSETS` with the built dashboard's script
- * and stylesheet, inlined (`scripts/build-embed-html.mjs`). The result is one
- * self-contained document, which is the only shape that works here —
+ * It is one marker, and the build replaces it with the whole page: the built
+ * embed's own HTML document with its script and stylesheet inlined
+ * (`scripts/build-embed-html.mjs`). Emitting the document here as well would
+ * nest one complete HTML document inside another — two doctypes and two `#root`
+ * elements — so this file carries no skeleton of its own.
+ *
+ * The result is what the host is handed, and the only shape that works here:
  *
  * - the window VM has no way to read a file from its own plugin folder: the one
  *   read it offers is confined to the plugin's data directory
@@ -17,25 +20,10 @@
  * The marker is a string literal so the build can find it in the source it is
  * transforming, and the built entry must not still contain it — the build plugin
  * fails if it does.
- *
- * `data-color-scheme="dark"` and the title match the browser dashboard's own
- * document (`src/ui/index.html`), so the page paints the same first frame.
  */
 
-/** Replaced by the inlined dashboard at build time; never shipped literally. */
+/** Replaced by the built page at build time; never shipped literally. */
 export const EMBED_ASSETS = "<!--quota-embed-assets-->";
 
-export const EMBED_DOCUMENT = [
-  "<!doctype html>",
-  '<html lang="en" data-color-scheme="dark">',
-  "<head>",
-  '<meta charset="utf-8" />',
-  '<meta name="viewport" content="width=device-width, initial-scale=1" />',
-  "<title>Quota &amp; Usage</title>",
-  EMBED_ASSETS,
-  "</head>",
-  "<body>",
-  '<div id="root"></div>',
-  "</body>",
-  "</html>",
-].join("\n");
+/** The page's whole document, one document, replaced at build time. */
+export const EMBED_DOCUMENT = EMBED_ASSETS;

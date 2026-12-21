@@ -206,6 +206,16 @@ describe("the real emitted bundle", () => {
     expect(css).toContain("button-v2");
   });
 
+  it("keeps the embed's transport out of the browser bundle", () => {
+    const modules = realMetadata().modules;
+    // The bridge exists for the plugin's embed only, and has its own entry
+    // (`src/ui/embed-main.tsx`, built by `vite.ui.embed.config.mjs`). A served
+    // dashboard that carried it would also carry a transport it can never use.
+    expect(modules).not.toContain("src/ui/embed-bridge.ts");
+    expect(modules).not.toContain("src/ui/embed-main.tsx");
+    expect(modules).toContain("src/ui/main.tsx");
+  });
+
   it("runs the verifier script end to end", () => {
     const output = execFileSync(process.execPath, ["scripts/verify-ui-bundle.mjs"], {
       cwd: repoRoot,
