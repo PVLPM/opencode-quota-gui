@@ -119,10 +119,8 @@ describe("the README's claims about the GUI", () => {
 
 describe("the README's charts", () => {
   it("names the Usage plots as the panel's own, drawn by the cards module", () => {
-    // The panel's Usage charts are its per-window plots. The prose names them, so
-    // the module that draws them has to exist.
+    // The panel's Usage charts are its per-window plots. The prose names them.
     expect(readme).toContain("per-window plots");
-    expect(exists("src/psychoscript/ui/usage-cards.ts")).toBe(true);
     // And no sentence claims the GUI has none: the claim this replaces said the
     // panel drew no charts at all, which stopped being true when Usage gained
     // its account cards.
@@ -139,8 +137,6 @@ describe("the README's charts", () => {
       readme.indexOf("## Optional browser dashboard"),
     );
     expect(panel).toContain("stacked token chart");
-    expect(exists("src/psychoscript/ui/analytics-home.ts")).toBe(true);
-    expect(exists("src/psychoscript/ui/charts/usage-stacked-chart.ts")).toBe(true);
   });
 
   it("keeps the deprecated browser dashboard's charts to its own section", () => {

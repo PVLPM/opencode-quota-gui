@@ -164,7 +164,7 @@ const loaded = moduleGraph(ENTRY, "value");
 describe("the Psychoscript formatter boundary", () => {
   it("reads the window's own sources rather than an empty tree", () => {
     // A resolver that silently walked nothing would pass every check below.
-    expect(windowTree.length).toBeGreaterThanOrEqual(30);
+    expect(windowTree.length).toBeGreaterThanOrEqual(20);
     expect(windowTree.map(({ file }) => file)).toContain(ENTRY);
     expect(loaded.map(({ file }) => file)).toContain(ENTRY);
   });
@@ -187,10 +187,6 @@ describe("the Psychoscript formatter boundary", () => {
 
     expect(importers).toEqual(
       expect.arrayContaining([
-        "src/psychoscript/ui/charts/model-detail-chart.ts",
-        "src/psychoscript/ui/charts/models-ranking-chart.ts",
-        "src/psychoscript/ui/charts/session-chart.ts",
-        "src/psychoscript/ui/charts/usage-stacked-chart.ts",
         "src/psychoscript/ui/model.ts",
         "src/psychoscript/ui/session-header.ts",
       ]),

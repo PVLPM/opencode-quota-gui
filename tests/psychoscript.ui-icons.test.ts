@@ -190,7 +190,9 @@ describe("the icons the Psychoscript UI draws", () => {
       slotsOf(file, readFileSync(`${UI_DIR}/${file}`, "utf8")),
     );
     // A scan that resolved nothing would pass this test for the wrong reason.
-    expect(slots.length).toBeGreaterThan(20);
+    // The floor follows the native surfaces that are left: the header strip,
+    // the cache pill, the settings page and the panel's embed.
+    expect(slots.length).toBeGreaterThan(10);
 
     const unknown = slots.flatMap((slot) =>
       slot.names
