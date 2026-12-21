@@ -331,19 +331,19 @@ describe("the embedded page's transport", () => {
     await Promise.all(requests);
   });
 
-  it("follows the window's scheme message on the document's attribute", async () => {
+  it("ignores a theme message: the page is fixed dark", async () => {
     const { bridge } = await load();
     const transport = bridge.createEmbedTransport();
     const root = document.documentElement;
-    const theme = (dark: boolean): CustomEvent =>
-      new CustomEvent("opencode:message", {
-        detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "theme", dark },
-      });
+    root.dataset.colorScheme = "dark";
 
-    window.dispatchEvent(theme(true));
+    window.dispatchEvent(
+      new CustomEvent("opencode:message", {
+        detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "theme", dark: false },
+      }),
+    );
+    // 1.4.0's panel was dark-only, so a light app theme does not repaint it.
     expect(root.dataset.colorScheme).toBe("dark");
-    window.dispatchEvent(theme(false));
-    expect(root.dataset.colorScheme).toBe("light");
 
     transport.dispose();
     delete root.dataset.colorScheme;

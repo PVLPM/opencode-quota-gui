@@ -25,8 +25,15 @@
  * gets (`src/psychoscript/embed/relay.ts`).
  */
 
-/** The one protocol version both halves speak; a mismatch is dropped. */
-export const EMBED_BRIDGE_PROTOCOL = 1;
+/**
+ * The one protocol version both halves speak; a mismatch is dropped.
+ *
+ * Version 2 adds the window's route and identity messages (`navigate`,
+ * `host`) and the page's `copy`, and the document states the number in a
+ * `<meta name="opencode-quota-embed-protocol">` so the window half can read a
+ * page's version before creating the embed.
+ */
+export const EMBED_BRIDGE_PROTOCOL = 2;
 
 /** One dashboard method the page asks the window half to call. */
 export interface EmbedBridgeRequest {
@@ -104,26 +111,60 @@ export interface EmbedBridgeConnection {
 /**
  * The app's colour scheme, as the window resolved it.
  *
+ * The page is fixed dark, as 1.4.0's Desktop panel was, and ignores this kind;
+ * it stays declared only until the window half stops sending it (T4).
+ *
  * `color-scheme` does not change `prefers-color-scheme` media queries: declaring
  * it only tells the engine which scheme native controls and the canvas use.
  * `@opencode/ui` still picks its palette with
  * `@media (prefers-color-scheme: dark)` (`node_modules/@opencode/ui/src/styles/theme.css:361-365`),
- * which inside an embed follows the operating system — so a light OS with a dark
- * app painted light library controls on a dark dashboard. Declaring
- * `color-scheme` was never going to fix that.
- *
- * So the window sends the scheme `Theme.IsDark()` reports
- * (`opencode.d.ts:12636`, `api.md` v2.6.4:368) and the page carries it as
- * `data-color-scheme` on its root, which is the attribute the library's v2
- * tokens already answer (`styles/tokens/theme.css:259-261, 385-387`) and the one
- * the embed's own fallback stylesheet is written against
- * (`scripts/build-embed-theme.mjs`). Sent once at the page's `ready` and again on
- * `Theme.Changed`.
+ * which inside an embed follows the operating system. The page carries
+ * `data-color-scheme="dark"` on its root instead, which is the attribute the
+ * library's v2 tokens answer (`styles/tokens/theme.css:259-261, 385-387`).
  */
 export interface EmbedBridgeTheme {
   readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
   readonly kind: "theme";
   readonly dark: boolean;
+}
+
+/**
+ * A route the window wants the page to open, such as the session a cache row
+ * names.
+ *
+ * The page applies it through its own `parseLocation` and `navigate`, so the
+ * path is the same canonical form its links use (`/session/<id>`, `/quota`).
+ * One that arrives before the page can apply it is kept and applied at mount.
+ */
+export interface EmbedBridgeNavigate {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "navigate";
+  readonly path: string;
+}
+
+/**
+ * The window's own version, sent once the page is ready.
+ *
+ * The page cannot read the installed package; the settings view shows this
+ * where 1.4.0 showed the Desktop build's version.
+ */
+export interface EmbedBridgeHost {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "host";
+  readonly version: string;
+}
+
+/**
+ * Text the page wants on the system clipboard.
+ *
+ * A page in an embed has no trusted origin, so the host refuses its clipboard
+ * writes; the page posts this instead and the window half copies it with
+ * `System.CopyText`.
+ */
+export interface EmbedBridgeCopy {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "copy";
+  readonly text: string;
 }
 
 /**
@@ -143,7 +184,7 @@ export interface EmbedBridgeReady {
 }
 
 /** Everything the page posts into the window half. */
-export type EmbedBridgeInbound = EmbedBridgeRequest | EmbedBridgeReady;
+export type EmbedBridgeInbound = EmbedBridgeRequest | EmbedBridgeReady | EmbedBridgeCopy;
 
 /** Everything the window half posts into the page. */
 export type EmbedBridgeMessage =
@@ -151,4 +192,6 @@ export type EmbedBridgeMessage =
   | EmbedBridgeChunk
   | EmbedBridgeEvent
   | EmbedBridgeConnection
-  | EmbedBridgeTheme;
+  | EmbedBridgeTheme
+  | EmbedBridgeNavigate
+  | EmbedBridgeHost;

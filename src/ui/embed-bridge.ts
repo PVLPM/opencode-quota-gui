@@ -598,20 +598,16 @@ export function createEmbedTransport(): EmbedTransport {
       }
       return;
     }
-    if (message.kind === "theme") {
-      // The library's palettes follow this attribute, not the operating system's
-      // media query (`EmbedBridgeTheme`); the embed's fallback stylesheet is
-      // written against it.
-      if (typeof document !== "undefined") {
-        document.documentElement.dataset.colorScheme = message.dark ? "dark" : "light";
+    if (message.kind === "connection") {
+      const event = new Event(message.connected ? "open" : "error");
+      for (const stream of [...streams]) {
+        if (message.connected) stream.onopen?.(event);
+        else stream.onerror?.(event);
       }
-      return;
     }
-    const event = new Event(message.connected ? "open" : "error");
-    for (const stream of [...streams]) {
-      if (message.connected) stream.onopen?.(event);
-      else stream.onerror?.(event);
-    }
+    // Every other kind is dropped: the page is fixed dark and ignores `theme`,
+    // and a kind this page does not know yet is a newer window half's, which
+    // must never break an older page.
   }
 
   function receive(event: Event): void {
