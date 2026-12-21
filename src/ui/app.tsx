@@ -72,12 +72,31 @@ export { SettingsRoute };
  * route never refetches on a range change at all.
  */
 
+/**
+ * Applies a route to the document's URL.
+ *
+ * A document without one to rewrite keeps its route in memory instead. That is
+ * the plugin's embedded page: the host hands it to `ui.embed` as a string
+ * (`Embeds.CreateAsync({ html })`), so it has no served path, and
+ * `history.replaceState` on such a document throws. Its own navigation still
+ * works — `navigate` sets the signal either way — it simply has no URL and no
+ * back stack, which the embed's own history (`Embeds.Back`) replaces.
+ */
+function writeHistory(path: string, mode: "push" | "replace"): void {
+  try {
+    if (mode === "push") window.history.pushState(null, "", path);
+    else window.history.replaceState(null, "", path);
+  } catch {
+    // The route stays in memory; nothing else about it changes.
+  }
+}
+
 function initialLocation(): Location {
   const fallback = readStoredRange(browserStorage());
   if (typeof window === "undefined") return parseLocation("/quota", fallback);
   const initial = canonicalizeLocation(window.location, fallback);
   if (window.location.pathname + window.location.search + window.location.hash !== initial.path) {
-    window.history.replaceState(null, "", initial.path);
+    writeHistory(initial.path, "replace");
   }
   writeStoredRange(browserStorage(), initial.location.range);
   return initial.location;
@@ -91,8 +110,8 @@ function browserStorage(): Storage | undefined {
   }
 }
 
-export function App(props: { client: DashboardClient }): JSX.Element {
-  const [location, setLocation] = createSignal<Location>(initialLocation());
+export function App(props: { client: DashboardClient; location?: Location }): JSX.Element {
+  const [location, setLocation] = createSignal<Location>(props.location ?? initialLocation());
   const [connection, setConnection] = createSignal<ConnectionState>(props.client.connection());
   const [navTooltip, setNavTooltip] = createSignal<"home" | "analytics" | "settings" | undefined>();
   const [health, setHealth] = createSignal<DashboardHealth | undefined>(undefined);
@@ -213,7 +232,7 @@ export function App(props: { client: DashboardClient }): JSX.Element {
     if (next.route.name === "not-found") return;
     const canonical = formatPath(next.route, next.range);
     if (window.location.pathname + window.location.search === canonical) return;
-    window.history.pushState(null, "", canonical);
+    writeHistory(canonical, "push");
     writeStoredRange(browserStorage(), next.range);
     setLocation(next);
   }
@@ -225,7 +244,7 @@ export function App(props: { client: DashboardClient }): JSX.Element {
     const next: Location = { ...current, route: { name: "models", dimension } };
     const path = formatPath(next.route, next.range);
     if (window.location.pathname + window.location.search === path) return;
-    window.history.replaceState(null, "", path);
+    writeHistory(path, "replace");
     setLocation(next);
   }
 
