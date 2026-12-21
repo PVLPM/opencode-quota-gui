@@ -129,7 +129,15 @@ export function errorMessage(error: unknown): string | undefined {
   return undefined;
 }
 
-function requestOptions(
+/**
+ * The transport options one method's call carries.
+ *
+ * Exported because the embedded dashboard's relay sends the same methods
+ * through the same host call (`../embed/relay.ts`): the deadlines belong to the
+ * method, not to the caller, so both callers read them from here rather than
+ * keeping a second table that could drift.
+ */
+export function requestOptions(
   method: DataReadMethod,
   options: ReadOptions | undefined,
 ): { directory?: string; timeout?: number } | undefined {
