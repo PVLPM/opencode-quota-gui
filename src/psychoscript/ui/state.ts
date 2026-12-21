@@ -21,9 +21,9 @@ import type { ReadFailure, ReadOutcome } from "../data/rpc.js";
 import type { DataReadTopic, DataTokens } from "../data/tokens.js";
 
 /** How far a read has come. `ready` with data is the only presentable state. */
-export type ReadStatus = "idle" | "loading" | "ready" | "failed";
+type ReadStatus = "idle" | "loading" | "ready" | "failed";
 
-export interface TopicRead<Result> {
+interface TopicRead<Result> {
   status(): ReadStatus;
   /** The last successful answer; kept while a newer attempt is in flight. */
   data(): Result | undefined;
@@ -109,7 +109,7 @@ interface TopicReadOptions<Result> {
   readonly fire: () => void;
 }
 
-export function createTopicRead<Result>(options: TopicReadOptions<Result>): TopicRead<Result> {
+function createTopicRead<Result>(options: TopicReadOptions<Result>): TopicRead<Result> {
   let status: ReadStatus = "idle";
   let data: Result | undefined;
   let failure: ReadFailure | undefined;
@@ -305,7 +305,7 @@ export function createTopicRead<Result>(options: TopicReadOptions<Result>): Topi
 }
 
 /** The outcome of the last settings or visibility write. */
-export interface WriteState {
+interface WriteState {
   status: "idle" | "saving" | "failed";
   message?: string;
 }

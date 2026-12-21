@@ -1,49 +1,23 @@
 /**
- * The pure derivation behind every surface: quota cards and usage totals in,
- * rows and marks out.
+ * The pure derivation behind the native surfaces: quota cards in, rows and
+ * marks out.
  *
  * Identity, visibility and order are the contract's own rules, not this
  * module's: a card is hidden through `card-visibility`, a row through
  * `row-visibility`, and both keep the saved order the settings file stores. The
  * numbers and words are the shared product ones (`quota-semantics`, `format`),
- * so a percent in the session header and the same percent in the panel are one
- * computation, not two.
+ * so a percent in the session header and the same percent in a settings row are
+ * one computation, not two.
  */
 
 import { orderCardsByPreference } from "../../contracts/card-order.js";
 import { isCardHidden, isPresentationDuplicate } from "../../contracts/card-visibility.js";
-import type {
-  AnalyticsDimension,
-  AnalyticsGroupRow,
-  AnalyticsGroupSnapshot,
-  CostedTokens,
-  ProjectSnapshot,
-  ProviderCard,
-  QuotaCardRow,
-  SessionSnapshot,
-  Usage,
-} from "../../contracts/dashboard.js";
+import type { ProviderCard, QuotaCardRow } from "../../contracts/dashboard.js";
 import { orderRowsByPreference } from "../../contracts/row-order.js";
 import { effectiveHiddenRowIds } from "../../contracts/row-visibility.js";
 import type { TemporalProviderStatus, TemporalStatusSnapshot } from "../../contracts/temporal.js";
-import type { UsageActivitySnapshot } from "../../contracts/usage.js";
 import { formatTimestamp, type ZoneOffset } from "../../shared/date-format.js";
-import { formatExactCount, pluralize } from "../../shared/number-format.js";
-import {
-  formatApiEquivalentCostText,
-  formatModelIdentity,
-  formatPercent,
-  formatTokenCount,
-} from "../../ui/format-no-intl.js";
-import {
-  type BreakdownSort,
-  disambiguatedIdentityLabel,
-  entityKey,
-  formatCostText,
-  identityTitle,
-  oppositeDimension,
-  sortBreakdownRows,
-} from "../../ui/model-analytics.js";
+import { formatPercent } from "../../ui/format-no-intl.js";
 import { resolveProviderPresentation } from "../../ui/provider-catalog.js";
 import {
   accountLabelDisambiguates,
@@ -64,7 +38,7 @@ import type { Severity } from "./design.js";
 import { clampRingPercent } from "./percent.js";
 
 /** One reported row, as a line. */
-export interface RowView {
+interface RowView {
   /** Unique within the panel: a row id repeats across cards. */
   key: string;
   rowId: string;
@@ -78,7 +52,7 @@ export interface RowView {
 }
 
 /** One provider card. */
-export interface CardView {
+interface CardView {
   cardId: string;
   providerId: string;
   providerLabel: string;
@@ -93,7 +67,7 @@ export interface CardView {
 }
 
 /** One concentric primary window, for the session header's rings. */
-export interface RingView {
+interface RingView {
   rowId: string;
   label: string;
   percent: number;
@@ -103,7 +77,7 @@ export interface RingView {
 }
 
 /** One row of a mark's tooltip: a window when there is one, else any row. */
-export interface DetailView {
+interface DetailView {
   rowId: string;
   label: string;
   valueText: string;
@@ -128,26 +102,6 @@ export interface TokenView {
   ariaLabel: string;
   /** The worst band among its rings, so the mark carries the state. */
   severity: Severity;
-}
-
-/** One bucket of the range's usage. */
-export interface BucketView {
-  key: string;
-  label: string;
-  total: string;
-  cost: string;
-  tokens: number;
-}
-
-/** The range's usage, summarised and bucketed. */
-export interface UsageView {
-  range: string;
-  totals: readonly { readonly label: string; readonly value: string }[];
-  buckets: readonly BucketView[];
-  bucketUnit: "hour" | "day";
-  stale: boolean;
-  stepCount: number;
-  sessionCount: number;
 }
 
 /** A provider's mark name: its catalog logo key, else the neutral fallback. */
@@ -177,7 +131,7 @@ function accountsLine(card: ProviderCard): string | undefined {
 }
 
 /** What both quota answers carry: the card list a panel or a strip draws. */
-export interface QuotaCardsSource {
+interface QuotaCardsSource {
   readonly providers: { readonly cards: readonly ProviderCard[] };
   /**
    * Last-known values rather than an answer from this poll. Absent means fresh,
@@ -187,7 +141,7 @@ export interface QuotaCardsSource {
 }
 
 /** The cards a surface lists: duplicates and hidden ones removed, then ordered. */
-export function visibleCards(
+function visibleCards(
   cards: readonly ProviderCard[],
   hiddenCards: readonly string[],
   preferences: DisplayPreferences,
@@ -282,26 +236,7 @@ function rowView(
 }
 
 /**
- * Why a fresh quota answer lists no card, in v1.4.0's own words.
- *
- * This is the dashboard's `describeNoProviders`, ported rather than imported
- * (`74e8fcfd:src/ui/view-model.ts:271-279`): that module builds the app's whole
- * view model, and `src/ui/dashboard-client` comes with it — a module the window's
- * VM has neither `globalThis` nor `Intl` to run. The three branches are the same
- * three: nothing to choose from, nothing enabled, and nothing reported.
- */
-export function describeNoProviders(enabledProviders: readonly string[] | "auto"): string {
-  if (enabledProviders === "auto") {
-    return "No provider accounts are available for this workspace. Check the quota plugin configuration.";
-  }
-  if (enabledProviders.length === 0) {
-    return "No providers are enabled. Turn at least one on under Settings → Advanced, or set providers to automatic.";
-  }
-  return "The enabled providers reported no accounts for this workspace.";
-}
-
-/**
- * Every card the panel draws, with its rows already resolved.
+ * Every card the settings page counts, with its rows already resolved.
  *
  * `offsetAt` is the zone the payload dates are written in, for the one date a
  * card carries: a banked reset's expiry.
@@ -346,8 +281,8 @@ export function quotaCards(
  * A read whose last attempt failed draws none either, even though it keeps the
  * answer it had (`./state.ts`): v1.4.0's stale flag was that failure
  * (`74e8fcfd:src/ui/view-model.ts:186-191`), not a flag inside the payload, so
- * the figures survive a failed refresh in the panel alone. The panel still
- * lists all of them, with their staleness and their errors.
+ * the figures survive a failed refresh in the settings list alone. That list
+ * still shows all of them, with their staleness and their errors.
  */
 export function headerTokens(
   snapshot: QuotaCardsSource,
@@ -460,10 +395,10 @@ export interface PreviewCardView {
 }
 
 /** How far ahead a transition into Peak is still worth naming in the preview. */
-export const PEAK_SOON_WINDOW_MS = 60 * 60 * 1000;
+const PEAK_SOON_WINDOW_MS = 60 * 60 * 1000;
 
 /** One provider's temporal status out of the answer, when it names one. */
-export function temporalProvider(
+function temporalProvider(
   status: TemporalStatusSnapshot | undefined,
   providerId: string,
 ): TemporalProviderStatus | undefined {
@@ -607,347 +542,10 @@ export function previewCards(
   return cards;
 }
 
-/** The range's usage as the panel's Usage tab draws it. */
-export function usageView(
-  usage: Usage,
-  dateLabel: (ms: number, unit: "hour" | "day") => string,
-): UsageView {
-  const totals = usage.totals;
-  const priced = formatApiEquivalentCostText(
-    totals.apiEquivalentCostUsd,
-    totals.total,
-    totals.upperBound === true,
-  );
-  return {
-    range: usage.range,
-    totals: [
-      { label: "Total tokens", value: formatTokenCount(totals.total) },
-      { label: "Input", value: formatTokenCount(totals.input) },
-      { label: "Cache read", value: formatTokenCount(totals.cacheRead) },
-      { label: "Cache write", value: formatTokenCount(totals.cacheWrite) },
-      { label: "Output", value: formatTokenCount(totals.output) },
-      { label: "Reasoning", value: formatTokenCount(totals.reasoning) },
-      { label: "Cost", value: priced },
-    ],
-    buckets: usage.buckets.map((bucket) => ({
-      key: `${bucket.startMs}`,
-      label: dateLabel(bucket.startMs, usage.bucketUnit),
-      total: formatTokenCount(bucket.tokens.total),
-      cost: formatApiEquivalentCostText(
-        bucket.tokens.apiEquivalentCostUsd,
-        bucket.tokens.total,
-        bucket.tokens.upperBound === true,
-      ),
-      tokens: bucket.tokens.total,
-    })),
-    bucketUnit: usage.bucketUnit,
-    stale: usage.stale,
-    stepCount: usage.stepCount,
-    sessionCount: usage.sessionCount,
-  };
-}
-
-/**
- * The share of a session's prompt tokens that came from cache, as a percentage
- * of the prompt it replaced: reads against reads plus fresh input.
- */
-export function cacheShare(tokens: CostedTokens | undefined): number | undefined {
-  if (tokens === undefined) return undefined;
-  const prompt = tokens.cacheRead + tokens.input;
-  if (prompt <= 0) return undefined;
-  return (tokens.cacheRead / prompt) * 100;
-}
-
-/* Grouped analytics -------------------------------------------------------- */
-
-/** One labelled figure: a total, a summary pair or a detail line. */
-export interface AmountView {
-  label: string;
-  value: string;
-}
-
-/**
- * One grouped analytics row, with the opposite dimension's children under it.
- *
- * The label, the identity rule and the order are the old breakdown's own
- * (`model-analytics`): a provider row is named through the catalog and carries
- * its raw id only when two providers would read alike, and a level is ordered by
- * the figures it shows. Cost is the shared cost text, so `Free`, `Unpriced` and
- * a lower bound read the same here as anywhere else.
- */
-export interface GroupRowView {
-  /** Unique across both levels: the grouping dimension and the exact identity. */
-  key: string;
-  label: string;
-  /** The exact raw identity, for a hover title. */
-  title: string;
-  cost: string;
-  tokens: string;
-  children: readonly GroupRowView[];
-}
-
-function groupedRowViews(
-  rows: readonly AnalyticsGroupRow[],
-  dimension: AnalyticsDimension,
-  sort: BreakdownSort,
-): GroupRowView[] {
-  const peers = rows.map((row) => row.identity);
-  const childDimension = oppositeDimension(dimension);
-  return sortBreakdownRows(rows, sort).map((row) => ({
-    key: entityKey(dimension, row.identity),
-    label: disambiguatedIdentityLabel(row.identity, dimension, peers),
-    title: identityTitle(row.identity, dimension),
-    cost: formatCostText(row.tokens),
-    tokens: formatTokenCount(row.tokens.total),
-    children: groupedRowViews(row.children, childDimension, sort),
-  }));
-}
-
-/** One grouped answer's rows, both dimensions and both levels ordered. */
-export function groupRows(snapshot: AnalyticsGroupSnapshot, sort: BreakdownSort): GroupRowView[] {
-  return groupedRowViews(snapshot.rows, snapshot.dimension, sort);
-}
-
-/** The grouped answer's own totals, as the Analytics tab's summary. */
-export function groupTotals(snapshot: AnalyticsGroupSnapshot): AmountView[] {
-  return [
-    { label: "Processed tokens", value: formatExactCount(snapshot.totals.total) },
-    { label: "API-equivalent", value: formatCostText(snapshot.totals) },
-    { label: "Sessions", value: formatExactCount(snapshot.sessionCount) },
-    { label: "Steps", value: formatExactCount(snapshot.stepCount) },
-  ];
-}
-
-/**
- * One item of a grouped list: a parent row, or one of its children while the
- * parent is open. A flat list is what `ui.virtualList` takes, so the two levels
- * are one array rather than nested lists.
- */
-export type GroupItem =
-  | {
-      readonly kind: "parent";
-      readonly key: string;
-      readonly row: GroupRowView;
-      readonly open: boolean;
-    }
-  | { readonly kind: "child"; readonly key: string; readonly row: GroupRowView };
-
-export function groupItems(
-  rows: readonly GroupRowView[],
-  isOpen: (key: string) => boolean,
-): GroupItem[] {
-  const items: GroupItem[] = [];
-  for (const row of rows) {
-    const open = isOpen(row.key);
-    items.push({ kind: "parent", key: row.key, row, open });
-    if (!open) continue;
-    for (const child of row.children) {
-      items.push({ kind: "child", key: `child|${child.key}`, row: child });
-    }
-  }
-  return items;
-}
-
-/* The drilldown ------------------------------------------------------------ */
-
-/** One root session of the open project. */
-export interface RootRowView {
-  key: string;
-  sessionId: string;
-  title: string;
-  worktree?: string;
-  tokens: string;
-}
-
-/** The open project: its name, its totals and the roots inside it. */
-export interface ProjectLevelView {
-  projectId: string;
-  name: string;
-  /** The worktree basename every root agrees on, exactly as the old page named it. */
-  worktree?: string;
-  totals: readonly AmountView[];
-  roots: readonly RootRowView[];
-}
-
-function sharedWorktree(roots: readonly { readonly worktreeLabel?: string }[]): string | undefined {
-  const labels: string[] = [];
-  for (const root of roots) {
-    const label = root.worktreeLabel;
-    if (label !== undefined && label.length > 0) labels.push(label);
-  }
-  if (labels.length === 0) return undefined;
-  const [first] = labels;
-  return labels.every((label) => label === first) ? first : undefined;
-}
-
-export function projectLevel(snapshot: ProjectSnapshot): ProjectLevelView {
-  const worktree = sharedWorktree(snapshot.roots);
-  return {
-    projectId: snapshot.projectId,
-    name: snapshot.name,
-    ...(worktree === undefined ? {} : { worktree }),
-    totals: [
-      { label: "Total tokens", value: formatTokenCount(snapshot.totals.total) },
-      { label: "API-equivalent", value: formatCostText(snapshot.totals) },
-      { label: "Sessions", value: formatExactCount(snapshot.totals.sessionCount) },
-    ],
-    roots: snapshot.roots.map((root) => ({
-      key: root.sessionId,
-      sessionId: root.sessionId,
-      title: root.title,
-      ...(root.worktreeLabel === undefined ? {} : { worktree: root.worktreeLabel }),
-      tokens: formatTokenCount(root.tokens.total),
-    })),
-  };
-}
-
-/** One session of the tree, with the identities it used itself. */
-export interface SessionNodeView {
-  key: string;
-  sessionId: string;
-  title: string;
-  depth: number;
-  agent?: string;
-  tokens: string;
-  steps: string;
-  /** Every distinct provider/model/effort this session used, most recent first. */
-  models: readonly string[];
-  focus: boolean;
-}
-
-/** One crumb above the focus session: the project, then each ancestor. */
-export interface CrumbView {
-  key: string;
-  sessionId: string;
-  title: string;
-}
-
-/** The open session: what it spent, what sits under it and what wrote it. */
-export interface SessionLevelView {
-  focusSessionId: string;
-  title: string;
-  projectId: string;
-  projectName: string;
-  /** The ancestors above the focus session, outermost first; the focus is not a crumb. */
-  crumbs: readonly CrumbView[];
-  totals: readonly AmountView[];
-  nodes: readonly SessionNodeView[];
-  stepSemantics: string;
-}
-
-export function sessionLevel(snapshot: SessionSnapshot): SessionLevelView {
-  const focus = snapshot.breadcrumbs.find((crumb) => crumb.isFocus);
-  const share = cacheShare(snapshot.ownSummary);
-  return {
-    focusSessionId: snapshot.focusSessionId,
-    title: focus?.title ?? snapshot.focusSessionId,
-    projectId: snapshot.projectId,
-    projectName: snapshot.projectName,
-    crumbs: snapshot.breadcrumbs
-      .filter((crumb) => !crumb.isFocus)
-      .map((crumb) => ({ key: crumb.sessionId, sessionId: crumb.sessionId, title: crumb.title })),
-    totals: [
-      { label: "Own tokens", value: formatTokenCount(snapshot.ownSummary.total) },
-      { label: "Steps", value: formatExactCount(snapshot.ownSummary.stepCount) },
-      ...(share === undefined ? [] : [{ label: "Cache share", value: formatPercent(share) }]),
-      { label: "Subtree tokens", value: formatTokenCount(snapshot.treeTotals.total) },
-    ],
-    nodes: snapshot.nodes.map((node) => ({
-      key: node.sessionId,
-      sessionId: node.sessionId,
-      title: node.title,
-      depth: node.depth,
-      ...(node.agent === undefined ? {} : { agent: node.agent }),
-      tokens: formatTokenCount(node.ownTokens.total),
-      steps: pluralize(node.stepCount, "step"),
-      models: node.models.map((identity) => formatModelIdentity(identity)),
-      focus: node.sessionId === snapshot.focusSessionId,
-    })),
-    stepSemantics: snapshot.stepSemantics,
-  };
-}
-
-/**
- * One item of the recorded-activity list: an account card and the models it
- * names, or a card this read could not cover.
- *
- * `UsageActivitySnapshot` is per account, never per session: the payload says in
- * its own words that attribution to a session is deferred, so the list is
- * labelled as the range's activity and no share of it is charged to the session
- * the drilldown is showing.
- */
-export type ActivityItem =
-  | {
-      readonly kind: "card";
-      readonly key: string;
-      readonly label: string;
-      readonly note: string;
-      readonly tokens: string;
-      readonly cost: string;
-      readonly steps: string;
-      readonly open: boolean;
-      readonly models: readonly AmountView[];
-    }
-  | {
-      readonly kind: "missing";
-      readonly key: string;
-      readonly label: string;
-      readonly note: string;
-    };
-
-const NO_ACTIVITY_CARDS =
-  "No account card has activity to read in this range. Nothing was recorded, or no provider reported a card.";
-
-export function activityItems(
-  snapshot: UsageActivitySnapshot,
-  isOpen: (key: string) => boolean,
-): ActivityItem[] {
-  const items: ActivityItem[] = [];
-  for (const account of snapshot.accounts) {
-    if (account.state !== "recorded") {
-      items.push({
-        kind: "missing",
-        key: `missing|${account.accountKey}`,
-        label: resolveProviderPresentation(account.providerId).label,
-        note:
-          account.state === "not-recorded"
-            ? "Nothing OpenCode recorded can be scoped to this card."
-            : "The activity read did not cover this card.",
-      });
-      continue;
-    }
-    const key = `activity|${account.accountKey}`;
-    items.push({
-      kind: "card",
-      key,
-      label: resolveProviderPresentation(account.providerId).label,
-      note:
-        account.scope === "account"
-          ? "Recorded for this card, over the range."
-          : "Recorded for this provider, over the range: this card could not prove it was the only account.",
-      tokens: formatTokenCount(account.tokens.total),
-      cost: formatCostText(account.tokens),
-      steps: pluralize(account.stepCount, "step"),
-      open: isOpen(key),
-      models: (account.models ?? []).map((model) => ({
-        label: model.modelId,
-        value: formatCostText(model.tokens),
-      })),
-    });
-  }
-  return items;
-}
-
-/** What the activity list says instead of drawing nothing. */
-export function activityEmptyNote(snapshot: UsageActivitySnapshot | undefined): string | undefined {
-  if (snapshot === undefined || snapshot.accounts.length > 0) return undefined;
-  return NO_ACTIVITY_CARDS;
-}
-
 /* Temporal peaks ----------------------------------------------------------- */
 
 /** One line of a provider's peak/off-peak tooltip. */
-export interface TemporalLineView {
+interface TemporalLineView {
   key: string;
   label: string;
   state: string;
@@ -980,7 +578,7 @@ export interface TemporalChipView {
  * name only where the catalog had none
  * (`74e8fcfd:src/ui/components/temporal-status.tsx:49-53`).
  */
-export function temporalProviderIdentity(provider: TemporalProviderStatus): {
+function temporalProviderIdentity(provider: TemporalProviderStatus): {
   label: string;
   logoKey: string;
 } {

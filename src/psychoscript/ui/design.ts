@@ -131,76 +131,17 @@ export const PANEL_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
   scrollY: true,
 });
 
-/** The panel's masthead. */
-export const PANEL_HEAD: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 8,
-  align: "center",
-});
-
-/**
- * The topbar's stale mark and the retry beside it.
- *
- * v1.4.0 laid the two in one inline row that wrapped
- * (`74e8fcfd:src/native/native.css:557-562`), the mark's own line at the
- * header's muted size with a little padding around it (`styles.css:705-712`).
- */
-export const STALE_GROUP: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 6,
-  align: "center",
-  wrap: true,
-});
-
-/** The stale mark's line: muted, and only as wide as its words. */
-export const STALE_TEXT: UiTextProps = Object.freeze<UiTextProps>({
-  size: 11,
-  color: "text-weak",
-  px: 4,
-  py: 2,
-  wrap: true,
-});
-
-/**
- * The build-mismatch badge: 1.4.0's `qg-badge` capsule (`styles.css:2895-2905`).
- *
- * A bordered 999 px capsule with 2 px 6 px padding, the muted border and ink,
- * and 12 px tabular figures.
- */
-export const BUILD_BADGE: UiBoxProps = Object.freeze<UiBoxProps>({
-  align: "center",
-  gap: 4,
-  px: 6,
-  py: 2,
-  border: "border-weak",
-  radius: 999,
-});
-
-/** The badge's sentence: 1.4.0's 12 px muted text (`styles.css:2902-2904`). */
-export const BUILD_BADGE_TEXT: UiTextProps = Object.freeze<UiTextProps>({
-  size: 12,
-  color: "text-weak",
-  tabular: true,
-});
-
-/** A titled section inside the panel. */
+/** A titled section inside a settings page. */
 export const SECTION: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 6,
 });
 
-/** A section stack: the panel's own rhythm between two blocks. */
+/** A section stack: the page's own rhythm between two blocks. */
 export const STACK: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 12,
 });
 
-/** A card's own header row. */
-export const CARD_HEAD: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 6,
-  align: "center",
-  pad: 6,
-  radius: 6,
-  fill: "surface-1",
-});
-
-/** One row line: quota row, bucket or settings control. */
+/** One row line: a settings control, or the file's own summary. */
 export const LINE: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 8,
   align: "center",
@@ -209,26 +150,7 @@ export const LINE: UiBoxProps = Object.freeze<UiBoxProps>({
   minH: 26,
 });
 
-/** The same line when it takes a press. */
-export const PRESSABLE: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 8,
-  align: "center",
-  pad: 4,
-  radius: 5,
-  minH: 26,
-  cursor: "pointer",
-  hover: "surface-hover",
-  press: "surface-press",
-});
-
-/** A row's secondary detail, indented under it. */
-export const DETAIL: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 4,
-  pl: 14,
-  pb: 2,
-});
-
-/** A message the panel shows instead of a blank body. */
+/** A message the page shows instead of a blank body. */
 export const MESSAGE: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 6,
   pad: 8,

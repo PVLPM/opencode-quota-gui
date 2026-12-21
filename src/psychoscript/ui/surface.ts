@@ -36,7 +36,7 @@ const ZONE_MISSING =
  * schedules nothing here and owns no ticker, so a test moves time by moving the
  * reading. The strip needs no timer, so this interface carries none.
  */
-export interface SurfaceClock {
+interface SurfaceClock {
   now(): number;
 }
 
@@ -134,11 +134,11 @@ export interface Surface {
  * The redraw seam: the signal `ctx.CreateSignal()` makes, whose `Fire` adds one
  * to its version and asks the window to draw again.
  */
-export interface RedrawSignal {
+interface RedrawSignal {
   Fire(): void;
 }
 
-export interface SurfaceOptions {
+interface SurfaceOptions {
   readonly data: GuiData;
   readonly layout: LayoutService;
   readonly tabs: TabsService;
