@@ -28,6 +28,7 @@ import { TemporalStatusStrip } from "./components/temporal-status";
 import { createToaster, ToastRegion } from "./components/toast";
 import type { ActiveViewScope, ConnectionState, DashboardClient } from "./dashboard-client";
 import { onNavigate as onHostNavigate, takePendingNavigate } from "./embed/navigation";
+import { embedStaleLabel } from "./embed/panel-state";
 import { RANGE_LABELS, USAGE_RANGE_LABELS } from "./format";
 import { analyticsTabForRoute, viewScopeForRoute } from "./navigation-model";
 import { Icon, SegmentedControl, SegmentedControlItem, Tooltip } from "./opencode-ui";
@@ -277,22 +278,14 @@ export function App(props: {
    */
   const staleLabel = (): string | undefined => {
     if (props.embedded) {
-      if (connection() === "connecting") return "Connecting…";
-      if (connection() === "reconnecting") return "Reconnecting…";
-      if (settingsStale()) {
-        return settingsQuery.data() === undefined
-          ? "Display settings unavailable"
-          : "Display settings may be stale";
-      }
-      if (
-        connection() !== "live" ||
-        routeStale() ||
-        quotaQuery.error() !== undefined ||
-        healthError() !== undefined
-      ) {
-        return "Data may be stale";
-      }
-      return undefined;
+      return embedStaleLabel({
+        connection: connection(),
+        settingsLoaded: settingsQuery.data() !== undefined,
+        settingsStale: settingsStale(),
+        routeStale: routeStale(),
+        quotaFailed: quotaQuery.error() !== undefined,
+        healthFailed: healthError() !== undefined,
+      });
     }
     if (
       connection() !== "live" ||

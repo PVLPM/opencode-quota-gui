@@ -1,5 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { QuotaSnapshot, SettingsSnapshot } from "../src/contracts/dashboard.js";
+import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
+import { DEFAULT_RANGE_KEY } from "../src/contracts/ranges.js";
+import type { DashboardClient } from "../src/ui/dashboard-client.js";
+import { parseLocation } from "../src/ui/routing.js";
+import { settingsSnapshot } from "./fixtures/gui-ui-fixtures";
 
 /**
  * The page half of the bridge against a fake window half.
@@ -32,6 +38,9 @@ interface Loaded {
 }
 
 async function load(): Promise<Loaded> {
+  // The bridge keeps its queue in module state, so every transport test starts
+  // from a fresh copy of the two modules.
+  vi.resetModules();
   const bridge = await import("../src/ui/embed-bridge.js");
   const client = await import("../src/ui/dashboard-client.js");
   const relay = await import("../src/psychoscript/embed/relay.js");
@@ -73,7 +82,6 @@ function fakeWindowHalf(relay: RelayModule, answer: (method: string) => ServerRe
 }
 
 beforeEach(() => {
-  vi.resetModules();
   delete windowWithApi().opencode;
 });
 
@@ -517,5 +525,166 @@ describe("the embedded page's transport", () => {
     expect(error).toMatchObject({ code: "bad-request", status: 400, message: "Malformed request" });
     // Only the handshake was ever posted.
     expect(host.posted).toEqual([{ protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" }]);
+  });
+});
+
+/**
+ * The embedded app itself: the same `App` the browser mounts, with the one
+ * `embedded` prop set.
+ *
+ * Everything a test uses is imported after the file-level `vi.resetModules()`
+ * in the same generation, so the renderer, the reactive core and the app share
+ * one Solid instance; a statically imported `render` would be a second copy.
+ * The client is a fake: these tests are about what the app decides to read and
+ * where it goes, not about the transport, which the suite above covers against
+ * the real bridge.
+ */
+describe("the embedded app", () => {
+  interface AppModules {
+    render: typeof import("solid-js/web").render;
+    createComponent: typeof import("solid-js").createComponent;
+    App: typeof import("../src/ui/app.js").App;
+    navigation: typeof import("../src/ui/embed/navigation.js");
+  }
+
+  async function loadApp(): Promise<AppModules> {
+    // Sequential, not parallel: solid-js/web imports solid-js itself, and two
+    // concurrent loads of the same specifier can settle as two instances.
+    const web = await import("solid-js/web");
+    const solid = await import("solid-js");
+    const app = await import("../src/ui/app.js");
+    const navigation = await import("../src/ui/embed/navigation.js");
+    return {
+      render: web.render,
+      createComponent: solid.createComponent,
+      App: app.App,
+      navigation,
+    };
+  }
+
+  function quotaSnapshot(): QuotaSnapshot {
+    return {
+      generatedAtMs: 0,
+      stale: false,
+      timeZone: "UTC",
+      providers: { cards: [], enabledProviders: "auto", polledAtMs: 0 },
+    };
+  }
+
+  function fakeClient(overrides: Record<string, unknown> = {}): DashboardClient {
+    return {
+      connection: () => "live",
+      onConnectionChange: () => () => {},
+      subscribe: () => () => {},
+      setActiveView: async () => {},
+      health: vi.fn(async () => ({
+        app: "opencode-quota-gui",
+        contractVersion: DASHBOARD_CONTRACT_VERSION,
+        version: "1.5.0",
+        build: "abc1234",
+      })),
+      settings: vi.fn(async () => settingsSnapshot()),
+      quota: vi.fn(async () => quotaSnapshot()),
+      home: vi.fn(async () => quotaSnapshot()),
+      ...overrides,
+    } as unknown as DashboardClient;
+  }
+
+  /** How many times a mocked method was called. */
+  function calls(fn: unknown): number {
+    return (fn as { mock?: { calls: unknown[][] } }).mock?.calls.length ?? 0;
+  }
+
+  function mount(
+    modules: AppModules,
+    client: DashboardClient,
+  ): { target: HTMLElement; dispose: () => void } {
+    const target = document.createElement("div");
+    document.body.append(target);
+    const dispose = modules.render(
+      () =>
+        modules.createComponent(modules.App, {
+          client,
+          location: parseLocation("/quota", DEFAULT_RANGE_KEY),
+          embedded: true,
+        }),
+      target,
+    );
+    return { target, dispose };
+  }
+
+  /** The settings gear marks the route in the top bar. */
+  function settingsOpen(target: HTMLElement): boolean {
+    return target.querySelector('a[aria-label="Settings"][aria-current="page"]') !== null;
+  }
+
+  it("opens the route the window sent before the app mounted", async () => {
+    const modules = await loadApp();
+    modules.navigation.deliverNavigate("/settings");
+
+    const { target, dispose } = mount(modules, fakeClient());
+
+    expect(settingsOpen(target)).toBe(true);
+    dispose();
+  });
+
+  it("follows a route the window sends after mount", async () => {
+    const modules = await loadApp();
+    const { target, dispose } = mount(modules, fakeClient());
+    expect(settingsOpen(target)).toBe(false);
+
+    modules.navigation.deliverNavigate("/settings");
+
+    expect(settingsOpen(target)).toBe(true);
+    dispose();
+  });
+
+  it("waits for the first settings read before mounting Quota", async () => {
+    const modules = await loadApp();
+    let answerSettings: (value: SettingsSnapshot) => void = () => {};
+    const settings = new Promise<SettingsSnapshot>((resolve) => {
+      answerSettings = resolve;
+    });
+    const client = fakeClient({ settings: vi.fn(() => settings) });
+
+    const { target, dispose } = mount(modules, client);
+    // The loader is drawn, and no card read starts from synthesized defaults.
+    expect(target.querySelector('[aria-label="Loading providers"]')).not.toBeNull();
+    expect(calls(client.quota)).toBe(0);
+
+    answerSettings(settingsSnapshot());
+    // The Quota route replaces the loader only once a real payload exists...
+    await vi.waitFor(() =>
+      expect(target.querySelector('[aria-label="Loading providers"]')).toBeNull(),
+    );
+    // ...and then performs its own read.
+    await vi.waitFor(() => expect(calls(client.quota)).toBeGreaterThan(0));
+    dispose();
+  });
+
+  it("re-runs settings, health and the active route from Retry", async () => {
+    const modules = await loadApp();
+    const health = vi.fn(async () => {
+      throw new Error("no answer");
+    });
+    const client = fakeClient({ health });
+    const { target, dispose } = mount(modules, client);
+
+    // A failed health read is a stale panel with a keyboard-reachable retry.
+    await vi.waitFor(() => expect(target.querySelector(".qg-stale__retry")).not.toBeNull());
+    const before = {
+      settings: calls(client.settings),
+      quota: calls(client.quota),
+      health: calls(health),
+    };
+
+    target.querySelector<HTMLButtonElement>(".qg-stale__retry")?.click();
+
+    await vi.waitFor(() => {
+      expect(calls(client.settings)).toBe(before.settings + 1);
+      expect(calls(health)).toBe(before.health + 1);
+      expect(calls(client.quota)).toBeGreaterThan(before.quota);
+    });
+    dispose();
   });
 });
