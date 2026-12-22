@@ -33,7 +33,12 @@ const SLOT_ID = "session-quota";
  * asks it for the host instead of holding one of its own.
  */
 export interface DashboardDialog {
-  /** The dialog's host, created on first open; absent without an `Embeds` service. */
+  /**
+   * The dialog's host, or nothing before its first open and after a dismiss.
+   *
+   * A read only: the render draws what the entry holds, and creating a host
+   * from a frame would leave a hidden embed behind that nothing closes.
+   */
   embed(): EmbedHost | undefined;
   /** Releases the host when the dialog is dismissed. */
   close(): void;

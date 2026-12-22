@@ -541,6 +541,40 @@ describe("the Psychoscript window entry", () => {
     }
   });
 
+  it("draws a frame after the dialog's dismiss without recreating its host", async () => {
+    vi.useFakeTimers();
+    try {
+      stubTaskHost();
+      const window = createWindow();
+      window.setup();
+
+      // The panel's host is the one the window keeps.
+      window.panels[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      const tree = window.settingsPages[0].render(RENDER_VIEW, {});
+      firstButton(tree)?.onPress?.();
+      window.dialogs[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.embeds.created).toHaveLength(2);
+
+      window.dialogs[0].onDismiss?.();
+      // A frame drawn after the dismiss only reads the released host: nothing
+      // is created behind the closed dialog.
+      window.dialogs[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.embeds.created).toHaveLength(2);
+
+      // And the fan-out list holds only the panel's host, which hears this.
+      window.invalidated.emit(
+        serverEvent(INVALIDATED_EVENT_TYPE, { topic: "quota.changed", at: 5 }),
+      );
+      expect(window.embeds.posted.map((message) => message.id)).toEqual(["embed-1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("reaches both embedded dashboards with one invalidation while both are open", async () => {
     vi.useFakeTimers();
     try {

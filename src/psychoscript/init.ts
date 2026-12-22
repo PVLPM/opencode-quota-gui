@@ -163,7 +163,10 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   // as an argument: no host service answers the same question, and the pill
   // that draws it must read the one runtime the events were delivered to.
   registerContributions(ctx, surface, data.cacheObserver.runtime, {
-    embed: () => dashboardDialogEmbed(),
+    // A read, never a create: a frame drawn after a dismiss must not leave a
+    // hidden embed behind that nothing closes. Only `openDashboardDialog`
+    // creates the host.
+    embed: () => dialogEmbed,
     close: () => closeDashboardDialog(),
   });
 
