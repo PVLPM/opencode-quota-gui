@@ -54,14 +54,16 @@ import { type DashboardRpcRequest, type DataReadMethod, requestOptions } from ".
  * Every method the embedded page may ask for.
  *
  * It is the read/write surface of `DashboardDataSource`
- * (`src/contracts/dashboard.ts:920-963`), which is what the page calls: one
- * method per member, with the same input. The three members it leaves out are
- * window-level, not page-level: `watch` is held by the window for its whole life
+ * (`src/contracts/dashboard.ts:920-963`) plus `diagnostics`, the one-shot
+ * server-facts read behind the settings page's "Copy diagnostics": one method
+ * per member, with the same input. The members it leaves out are window-level
+ * or native-only: `watch` is held by the window for its whole life
  * (`../data/index.ts:313-315`), `subscribe` is pushed to the page as events, and
- * `diagnostics`/`cacheObserverHistory` are read by the native panel alone.
+ * `cacheObserverHistory` is read by the native panel alone.
  */
 export const RELAY_METHODS: readonly DataReadMethod[] = [
   "health",
+  "diagnostics",
   "quota",
   "usage",
   "usageActivity",

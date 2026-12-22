@@ -6,7 +6,6 @@ import {
   type QuotaSnapshot,
   type SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
-import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
 import { DEFAULT_RANGE_KEY } from "../src/contracts/ranges.js";
 import { App } from "../src/ui/app.js";
 import type { ConnectionState, DashboardClient } from "../src/ui/dashboard-client.js";
@@ -244,29 +243,60 @@ describe("the embedded app", () => {
     expect(target.textContent).not.toContain("Web dashboard");
   });
 
-  it("copies diagnostics with the host version the window sent", async () => {
+  it("copies the server's facts, with OpenCode's version and never a plugin version labelled as the host's", async () => {
     const writeText = vi.fn(async (_text: string) => {});
     Object.defineProperty(navigator, "clipboard", {
       configurable: true,
       value: { writeText },
     });
     try {
-      const target = mount(fakeClient(), { path: "/settings" });
+      const diagnostics = vi.fn(async () => ({
+        app: "opencode-quota-gui" as const,
+        contractVersion: DASHBOARD_CONTRACT_VERSION,
+        version: "1.5.0",
+        build: "abc1234",
+        runtime: { platform: "win32", hostVersion: "2.6.6", loadMode: "package" as const },
+        analyticsWorker: "ready" as const,
+      }));
+      const target = mount(fakeClient({ diagnostics }), { path: "/settings" });
       await vi.waitFor(() =>
         expect(target.querySelector('button[aria-label="Copy diagnostics"]')).not.toBeNull(),
       );
 
-      // The window answers the page's ready with its own version; the copied
-      // text carries it, and the page cannot know it any other way.
-      window.dispatchEvent(
-        new CustomEvent("opencode:message", {
-          detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "host", version: "2.6.6" },
-        }),
-      );
       target.querySelector<HTMLButtonElement>('button[aria-label="Copy diagnostics"]')?.click();
 
       await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
-      expect(writeText.mock.calls[0]?.[0]).toContain("Host version: 2.6.6");
+      const text = writeText.mock.calls[0]?.[0] ?? "";
+      expect(diagnostics).toHaveBeenCalledOnce();
+      expect(text).toContain("Server build: 1.5.0 (abc1234)");
+      expect(text).toContain("OpenCode 2.6.6");
+      // OpenCode's version appears once, and no line calls a plugin version the host's.
+      expect(text.match(/2\.6\.6/gu)).toHaveLength(1);
+      expect(text).not.toContain("Host version:");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
+  });
+
+  it("still copies the other sections when the diagnostics read rejects", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const diagnostics = vi.fn(async () => {
+        throw new Error("no server facts");
+      });
+      const target = mount(fakeClient({ diagnostics }), { path: "/settings" });
+      await vi.waitFor(() => expect(target.querySelector(".qg-settings")).not.toBeNull());
+
+      target.querySelector<HTMLButtonElement>('button[aria-label="Copy diagnostics"]')?.click();
+
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+      const text = writeText.mock.calls[0]?.[0] ?? "";
+      expect(text).toContain("Server facts: unavailable");
+      expect(text).toContain("Usage imports: Claude Code off, Codex off");
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }

@@ -109,12 +109,27 @@ describe("the embedded dashboard's relay", () => {
       // A method this plugin does not declare cannot be answered by the host at all.
       expect(declared).toContain(method);
     }
-    // The four the relay withholds are window-level, not page-level: the page
-    // never asks for itself, and the window holds the watch.
+    // The settings page's diagnostics read is page-level now.
+    expect(RELAY_METHODS).toContain("diagnostics");
+    // What the relay withholds is window-level or native-only: the page never
+    // asks for itself, the window holds the watch, and the cache observer
+    // history is the native panel's.
     expect(RELAY_METHODS).not.toContain("watch");
-    expect(RELAY_METHODS).not.toContain("diagnostics");
     expect(RELAY_METHODS).not.toContain("cacheObserverHistory");
     expect(RELAY_METHODS).not.toContain("embedDocument");
+  });
+
+  it("relays the settings page's diagnostics read under its own method", async () => {
+    const facts = { app: "opencode-quota-gui", contractVersion: 2 };
+    const fake = fakeRequest(output(facts));
+    const sink = relayed();
+    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+
+    relay.receive(request("facts", "diagnostics", {}));
+    const answer = await takeResponse(sink);
+
+    expect(fake.calls[0]).toMatchObject({ method: "diagnostics", input: {} });
+    expect(answer.body).toEqual(facts);
   });
 
   it("answers each request under the id it carried, in the order the host answered", async () => {

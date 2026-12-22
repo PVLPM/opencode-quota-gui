@@ -18,6 +18,7 @@ import type {
   CostedTokens,
   DashboardDataSource,
   DashboardEvent,
+  DashboardServerFacts,
   HomeSnapshot,
   ImportPreview,
   JsonValue,
@@ -81,6 +82,7 @@ import {
   type UsageSource,
   type UsageWindowSeries,
 } from "../contracts/usage";
+import { projectNativeSettingsCopyDiagnostics } from "./embed/settings-copy-diagnostics";
 
 /**
  * Browser-side HTTP data source (design spec §5.1, §5.3; R37).
@@ -2360,6 +2362,12 @@ export type ActiveViewScope = "quota" | "analytics";
 export interface DashboardClient extends DashboardDataSource {
   /** Optional for older injected clients; failure must not block the read UI. */
   setActiveView?(scope: ActiveViewScope): Promise<void>;
+  /**
+   * Server-side debug facts for "Copy diagnostics". A one-shot read outside the
+   * connection lifecycle: a failure is reported to the caller and never changes
+   * the transport state or the product data on screen.
+   */
+  diagnostics(): Promise<DashboardServerFacts>;
   /** SSE transport state; `live` means the stream is open. */
   connection(): ConnectionState;
   /** Observes transport state; returns an unsubscribe function. */
@@ -2381,6 +2389,23 @@ export interface DashboardClientOptions {
   fetchImpl?: typeof fetch;
   eventSourceFactory?: (url: string) => EventSource;
   onConnectionChange?: (state: ConnectionState) => void;
+}
+
+/**
+ * Decodes `DashboardServerFacts`.
+ *
+ * The settings copy already owns the one projection that revalidates this
+ * closed DTO field by field, so the client reuses it instead of carrying a
+ * second decoder; the copy formatter validates again at the clipboard.
+ */
+function readServerFacts(value: JsonValue, endpoint: string): DashboardServerFacts {
+  const facts = projectNativeSettingsCopyDiagnostics({
+    // The value is the transport's raw JSON; the projection revalidates every
+    // field, so the cast only satisfies the input's declared (closed) shape.
+    server: value as unknown as DashboardServerFacts,
+  }).server;
+  if (facts === undefined || facts === "unavailable") throw faulty(endpoint, "not server facts");
+  return facts;
 }
 
 export function createHttpDashboardClient(options: DashboardClientOptions = {}): DashboardClient {
@@ -2446,6 +2471,11 @@ export function createHttpDashboardClient(options: DashboardClientOptions = {}):
         ...(version === undefined ? {} : { version }),
         ...(build === undefined ? {} : { build }),
       };
+    },
+
+    async diagnostics() {
+      const endpoint = "/api/v1/diagnostics";
+      return readServerFacts(await request(endpoint), endpoint);
     },
 
     async quota(input) {

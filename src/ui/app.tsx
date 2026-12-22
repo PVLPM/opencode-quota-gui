@@ -18,7 +18,6 @@ import {
   type QuotaSnapshot,
   type SettingsSnapshot,
 } from "../contracts/dashboard";
-import { EMBED_BRIDGE_PROTOCOL } from "../contracts/embed-bridge-protocol";
 import { isRangeKey, RANGE_KEYS, type RangeKey } from "../contracts/ranges";
 import { isUsageRangeKey, USAGE_RANGE_KEYS, type UsageRangeKey } from "../contracts/usage";
 import { createAnalyticsPresentationStore } from "./analytics-cache";
@@ -136,8 +135,6 @@ export function App(props: {
   const [location, setLocation] = createSignal<Location>(props.location ?? initialLocation());
   const [connection, setConnection] = createSignal<ConnectionState>(props.client.connection());
   const [navTooltip, setNavTooltip] = createSignal<"home" | "analytics" | "settings" | undefined>();
-  /** The window half's own version, from its `host` bridge message. */
-  const [hostVersion, setHostVersion] = createSignal<string | undefined>();
   const [diagnosticsCopied, setDiagnosticsCopied] = createSignal(false);
   const [health, setHealth] = createSignal<DashboardHealth | undefined>(undefined);
   const [healthError, setHealthError] = createSignal<unknown>();
@@ -270,19 +267,6 @@ export function App(props: {
     const queued = takePendingNavigate();
     if (queued !== undefined) navigate(queued);
     onCleanup(onHostNavigate(navigate));
-    // The window half is the only source of the host's version: the page cannot
-    // read the installed package. It answers `ready` with one `host` message,
-    // which the transport drops like any kind it does not carry, so the page's
-    // own settings view listens for it here.
-    const onHostMessage = (event: Event): void => {
-      const detail = (event as CustomEvent<unknown>).detail;
-      if (typeof detail !== "object" || detail === null) return;
-      const message = detail as { protocol?: unknown; kind?: unknown; version?: unknown };
-      if (message.protocol !== EMBED_BRIDGE_PROTOCOL || message.kind !== "host") return;
-      if (typeof message.version === "string") setHostVersion(message.version);
-    };
-    window.addEventListener("opencode:message", onHostMessage);
-    onCleanup(() => window.removeEventListener("opencode:message", onHostMessage));
   }
 
   /** True when the settings payload is failed or older than the last reconnect. */
@@ -366,9 +350,10 @@ export function App(props: {
   /**
    * 1.4.0's About action: copy a privacy-safe diagnostics summary.
    *
-   * The server facts are not readable from this page - the embed relay exposes
-   * no `diagnostics` method - so no server section is printed. The host version
-   * is the one the window sent over the bridge, and is copied once it has.
+   * Server facts are read on demand through the bridge and never cached, so a
+   * copy always reports the build, runtime (OpenCode's own version included)
+   * and store facts the server has right now. A failed read keeps every other
+   * section and says the server facts are unavailable.
    */
   function copyDiagnostics(): void {
     setDiagnosticsCopied(false);
@@ -378,13 +363,12 @@ export function App(props: {
     void copySettingsDiagnostics(
       () =>
         settingsDiagnosticsWithServerFacts(
-          undefined,
+          () => props.client.diagnostics(),
           homeSnapshot(),
           settingsQuery.data(),
           settingsPageStale(),
           {
             appVersion,
-            hostVersion: hostVersion(),
             build,
             dashboardContractVersion: DASHBOARD_CONTRACT_VERSION,
             quotaUnavailable: homeSnapshot() === undefined && quotaStale(),

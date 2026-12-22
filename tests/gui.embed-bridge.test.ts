@@ -19,6 +19,7 @@ import { bridgeCallFor, hasEmbedBridge } from "../src/ui/embed-bridge.js";
 describe("the embedded dashboard's request mapping", () => {
   it("maps every read the client makes to the method of the same name", () => {
     expect(bridgeCallFor("/api/v1/health")).toEqual({ method: "health", input: {} });
+    expect(bridgeCallFor("/api/v1/diagnostics")).toEqual({ method: "diagnostics", input: {} });
     expect(bridgeCallFor("/api/v1/quota")).toEqual({ method: "quota", input: {} });
     expect(bridgeCallFor("/api/v1/usage?range=7d")).toEqual({
       method: "usage",

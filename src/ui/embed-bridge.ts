@@ -137,6 +137,8 @@ export function bridgeCallFor(url: string, init?: RequestInit): BridgeCall | und
     switch (path) {
       case "/api/v1/health":
         return { method: "health", input: {} };
+      case "/api/v1/diagnostics":
+        return { method: "diagnostics", input: {} };
       case "/api/v1/quota":
         return { method: "quota", input: {} };
       case "/api/v1/usage":
