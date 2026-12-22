@@ -101,6 +101,12 @@ export function buildEmbedDocument(root, identity) {
     .replace(STYLESHEET_LINK, () => `<style>\n${css}\n</style>`)
     .replace(SCRIPT_TAG, () => `<script type="module">\n${js}\n</script>`);
 
+  // The runtime refuses a document whose identity meta is absent, so a build
+  // that silently failed to inject it must fail here, where the cause is named.
+  if (!document.includes(meta)) {
+    throw new Error(`${indexFile} has no head to write the build identity into`);
+  }
+
   const bytes = Buffer.byteLength(document, "utf8");
   if (bytes > HOST_MAX_INLINE_HTML_BYTES) {
     throw new Error(

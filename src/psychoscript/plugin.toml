@@ -1,6 +1,6 @@
 id = "opencode-quota-gui"
 name = "Quota & Usage"
-version = "1.4.0"
+version = "1.5.0"
 contract = "1.22"
 description = "Quota, token usage, and provider limits inside OpenCode Desktop."
 capabilities = ["server-rpc", "embeds"]

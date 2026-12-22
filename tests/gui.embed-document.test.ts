@@ -75,12 +75,15 @@ describe("the embedded page", () => {
     expect(document).toContain("opencode:message");
     expect(document).toContain("<style>");
     // Provider marks travel as data URIs: an embed has no `/assets` to fetch,
-    // and every mark the package ships is carried.
-    expect(document).toContain("data:image/svg+xml;base64,");
+    // and every mark the package ships is carried exactly as its file reads.
     const marks = readdirSync(logoDir, { withFileTypes: true }).filter(
       (entry) => entry.isFile() && entry.name.endsWith(".svg"),
-    ).length;
-    expect(count(document, "data:image/svg+xml;base64,")).toBeGreaterThanOrEqual(marks);
+    );
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) {
+      const bytes = readFileSync(path.join(logoDir, mark.name));
+      expect(document).toContain(`data:image/svg+xml;base64,${bytes.toString("base64")}`);
+    }
     // KaTeX's stylesheet and fonts are omitted: the dashboard draws no math.
     expect(document.toLowerCase()).not.toContain("katex");
     expect(document).not.toMatch(/\/assets\/[A-Za-z0-9_-]+\.(?:woff2?|ttf)/u);

@@ -8092,7 +8092,9 @@ describe("styles and dependency boundaries", () => {
     expect(styles).toMatch(
       /\.sr-only\s*\{[^}]*position: absolute;[^}]*width: 1px;[^}]*height: 1px;[^}]*overflow: hidden;/s,
     );
-    expect(styles).toContain("prefers-color-scheme: dark");
+    // Chart inks follow the page's own scheme attribute, never the OS.
+    expect(styles).toContain('[data-color-scheme="dark"]');
+    expect(styles).not.toContain("prefers-color-scheme");
     expect(styles).toContain("prefers-reduced-motion");
     for (const token of ["input", "cache-read", "cache-write", "output", "reasoning"]) {
       expect(styles).toContain(`--qg-token-${token}:`);
