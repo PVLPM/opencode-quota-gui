@@ -12,7 +12,11 @@
 
 import { orderCardsByPreference } from "../../contracts/card-order.js";
 import { isCardHidden, isPresentationDuplicate } from "../../contracts/card-visibility.js";
-import type { ProviderCard, QuotaCardRow } from "../../contracts/dashboard.js";
+import type {
+  PrimaryQuotaWindowSlot,
+  ProviderCard,
+  QuotaCardRow,
+} from "../../contracts/dashboard.js";
 import { orderRowsByPreference } from "../../contracts/row-order.js";
 import { effectiveHiddenRowIds } from "../../contracts/row-visibility.js";
 import type { TemporalProviderStatus, TemporalStatusSnapshot } from "../../contracts/temporal.js";
@@ -28,11 +32,7 @@ import {
   rowPercent,
   rowValueText,
 } from "../../ui/quota-semantics.js";
-import {
-  formatTemporalCountdown,
-  temporalModelPhaseLabel,
-  temporalPhaseLabel,
-} from "../../ui/temporal-format.js";
+import { formatTemporalCountdown } from "../../ui/temporal-format.js";
 import type { ReadFailure } from "../data/rpc.js";
 import type { Severity } from "./design.js";
 import { clampRingPercent } from "./percent.js";
@@ -69,6 +69,8 @@ interface CardView {
 /** One concentric primary window, for the session header's rings. */
 interface RingView {
   rowId: string;
+  /** The server's ring track: 0 outer, 1 middle, 2 inner. */
+  slot: PrimaryQuotaWindowSlot;
   label: string;
   percent: number;
   severity: Severity;
@@ -84,6 +86,12 @@ interface DetailView {
   severity: Severity;
   countdown?: string;
 }
+
+/**
+ * A provider's pricing peak, as its mark's dot shows it: inside Peak now, or a
+ * Peak starting within the hour. Nothing at all outside those two.
+ */
+export type HeaderPeak = "now" | "soon";
 
 /** One provider's mark in the session header. */
 export interface TokenView {
@@ -102,6 +110,8 @@ export interface TokenView {
   ariaLabel: string;
   /** The worst band among its rings, so the mark carries the state. */
   severity: Severity;
+  /** The provider's pricing peak, when the temporal answer proves one. */
+  peak?: HeaderPeak;
 }
 
 /** A provider's mark name: its catalog logo key, else the neutral fallback. */
@@ -138,6 +148,8 @@ interface QuotaCardsSource {
    * which is what a hand-built source in a test is.
    */
   readonly stale?: boolean;
+  /** The pricing schedule the answer evaluated, for a mark's peak dot. */
+  readonly temporal?: TemporalStatusSnapshot;
 }
 
 /** The cards a surface lists: duplicates and hidden ones removed, then ordered. */
@@ -265,6 +277,66 @@ export function quotaCards(
   });
 }
 
+function isRingSlot(value: number): value is PrimaryQuotaWindowSlot {
+  return value === 0 || value === 1 || value === 2;
+}
+
+/** The accessible peak copy: the dot has no words of its own. */
+function peakAriaLabel(peak: HeaderPeak): string {
+  return peak === "now" ? "Peak now" : "Peak within an hour";
+}
+
+/**
+ * A card's rings, on the tracks the server packed.
+ *
+ * Membership comes only from the server's references: each names an existing
+ * allowance row and its packed `slot` (0 outer, 1 middle, 2 inner), and the
+ * client never decides from a label, an ordinal or current utilization that a
+ * percentage is a plan window. References are read in slot order, and a
+ * reference the user hid, one naming a row this card no longer reports, and a
+ * malformed one (out-of-range slot, repeated row or slot) holds no track: the
+ * surviving rings keep the server's own slots rather than being re-packed by
+ * array order.
+ */
+function primaryRings(
+  card: ProviderCard,
+  rows: readonly QuotaCardRow[],
+  preferences: DisplayPreferences,
+): RingView[] {
+  const references = card.primaryQuotaWindows;
+  if (references === undefined || references.length === 0) return [];
+  const rings: RingView[] = [];
+  const seenRows = new Set<string>();
+  const seenSlots = new Set<PrimaryQuotaWindowSlot>();
+  for (const reference of [...references].sort((left, right) => left.slot - right.slot)) {
+    // Claim both identities before resolution: a malformed duplicate cannot
+    // steal another reference's place in the server's ring order.
+    if (
+      !isRingSlot(reference.slot) ||
+      seenRows.has(reference.rowId) ||
+      seenSlots.has(reference.slot)
+    ) {
+      continue;
+    }
+    seenRows.add(reference.rowId);
+    seenSlots.add(reference.slot);
+    const row = rows.find((candidate) => candidate.rowId === reference.rowId);
+    if (row === undefined) continue;
+    const percent = rowPercent(row, preferences);
+    if (percent === undefined) continue;
+    rings.push({
+      rowId: row.rowId,
+      slot: reference.slot,
+      label: row.label,
+      percent,
+      severity: quotaSeverity(quotaUsedPercent(row)),
+      valueText: rowValueText(row, preferences),
+      ...(row.countdown === undefined ? {} : { countdown: row.countdown }),
+    });
+  }
+  return rings;
+}
+
 /**
  * The session header's marks: one per visible card.
  *
@@ -292,6 +364,7 @@ export function headerTokens(
   failure?: ReadFailure,
 ): TokenView[] {
   if (failure !== undefined || snapshot.stale === true) return [];
+  const temporal = snapshot.temporal;
   const tokens: TokenView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
     if (card.stale === true || card.errors.length > 0) continue;
@@ -303,36 +376,32 @@ export function headerTokens(
       severity: quotaSeverity(quotaUsedPercent(row)),
       ...(row.countdown === undefined ? {} : { countdown: row.countdown }),
     }));
-    const rings: RingView[] = [];
-    for (const reference of card.primaryQuotaWindows ?? []) {
-      const row = rows.find((candidate) => candidate.rowId === reference.rowId);
-      if (row === undefined) continue;
-      const percent = rowPercent(row, preferences);
-      if (percent === undefined) continue;
-      rings.push({
-        rowId: row.rowId,
-        label: row.label,
-        percent,
-        severity: quotaSeverity(quotaUsedPercent(row)),
-        valueText: rowValueText(row, preferences),
-        ...(row.countdown === undefined ? {} : { countdown: row.countdown }),
-      });
-    }
+    const rings = primaryRings(card, rows, preferences);
+    const peak =
+      temporal === undefined
+        ? undefined
+        : peakState(
+            temporalProvider(temporal, card.providerId),
+            temporal.generatedAtMs,
+            preferences.temporalProviderOverrides,
+          );
     const providerLabel = displayName(card);
     const spoken =
       rings.length > 0
         ? `${providerLabel}: ${rings.map((ring) => `${ring.label} ${formatPercent(ring.percent)}`).join(", ")}`
         : `${providerLabel}: ${details[0]?.valueText ?? "open quota"}`;
-    tokens.push({
+    const token: TokenView = {
       key: card.cardId,
       providerId: card.providerId,
       providerLabel,
       logoKey: logoFor(card.providerId),
       rings,
       details: rings.length > 0 ? rings.map(toDetail) : details,
-      ariaLabel: spoken,
+      ariaLabel: peak === undefined ? spoken : `${spoken}. ${peakAriaLabel(peak.peak)}`,
       severity: worstSeverity(rings.length > 0 ? rings : details),
-    });
+    };
+    if (peak !== undefined) token.peak = peak.peak;
+    tokens.push(token);
   }
   return tokens;
 }
@@ -391,6 +460,8 @@ export interface PreviewCardView {
   accountLabel?: string;
   /** "Peak now" or "Peak in 42m"; nothing at all outside a Peak. */
   peakText?: string;
+  /** The band the peak text stands for, so its ink follows the state. */
+  peak?: HeaderPeak;
   rows: readonly PreviewRowView[];
 }
 
@@ -405,31 +476,38 @@ function temporalProvider(
   return status?.providers.find((provider) => provider.providerId === providerId);
 }
 
+/** A provider's peak state, and the instant it begins when that is still ahead. */
+export interface PeakState {
+  peak: HeaderPeak;
+  /** The transition's instant, only when `peak` is `"soon"`. */
+  atMs?: number;
+}
+
 /**
- * The peak text beside a card's name, from the same temporal answer the strip's
+ * The peak state beside a card's name, from the same temporal answer the strip's
  * chips read — never from a clock this module re-evaluates.
  *
- * v1.4.0 derived this text itself: "Peak now" when any relevant model was in
- * Peak, and "Peak in Nm" when the earliest transition into Peak was within the
- * hour (`74e8fcfd:src/native/session-header-model.ts:286-301`, `574-588`), with
- * no off-peak commentary. The window's VM has no schedule evaluator and the
- * payload already carries the server's own evaluation of the pinned schedule, so
- * the two facts are read instead of re-derived: the phase the server evaluated
- * at `generatedAtMs` says "Peak now", and the transitions it names supply the
+ * v1.4.0 derived this itself: a Peak when any relevant model was in Peak, and a
+ * soon Peak when the earliest transition into one was within the hour
+ * (`74e8fcfd:src/native/session-header-model.ts:286-301`, `574-588`), with no
+ * off-peak commentary. The window's VM has no schedule evaluator and the payload
+ * already carries the server's own evaluation of the pinned schedule, so the two
+ * facts are read instead of re-derived: the phase the server evaluated at
+ * `generatedAtMs` says Peak now, and the transitions it names supply the
  * countdown, measured from that same instant rather than from whenever this
  * frame was drawn. A transition the answer has already passed is a Peak that has
- * begun, so it says "Peak now" too rather than counting down to a moment in the
- * past. A provider the settings file overrides off keeps no text, exactly as
- * v1.4.0 dropped its peak on the same switch.
+ * begun, so it says Peak now too rather than counting down to a moment in the
+ * past. A provider the settings file switches off has no state at all, exactly
+ * as v1.4.0 dropped its peak on the same switch.
  */
-export function previewPeakText(
+export function peakState(
   provider: TemporalProviderStatus | undefined,
   generatedAtMs: number,
   overrides: Readonly<Record<string, boolean>> | undefined,
-): string | undefined {
+): PeakState | undefined {
   if (provider === undefined) return undefined;
   if (overrides?.[provider.providerId] === false) return undefined;
-  if (provider.phase === "peak") return "Peak now";
+  if (provider.phase === "peak") return { peak: "now" };
   let soonest: number | undefined;
   for (const model of provider.models) {
     const atMs = model.nextChangeAtMs;
@@ -439,17 +517,32 @@ export function previewPeakText(
     // once the stored target has passed, calling it Peak now is truer than
     // printing nothing, which is what v1.4.0 did
     // (`74e8fcfd:src/native/session-header-model.ts:573-588`).
-    if (delta <= 0) return "Peak now";
+    if (delta <= 0) return { peak: "now" };
     if (delta > PEAK_SOON_WINDOW_MS) continue;
     if (soonest === undefined || atMs < soonest) soonest = atMs;
   }
-  if (soonest !== undefined) return `Peak in ${formatTemporalCountdown(generatedAtMs, soonest)}`;
-  // No off-peak commentary, ever: v1.4.0 printed this text only for a Peak the
-  // schedule was in or one within the hour
-  // (`74e8fcfd:src/native/session-header-model.ts:573-588`), so a provider that
-  // is off-peak, mixed or unresolved keeps no text here and says its phase in
-  // the strip's own chip instead.
-  return undefined;
+  return soonest === undefined ? undefined : { peak: "soon", atMs: soonest };
+}
+
+/** The words a peak state gets: none at all off-peak. */
+export function peakText(state: PeakState | undefined, generatedAtMs: number): string | undefined {
+  if (state === undefined) return undefined;
+  if (state.peak === "now" || state.atMs === undefined) return "Peak now";
+  return `Peak in ${formatTemporalCountdown(generatedAtMs, state.atMs)}`;
+}
+
+/**
+ * The peak text of one provider, from the payload's own evaluation.
+ *
+ * Kept as the provider-in, text-out form the preview tests pin; `headerTokens`
+ * reads the same `peakState` for the mark's dot.
+ */
+export function previewPeakText(
+  provider: TemporalProviderStatus | undefined,
+  generatedAtMs: number,
+  overrides: Readonly<Record<string, boolean>> | undefined,
+): string | undefined {
+  return peakText(peakState(provider, generatedAtMs, overrides), generatedAtMs);
 }
 
 /**
@@ -528,97 +621,18 @@ export function previewCards(
     ) {
       view.accountLabel = inlineAccountLabel(providerLabel, account);
     }
-    const peakText =
+    const peak =
       temporal === undefined
         ? undefined
-        : previewPeakText(
+        : peakState(
             temporalProvider(temporal, card.providerId),
             temporal.generatedAtMs,
             preferences.temporalProviderOverrides,
           );
-    if (peakText !== undefined) view.peakText = peakText;
+    const text = peakText(peak, temporal?.generatedAtMs ?? 0);
+    if (text !== undefined) view.peakText = text;
+    if (peak !== undefined) view.peak = peak.peak;
     cards.push(view);
   }
   return cards;
-}
-
-/* Temporal peaks ----------------------------------------------------------- */
-
-/** One line of a provider's peak/off-peak tooltip. */
-interface TemporalLineView {
-  key: string;
-  label: string;
-  state: string;
-  /** When this model next changes phase, in the window's own words. */
-  change?: string;
-}
-
-/**
- * One provider's live peak/off-peak state, as the session header's strip shows
- * it.
- *
- * The phase and each model's state are the server's own evaluation of the pinned
- * schedule at the poll it shipped with: this module reads them, it never
- * re-derives a window from a clock. The next change is the transition the
- * payload names, formatted by the caller's clock.
- */
-export interface TemporalChipView {
-  key: string;
-  providerId: string;
-  label: string;
-  phase: string;
-  ariaLabel: string;
-  lines: readonly TemporalLineView[];
-}
-
-/**
- * A provider's own name and mark, as every peak/off-peak surface draws them.
- *
- * v1.4.0 resolved the mark through its provider catalog and kept the payload's
- * name only where the catalog had none
- * (`74e8fcfd:src/ui/components/temporal-status.tsx:49-53`).
- */
-function temporalProviderIdentity(provider: TemporalProviderStatus): {
-  label: string;
-  logoKey: string;
-} {
-  const presentation = resolveProviderPresentation(provider.providerId);
-  return {
-    label: presentation.label === provider.providerId ? provider.providerLabel : presentation.label,
-    logoKey: presentation.logoKey,
-  };
-}
-
-export function temporalChips(
-  status: TemporalStatusSnapshot | undefined,
-  overrides: Readonly<Record<string, boolean>> | undefined,
-  clock: (ms: number) => string,
-): TemporalChipView[] {
-  if (status === undefined) return [];
-  const chips: TemporalChipView[] = [];
-  for (const provider of status.providers) {
-    // Discovery decides the default; an explicit visibility override wins, the
-    // way the old dashboard's own switch did.
-    const override = overrides?.[provider.providerId];
-    if (typeof override === "boolean" ? !override : !provider.discovered) continue;
-    const { label } = temporalProviderIdentity(provider);
-    const phase = temporalPhaseLabel(provider.phase);
-    const lines = provider.models.map((model) => ({
-      key: model.modelId,
-      label: model.modelId,
-      state: temporalModelPhaseLabel(model.state),
-      ...(model.nextChangeAtMs === undefined ? {} : { change: clock(model.nextChangeAtMs) }),
-    }));
-    chips.push({
-      key: `temporal|${provider.providerId}`,
-      providerId: provider.providerId,
-      label,
-      phase,
-      ariaLabel: `${label}: ${phase.toLowerCase()} pricing${
-        lines.length === 0 ? "" : `, ${lines.length} ${lines.length === 1 ? "model" : "models"}`
-      }`,
-      lines,
-    });
-  }
-  return chips;
 }
