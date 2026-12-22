@@ -16,9 +16,11 @@
  *   `api.md:184`) and its false-to-true recovery. No other source describes
  *   them, and the runtime only needs the edges — never a level — so a repeated
  *   value is not reported twice.
- * - children, active sessions and session identity: `Sessions.List` and
- *   `Sessions.Get` (`api.md:149-150`). A record's `parentId` is "the parent
- *   session of a subagent's session" and `busy` is "a turn is running"
+ * - children: `GET /api/session?parentID=`, the list 1.4.0 read. The window's
+ *   own `Sessions.List` holds only the sessions it knows, which leaves out the
+ *   subagents of a session from before the app started.
+ * - active sessions and session identity: `Sessions.List` and `Sessions.Get`
+ *   (`api.md:149-150`). A record's `busy` is "a turn is running"
  *   (`opencode.d.ts:6059,6075`); `providerId`/`modelId`/`variant` are "the
  *   provider of the model the session runs with" and its variant
  *   (`opencode.d.ts:6082-6089`). Nothing here reads messages, display text for
@@ -86,7 +88,25 @@ function recordOf(session: Session): SessionRecord {
   };
 }
 
+/** One page of the server's session list, as far as the child rows read it. */
+interface SessionPage {
+  readonly data: ReadonlyArray<{
+    readonly id: string;
+    readonly parentID?: string;
+    readonly title?: string;
+    readonly agent?: string;
+    readonly model?: CacheObserverChildModel;
+    readonly time?: { readonly created?: number; readonly updated?: number };
+  }>;
+  readonly cursor?: { readonly next?: string | null };
+}
+
+/** The server's own page limit for a session list, as 1.4.0 asked for it. */
+const CHILD_PAGE_LIMIT = 100;
+
 export interface WindowCacheObserverOptions {
+  /** `Server.RequestAsync`, narrowed to the one GET the child list needs. */
+  readonly get: (path: string) => Promise<ServerResponse>;
   /** The layer's one read seam: the history method goes through it. */
   readonly reads: Pick<DashboardReads, "read">;
   /** The host's sessions, or nothing on a host that exposes none. */
@@ -134,6 +154,39 @@ export function createWindowCacheObserver(
       : undefined;
   }
 
+  /**
+   * Every direct child of one session, page by page. A failed page throws, and
+   * the runtime reports the list as failed rather than as empty.
+   */
+  async function listChildren(parentSessionId: string) {
+    const children: Array<SessionRecord & { id: string }> = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    while (true) {
+      const query = `parentID=${encodeURIComponent(parentSessionId)}&limit=${CHILD_PAGE_LIMIT}`;
+      const next = cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`;
+      const response = await options.get(`/api/session?${query}${next}`);
+      const page = response.json as SessionPage | undefined;
+      if (response.ok !== true || !Array.isArray(page?.data)) {
+        throw new Error("The server did not list the child sessions");
+      }
+      for (const session of page.data) {
+        children.push({
+          id: session.id,
+          parentID: session.parentID,
+          title: session.title,
+          agent: session.agent,
+          model: session.model,
+          timeCreatedMs: session.time?.created,
+          timeUpdatedMs: session.time?.updated,
+        });
+      }
+      cursor = page.cursor?.next ?? undefined;
+      if (!cursor || seenCursors.has(cursor)) return children;
+      seenCursors.add(cursor);
+    }
+  }
+
   const runtime = createCacheObserverRuntime({
     subscribeEvents(listener) {
       eventListeners.add(listener);
@@ -154,16 +207,7 @@ export function createWindowCacheObserver(
         reconnectListeners.delete(listener);
       };
     },
-    // `List()` answers every session the host knows; a session's own `parentId`
-    // is what makes it a direct child of one parent, and the runtime re-checks
-    // that filter, so no tree is derived here.
-    listChildren: async (parentSessionId) => {
-      if (sessions === undefined) return [];
-      return sessions
-        .List()
-        .filter((session) => session.parentId === parentSessionId)
-        .map((session) => ({ id: session.id, ...recordOf(session), parentID: session.parentId }));
-    },
+    listChildren,
     listActiveSessions: async () => {
       if (sessions === undefined) return [];
       return sessions

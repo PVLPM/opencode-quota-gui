@@ -169,6 +169,7 @@ function createRig(options: {
     }),
   };
   const observer = createWindowCacheObserver({
+    get: async () => ({ ok: true, status: 200, json: { data: [] }, text: "" }) as never,
     reads: reads as unknown as Pick<DashboardReads, "read">,
     sessions: sessions as never,
     system: { Now: () => 5_000 } as never,

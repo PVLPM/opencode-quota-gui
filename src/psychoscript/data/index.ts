@@ -261,6 +261,7 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
   // timers are the host's, and its history read goes through the one read seam
   // above, so nothing in the runtime reaches a global.
   const cacheObserver = createWindowCacheObserver({
+    get: (path) => server.RequestAsync("GET", path),
     reads,
     sessions,
     system: ctx.GetService("System"),

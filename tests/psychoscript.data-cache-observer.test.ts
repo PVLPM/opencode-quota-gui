@@ -10,8 +10,8 @@ import type { DashboardReads } from "../src/psychoscript/data/rpc.js";
  *
  * What is checked here is the adapter, not the runtime — the runtime's own
  * behavior comes with it from 1.4.0 (`tests/shared.cache-observer-runtime.test.ts`).
- * So each case pins one host source: `Sessions.List`/`Get` for children, busy
- * sessions and identity, `System.Now` for the clock, the read seam for the
+ * So each case pins one host source: the server's session list for children,
+ * `Sessions.List`/`Get` for busy sessions and identity, `System.Now` for the clock, the read seam for the
  * server's history answer, and the pump's delivery for the observations
  * themselves.
  *
@@ -80,12 +80,20 @@ function createObserver(options: {
   readonly records?: readonly SessionRecord[];
   readonly reads?: ReturnType<typeof createReads>;
   readonly now?: number;
+  readonly get?: (path: string) => Promise<ServerResponse>;
 }): WindowCacheObserver {
   return createWindowCacheObserver({
+    get: options.get ?? (async () => page([])),
     reads: (options.reads ?? createReads(() => failureOutcome())) as Pick<DashboardReads, "read">,
     sessions: createSessions(options.records ?? []) as never,
     system: { Now: () => options.now ?? 5_000 } as never,
   });
+}
+
+/** One page of `GET /api/session`. */
+function page(data: readonly unknown[], next?: string): ServerResponse {
+  const json = { data, cursor: { next } };
+  return { ok: true, status: 200, json, text: JSON.stringify(json) } as never;
 }
 
 function failureOutcome(): ReadOutcome {
@@ -141,7 +149,44 @@ describe("the window's cache observer", () => {
     observer.dispose();
   });
 
-  it("takes children, busy sessions and identity from Sessions", async () => {
+  it("reads every page of a session's children", async () => {
+    stubTask();
+    const child = (id: string) => ({ id, parentID: "ses_parent", title: id });
+    const get = vi.fn(async (path: string) =>
+      path.includes("cursor=")
+        ? page([child("ses_second")])
+        : page([child("ses_first")], "next page"),
+    );
+    const observer = createObserver({ get });
+    let children: string[] = [];
+    const release = observer.runtime.subscribeChildren("ses_parent", (snapshot) => {
+      children = snapshot.children.map((entry) => entry.sessionId);
+    });
+
+    await vi.waitFor(() => expect(children).toEqual(["ses_first", "ses_second"]));
+    expect(get.mock.calls.map(([path]) => path)).toEqual([
+      "/api/session?parentID=ses_parent&limit=100",
+      "/api/session?parentID=ses_parent&limit=100&cursor=next%20page",
+    ]);
+    release();
+    observer.dispose();
+  });
+
+  it("reports a refused child list as an error, not as no children", async () => {
+    stubTask();
+    const get = async () => ({ ok: false, status: 500, text: "" }) as never;
+    const observer = createObserver({ get });
+    let status = "";
+    const release = observer.runtime.subscribeChildren("ses_parent", (snapshot) => {
+      status = snapshot.status;
+    });
+
+    await vi.waitFor(() => expect(status).toBe("error"));
+    release();
+    observer.dispose();
+  });
+
+  it("takes children from the server, busy sessions and identity from Sessions", async () => {
     const tasks = stubTask();
     const observer = createObserver({
       records: [
@@ -155,17 +200,18 @@ describe("the window's cache observer", () => {
           created: 1_000,
           updated: 2_000,
         },
-        {
-          id: "ses_child",
-          serverId: "local",
-          title: "Worker",
-          parentId: "ses_parent",
-          providerId: "openai",
-          modelId: "gpt-test",
-          variant: "high",
-        },
         { id: "ses_busy", serverId: "local", title: "Busy", busy: true },
       ],
+      // The window itself does not know the child: it ran before the app started.
+      get: async () =>
+        page([
+          {
+            id: "ses_child",
+            title: "Worker",
+            parentID: "ses_parent",
+            model: { providerID: "openai", id: "gpt-test", variant: "high" },
+          },
+        ]),
     });
 
     const snapshots: string[][] = [];
