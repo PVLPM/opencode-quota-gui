@@ -35,6 +35,8 @@ const hostLibrary = {
 let restoreHostLibrary: () => void;
 let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
 let ringSweep: typeof import("../src/psychoscript/ui/session-header.js").ringSweep;
+let barSegments: typeof import("../src/psychoscript/ui/session-header.js").barSegments;
+let PREVIEW_BAR_WIDTH: typeof import("../src/psychoscript/ui/session-header.js").PREVIEW_BAR_WIDTH;
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -48,7 +50,9 @@ beforeAll(async () => {
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ renderSessionHeader, ringSweep } = await import("../src/psychoscript/ui/session-header.js"));
+  ({ renderSessionHeader, ringSweep, barSegments, PREVIEW_BAR_WIDTH } = await import(
+    "../src/psychoscript/ui/session-header.js"
+  ));
 });
 
 afterAll(() => {
@@ -332,5 +336,26 @@ describe("the session header's tokens", () => {
       errors: [{ label: "Quota", message: "The plan read timed out." }],
     };
     expect(nodesOf(createHarness([fresh, stale, failing]).draw(), "canvas")).toHaveLength(1);
+  });
+
+  it("draws 1.4.0's two bar segments, with its gap shrinking at the ends", () => {
+    // At rest the gap is the full 3 px and the two halves are equal.
+    expect(barSegments(0)).toEqual({ gap: 0, fill: 0 });
+    const half = barSegments(50);
+    expect(half.gap).toBe(3);
+    expect(half.fill).toBeCloseTo(PREVIEW_BAR_WIDTH / 2 - 1.5);
+    expect(barSegments(100)).toEqual({ gap: 0, fill: PREVIEW_BAR_WIDTH });
+
+    // Near 0% the gap is half the fill, so a sliver stays visible rather than
+    // collapsing into the track...
+    const position = PREVIEW_BAR_WIDTH * 0.01;
+    const sliver = barSegments(1);
+    expect(sliver.gap).toBeCloseTo(position / 2);
+    expect(sliver.fill).toBeCloseTo(position - position / 4);
+    // ...and near 100% it is half of what is left, so the last percent still
+    // shows a track.
+    const almost = barSegments(99);
+    expect(almost.gap).toBeCloseTo(position / 2);
+    expect(almost.fill).toBeCloseTo(PREVIEW_BAR_WIDTH - position - position / 4);
   });
 });

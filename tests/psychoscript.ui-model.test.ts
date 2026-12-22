@@ -140,7 +140,11 @@ describe("the session header's marks", () => {
       [],
     );
 
-    const [ringed, unmapped, dangling, bare] = tokens;
+    const [ringed, unmapped, dangling] = tokens;
+
+    // The card with no percentage row is not a token at all: 1.4.0 kept it for
+    // the full panel only (`74e8fcfd:src/native/session-header-model.ts:500-504`).
+    expect(tokens).toHaveLength(3);
 
     // Each ring carries its own row's percentage, the tooltip names the rings
     // rather than every row, and the worst band among them is the mark's tone.
@@ -150,25 +154,24 @@ describe("the session header's marks", () => {
     ]);
     expect(ringed.details.map((detail) => detail.rowId)).toEqual(["monthly", "weekly"]);
     expect(ringed.severity).toBe("critical");
-    // With a ring to name, the spoken name is the rings, not a row.
-    expect(ringed.ariaLabel).toBe("GitHub Copilot: Monthly 95%, Weekly 72%");
+    // The rings are named with the reader's mode and their band, after the
+    // provider identity 1.4.0 put first (`74e8fcfd:src/native/session-header-model.ts:203-231`).
+    expect(ringed.ariaLabel).toBe(
+      "GitHub Copilot. Monthly 95% used, critical; Weekly 72% used, warning",
+    );
 
-    // No reference, so no ring — but the mark keeps its row, the worst band of
-    // its rows, and is named by its first line.
+    // No reference, so no ring - but the mark keeps its row and the worst band
+    // of its rows, and says the preview holds the details.
     expect(unmapped.rings).toEqual([]);
     expect(unmapped.details.map((detail) => detail.rowId)).toEqual(["daily"]);
     expect(unmapped.severity).toBe("warning");
-    expect(unmapped.ariaLabel).toBe("OpenAI: 72% used");
+    expect(unmapped.ariaLabel).toBe("OpenAI. Quota details in preview");
 
     // The dangling reference resolves to nothing, so this card has no window
-    // either, and its one healthy row is what it names.
+    // either, and its one healthy row is still not a ring.
     expect(dangling.rings).toEqual([]);
     expect(dangling.severity).toBe("healthy");
-    expect(dangling.ariaLabel).toBe("Mistral: 10% used");
-
-    // Nothing to name and nothing to ring: the mark still says what it opens.
-    expect(bare.rings).toEqual([]);
-    expect(bare.ariaLabel).toBe("Anthropic: open quota");
+    expect(dangling.ariaLabel).toBe("Mistral. Quota details in preview");
   });
 
   it("draws no mark from a stale answer, a stale card or a failing one", () => {
@@ -285,6 +288,68 @@ describe("the session header's marks", () => {
       [],
     );
     expect(switchedOff.map((token) => token.peak)).toEqual(["now", undefined, undefined]);
+  });
+
+  it("shows the red dot for a mixed provider, as 1.4.0's per-model check did", () => {
+    // One exact model in Peak and another off-peak: the server calls the
+    // provider mixed, and 1.4.0 still returned the red dot because it asked
+    // each model, not the summary (`74e8fcfd:src/native/session-header-model.ts:286-301`).
+    const mixed: TemporalProviderStatus = {
+      providerId: "anthropic",
+      providerLabel: "Anthropic",
+      discovered: true,
+      phase: "mixed",
+      models: [
+        { modelId: "claude-opus", state: "peak", intervals: [] },
+        { modelId: "claude-haiku", state: "offpeak", intervals: [] },
+      ],
+      holidays: [],
+    };
+    const temporal: TemporalStatusSnapshot = { ...TEMPORAL, providers: [mixed] };
+    const tokens = headerTokens(
+      {
+        providers: {
+          cards: [
+            card({
+              cardId: "anthropic",
+              providerLabel: "Anthropic",
+              rows: [percentRow("window", "5h", 10)],
+            }),
+          ],
+        },
+        temporal,
+      },
+      PREFERENCES,
+      [],
+      [],
+    );
+    expect(tokens[0]?.peak).toBe("now");
+  });
+
+  it("never rings a row that is not a primary window percentage", () => {
+    // The reference resolves to a real row, but a spend row may not ring even
+    // when the server names it: 1.4.0 repeated the DTO's result-type guard
+    // (`74e8fcfd:src/native/session-header-model.ts:135-146`).
+    const spend = percentRow("spend", "Spend", 40);
+    spend.resultType = "spend";
+    const tokens = headerTokens(
+      {
+        providers: {
+          cards: [
+            card({
+              cardId: "github-copilot",
+              providerLabel: "GitHub Copilot",
+              rows: [spend],
+              primaryQuotaWindows: [ref("spend", 0)],
+            }),
+          ],
+        },
+      },
+      PREFERENCES,
+      [],
+      [],
+    );
+    expect(tokens[0]?.rings).toEqual([]);
   });
 
   it("leaves a hidden card out of the strip", () => {

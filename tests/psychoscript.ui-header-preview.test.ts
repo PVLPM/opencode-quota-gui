@@ -7,21 +7,16 @@
  * pinned here is the restoration itself.
  *
  * One surface for the whole strip: one `ui.tooltip` whose trigger is the marks
- * row, `disabled` so the host's own hover opening stays off, and `open` the
- * plugin owns — the two fields that make a 120 ms close delay possible at all
- * (`api.md:2683-2684`). Every eligible card is listed, with the rows the rings
- * have no track for, in the strip's own order; a stale card, a failing card, a
- * card with no meaningful percentage row and a hidden card are not listed, which
- * is v1.4.0's own rule (`74e8fcfd:src/native/session-header-model.ts:495-529`).
- * The close waits exactly the delay and re-entry cancels it, so the pointer can
- * cross from a mark into the content. A mark still opens the panel, once, and
- * Escape closes the surface it opened.
- *
- * Time is the test's: `vi.useFakeTimers` runs the disclosure's one timer, and
- * nothing here sleeps or counts ticks.
+ * row, opened by the host's own hover with no forced state of the plugin's
+ * (`plugin_host/ui/tooltip.rs:293-381`). Every eligible card is listed, with
+ * the rows the rings have no track for, in the strip's own order; a stale card,
+ * a failing card, a card with no meaningful percentage row and a hidden card
+ * are not listed, which is v1.4.0's own rule
+ * (`74e8fcfd:src/native/session-header-model.ts:495-529`). A mark still opens
+ * the panel, once.
  */
 import Module from "node:module";
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type {
   ProviderCard,
   QuotaCardRow,
@@ -30,7 +25,6 @@ import type {
 } from "../src/contracts/dashboard.js";
 import type { TemporalProviderStatus } from "../src/contracts/temporal.js";
 import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
-import { PREVIEW_CLOSE_DELAY_MS } from "../src/psychoscript/ui/header-preview.js";
 import type { Surface } from "../src/psychoscript/ui/surface.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
@@ -227,6 +221,7 @@ const hostLibrary = {
 
 let restoreHostLibrary: () => void;
 let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
+let barSegments: typeof import("../src/psychoscript/ui/session-header.js").barSegments;
 let headerTokens: typeof import("../src/psychoscript/ui/model.js").headerTokens;
 let previewCards: typeof import("../src/psychoscript/ui/model.js").previewCards;
 let previewPeakText: typeof import("../src/psychoscript/ui/model.js").previewPeakText;
@@ -243,7 +238,7 @@ beforeAll(async () => {
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ renderSessionHeader } = await import("../src/psychoscript/ui/session-header.js"));
+  ({ renderSessionHeader, barSegments } = await import("../src/psychoscript/ui/session-header.js"));
   ({ headerTokens, previewCards, previewPeakText } = await import(
     "../src/psychoscript/ui/model.js"
   ));
@@ -251,10 +246,6 @@ beforeAll(async () => {
 
 afterAll(() => {
   restoreHostLibrary();
-});
-
-afterEach(() => {
-  vi.useRealTimers();
 });
 
 /** One surface whose reads answer at once, and whose writes are recorded. */
@@ -397,18 +388,6 @@ function marksRow(tree: unknown): FakeNode {
   return keyed(tree, "row", "quota-marks");
 }
 
-/**
- * The marks themselves: the strip's own focusable controls, one per card.
- *
- * They are the only rows that carry the button role and `focusable`, so nothing
- * here depends on the row's accessible name.
- */
-function marksOf(tree: unknown): FakeNode[] {
-  return nodesOf(tree, "row").filter(
-    (node) => propsOf(node).role === "button" && propsOf(node).focusable === true,
-  );
-}
-
 /** Every row whose accessible name mentions `needle`, in draw order. */
 function rowsNamed(tree: unknown, needle: string): FakeNode[] {
   return nodesOf(tree, "row").filter((node) => String(propsOf(node).label ?? "").includes(needle));
@@ -419,11 +398,6 @@ function fire(node: FakeNode, name: string, event: Record<string, unknown>): voi
   const handler = propsOf(node)[name];
   if (typeof handler !== "function") throw new Error(`${node.kind} has no ${name}`);
   (handler as (value: Record<string, unknown>) => void)(event);
-}
-
-/** The hover handler as the pointer entering or leaving. */
-function hover(node: FakeNode, entered: boolean): void {
-  fire(node, "onHover", { kind: "hover", key: propsOf(node).key, entered });
 }
 
 /* The combined preview's content -------------------------------------------- */
@@ -474,18 +448,26 @@ describe("the session header's combined preview", () => {
 
   it("bars each row at its own share of the track, in its severity's ink", () => {
     const harness = createHarness();
-    const bars = nodesOf(previewBodyOf(harness.draw()), "box");
+    const tree = previewBodyOf(harness.draw());
+    const bars = nodesOf(tree, "row").filter((node) =>
+      String(propsOf(node).key ?? "").startsWith("bar-"),
+    );
 
-    // The fill is the track's child: one width, one band tone per row.
-    const widths = bars
-      .map((node) => propsOf(node).w)
-      .filter((w): w is string => typeof w === "string" && w.endsWith("%"));
-    expect(widths).toEqual(["80%", "25%", "90%", "95%"]);
+    // One two-segment bar per row, in card order: the fill's width and the gap
+    // are 1.4.0's geometry for that row's percentage.
+    expect(bars).toHaveLength(4);
+    const drawn = bars.map((node) => {
+      const elements = nodesOf(node, "box");
+      return { gap: propsOf(node).gap, fill: propsOf(elements[0] as FakeNode).w };
+    });
+    expect(drawn).toEqual([80, 25, 90, 95].map((percent) => barSegments(percent)));
+
     // The tone is 1.4.0's own bar ink: one row of 75% used is the warning band
-    // and the rest are healthy.
-    const fills = bars.map((node) => propsOf(node).fill);
+    // and the rest are healthy; the remainder is the neutral track.
+    const fills = nodesOf(tree, "box").map((node) => propsOf(node).fill);
     expect(fills).toContain("#f4d585");
     expect(fills).toContain("#72d78c");
+    expect(fills.filter((fill) => fill === "#494949")).toHaveLength(4);
   });
 
   it("honours the visibility override the settings file carries", () => {
@@ -628,83 +610,34 @@ describe("the session header's combined preview", () => {
 
 /* The disclosure ------------------------------------------------------------ */
 
-describe("the session header preview's disclosure", () => {
-  it("is one plugin-owned tooltip around the marks, closed until the pointer arrives", () => {
+describe("the session header preview's surface", () => {
+  it("lets the host open it on hover, with no forced state of its own", () => {
     const harness = createHarness();
     const tooltip = propsOf(previewTooltip(harness.draw()));
 
-    // `disabled` turns the host's own hover opening off (`api.md:2684`) so the
-    // plugin's `open` (`api.md:2683`) is the only thing that opens it.
-    expect(tooltip.disabled).toBe(true);
-    expect(tooltip.open).toBe(false);
+    // The host opens a rich tooltip on hover and dismisses it on Escape or
+    // pointer leave (`plugin_host/ui/tooltip.rs:353-381`, `:398-416`). The
+    // plugin sets neither `open` (the forced path, `:303-325`) nor `disabled`
+    // (which returns before both, `:293-301`).
+    expect(tooltip.disabled).toBeUndefined();
+    expect(tooltip.open).toBeUndefined();
     expect(tooltip.side).toBe("bottom");
     expect(tooltip.align).toBe("start");
     // The trigger is the marks: one surface for the whole strip.
     expect(marksRow(harness.draw())).toBeDefined();
   });
 
-  it("opens on hover and closes exactly 120 ms after the pointer leaves", () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    hover(marksRow(harness.draw()), true);
+  it("draws no tooltip when there is no card to preview", () => {
+    const harness = createHarness({
+      quota: { providers: { ...QUOTA.providers, cards: [BROKEN] } },
+    });
 
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-
-    hover(marksRow(harness.draw()), false);
-    vi.advanceTimersByTime(119);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-    vi.advanceTimersByTime(1);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
-  });
-
-  it("cancels the close when the pointer comes back, or crosses into the content", () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    hover(marksRow(harness.draw()), true);
-    hover(marksRow(harness.draw()), false);
-    vi.advanceTimersByTime(100);
-    hover(marksRow(harness.draw()), true);
-    vi.advanceTimersByTime(500);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-
-    // Out of the marks and into the preview inside the delay: still open.
-    hover(marksRow(harness.draw()), false);
-    vi.advanceTimersByTime(50);
-    hover(keyed(harness.draw(), "col", "quota-preview"), true);
-    vi.advanceTimersByTime(500);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-
-    // Leaving the preview closes it, on the same delay.
-    hover(keyed(harness.draw(), "col", "quota-preview"), false);
-    vi.advanceTimersByTime(120);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
-  });
-
-  it("opens the panel from a mark once, and takes no second press on the way", () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    const tree = harness.draw();
-    const mark = keyed(tree, "row", CLAUDE.cardId);
-
-    fire(mark, "onPress", { kind: "press", key: CLAUDE.cardId });
-
-    expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_1" }]);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
-
-    // The press has to open the preview: with no focus event in the contract
-    // (`api.md:1470-1490`) this is the keyboard's only path to the surface.
-    fire(marksRow(harness.draw()), "onPress", { kind: "press", key: "quota-marks" });
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-
-    // And a press the host reports as having come from a mark is that mark's
-    // own: it must not open the preview on the way through the strip.
-    const bubbling = createHarness();
-    fire(marksRow(bubbling.draw()), "onPress", { kind: "press", key: CLAUDE.cardId });
-    expect(propsOf(previewTooltip(bubbling.draw())).open).toBe(false);
+    // The failing card is neither a token nor a preview card, so the strip has
+    // nothing left to draw: an empty slot, not a surface waiting to open.
+    expect(harness.draw()).toBeNull();
   });
 
   it("makes each mark its own keyboard stop, in the frame's one focus group", () => {
-    vi.useFakeTimers();
     const harness = createHarness();
     const tree = harness.draw();
     const marks = marksRow(tree);
@@ -713,23 +646,24 @@ describe("the session header preview's disclosure", () => {
     // One Tab stop for the whole strip: the frame's `focusGroup` is the stop and
     // the arrow keys move between the controls inside it, Space pressing the
     // focused one (`opencode.d.ts:1308-1311`). Tab reaching an unnamed role-less
-    // row — the old stop — never reached the panel action at all.
+    // row - the old stop - never reached the panel action at all.
     expect(propsOf(frame).focusGroup).toBe(true);
-    expect(propsOf(frame).keys).toEqual(["Escape"]);
+    // No `keys`/`onKey`: Escape belongs to the host's tooltip runtime
+    // (`plugin_host/ui/tooltip.rs:398-416`), not to the frame.
+    expect(propsOf(frame).keys).toBeUndefined();
     expect(nodesOf(frame, "row")).toContain(marks);
     expect(propsOf(marks).focusable).toBeUndefined();
 
     // The controls are the marks, as v1.4.0's were its mark buttons
     // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`): focus is opt-in
     // (`focusable`, `opencode.d.ts:929`), and each mark keeps the button role
-    // and the accessible name it already had — the rings, in the default
-    // remaining mode the empty settings values select.
+    // and the accessible name it already had.
     const mark = keyed(tree, "row", CLAUDE.cardId);
     expect(propsOf(mark).focusable).toBe(true);
     expect(propsOf(mark).role).toBe("button");
-    // The rings, then the one Peak fact the dot stands for: it has no words of
-    // its own, so the mark's name is where a reader hears it.
-    expect(propsOf(mark).label).toBe("Claude: 5h 80%, Weekly 25%. Peak now");
+    expect(propsOf(mark).label).toBe(
+      "Claude, Max, [Claude] (work). 5h 80% remaining; Weekly 25% remaining, warning. Peak now",
+    );
 
     // The row the controls live in is no stop and no name of its own: the
     // strip's own name is above it, so the set is announced once.
@@ -737,99 +671,19 @@ describe("the session header preview's disclosure", () => {
     expect(propsOf(marks).label).toBeUndefined();
 
     // Pressing a focused mark is the panel action: the host's Space on a focused
-    // control is that control's own press, and it still opens the panel once.
+    // control is that control's own press, and it opens the panel once.
     fire(mark, "onPress", { kind: "press", key: CLAUDE.cardId });
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_1" }]);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
   });
 
   it("names the strip once, as 1.4.0's one group did", () => {
-    const harness = createHarness();
-    const tree = harness.draw();
+    const tree = createHarness().draw();
 
     // v1.4.0's strip was one labelled group around its mark buttons
     // (`74e8fcfd:src/native/session-header-strip.tsx:44-46`), so a screen reader
-    // said the set once. A group inside a row that already carried the same
-    // words said "quota usage, N providers" a second time, on the way in.
+    // said the set once.
     expect(rowsNamed(tree, "quota usage").map((node) => propsOf(node).label)).toEqual([
-      "quota usage, 3 providers",
+      "quota usage, 2 providers",
     ]);
-
-    // The one name belongs to the row that holds the strip, and the marks keep
-    // their own names under it — the set is announced before the controls
-    // inside it, never instead of them.
-    const marks = marksOf(tree);
-    expect(marks).toHaveLength(3);
-    expect(marks.map((node) => propsOf(node).label)).toContain(
-      "Claude: 5h 80%, Weekly 25%. Peak now",
-    );
-
-    // Still the stops inside the frame that carries Escape, so one Tab reaches
-    // them and the keyboard can close what it opened.
-    const frame = keyed(tree, "frame", "quota-marks-frame");
-    expect(propsOf(frame).focusGroup).toBe(true);
-    expect(nodesOf(frame, "row")).toContain(marksRow(tree));
-  });
-
-  it("keeps Escape working for a keyboard that is inside the frame", () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    const tree = harness.draw();
-    const frame = keyed(tree, "frame", "quota-marks-frame");
-
-    // A frame's `keys` reach `onKey` while focus is on the frame or inside it
-    // (`opencode.d.ts:1313-1316`), and the marks row still opens the preview, so
-    // the keyboard's other trip is unchanged: press the row, then Escape.
-    fire(marksRow(harness.draw()), "onPress", { kind: "press", key: "quota-marks" });
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-    fire(frame, "onKey", { kind: "press", keyName: "Escape" });
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
-  });
-
-  it("closes on Escape from the frame that carries the key", () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    hover(marksRow(harness.draw()), true);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(true);
-
-    const frame = keyed(harness.draw(), "frame", "quota-marks-frame");
-    expect(propsOf(frame).keys).toEqual(["Escape"]);
-    fire(frame, "onKey", { kind: "press", keyName: "Escape" });
-
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
-  });
-
-  it("drops a strip's preview state when the host stops drawing that session", () => {
-    vi.useFakeTimers();
-    const harness = createHarness();
-    // The pointer opens the preview, and leaving the strip arms the close.
-    hover(marksRow(harness.draw()), true);
-    hover(marksRow(harness.draw()), false);
-    const redraws = harness.redraws();
-
-    // The window routes another session, so this strip is drawn no more: a slot's
-    // render has no unmount (`opencode.d.ts:7905-7913`) and nothing else would
-    // ever release it. The strip that is drawn now releases it instead.
-    harness.draws(["ses_2"]);
-    expect(propsOf(previewTooltip(harness.draw({ sessionId: "ses_2" }))).open).toBe(false);
-
-    // The released entry took its close timer with it: no redraw arrives for a
-    // strip no frame draws any more.
-    vi.advanceTimersByTime(PREVIEW_CLOSE_DELAY_MS);
-    expect(harness.redraws()).toBe(redraws);
-
-    // Drawn again, it starts from nothing rather than from the state it left.
-    harness.draws(["ses_1"]);
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
-  });
-
-  it("draws nothing at all for a strip with no eligible card", () => {
-    const harness = createHarness({
-      quota: { providers: { ...QUOTA.providers, cards: [BROKEN] } },
-    });
-
-    // The failing card is neither a token nor a preview card, so the strip has
-    // nothing left to draw: an empty slot, not a surface waiting to open.
-    expect(harness.draw()).toBeNull();
   });
 });
