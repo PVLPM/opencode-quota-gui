@@ -83,14 +83,16 @@ export function hasEmbedBridge(): boolean {
 }
 
 /**
- * Asks the window half to copy text.
+ * Asks the window half to copy text, reporting whether it could be sent.
  *
  * The page's own clipboard write is refused by the host (no trusted origin),
  * so `embed-main.tsx` installs this as `navigator.clipboard.writeText`
- * (`./embed/clipboard.ts`).
+ * (`./embed/clipboard.ts`). `false` means the host's API is not installed yet:
+ * nothing would carry the text, so the caller's promise rejects instead of
+ * claiming a copy that never happened.
  */
-export function postEmbedCopy(text: string): void {
-  send({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text });
+export function postEmbedCopy(text: string): boolean {
+  return send({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text });
 }
 
 /** A JSON body the client sent, or nothing when the request carried none. */

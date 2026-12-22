@@ -3,7 +3,7 @@ import type { QuotaSnapshot, SettingsSnapshot } from "../src/contracts/dashboard
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard.js";
 import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
 import { DEFAULT_RANGE_KEY } from "../src/contracts/ranges.js";
-import type { DashboardClient } from "../src/ui/dashboard-client.js";
+import type { ConnectionState, DashboardClient } from "../src/ui/dashboard-client.js";
 import { parseLocation } from "../src/ui/routing.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures";
 
@@ -357,6 +357,26 @@ describe("the embedded page's transport", () => {
     delete root.dataset.colorScheme;
   });
 
+  it("drops a message that speaks another protocol version", async () => {
+    const { bridge } = await load();
+    const navigation = await import("../src/ui/embed/navigation.js");
+    const transport = bridge.createEmbedTransport();
+
+    window.dispatchEvent(
+      new CustomEvent("opencode:message", {
+        detail: {
+          protocol: EMBED_BRIDGE_PROTOCOL + 1,
+          kind: "navigate",
+          path: "/settings",
+        },
+      }),
+    );
+
+    // Both halves must agree on the version before anything is acted on.
+    expect(navigation.takePendingNavigate()).toBeUndefined();
+    transport.dispose();
+  });
+
   it("drops a kind it does not know instead of reading it as a connection", async () => {
     const { bridge } = await load();
     const transport = bridge.createEmbedTransport();
@@ -406,6 +426,10 @@ describe("the embedded page's transport", () => {
 
   it("posts copy for the clipboard the host refuses the page", async () => {
     const { bridge } = await load();
+    // Before the host installs its API there is nowhere to carry the text, and
+    // the caller must be told rather than promised a copy.
+    expect(bridge.postEmbedCopy("too early")).toBe(false);
+
     const posted: unknown[] = [];
     windowWithApi().opencode = {
       postMessage: (payload) => {
@@ -415,7 +439,7 @@ describe("the embedded page's transport", () => {
     };
     const transport = bridge.createEmbedTransport();
 
-    bridge.postEmbedCopy("quota diagnostics");
+    expect(bridge.postEmbedCopy("quota diagnostics")).toBe(true);
     expect(posted.at(-1)).toEqual({
       protocol: EMBED_BRIDGE_PROTOCOL,
       kind: "copy",
@@ -428,10 +452,24 @@ describe("the embedded page's transport", () => {
   it("replaces the page's clipboard write with the bridge", async () => {
     const clipboard = await import("../src/ui/embed/clipboard.js");
     const written: string[] = [];
-    clipboard.installEmbedClipboard((text) => written.push(text));
+    clipboard.installEmbedClipboard((text) => {
+      written.push(text);
+      return true;
+    });
 
     await navigator.clipboard.writeText("copied through the window");
     expect(written).toEqual(["copied through the window"]);
+
+    delete (navigator as { clipboard?: unknown }).clipboard;
+  });
+
+  it("rejects a clipboard write the host's API cannot carry", async () => {
+    const clipboard = await import("../src/ui/embed/clipboard.js");
+    clipboard.installEmbedClipboard(() => false);
+
+    // No host API: nothing would carry the text, so the copy-failed path runs
+    // instead of reporting a copy that never happened.
+    await expect(navigator.clipboard.writeText("lost")).rejects.toThrow("clipboard");
 
     delete (navigator as { clipboard?: unknown }).clipboard;
   });
@@ -619,6 +657,7 @@ describe("the embedded app", () => {
   function mount(
     modules: AppModules,
     client: DashboardClient,
+    options: { embedded?: boolean; path?: string } = {},
   ): { target: HTMLElement; dispose: () => void } {
     const target = document.createElement("div");
     document.body.append(target);
@@ -626,8 +665,8 @@ describe("the embedded app", () => {
       () =>
         modules.createComponent(modules.App, {
           client,
-          location: parseLocation("/quota", DEFAULT_RANGE_KEY),
-          embedded: true,
+          location: parseLocation(options.path ?? "/quota", DEFAULT_RANGE_KEY),
+          embedded: options.embedded ?? true,
         }),
       target,
     );
@@ -706,6 +745,58 @@ describe("the embedded app", () => {
       expect(calls(health)).toBe(before.health + 1);
       expect(calls(client.quota)).toBeGreaterThan(before.quota);
     });
+    // 1.4.0's Retry forced a quota refresh, not just a plain re-read.
+    expect(client.quota).toHaveBeenCalledWith({ refresh: true });
+    dispose();
+  });
+
+  it("clears the display-settings label when Retry's settings read applies", async () => {
+    const modules = await loadApp();
+    let pushConnection: (state: ConnectionState) => void = () => {};
+    const settings = vi
+      .fn()
+      .mockResolvedValueOnce(settingsSnapshot())
+      .mockRejectedValueOnce(new Error("settings read failed"))
+      .mockResolvedValue(settingsSnapshot());
+    const client = fakeClient({
+      settings,
+      onConnectionChange: (listener: (state: ConnectionState) => void) => {
+        pushConnection = listener;
+        return () => {};
+      },
+    });
+    const { target, dispose } = mount(modules, client);
+    await vi.waitFor(() => expect(calls(settings)).toBe(1));
+
+    // A reconnect re-reads settings and that read fails: the payload is
+    // last-known, so the panel says it may be stale.
+    pushConnection("reconnecting");
+    pushConnection("live");
+    await vi.waitFor(() => expect(calls(settings)).toBe(2));
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-stale")?.textContent).toBe("Display settings may be stale"),
+    );
+
+    target.querySelector<HTMLButtonElement>(".qg-stale__retry")?.click();
+
+    // The applied retry is fresh for this reconnect epoch, so the label goes;
+    // without anchoring it the epoch comparison would keep it up forever.
+    await vi.waitFor(() => expect(target.querySelector(".qg-stale")).toBeNull());
+    dispose();
+  });
+
+  it("keeps the browser's own stale order when not embedded", async () => {
+    const modules = await loadApp();
+    const settings = vi.fn(async () => {
+      throw new Error("settings read failed");
+    });
+    const client = fakeClient({ settings });
+    // The browser page, on Settings: it never names the display settings; that
+    // wording is the 1.4.0 panel's, selected by `embedded`.
+    const { target, dispose } = mount(modules, client, { embedded: false, path: "/settings" });
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-stale")).not.toBeNull());
+    expect(target.querySelector(".qg-stale")?.textContent).toBe("Data may be stale");
     dispose();
   });
 });

@@ -303,14 +303,20 @@ export function App(props: {
   };
 
   /**
-   * 1.4.0's panel Retry: the shell reads first, then the active route.
+   * 1.4.0's panel Retry: the shell reads first, then a forced quota read, then
+   * the active route.
    *
    * Every route token is bumped, but only the mounted route reads on them, so
-   * this re-runs exactly the settings, health and active-route reads the panel
-   * showed.
+   * this re-runs exactly the settings, health, quota and active-route reads the
+   * panel showed (`native/panel-state.ts:280-305` at 74e8fcfd). A settings
+   * answer is anchored as fresh only when it applied in the reconnect epoch it
+   * was asked in: a late answer for an older epoch says nothing about now.
    */
   function retryEmbedded(): void {
-    void settingsQuery.run();
+    const epoch = reconnectEpoch();
+    void settingsQuery.run().then((applied) => {
+      if (applied && epoch === reconnectEpoch()) setSettingsFreshEpoch(epoch);
+    });
     void props.client
       .health()
       .then((currentHealth) => {
@@ -319,6 +325,7 @@ export function App(props: {
         setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
       })
       .catch(setHealthError);
+    void quotaQuery.refresh();
     setReloadToken((token) => token + 1);
     setQuotaReloadToken((token) => token + 1);
     setUsageReloadToken((token) => token + 1);

@@ -5,13 +5,19 @@
  * `navigator.clipboard` writes. The window half can copy with
  * `System.CopyText`, so the page's write becomes a `copy {text}` message over
  * the bridge (`../embed-bridge.ts`, `EmbedBridgeCopy`).
+ *
+ * `write` reports whether the message could be sent at all. When it could not
+ * (the host's API is not installed yet) the promise rejects, so the caller's
+ * copy-failed path runs instead of reporting a copy that never happened. There
+ * is no queue and no retry: a write the host never received is simply lost.
  */
-export function installEmbedClipboard(write: (text: string) => void): void {
+export function installEmbedClipboard(write: (text: string) => boolean): void {
   if (typeof navigator === "undefined") return;
   const clipboard = {
     writeText(text: string): Promise<void> {
-      write(text);
-      return Promise.resolve();
+      return write(text)
+        ? Promise.resolve()
+        : Promise.reject(new Error("The clipboard is not available in this page"));
     },
   };
   try {
