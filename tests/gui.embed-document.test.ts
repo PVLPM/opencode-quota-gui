@@ -3,6 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { HOST_MAX_INLINE_HTML_BYTES } from "../scripts/build-embed-html.mjs";
+import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
+import { documentProtocol } from "../src/contracts/embed-document.js";
 import { documentBuild, readEmbedDocument } from "../src/gui/embed-document.js";
 
 /**
@@ -61,6 +63,12 @@ describe("the embedded page", () => {
     expect(meta?.[1]).toMatch(/^[^|]+\|[^|]+$/u);
   });
 
+  it("states the bridge protocol the window half checks", () => {
+    // The window refuses a document that speaks another protocol before it
+    // creates the embed: both halves must read the same number here.
+    expect(documentProtocol(builtDocument())).toBe(EMBED_BRIDGE_PROTOCOL);
+  });
+
   it("carries the dashboard's own bundle, not just a frame", () => {
     const document = builtDocument();
     // The embed entry imports the bridge, whose listener name is in the bundle.
@@ -86,6 +94,9 @@ describe("the embedded page", () => {
 
     const payload = await readEmbedDocument({ version: version as string, build: build as string });
     expect(payload.document).toBe(document);
+    // The identity reported is the one the caller named, not whatever build
+    // this test process compiled with: the artifact is checked against itself.
+    expect(payload.identity).toEqual({ version, build });
 
     // A document left behind by another build is refused, never handed on.
     await expect(

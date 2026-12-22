@@ -1,19 +1,20 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { BUILD_IDENTITY } from "../src/contracts/build-identity.js";
 import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
 import type { DashboardRpcRequest } from "../src/psychoscript/data/rpc.js";
-import { createEmbedHost } from "../src/psychoscript/embed/host.js";
+import { createEmbedHost, type EmbedHost } from "../src/psychoscript/embed/host.js";
+import { createSignalHarness } from "./helpers/psychoscript-signals.js";
 
 /**
  * The embedded dashboard's life in the window half, against a fake host.
  *
  * Nothing here needs a browser: `createEmbedHost` only speaks the ambient
- * services, so what is pinned is the sequence it drives - read the page, create,
- * theme, the page's handshake, and every way it declines (no engine, an
- * unreadable document, a document from another build, a refused create).
+ * services, so what is pinned is the state machine it drives - the engine
+ * check, the document read with its deadline, the protocol gate, the page's
+ * handshake, the retry budget, a closed embed and the ways it declines.
  *
- * Every wait is a signal the code under test fires (`fire`, `warn`, the host's
- * own `Close`, or a promise this test settles itself); no clock is involved.
+ * Time is owned: the backoff runs on `vi.useFakeTimers`, and every wait is
+ * advanced explicitly. No test sleeps.
  */
 
 interface Deferred<T> {
@@ -32,59 +33,77 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+/** Lets every pending microtask run, so an awaited read settles. */
+async function flush(times = 8): Promise<void> {
+  for (let index = 0; index < times; index += 1) await Promise.resolve();
+}
+
 interface FakeEmbeds {
   readonly embeds: EmbedsService;
   readonly posted: Array<{ readonly id: string; readonly payload: unknown }>;
-  readonly created: Array<Record<string, unknown>>;
-  readonly insertCss: ReturnType<typeof vi.fn>;
-  readonly removeCss: ReturnType<typeof vi.fn>;
-  readonly close: ReturnType<typeof vi.fn>;
-  /** Resolves with the id of the embed the host closed. */
-  readonly closed: Promise<string>;
-  /** Resolves with the create options the first time `CreateAsync` is called. */
-  readonly creating: Promise<EmbedCreateOptions | undefined>;
+  readonly created: EmbedCreateOptions[];
+  readonly closedIds: string[];
+  /** Fires `Embeds.Changed`, as the host does when an embed's state moves. */
+  changed(id: string): void;
   /** Delivers one message the page posted, as `Embeds.Message` would. */
   send(from: string, payload: unknown): void;
+  /** What the next `PostMessage` answers: the host refuses with `false`. */
+  accept(accepted: boolean): void;
+  /** What `Embeds.State` reports for the next read. */
+  status(next: EmbedState["status"]): void;
+  /** Whether a `Disconnect` was called on the message signal. */
+  readonly messageDisconnects: number;
 }
 
-function fakeEmbeds(options: {
-  readonly available?: boolean;
-  readonly create?: (opts?: EmbedCreateOptions) => Promise<string>;
-}): FakeEmbeds {
+function fakeEmbeds(
+  options: {
+    readonly available?: () => boolean;
+    readonly create?: (opts?: EmbedCreateOptions) => Promise<string>;
+  } = {},
+): FakeEmbeds {
   const posted: Array<{ readonly id: string; readonly payload: unknown }> = [];
-  const created: Array<Record<string, unknown>> = [];
-  const closed = deferred<string>();
-  const creating = deferred<EmbedCreateOptions | undefined>();
+  const created: EmbedCreateOptions[] = [];
+  const closedIds: string[] = [];
+  const changedSignal = createSignalHarness<[string]>();
   let listener: ((from: string, payload: unknown) => void) | undefined;
-  let cssKeys = 0;
-  const insertCss = vi.fn(() => {
-    cssKeys += 1;
-    return `css-${cssKeys}`;
-  });
-  const removeCss = vi.fn();
-  const close = vi.fn((id: string) => {
-    closed.resolve(id);
-  });
+  let accepted = true;
+  let status: EmbedState["status"] = "ready";
+  let disconnects = 0;
   const embeds = {
-    Available: () => options.available ?? true,
+    Available: () => options.available?.() ?? true,
     CreateAsync: (opts?: EmbedCreateOptions) => {
-      creating.resolve(opts);
       created.push({ ...opts });
-      return options.create?.(opts) ?? Promise.resolve("embed-1");
+      return options.create?.(opts) ?? Promise.resolve(`embed-${created.length}`);
     },
     PostMessage: (id: string, payload: unknown) => {
+      if (!accepted) return false;
       posted.push({ id, payload });
       return true;
     },
-    InsertCss: insertCss,
-    RemoveCss: removeCss,
-    Close: close,
+    Close: (id: string) => {
+      closedIds.push(id);
+    },
+    State: () =>
+      ({
+        status,
+        url: "",
+        title: "",
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+      }) satisfies EmbedState,
     Message: {
       Connect: (callback: (from: string, payload: unknown) => void) => {
         listener = callback;
-        return { Connected: true, Disconnect: vi.fn() };
+        return {
+          Connected: true,
+          Disconnect: () => {
+            disconnects += 1;
+          },
+        };
       },
     },
+    Changed: changedSignal.signal,
   };
   return {
     // SAFETY: the host only calls the members `EmbedsService` declares, and each
@@ -92,273 +111,455 @@ function fakeEmbeds(options: {
     embeds: embeds as unknown as EmbedsService,
     posted,
     created,
-    insertCss,
-    removeCss,
-    close,
-    closed: closed.promise,
-    creating: creating.promise,
+    closedIds,
+    changed(id) {
+      changedSignal.emit(id);
+    },
     send(from, payload) {
       listener?.(from, payload);
     },
-  };
-}
-
-interface FakeTheme {
-  readonly theme: ThemeService;
-  /** Fires `Theme.Changed`, as an appearance change would. */
-  change(): void;
-}
-
-function fakeTheme(dark: boolean): FakeTheme {
-  let listener: (() => void) | undefined;
-  const theme = {
-    Current: () => ({}) as unknown as ThemeInfo,
-    IsDark: () => dark,
-    Resolve: () => "#01020304",
-    Font: () => "Inter",
-    Scheme: () => (dark ? "dark" : "light") as ThemeScheme,
-    SetScheme: () => undefined,
-    Changed: {
-      Connect: (callback: () => void) => {
-        listener = callback;
-        return { Connected: true, Disconnect: vi.fn() };
-      },
+    accept(next) {
+      accepted = next;
+    },
+    status(next) {
+      status = next;
+    },
+    get messageDisconnects() {
+      return disconnects;
     },
   };
-  return {
-    // SAFETY: as above: the host reads `Resolve`, `Font`, `IsDark` and `Changed`.
-    theme: theme as unknown as ThemeService,
-    change: () => listener?.(),
-  };
 }
 
-/** The embed document the server answers with, naming this window half's build. */
-const EMBED_DOCUMENT = '<!doctype html><html><body><div id="root"></div></body></html>';
+/** The embed document the server answers with, stating this bridge protocol. */
+const EMBED_DOCUMENT = `<!doctype html><html><head><meta name="opencode-quota-embed-protocol" content="${EMBED_BRIDGE_PROTOCOL}"></head><body><div id="root"></div></body></html>`;
 
-function documentAnswer(identity = BUILD_IDENTITY): ServerResponse {
+function documentAnswer(document = EMBED_DOCUMENT): ServerResponse {
   return {
     ok: true,
     status: 200,
-    json: { output: { document: EMBED_DOCUMENT, identity } },
+    json: { output: { document, identity: BUILD_IDENTITY } },
     text: "",
   };
 }
 
-/** The host, its fakes, and the signals it fires. */
-function host(options: {
-  readonly available?: boolean;
-  readonly create?: () => Promise<string>;
-  readonly connected?: boolean;
-  readonly dark?: boolean;
-  readonly request?: DashboardRpcRequest;
-}) {
+/** One recorded host call. */
+interface Call {
+  readonly rpcId: string;
+  readonly method: string;
+  readonly input: unknown;
+  readonly options: { readonly directory?: string; readonly timeout?: number } | undefined;
+}
+
+/** The host, its fakes, and the seams it fires. */
+function host(
+  options: {
+    readonly available?: () => boolean;
+    readonly create?: (opts?: EmbedCreateOptions) => Promise<string>;
+    readonly connected?: () => boolean | undefined;
+    readonly request?: DashboardRpcRequest;
+    readonly initialPath?: string;
+  } = {},
+) {
   const embeds = fakeEmbeds({ available: options.available, create: options.create });
-  const theme = fakeTheme(options.dark ?? true);
   const fired = deferred<void>();
-  const warned = deferred<string>();
   const warns: string[] = [];
-  const request: DashboardRpcRequest = options.request ?? (async () => documentAnswer());
-  const instance = createEmbedHost({
+  const copies: string[] = [];
+  const calls: Call[] = [];
+  const request: DashboardRpcRequest =
+    options.request ??
+    (async (rpcId, method, input, requestOptions) => {
+      calls.push({ rpcId, method, input, options: requestOptions });
+      return documentAnswer();
+    });
+  const instance: EmbedHost = createEmbedHost({
     embeds: embeds.embeds,
     request,
-    theme: theme.theme,
-    connectedNow: () => options.connected,
+    connectedNow: options.connected ?? (() => undefined),
     warn: (message) => {
       warns.push(message);
-      warned.resolve(message);
     },
     fire: () => fired.resolve(),
+    copy: (text) => {
+      copies.push(text);
+    },
+    ...(options.initialPath === undefined ? {} : { initialPath: options.initialPath }),
   });
-  return { embeds, theme, instance, fired, warned, warns };
+  return { embeds, instance, fired, warns, copies, calls };
 }
+
+/** A request helper that records what it was called with. */
+function recordingRequest(answer: () => ServerResponse): {
+  request: DashboardRpcRequest;
+  calls: Call[];
+} {
+  const calls: Call[] = [];
+  return {
+    calls,
+    request: async (rpcId, method, input, options) => {
+      calls.push({ rpcId, method, input, options });
+      return answer();
+    },
+  };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 describe("the embedded dashboard's host", () => {
   it("declines when the host has no embed engine", async () => {
-    const { embeds, instance, fired } = host({ available: false });
+    const { embeds, instance } = host({ available: () => false });
 
     expect(instance.id()).toBeUndefined();
-    await fired.promise;
-    expect(instance.state()).toBe("unavailable");
+    await flush();
+
+    expect(instance.state()).toBe("failed");
+    expect(instance.failure()).toBe("unavailable");
     expect(embeds.created).toHaveLength(0);
   });
 
-  it("falls back to the native panel when the host refuses the create", async () => {
-    const { instance, fired, warned } = host({
-      create: () => Promise.reject(new Error("embed policy refused")),
-    });
-
-    expect(instance.id()).toBeUndefined();
-    expect(await warned.promise).toContain("embed policy refused");
-    await fired.promise;
-    expect(instance.state()).toBe("unavailable");
-  });
-
-  it("falls back to the native panel when the page cannot be fetched", async () => {
-    const { embeds, instance, warned } = host({
-      request: async () => ({ ok: false, status: 500, json: {}, text: "" }),
-    });
+  it("asks for the document with the one deadline it carries", async () => {
+    const recorded = recordingRequest(() => documentAnswer());
+    const { instance } = host({ request: recorded.request });
 
     instance.id();
-    expect(await warned.promise).toContain("could not be loaded");
-    expect(instance.state()).toBe("unavailable");
-    expect(embeds.created).toHaveLength(0);
+    await flush();
+
+    expect(recorded.calls).toHaveLength(1);
+    expect(recorded.calls[0]).toMatchObject({
+      method: "embedDocument",
+      input: {},
+      options: { timeout: 30 },
+    });
   });
 
-  it("refuses a page another build wrote", async () => {
-    const { embeds, instance, warned } = host({
+  it("creates the page from the document, on 1.4.0's background and nothing else", async () => {
+    const { embeds, instance } = host();
+
+    expect(instance.id()).toBeUndefined();
+    await flush();
+    expect(embeds.created).toHaveLength(1);
+    expect(embeds.created[0]).toMatchObject({
+      html: EMBED_DOCUMENT,
+      title: "Quota & Usage",
+      backgroundColor: "#0a0a0a",
+    });
+    // No injected sheet and no theme: the page is fixed dark and carries its
+    // own stylesheet.
+    expect(embeds.created[0]).not.toHaveProperty("css");
+
+    expect(instance.state()).toBe("ready");
+    expect(instance.id()).toBe("embed-1");
+  });
+
+  it("refuses a page that speaks another bridge protocol", async () => {
+    const { embeds, instance } = host({
       request: async () =>
-        documentAnswer({ version: BUILD_IDENTITY.version, build: "anotherbuild1" }),
+        documentAnswer(
+          `<!doctype html><html><head><meta name="opencode-quota-embed-protocol" content="1"></head></html>`,
+        ),
     });
 
     instance.id();
-    expect(await warned.promise).toContain("different version");
-    expect(instance.state()).toBe("unavailable");
+    await flush();
+
+    expect(instance.state()).toBe("failed");
+    expect(instance.failure()).toBe("protocol");
     expect(embeds.created).toHaveLength(0);
   });
 
-  it("drops the fetch when the window goes before it answers", async () => {
+  it("refuses a page that states no protocol at all", async () => {
+    const { embeds, instance } = host({
+      request: async () => documentAnswer("<!doctype html><html></html>"),
+    });
+
+    instance.id();
+    await flush();
+
+    expect(instance.failure()).toBe("protocol");
+    expect(embeds.created).toHaveLength(0);
+  });
+
+  it("answers the page's ready handshake with host, connection and the queued route", async () => {
+    const { embeds, instance } = host({
+      connected: () => true,
+      initialPath: "/session/ses_1",
+    });
+    instance.id();
+    await flush();
+    expect(embeds.posted).toHaveLength(0);
+
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+
+    expect(embeds.posted.map(({ payload }) => payload)).toEqual([
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "host", version: BUILD_IDENTITY.version },
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: true },
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "navigate", path: "/session/ses_1" },
+    ]);
+  });
+
+  it("sends a connection message at ready even when no edge has arrived", async () => {
+    const { embeds, instance } = host({ connected: () => undefined });
+    instance.id();
+    await flush();
+
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+
+    // Nothing known is not connected: the page is told false rather than left
+    // on "Connecting…" forever.
+    expect(embeds.posted[1]?.payload).toEqual({
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "connection",
+      connected: false,
+    });
+  });
+
+  it("sends the connection on every edge it is given", async () => {
+    const { embeds, instance } = host();
+    instance.id();
+    await flush();
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    embeds.posted.length = 0;
+
+    instance.connected(false);
+    instance.connected(true);
+
+    expect(embeds.posted.map(({ payload }) => payload)).toEqual([
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: true },
+    ]);
+  });
+
+  it("queues a navigation until the page is ready, then sends the latest one", async () => {
+    const { embeds, instance } = host();
+    instance.id();
+    await flush();
+
+    instance.navigate("/quota");
+    instance.navigate("/session/ses_9");
+    expect(embeds.posted).toHaveLength(0);
+
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    const navigations = embeds.posted.filter(
+      ({ payload }) => (payload as { kind?: string }).kind === "navigate",
+    );
+    expect(navigations.map(({ payload }) => payload)).toEqual([
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "navigate", path: "/session/ses_9" },
+    ]);
+
+    // Ready: a later route goes straight through.
+    instance.navigate("/quota");
+    expect(embeds.posted.at(-1)?.payload).toEqual({
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "navigate",
+      path: "/quota",
+    });
+  });
+
+  it("copies the page's text through the host, and drops a malformed copy", async () => {
+    const { embeds, instance, copies } = host();
+    instance.id();
+    await flush();
+
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text: "copied" });
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text: 7 });
+    embeds.send("embed-2", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text: "other" });
+
+    expect(copies).toEqual(["copied"]);
+  });
+
+  it("backs off 1, 2, 4, 8 and 15 seconds, then shows the notice, and Retry starts over", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const { instance } = host({
+      request: async () => {
+        calls += 1;
+        throw new Error("rpc.unavailable");
+      },
+    });
+
+    instance.id();
+    await flush();
+    expect(instance.state()).toBe("waiting");
+    expect(calls).toBe(1);
+
+    // Each silent failure waits the next delay, and the attempt runs at the
+    // end of the earlier ones.
+    for (const [index, delay] of [1_000, 2_000, 4_000, 8_000].entries()) {
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(calls).toBe(index + 2);
+      expect(instance.state()).toBe("waiting");
+    }
+    // The fifth wait is the grace period before the notice: no sixth attempt.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(calls).toBe(5);
+    expect(instance.state()).toBe("failed");
+    expect(instance.failure()).toBe("server");
+
+    // Retry empties the budget: the next attempt runs at once.
+    instance.retry();
+    await flush();
+    expect(calls).toBe(6);
+    expect(instance.state()).toBe("waiting");
+  });
+
+  it("retries at once on a plugin reload, without advancing a timer", async () => {
+    vi.useFakeTimers();
+    let calls = 0;
+    const { embeds, instance } = host({
+      request: async () => {
+        calls += 1;
+        if (calls === 1) throw new Error("rpc.unavailable");
+        return documentAnswer();
+      },
+    });
+
+    instance.id();
+    await flush();
+    expect(instance.state()).toBe("waiting");
+    expect(embeds.created).toHaveLength(0);
+
+    instance.pluginUpdated();
+    await flush();
+
+    // The timer it was waiting on is gone and the fresh attempt already made
+    // the page: a plugin reload is a signal, not a guess at a delay.
+    expect(embeds.created).toHaveLength(1);
+    expect(instance.state()).toBe("ready");
+  });
+
+  it("drops a document that arrives after the window went, and creates nothing", async () => {
     const answer = deferred<ServerResponse>();
     const { embeds, instance, warns } = host({ request: () => answer.promise });
 
     instance.id();
     instance.dispose();
     answer.resolve(documentAnswer());
-    // Two microtasks: the document read, then the disposed check after it.
-    await Promise.resolve();
-    await Promise.resolve();
+    // The request's own promise settles after the host's continuation on it
+    // has run: no tick is counted, the read itself is awaited.
+    await answer.promise;
 
     expect(embeds.created).toHaveLength(0);
     expect(warns).toEqual([]);
     expect(instance.state()).toBe("idle");
   });
 
-  it("creates the page without a stylesheet and inserts the theme once the id exists", async () => {
-    const created = deferred<string>();
-    const { embeds, theme, instance, fired } = host({ create: () => created.promise });
+  it("closes a create that resolves after a restart instead of drawing it", async () => {
+    const creates: Deferred<string>[] = [];
+    let documents = 0;
+    const { embeds, instance } = host({
+      request: async () => {
+        documents += 1;
+        return documentAnswer();
+      },
+      create: () => {
+        const next = deferred<string>();
+        creates.push(next);
+        return next.promise;
+      },
+    });
 
+    instance.id();
+    await flush();
+    expect(creates).toHaveLength(1);
+
+    // A plugin reload replaces the attempt: the first create is no longer the
+    // page this window waits for.
+    instance.pluginUpdated();
+    await flush();
+    expect(documents).toBe(2);
+    expect(creates).toHaveLength(2);
+
+    creates[0]?.resolve("embed-old");
+    await creates[0]?.promise;
+    expect(embeds.closedIds).toEqual(["embed-old"]);
     expect(instance.id()).toBeUndefined();
-    // The page is read first, so the create is one microtask later.
-    await embeds.creating;
-    expect(embeds.created).toHaveLength(1);
-    // The page it creates is the document the server answered with.
-    expect(embeds.created[0]?.html).toBe(EMBED_DOCUMENT);
-    // The host tracks `CreateAsync({ css })` as `css-0` and returns no key for
-    // it (`embeds/create.rs:163-173`), so passing one here would leave a sheet
-    // this half could never remove.
-    expect(embeds.created[0]).not.toHaveProperty("css");
-    expect(embeds.insertCss).not.toHaveBeenCalled();
 
-    created.resolve("embed-1");
-    await fired.promise;
+    creates[1]?.resolve("embed-new");
+    await creates[1]?.promise;
+    expect(instance.id()).toBe("embed-new");
+    expect(instance.state()).toBe("ready");
+  });
+
+  it("recreates a closed embed on the next drawn frame", async () => {
+    const { embeds, instance } = host();
+    expect(instance.id()).toBeUndefined();
+    await flush();
     expect(instance.id()).toBe("embed-1");
-    expect(embeds.insertCss).toHaveBeenCalledTimes(1);
-    const first = embeds.insertCss.mock.calls[0]?.[1] as string;
-    // The selector is the one the embed's fallback sheet answers, so a resolved
-    // token beats a fallback by specificity rather than by document order.
-    expect(first).toContain(":root[data-color-scheme] {");
-    expect(first).toContain("--text-interactive-base: #01020304;");
-    // The scheme itself is a message, not a declaration: `color-scheme` does
-    // not change `prefers-color-scheme`.
-    expect(first).not.toContain("color-scheme:");
 
-    // Two theme changes: each replaces the sheet it inserted, keeping its own
-    // key, so no sheet ever stacks.
-    theme.change();
-    expect(embeds.removeCss).toHaveBeenCalledWith("embed-1", "css-1");
-    expect(embeds.insertCss).toHaveBeenCalledTimes(2);
-    theme.change();
-    expect(embeds.removeCss).toHaveBeenCalledWith("embed-1", "css-2");
-    expect(embeds.insertCss).toHaveBeenCalledTimes(3);
-    expect(embeds.insertCss.mock.calls[2]?.[0]).toBe("embed-1");
-  });
+    embeds.status("closed");
+    embeds.changed("embed-1");
 
-  it("answers the page's ready handshake with the scheme and the connection it holds", async () => {
-    const { embeds, instance, fired } = host({ connected: true, dark: true });
-    instance.id();
-    await fired.promise;
-    expect(embeds.posted).toHaveLength(0);
-
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
-
-    expect(embeds.posted).toEqual([
-      {
-        id: "embed-1",
-        payload: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "theme", dark: true },
-      },
-      {
-        id: "embed-1",
-        payload: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: true },
-      },
-    ]);
-  });
-
-  it("sends the light scheme when the app is light", async () => {
-    const { embeds, instance, fired } = host({ dark: false });
-    instance.id();
-    await fired.promise;
-
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
-
-    expect(embeds.posted[0]?.payload).toMatchObject({ kind: "theme", dark: false });
-  });
-
-  it("sends the new scheme again when the theme changes", async () => {
-    const { embeds, theme, instance, fired } = host({ dark: true });
-    instance.id();
-    await fired.promise;
-
-    theme.change();
-
-    expect(embeds.posted.at(-1)?.payload).toMatchObject({ kind: "theme", dark: true });
-  });
-
-  it("ignores a message from another embed", async () => {
-    const { embeds, instance, fired } = host({ connected: true });
-    instance.id();
-    await fired.promise;
-
-    embeds.send("embed-2", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
-    expect(embeds.posted).toHaveLength(0);
-  });
-
-  it("releases a page whose create resolves after the window went", async () => {
-    const created = deferred<string>();
-    const { embeds, instance } = host({ create: () => created.promise });
-    instance.id();
-    await embeds.creating;
-    instance.dispose();
-
-    created.resolve("embed-late");
-    expect(await embeds.closed).toBe("embed-late");
-    expect(instance.state()).toBe("idle");
-    expect(instance.id()).toBeUndefined();
+    // Nothing is created from the close itself: the panel is not drawn at that
+    // instant, so the surface waits for its next frame.
+    expect(instance.state()).toBe("loading");
     expect(embeds.created).toHaveLength(1);
+
+    expect(instance.id()).toBeUndefined();
+    await flush();
+    expect(embeds.created).toHaveLength(2);
+    expect(instance.id()).toBe("embed-2");
   });
 
-  it("does not report a create that fails after the window went", async () => {
-    const created = deferred<string>();
-    const { instance, warns } = host({ create: () => created.promise });
-    instance.id();
-    await Promise.resolve();
-    await Promise.resolve();
-    instance.dispose();
+  it("drops a refused page and recreates it with a fresh relay", async () => {
+    const relayAnswer = deferred<ServerResponse>();
+    const { embeds, instance } = host({
+      request: (_rpcId, method) =>
+        method === "embedDocument" ? Promise.resolve(documentAnswer()) : relayAnswer.promise,
+    });
 
-    created.reject(new Error("late failure"));
-    // The host's rejection handler is attached before this test's, so settling
-    // the promise and letting the handlers run is enough.
-    await created.promise.catch(() => undefined);
-    await Promise.resolve();
-    expect(warns).toEqual([]);
-    expect(instance.state()).toBe("idle");
+    instance.id();
+    await flush();
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+
+    // The host stops taking messages, as a closed embed does: the relay's
+    // answer is refused, even as a terminal error, so the surface is dropped.
+    embeds.accept(false);
+    embeds.send("embed-1", {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "request",
+      id: "r1",
+      method: "health",
+      input: {},
+    });
+    relayAnswer.resolve({ ok: true, status: 200, json: { output: {} }, text: "" });
+    await relayAnswer.promise;
+
+    expect(instance.state()).toBe("loading");
+    expect(embeds.closedIds).toEqual(["embed-1"]);
+
+    // The next frame builds a new page, and its relay answers again: the
+    // aborted one belonged to the embed that closed.
+    embeds.accept(true);
+    instance.id();
+    await flush();
+    expect(embeds.created).toHaveLength(2);
+    expect(instance.id()).toBe("embed-2");
   });
 
-  it("closes the ready embed on dispose", async () => {
-    const { embeds, instance, fired } = host({ connected: true });
+  it("ignores a change for another embed and a change that is not a close", async () => {
+    const { embeds, instance } = host();
     instance.id();
-    await fired.promise;
+    await flush();
+
+    embeds.changed("embed-9");
+    expect(instance.state()).toBe("ready");
+
+    embeds.status("ready");
+    embeds.changed("embed-1");
+    expect(instance.state()).toBe("ready");
+  });
+
+  it("releases the message signal and the embed on dispose", async () => {
+    const { embeds, instance } = host();
+    instance.id();
+    await flush();
+    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
 
     instance.dispose();
-    expect(await embeds.closed).toBe("embed-1");
+
+    expect(embeds.closedIds).toEqual(["embed-1"]);
+    expect(embeds.messageDisconnects).toBe(1);
     expect(instance.state()).toBe("idle");
   });
 });

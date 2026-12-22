@@ -124,10 +124,23 @@ export interface Surface {
   /** Opens the settings page. */
   openSettings(): void;
   /**
+   * Opens the full dashboard in a large dialog, at `path` when given.
+   *
+   * It is T7's surface: the settings page and the panel's narrow notice both
+   * ask for it, and until it is provided the notice hides its button rather
+   * than offering one that does nothing.
+   */
+  openDashboardDialog?: (path?: string) => void;
+  /**
    * Opens a session and reveals the panel in it, on that session's own page —
    * the composer pill's action (`74e8fcfd:src/native/gui.tsx:163-170`).
    */
   openSessionPanel(sessionId: string): void;
+}
+
+/** The page's own session path, as its links write it (`src/ui/routing.ts:176-177`). */
+function sessionPath(sessionId: string): string {
+  return `/session/${encodeURIComponent(sessionId)}`;
 }
 
 /**
@@ -152,6 +165,13 @@ interface SurfaceOptions {
    * cannot embed loses nothing else.
    */
   readonly embed?: EmbedHost;
+  /**
+   * The dashboard dialog, once the window provides one (T7).
+   *
+   * The panel's narrow notice opens it; while it is absent the notice draws no
+   * button, so nothing offers an action that does not exist.
+   */
+  readonly openDashboardDialog?: (path?: string) => void;
   /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
   readonly windowOffset: ZoneOffset;
   /**
@@ -328,12 +348,18 @@ export function createSurface(options: SurfaceOptions): Surface {
       options.layout.OpenSettings(SETTINGS_PAGE_ID);
     },
 
+    ...(options.openDashboardDialog === undefined
+      ? {}
+      : { openDashboardDialog: options.openDashboardDialog }),
+
     openSessionPanel(sessionId) {
       // The pill's row names one session, so the panel it reveals opens that
-      // session's page. Until the page is told where to go, the tab is the one
-      // thing the window can open itself (`74e8fcfd:src/native/gui.tsx:163-170`).
+      // session's page: the tab first, then the panel, then the page is told
+      // where to go (`74e8fcfd:src/native/gui.tsx:163-170`). The path is the
+      // page's own canonical form, so it parses back to the same route.
       options.tabs.Open({ sessionId, focus: true });
       options.layout.OpenPanel(PANEL_ID, { sessionId });
+      options.embed?.navigate(sessionPath(sessionId));
     },
   };
 

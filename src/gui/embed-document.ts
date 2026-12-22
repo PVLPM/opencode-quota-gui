@@ -100,5 +100,5 @@ export async function readEmbedDocument(
   if (documentBuild(document) !== `${expected.version}|${expected.build}`) {
     throw new Error("The embedded dashboard was not built by this package");
   }
-  return { document, identity: BUILD_IDENTITY };
+  return { document, identity: expected };
 }

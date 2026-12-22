@@ -14,7 +14,8 @@
  * (`../../contracts/rpc-response.ts`): `Server.RpcAsync` resolves for a refused
  * connection and a server error alike, so an answer is data only when it is a
  * 2xx carrying exactly that envelope, and the payload must be a document with
- * the build that wrote it.
+ * an identity. The identity is not compared here: `../embed/host.ts` checks the
+ * bridge protocol the document itself states.
  */
 
 import {

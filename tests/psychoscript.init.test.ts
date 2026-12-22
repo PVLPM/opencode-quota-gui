@@ -2,6 +2,7 @@ import Module from "node:module";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   INVALIDATED_EVENT_TYPE,
+  PLUGIN_UPDATED_EVENT_TYPE,
   QUOTA_NOTIFICATION_EVENT_TYPE,
 } from "../src/psychoscript/data/events.js";
 import { createSignalHarness, serverEvent } from "./helpers/psychoscript-signals.js";
@@ -123,6 +124,7 @@ function stubTaskHost(): TaskHost {
 function createWindow() {
   const invalidated = createSignalHarness<[ServerEvent]>();
   const quota = createSignalHarness<[ServerEvent]>();
+  const pluginUpdated = createSignalHarness<[ServerEvent]>();
   const connected = createSignalHarness<[boolean]>();
   const focus = createSignalHarness<[boolean]>();
   const disposing = createSignalHarness<[]>();
@@ -157,8 +159,11 @@ function createWindow() {
       if (method === "watch") return new Promise(() => undefined);
       return Promise.resolve({ ok: false, status: 0, error: "this test reads nothing" });
     }),
-    OnEvent: (prefix: string) =>
-      prefix === QUOTA_NOTIFICATION_EVENT_TYPE ? quota.signal : invalidated.signal,
+    OnEvent: (prefix: string) => {
+      if (prefix === QUOTA_NOTIFICATION_EVENT_TYPE) return quota.signal;
+      if (prefix === PLUGIN_UPDATED_EVENT_TYPE) return pluginUpdated.signal;
+      return invalidated.signal;
+    },
     Connected: connected.signal,
   };
 
@@ -219,6 +224,7 @@ function createWindow() {
     ctx,
     invalidated,
     quota,
+    pluginUpdated,
     connected,
     focus,
     disposing,
@@ -262,6 +268,7 @@ describe("the Psychoscript window entry", () => {
     ]);
     // The data layer's own connections, opened by the setup and not before.
     expect(window.invalidated.listeners()).toBe(1);
+    expect(window.pluginUpdated.listeners()).toBe(1);
     expect(window.connected.listeners()).toBe(1);
     expect(window.focus.listeners()).toBe(1);
     expect(window.sessionsChanged.listeners()).toBeGreaterThan(0);
@@ -299,6 +306,19 @@ describe("the Psychoscript window entry", () => {
     expect(window.signal.Version()).toBe(5);
   });
 
+  it("re-reads when the server reports a plugin reload", () => {
+    stubTaskHost();
+    const window = createWindow();
+    window.setup();
+    expect(window.signal.Version()).toBe(0);
+
+    // `plugin.updated` is the one report of a reload: the event connection
+    // never dropped, so no `Connected` edge follows, and a held read that got
+    // `rpc.unavailable` would stay failed without this re-read.
+    window.pluginUpdated.emit(serverEvent(PLUGIN_UPDATED_EVENT_TYPE, {}));
+    expect(window.signal.Version()).toBe(1);
+  });
+
   it("disposes the data layer with the window and leaves nothing listening", () => {
     const task = stubTaskHost();
     const window = createWindow();
@@ -314,6 +334,7 @@ describe("the Psychoscript window entry", () => {
     // away instead of holding its viewers to their deadline.
     expect(window.invalidated.listeners()).toBe(0);
     expect(window.quota.listeners()).toBe(0);
+    expect(window.pluginUpdated.listeners()).toBe(0);
     expect(window.connected.listeners()).toBe(0);
     expect(window.focus.listeners()).toBe(0);
     expect(window.sessionsChanged.listeners()).toBe(0);

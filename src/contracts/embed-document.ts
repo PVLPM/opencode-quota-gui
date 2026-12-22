@@ -10,10 +10,13 @@
  * by the plugin's own RPC — a fixed, input-free method — and fetched by the
  * window half before it creates the embed.
  *
- * The answer carries the build that produced the document, so a window half and
- * a document from different builds are refused rather than mixed: two builds
- * disagree about the bridge protocol, the contract version and the dashboard's
- * own CSS, and a page from the other one would fail somewhere far from here.
+ * The answer carries the build that produced the document, and the document
+ * itself states the bridge protocol it speaks. The window half checks the
+ * protocol before it creates the embed: two halves that disagree about it
+ * cannot exchange a single message, and a page from another build would fail
+ * somewhere far from here. A page of the same protocol renders even from
+ * another build, and the page's own health read is what reports a build
+ * mismatch to the reader.
  *
  * The payload's size is what makes it a whole-file answer rather than a DTO:
  * about 1.6 MiB of inlined dashboard. The Desktop HTTP client that answers
@@ -31,6 +34,28 @@ import type { BuildIdentity } from "./build-identity.js";
  * only caller.
  */
 export const EMBED_DOCUMENT_METHOD = "embedDocument";
+
+/**
+ * The `<meta>` the page states its bridge protocol in.
+ *
+ * `src/ui/embed.html` writes it beside the build meta, and the window half reads
+ * it before it creates the embed: a page from another build may speak another
+ * protocol, and the protocol is the one thing both halves must agree on to say
+ * anything at all. The build identity is not compared here any more: a page of
+ * the same protocol renders, and the page itself reports a build mismatch from
+ * its health read.
+ */
+export const EMBED_PROTOCOL_META_NAME = "opencode-quota-embed-protocol";
+
+/** The bridge protocol a built document states, or nothing when it states none. */
+export function documentProtocol(document: string): number | undefined {
+  const meta = new RegExp(`<meta name="${EMBED_PROTOCOL_META_NAME}" content="([^"]*)"`, "u").exec(
+    document,
+  );
+  if (meta?.[1] === undefined) return undefined;
+  const protocol = Number(meta[1]);
+  return Number.isInteger(protocol) ? protocol : undefined;
+}
 
 /** The built page, and the build that produced it. */
 export interface EmbedDocumentPayload {

@@ -4,9 +4,14 @@
  * The page carries its own navigation, ranges and views, so the panel hands it
  * the whole region and draws nothing beside it. The embed's lifecycle is
  * `../embed/host.ts`; this module only asks it for an id and draws what it has.
- * A host with no embed engine gets a short notice instead of a native body.
+ *
+ * Everything that is not the page is one notice: a title, one sentence and one
+ * button, from the table in the 1.5.0 plan. A host with no embed engine gets
+ * the engine notice, a page still retrying keeps the loader, and a window too
+ * narrow for the host to mount a panel embed says so and offers the dialog
+ * instead (when the settings dialog exists).
  */
-import { PANEL_BODY } from "./design.js";
+import { MESSAGE, NOTE, PANEL_BODY, TITLE } from "./design.js";
 import type { Surface } from "./surface.js";
 
 const ui: UiLibrary = require("@opencode/ui");
@@ -19,19 +24,79 @@ const ui: UiLibrary = require("@opencode/ui");
  */
 const EMBED_PANEL = "dashboard-embed";
 
+/** A notice's one button: its label and what the press does. */
+interface NoticeAction {
+  readonly label: string;
+  readonly run: UiHandler;
+}
+
+function frame(node: UiNode): UiNode {
+  return ui.col(PANEL_BODY, { key: EMBED_PANEL }, [node]);
+}
+
+function loader(): UiNode {
+  return frame(ui.loader({ key: "embed", role: "status", label: "Opening the dashboard…" }));
+}
+
+/** The panel's whole body when the page cannot be drawn: title, sentence, button. */
+function notice(title: string, sentence: string, action: NoticeAction | undefined): UiNode {
+  return frame(
+    ui.col(MESSAGE, [
+      ui.text(title, TITLE),
+      ui.text(sentence, NOTE),
+      ...(action === undefined
+        ? []
+        : [
+            ui.button({
+              key: "notice-action",
+              text: action.label,
+              variant: "outline",
+              size: "small",
+              onPress: action.run,
+            }),
+          ]),
+    ]),
+  );
+}
+
 /**
- * The embedded 1.4.0 dashboard, or nothing while the host is still building it.
+ * The embedded 1.4.0 dashboard, or what stands in for it.
  *
- * The panel's whole region is the page once the host has built it: the dashboard
- * carries its own navigation, ranges and views, so drawing the native topbar and
- * range bar beside it would be a second, disagreeing set of controls.
+ * `id()` starts the host's attempt when the panel is drawn and none runs, so
+ * this render is also the one that lets a closed or failed page come back.
  */
-function embedPanel(surface: Surface): UiNode | undefined {
+export function renderPanel(surface: Surface, view: View, _props: PanelProps): UiNode {
+  if (surface.layout.Narrow()) {
+    // The host never mounts a panel embed in a narrow window
+    // (`embeds/poll.rs:69` at v2.6.6), so the notice is the only honest body.
+    const open = surface.openDashboardDialog;
+    return notice(
+      "Dashboard needs more room",
+      "Open it in a dialog, or widen the window.",
+      open === undefined
+        ? undefined
+        : {
+            label: "Open dashboard",
+            run: view.Handler(() => {
+              open();
+            }),
+          },
+    );
+  }
+
   const embed = surface.embed;
-  if (embed === undefined) return undefined;
+  if (embed === undefined) {
+    return notice("Dashboard unavailable", "OpenCode's browser engine is not available here.", {
+      label: "Retry",
+      run: view.Handler(() => {
+        surface.retry();
+      }),
+    });
+  }
+
   const id = embed.id();
   if (id !== undefined) {
-    return ui.col(PANEL_BODY, { key: EMBED_PANEL }, [
+    return frame(
       ui.embed({
         embed: id,
         label: "Quota & Usage dashboard",
@@ -39,18 +104,35 @@ function embedPanel(surface: Surface): UiNode | undefined {
         w: "full",
         h: "full",
       }),
-    ]);
+    );
   }
-  // Starting: the host is still building the surface.
-  return embed.state() === "starting"
-    ? ui.col(PANEL_BODY, { key: EMBED_PANEL }, [
-        ui.loader({ key: "embed", role: "status", label: "Opening the dashboard." }),
-      ])
-    : undefined;
-}
 
-export function renderPanel(surface: Surface, _view: View, _props: PanelProps): UiNode {
-  const embedded = embedPanel(surface);
-  if (embedded !== undefined) return embedded;
-  return ui.text("Dashboard unavailable");
+  const state = embed.state();
+  if (state !== "failed") {
+    // Fetching the page, creating it, or waiting for the next retry: the
+    // loader is the same while the host is trying.
+    return loader();
+  }
+
+  const retry: NoticeAction = {
+    label: "Retry",
+    run: view.Handler(() => {
+      embed.retry();
+    }),
+  };
+  if (embed.failure() === "protocol") {
+    return notice(
+      "Restart OpenCode",
+      "This window and the server run different versions of the plugin.",
+      retry,
+    );
+  }
+  if (embed.failure() === "unavailable") {
+    return notice(
+      "Dashboard unavailable",
+      "OpenCode's browser engine is not available here.",
+      retry,
+    );
+  }
+  return notice("Dashboard could not be loaded", "The plugin's server did not answer.", retry);
 }

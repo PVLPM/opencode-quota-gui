@@ -109,26 +109,6 @@ export interface EmbedBridgeConnection {
 }
 
 /**
- * The app's colour scheme, as the window resolved it.
- *
- * The page is fixed dark, as 1.4.0's Desktop panel was, and ignores this kind;
- * it stays declared only until the window half stops sending it (T4).
- *
- * `color-scheme` does not change `prefers-color-scheme` media queries: declaring
- * it only tells the engine which scheme native controls and the canvas use.
- * `@opencode/ui` still picks its palette with
- * `@media (prefers-color-scheme: dark)` (`node_modules/@opencode/ui/src/styles/theme.css:361-365`),
- * which inside an embed follows the operating system. The page carries
- * `data-color-scheme="dark"` on its root instead, which is the attribute the
- * library's v2 tokens answer (`styles/tokens/theme.css:259-261, 385-387`).
- */
-export interface EmbedBridgeTheme {
-  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
-  readonly kind: "theme";
-  readonly dark: boolean;
-}
-
-/**
  * A route the window wants the page to open, such as the session a cache row
  * names.
  *
@@ -192,6 +172,5 @@ export type EmbedBridgeMessage =
   | EmbedBridgeChunk
   | EmbedBridgeEvent
   | EmbedBridgeConnection
-  | EmbedBridgeTheme
   | EmbedBridgeNavigate
   | EmbedBridgeHost;

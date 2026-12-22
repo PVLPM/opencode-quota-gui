@@ -6,8 +6,18 @@
  * anything, and the id only exists after `Embeds.CreateAsync`
  * (`opencode.d.ts:13504-13505`) resolves. So this host owns that one
  * asynchronous step: the panel asks for `id()` on every frame, the first call
- * starts the creation, and the resolution asks the window for one more frame —
+ * starts the attempt, and the resolution asks the window for one more frame —
  * the node is drawn by the frame that has an id.
+ *
+ * It is a small state machine rather than one attempt, because every way the
+ * page can be lost is recoverable: a plugin reload makes the RPC answer
+ * `rpc.unavailable` for a while, the host can close the embed, and the engine
+ * may not be there yet. `idle → loading → ready`, `loading → waiting → loading`,
+ * `waiting → failed(reason)` and `ready → loading` on a close. A failure with no
+ * signal waits 1, 2, 4, 8 and 15 seconds; a signal (`plugin.updated`, a
+ * recovery, the page's own `ready`), Retry and the page's `ready` reset that
+ * budget. A generation counter drops the answer of an attempt that was
+ * replaced, so a late create is closed rather than shown.
  *
  * The page it creates is a complete document read from this package's own
  * build output through the plugin's RPC (`./document.ts`), so the embed loads
@@ -16,11 +26,10 @@
  * exist on this machine. Everything the page reads comes back through
  * `./relay.ts`.
  *
- * The host declines in three cases: `Embeds.Available()` false, which is the
- * contract's own "this build or platform has no web embed engine"
- * (`opencode.d.ts:13502-13503`); a document that could not be read; and a
- * document built by another build than this window half. The panel then draws
- * its native body, so a host without embeds is slower to look at, never blank.
+ * The document is checked for the bridge protocol it states, not for the build
+ * that wrote it: a page of the same protocol renders even from another build,
+ * and the page's own health read reports a build mismatch to the reader. The
+ * host states no theme: the page is fixed dark, as 1.4.0's Desktop panel was.
  */
 
 import { BUILD_IDENTITY } from "../../contracts/build-identity.js";
@@ -29,120 +38,112 @@ import {
   EMBED_BRIDGE_PROTOCOL,
   type EmbedBridgeConnection,
   type EmbedBridgeEvent,
+  type EmbedBridgeHost,
   type EmbedBridgeMessage,
+  type EmbedBridgeNavigate,
 } from "../../contracts/embed-bridge-protocol.js";
-import { EMBED_DOCUMENT_METHOD } from "../../contracts/embed-document.js";
+import { documentProtocol, EMBED_DOCUMENT_METHOD } from "../../contracts/embed-document.js";
 import type { DashboardRpcRequest } from "../data/rpc.js";
 import { embedDocumentFrom } from "./document.js";
 import { createEmbedRelay, type EmbedRelay } from "./relay.js";
 
 /**
- * The library variables the dashboard's own stylesheet reads, and the host
- * token each one means.
+ * What the panel may draw right now.
  *
- * `src/ui/styles.css` draws its palette with these names (line 28-36, 222, 649,
- * 1278, 1508, 2142, 2883, 3095): they are `@opencode/ui` variables that the
- * Desktop window defines on its own root, which a panel in the host's document
- * inherits for free. An isolated embed inherits nothing, so only the library's
- * fallback values are in scope there. Resolving the same meanings from
- * `Theme.Resolve` (`api.md` v2.6.4:361-373, 894-956) puts the host's own colours
- * back on the page in both schemes.
- *
- * The list is the dashboard's own nine surfaces plus the four status inks it
- * paints with; it is not a general theme bridge. Library components the page
- * mounts (the segmented range control, switches, inputs) keep the library's
- * tokens, which the embed's fallback stylesheet now selects by the app's scheme
- * rather than the operating system's (`scripts/build-embed-theme.mjs`).
+ * `waiting` is a failure with a retry still to come: the loader stays up.
+ * `failed` is the notice, and `failure()` says which one.
  */
-const THEME_TOKENS: readonly Readonly<{ variable: string; token: SemanticToken }>[] = [
-  { variable: "--text-interactive-base", token: "text-interactive" },
-  { variable: "--border-interactive-active", token: "accent" },
-  { variable: "--border-weak-base", token: "border-weak" },
-  { variable: "--border-weaker-base", token: "border-weak" },
-  { variable: "--border-weak-selected", token: "border-focus" },
-  { variable: "--border-warning-base", token: "status-warning" },
-  { variable: "--surface-base-hover", token: "surface-hover" },
-  { variable: "--surface-raised-base-hover", token: "surface-hover" },
-  { variable: "--surface-critical-weak", token: "status-danger-bg" },
-  { variable: "--surface-warning-weak", token: "status-warning-bg" },
-  { variable: "--icon-critical-base", token: "status-danger" },
-  { variable: "--icon-warning-base", token: "status-warning" },
-  { variable: "--icon-success-base", token: "status-success" },
-];
+export type EmbedHostState = "idle" | "loading" | "waiting" | "ready" | "failed";
 
-export type EmbedHostState = "idle" | "starting" | "ready" | "unavailable";
+/** Why the page is not there, as the panel's notices name it. */
+export type EmbedFailure =
+  /** The host has no web embed engine; no retry brings one. */
+  | "unavailable"
+  /** The document read or the create failed: the plugin's server did not answer. */
+  | "server"
+  /** The document speaks another bridge protocol: this window and it disagree. */
+  | "protocol";
+
+/**
+ * The waits before a retry, in order, when no signal announced a change.
+ *
+ * A failure with no signal waits the next one; the last wait is the final
+ * grace period before the notice, so five silent failures end in it. Any signal
+ * (a plugin reload, a recovery), Retry or the page's `ready` empties the budget
+ * again.
+ */
+const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
+
+/** The document request's deadline in seconds (`ServerRequestOptions.timeout`). */
+const DOCUMENT_TIMEOUT_SECONDS = 30;
 
 export interface EmbedHostOptions {
   readonly embeds: EmbedsService;
   /** The host call the relay makes, and the one this half reads the page with. */
   readonly request: DashboardRpcRequest;
-  /** Absent on a host that does not expose the theme; then no CSS is injected. */
-  readonly theme: ThemeService | undefined;
   /**
-   * The window's event connection as the host last reported it, or nothing
-   * before the first value: the page draws the same three states its own stream
-   * would (`src/ui/dashboard-client.ts:102`), so the first thing it is told is
-   * where the connection already stands.
+   * The window's event connection as it stands right now, or nothing when the
+   * host cannot say: the page draws the same three states its own stream would
+   * (`src/ui/dashboard-client.ts:102`), so the first thing it is told is where
+   * the connection already is.
    */
   readonly connectedNow: () => boolean | undefined;
   readonly warn: (message: string) => void;
   /** Asks the window for one frame, so a resolved id reaches the panel. */
   readonly fire: () => void;
+  /** Puts page text on the system clipboard (`System.CopyText`). */
+  readonly copy?: (text: string) => void;
+  /** A route to open once the page is ready; a later `navigate` replaces it. */
+  readonly initialPath?: string;
+  /** The backoff's clock, injectable so a test owns time. Defaults to `setTimeout`. */
+  readonly setTimer?: (run: () => void, delayMs: number) => unknown;
+  readonly clearTimer?: (handle: unknown) => void;
 }
 
 export interface EmbedHost {
   /** What the panel may draw right now. */
   state(): EmbedHostState;
-  /** The embed's id, asking the host to create it on the first call. */
+  /** Which notice `failed` means. */
+  failure(): EmbedFailure | undefined;
+  /** The embed's id, starting an attempt when the panel is drawn and none runs. */
   id(): string | undefined;
+  /** The notice's Retry: a fresh budget and an attempt now. */
+  retry(): void;
+  /** Opens a route in the page, or keeps it until the page is ready. */
+  navigate(path: string): void;
   /** One invalidation, as the window's event pump received it. */
   event(event: unknown): void;
   /** The window's event connection went up or down. */
   connected(connected: boolean): void;
+  /** The server reloaded a plugin: a held read may answer again now. */
+  pluginUpdated(): void;
   dispose(): void;
 }
 
-/**
- * The stylesheet the host injects: the resolved meaning of every mapped token.
- *
- * The selector is `:root[data-color-scheme]` rather than `:root` on purpose. The
- * embed's fallback stylesheet writes the library's light and dark blocks under
- * `:root[data-color-scheme="light"|"dark"]` (`scripts/build-embed-theme.mjs`),
- * which outranks a plain `:root` by specificity; at equal specificity this sheet
- * is later in the document and wins, so a resolved token always beats a fallback
- * and never the other way around.
- *
- * The scheme itself is not declared here. `color-scheme` does not change
- * `prefers-color-scheme` media queries, so the library's own dark block is
- * selected by the page's `data-color-scheme` attribute instead — the theme
- * message (`EmbedBridgeTheme`) carries it from `Theme.IsDark()`
- * (`opencode.d.ts:12636`, `api.md` v2.6.4:368).
- */
-function themeSheet(theme: ThemeService | undefined): string | undefined {
-  if (theme === undefined) return undefined;
-  const declarations = THEME_TOKENS.map(
-    ({ variable, token }) => `  ${variable}: ${theme.Resolve(token)};`,
-  );
-  const font = theme.Font("sans");
-  if (font.length > 0) declarations.push(`  --font-family-sans: ${font};`);
-  return `:root[data-color-scheme] {\n${declarations.join("\n")}\n}\n`;
-}
-
 export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
-  const relay: EmbedRelay = createEmbedRelay({
-    request: options.request,
-    post: (message) => post(message),
-    // Every post this relay makes is under a quarter of the host's per-message
-    // cap, so a refusal is a closed embed rather than an oversized payload
-    // (`embeds/service.rs:120-141` at v2.6.4). A page waiting for an answer it
-    // can never be given should not be drawn at all.
-    abort: () => gone(),
-  });
-  let state: EmbedHostState = "idle";
+  const setTimer =
+    options.setTimer ?? ((run: () => void, delayMs: number) => setTimeout(run, delayMs));
+  const clearTimer = options.clearTimer ?? ((handle: unknown) => clearTimeout(handle as number));
+
+  let phase: EmbedHostState = "idle";
+  let failure: EmbedFailure | undefined;
   let embedId: string | undefined;
-  let cssKey: string | undefined;
+  /** The route the page should open; the latest one wins. */
+  let pendingPath: string | undefined = options.initialPath;
+  /** Backoffs spent since the last signal, retry or ready. */
+  let retries = 0;
+  let retryHandle: unknown;
+  let retryScheduled = false;
+  /** A document read or a create is in flight. */
+  let inFlight = false;
+  /** Moves on every attempt that replaces or drops an earlier one. */
+  let generation = 0;
+  /** The page's listener is attached: only then can a message reach it. */
+  let pageListening = false;
+  /** The relay of the current page; a new embed gets a new one. */
+  let relay: EmbedRelay | undefined;
   let messages: Connection | undefined;
-  let themeChanged: Connection | undefined;
+  let changed: Connection | undefined;
   let disposed = false;
 
   function post(message: EmbedBridgeMessage): boolean {
@@ -158,81 +159,17 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     }
   }
 
-  /** The state the page would have drawn from its own stream, and now cannot miss. */
-  function sendConnection(): void {
-    const connected = options.connectedNow();
-    if (connected === undefined) return;
-    post({
-      protocol: EMBED_BRIDGE_PROTOCOL,
-      kind: "connection",
-      connected,
-    });
-  }
-
-  /** The app's scheme, as the page's `data-color-scheme` (`EmbedBridgeTheme`). */
-  function schemeDark(): boolean | undefined {
-    if (options.theme === undefined) return undefined;
-    try {
-      return options.theme.IsDark();
-    } catch {
-      // A host that cannot answer keeps the library's own scheme selection.
-      return undefined;
-    }
-  }
-
-  function sendTheme(): void {
-    const dark = schemeDark();
-    if (dark === undefined) return;
-    post({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "theme", dark });
-  }
-
-  /** The page's handshake: its listener is attached, so the state can be sent. */
-  function isReady(payload: unknown): boolean {
-    if (typeof payload !== "object" || payload === null) return false;
-    const candidate = payload as { protocol?: unknown; kind?: unknown };
-    return candidate.protocol === EMBED_BRIDGE_PROTOCOL && candidate.kind === "ready";
-  }
-
-  /** Re-injects the sheet after a theme change, replacing the one before it. */
-  function applyTheme(): void {
-    if (embedId === undefined) return;
-    const sheet = themeSheet(options.theme);
-    if (cssKey !== undefined) {
-      try {
-        options.embeds.RemoveCss(embedId, cssKey);
-      } catch {
-        // The embed went away between the change and this write.
-      }
-      cssKey = undefined;
-    }
-    if (sheet === undefined) return;
-    try {
-      cssKey = options.embeds.InsertCss(embedId, sheet) ?? undefined;
-    } catch {
-      // A host that cannot inject CSS keeps the unthemed page; nothing else moves.
-    }
-  }
-
-  /** Releases the surface: signals first, then the sheet, then the embed itself. */
+  /** Stops the embed and every signal tied to it; the id is gone afterwards. */
   function release(): void {
-    for (const connection of [messages, themeChanged]) {
-      try {
-        connection?.Disconnect();
-      } catch {
-        // A signal the host already withdrew.
-      }
+    try {
+      messages?.Disconnect();
+    } catch {
+      // A signal the host already withdrew.
     }
     messages = undefined;
-    themeChanged = undefined;
+    relay = undefined;
+    pageListening = false;
     if (embedId === undefined) return;
-    if (cssKey !== undefined) {
-      try {
-        options.embeds.RemoveCss(embedId, cssKey);
-      } catch {
-        // The embed went away with the sheet.
-      }
-      cssKey = undefined;
-    }
     try {
       options.embeds.Close(embedId);
     } catch {
@@ -241,150 +178,306 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     embedId = undefined;
   }
 
+  /** Drops the backoff: a signal, Retry or a ready page makes it moot. */
+  function resetBudget(): void {
+    retries = 0;
+    if (!retryScheduled) return;
+    retryScheduled = false;
+    const handle = retryHandle;
+    retryHandle = undefined;
+    if (handle === undefined) return;
+    try {
+      clearTimer(handle);
+    } catch {
+      // A timer the host already ran.
+    }
+  }
+
   /**
-   * The embed stopped accepting messages, so the page can never be answered.
+   * The embed went away under this half: a close, an error or a refused post.
    *
-   * Drawing it would leave every read pending forever; the native panel is what
-   * the window drew before, and the notice names the one thing worth knowing.
+   * Nothing is recreated here. The state is `loading` and the next `id()` call
+   * starts the attempt, so a panel that is not drawn costs no web surface. The
+   * backoff budget is kept: a page that keeps closing shares it with a page
+   * that keeps failing to load.
    */
-  function gone(): void {
-    if (disposed || embedId === undefined) return;
+  function lost(): void {
+    if (disposed) return;
+    generation += 1;
+    inFlight = false;
     release();
-    state = "unavailable";
-    options.warn(
-      "The embedded dashboard stopped accepting messages; showing the native panel instead.",
-    );
+    phase = "loading";
+    failure = undefined;
     options.fire();
   }
 
-  /** Reads the page, refusing one that another build wrote. */
-  async function loadDocument(): Promise<string> {
-    const response = await options.request(DASHBOARD_RPC_ID, EMBED_DOCUMENT_METHOD, {}, undefined);
-    const payload = embedDocumentFrom(response);
-    if (
-      payload.identity.version !== BUILD_IDENTITY.version ||
-      payload.identity.build !== BUILD_IDENTITY.build
-    ) {
-      throw new Error(
-        "The embedded dashboard was built by a different version of this plugin; showing the native panel until OpenCode restarts",
-      );
+  /** One attempt's outcome that may be retried: a wait, or the notice when none is left. */
+  function failed(reason: EmbedFailure, retryable: boolean, error?: unknown): void {
+    if (disposed) return;
+    if (error !== undefined) {
+      options.warn(`The embedded dashboard could not be loaded: ${describe(error)}`);
     }
-    return payload.document;
-  }
-
-  function ready(id: string): void {
-    if (disposed) {
-      // The window closed while the host was still building the surface.
-      try {
-        options.embeds.Close(id);
-      } catch {
-        // Nothing to release.
-      }
+    const delay = retryable ? RETRY_DELAYS_MS[retries] : undefined;
+    if (delay === undefined) {
+      phase = "failed";
+      failure = reason;
+      options.fire();
       return;
     }
-    embedId = id;
-    state = "ready";
+    retries += 1;
+    phase = "waiting";
+    failure = reason;
+    retryScheduled = true;
     try {
-      messages = options.embeds.Message.Connect((from, payload) => {
-        if (from !== embedId) return;
-        // The page says it is listening; that is the one moment this half can
-        // tell it anything the page would otherwise have missed.
-        if (isReady(payload)) {
-          sendTheme();
-          sendConnection();
+      retryHandle = setTimer(() => {
+        retryScheduled = false;
+        retryHandle = undefined;
+        if (disposed) return;
+        // Every wait has been spent: the last one is the grace period before
+        // the notice, not another attempt.
+        if (retries >= RETRY_DELAYS_MS.length) {
+          phase = "failed";
+          options.fire();
           return;
         }
-        relay.receive(payload);
-      });
+        void attempt();
+      }, delay);
     } catch {
-      // A host that refuses the signal still renders the page; it just hears nothing.
-    }
-    if (options.theme !== undefined) {
-      try {
-        themeChanged = options.theme.Changed.Connect(() => {
-          sendTheme();
-          applyTheme();
-        });
-      } catch {
-        // A theme that cannot be followed keeps the colours it started with.
-      }
-      // The initial sheet is applied here rather than passed as
-      // `CreateAsync({ css })`: the host tracks that one as `css-0`
-      // (`embeds/create.rs:163-173` at v2.6.4) and hands out no key for it, so
-      // the first `InsertCss` on a theme change would stack a second sheet
-      // instead of replacing the first. Inserting once the id exists keeps the
-      // key with this half, which is what makes every later change a replace.
-      applyTheme();
+      // No timer can be set: the notice is the honest state, and Retry is left.
+      retryScheduled = false;
+      phase = "failed";
+      failure = reason;
     }
     options.fire();
   }
 
-  function start(): void {
-    if (state !== "idle" || disposed) return;
-    state = "starting";
+  /** Reads the page, with the one deadline the document request carries. */
+  async function loadDocument(): Promise<string> {
+    const response = await options.request(
+      DASHBOARD_RPC_ID,
+      EMBED_DOCUMENT_METHOD,
+      {},
+      {
+        timeout: DOCUMENT_TIMEOUT_SECONDS,
+      },
+    );
+    return embedDocumentFrom(response).document;
+  }
+
+  /** One creation, from the engine check to the id. */
+  async function attempt(): Promise<void> {
+    if (disposed || inFlight) return;
+    const run = ++generation;
+    inFlight = true;
+    phase = "loading";
+    failure = undefined;
+    options.fire();
+
     let available = false;
     try {
       available = options.embeds.Available();
     } catch {
       available = false;
     }
+    if (run !== generation || disposed) return;
     if (!available) {
-      state = "unavailable";
-      options.fire();
+      inFlight = false;
+      failed("unavailable", false);
       return;
     }
-    void create();
-  }
 
-  async function create(): Promise<void> {
-    let document: string;
+    let html: string;
     try {
-      document = await loadDocument();
+      html = await loadDocument();
     } catch (error) {
-      // The window may have gone while the document was in flight; there is then
-      // no panel to fall back and no warning worth writing.
-      if (disposed) return;
-      state = "unavailable";
-      options.warn(`The embedded dashboard could not be loaded: ${describe(error)}`);
-      options.fire();
+      if (run !== generation || disposed) return;
+      inFlight = false;
+      failed("server", true, error);
       return;
     }
-    if (disposed) {
-      // Disposed during the fetch: no surface is wanted, and none was created.
+    if (run !== generation || disposed) return;
+
+    // The protocol is the whole contract between the two halves: a page that
+    // speaks another one would drop every message, so it is refused here.
+    if (documentProtocol(html) !== EMBED_BRIDGE_PROTOCOL) {
+      inFlight = false;
+      failed("protocol", false);
       return;
     }
+
     let created: Promise<string>;
     try {
       created = options.embeds.CreateAsync({
-        html: document,
+        html,
         title: "Quota & Usage",
-        // The app's own base surface, so the first painted frame is not white.
-        backgroundColor: "bg-base",
+        // 1.4.0's own page background, so the first painted frame is not white.
+        backgroundColor: "#0a0a0a",
       });
     } catch (error) {
-      state = "unavailable";
-      options.warn(`The embedded dashboard could not be created: ${describe(error)}`);
-      options.fire();
+      inFlight = false;
+      failed("server", true, error);
       return;
     }
-    created.then(ready, (error: unknown) => {
-      // The window may have gone while the host was still building the surface;
-      // there is then no panel to fall back and no warning worth writing.
-      if (disposed) return;
-      // The one documented refusal is a policy or engine failure; the panel
-      // falls back to its native body rather than drawing an empty frame.
-      state = "unavailable";
-      options.warn(`The embedded dashboard could not be created: ${describe(error)}`);
-      options.fire();
+    let id: string;
+    try {
+      id = await created;
+    } catch (error) {
+      if (run !== generation || disposed) return;
+      inFlight = false;
+      failed("server", true, error);
+      return;
+    }
+    if (run !== generation || disposed) {
+      // A replaced or disposed attempt owns no surface: the one it made is
+      // closed here rather than left behind an id nothing draws.
+      try {
+        options.embeds.Close(id);
+      } catch {
+        // The host closed it with the window.
+      }
+      return;
+    }
+    inFlight = false;
+    ready(id);
+  }
+
+  /** The page exists: listen to it, and draw it. */
+  function ready(id: string): void {
+    embedId = id;
+    phase = "ready";
+    failure = undefined;
+    // One relay per page: its in-flight ids and its aborted flag belong to the
+    // embed they were posted to, so a recreated page starts unanswered and
+    // listening rather than inheriting a dead transport.
+    relay = createEmbedRelay({
+      request: options.request,
+      post: (message) => post(message),
+      // Every post this relay makes is under a quarter of the host's
+      // per-message cap, so a refusal is a closed embed rather than an
+      // oversized payload (`embeds/service.rs:120-141` at v2.6.4). A page
+      // waiting for an answer it can never be given should not be drawn.
+      abort: () => lost(),
     });
+    try {
+      messages = options.embeds.Message.Connect((from, payload) => {
+        if (from !== embedId) return;
+        // The page says it is listening; that is the one moment this half can
+        // tell it anything the page would otherwise have missed.
+        if (isReady(payload)) {
+          onPageReady();
+          return;
+        }
+        if (isCopy(payload)) {
+          copy(payload.text);
+          return;
+        }
+        relay?.receive(payload);
+      });
+    } catch {
+      // A host that refuses the signal still renders the page; it just hears nothing.
+    }
+    options.fire();
+  }
+
+  /** Answers the page's handshake with the state the window already holds. */
+  function onPageReady(): void {
+    pageListening = true;
+    resetBudget();
+    const host: EmbedBridgeHost = {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "host",
+      version: BUILD_IDENTITY.version,
+    };
+    post(host);
+    // Always, even with no value yet: the page is waiting to be told where the
+    // connection stands, and "nothing" is not connected.
+    const connection: EmbedBridgeConnection = {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "connection",
+      connected: options.connectedNow() === true,
+    };
+    post(connection);
+    const path = pendingPath;
+    pendingPath = undefined;
+    if (path === undefined) return;
+    const navigate: EmbedBridgeNavigate = {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "navigate",
+      path,
+    };
+    post(navigate);
+  }
+
+  /** One page→window copy, bounded by the host's message cap already. */
+  function copy(text: unknown): void {
+    if (typeof text !== "string" || options.copy === undefined) return;
+    try {
+      options.copy(text);
+    } catch {
+      // A clipboard that refuses is not a transport failure.
+    }
+  }
+
+  /** Abandons whatever runs and starts over with a fresh budget. */
+  function restart(): void {
+    if (disposed) return;
+    resetBudget();
+    generation += 1;
+    inFlight = false;
+    void attempt();
+  }
+
+  /** A host signal that may have unblocked the page. */
+  function signal(): void {
+    if (disposed || phase === "ready") return;
+    // A read in flight is left alone by a connection edge; only a reload is
+    // known to invalidate it, and that path calls `restart` itself.
+    if (phase === "waiting" || phase === "failed") restart();
+  }
+
+  // The embed's own status is the other way the page disappears: the host can
+  // close it (engine restart, window policy) without the page saying anything.
+  try {
+    changed = options.embeds.Changed.Connect((id: string) => {
+      if (disposed || id !== embedId) return;
+      let status: EmbedState["status"] | undefined;
+      try {
+        status = options.embeds.State(id).status;
+      } catch {
+        return;
+      }
+      if (status === "closed" || status === "error") lost();
+    });
+  } catch {
+    // A host without the signal keeps the embed until this half is disposed.
   }
 
   return {
-    state: () => state,
+    state: () => phase,
+
+    failure: () => failure,
 
     id() {
-      if (state === "idle") start();
-      return state === "ready" ? embedId : undefined;
+      if (disposed) return undefined;
+      // The panel is drawn: an attempt that nothing else would start begins
+      // here, which is what keeps a recreation off a closed panel.
+      if (phase === "idle" || (phase === "loading" && !inFlight)) void attempt();
+      return phase === "ready" ? embedId : undefined;
+    },
+
+    retry() {
+      if (disposed || phase === "ready") return;
+      restart();
+    },
+
+    navigate(path: string): void {
+      if (disposed) return;
+      if (pageListening) {
+        post({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "navigate", path });
+        return;
+      }
+      // The page is not listening yet: the latest route is the one it opens.
+      pendingPath = path;
     },
 
     event(event: unknown): void {
@@ -403,15 +496,45 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
         connected: connectedNow,
       };
       post(message);
+      if (connectedNow) signal();
+    },
+
+    pluginUpdated(): void {
+      if (disposed || phase === "ready") return;
+      // A reload invalidates a read in flight too: it is answered by a plugin
+      // that was disposed, so it is abandoned and a fresh attempt starts now.
+      restart();
     },
 
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      generation += 1;
+      resetBudget();
       release();
-      state = "idle";
+      try {
+        changed?.Disconnect();
+      } catch {
+        // The host may already have dropped the signal.
+      }
+      changed = undefined;
+      phase = "idle";
     },
   };
+}
+
+/** The page's handshake, as its payload arrives. */
+function isReady(payload: unknown): boolean {
+  if (typeof payload !== "object" || payload === null) return false;
+  const candidate = payload as { protocol?: unknown; kind?: unknown };
+  return candidate.protocol === EMBED_BRIDGE_PROTOCOL && candidate.kind === "ready";
+}
+
+/** The page asking for text on the system clipboard. */
+function isCopy(payload: unknown): payload is { readonly text?: unknown } {
+  if (typeof payload !== "object" || payload === null) return false;
+  const candidate = payload as { protocol?: unknown; kind?: unknown };
+  return candidate.protocol === EMBED_BRIDGE_PROTOCOL && candidate.kind === "copy";
 }
 
 /** A thrown value's own sentence, for the one warning the window writes. */
