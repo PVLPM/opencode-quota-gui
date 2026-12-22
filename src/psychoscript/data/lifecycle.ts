@@ -162,6 +162,14 @@ export interface DataLifecycle {
   /** Reports a false-to-true edge: one per drop that recovered. */
   onReconnect(listener: () => void): () => void;
   /**
+   * Reports a switch to another server, once the server epoch has moved.
+   *
+   * It is not a connection edge: the event stream stays up across a switch, so
+   * a consumer that keeps its own copy of the old server's answers is told
+   * here and only here.
+   */
+  onServerSwitch(listener: () => void): () => void;
+  /**
    * The last value the host reported, or nothing before the first one.
    *
    * It is the reading `onConnection` announces, kept for a caller that draws
@@ -196,6 +204,7 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
   const connectionListeners = new Set<(connected: boolean) => void>();
   const readingListeners = new Set<(connected: boolean) => void>();
   const reconnectListeners = new Set<() => void>();
+  const serverSwitchListeners = new Set<() => void>();
   const seedConnections: Connection[] = [];
   let disposed = false;
 
@@ -230,6 +239,10 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
    * The epoch moves before the tokens do, because every read that is already in
    * flight is the old server's: bumped first, its settle finds a different
    * epoch and draws nothing.
+   *
+   * The switch is also the one change no connection edge reports: the event
+   * stream never dropped, so a consumer that holds its own copy of the old
+   * server's data (the embedded page) hears about it only here, after the bump.
    */
   function switchServer(): void {
     try {
@@ -238,6 +251,13 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
       // A bump that cannot run leaves the tokens as the only invalidation.
     }
     reread();
+    for (const listener of [...serverSwitchListeners]) {
+      try {
+        listener();
+      } catch {
+        // One consumer never stops the others.
+      }
+    }
   }
 
   /** Reads the routed server, and re-reads everything when it is another one. */
@@ -410,6 +430,14 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
       };
     },
 
+    onServerSwitch(listener) {
+      if (disposed) return () => undefined;
+      serverSwitchListeners.add(listener);
+      return () => {
+        serverSwitchListeners.delete(listener);
+      };
+    },
+
     // The same value the listeners above are told, read back: a render that
     // draws the connection asks once per frame instead of keeping a listener
     // of its own, which is what keeps a render free of side effects.
@@ -423,6 +451,7 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
       connectionListeners.clear();
       readingListeners.clear();
       reconnectListeners.clear();
+      serverSwitchListeners.clear();
       try {
         release();
       } catch {

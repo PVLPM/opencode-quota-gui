@@ -153,6 +153,14 @@ export interface GuiData {
    */
   onConnectionReading(listener: (connected: boolean) => void): () => void;
   /**
+   * Subscribes to a switch to another server, after the epoch moved.
+   *
+   * The connection never drops for it, so this is the only report the embedded
+   * dashboards get: each one asks its page to run the refetch it does after a
+   * reconnect, or it would keep the old server's data.
+   */
+  onServerSwitch(listener: () => void): () => void;
+  /**
    * Subscribes to the server's `plugin.updated` events.
    *
    * A plugin reload raises no connection edge, so this is the only signal that
@@ -399,6 +407,9 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     },
     onConnectionReading(listener) {
       return lifecycle.onConnectionReading(listener);
+    },
+    onServerSwitch(listener) {
+      return lifecycle.onServerSwitch(listener);
     },
     onPluginUpdated(listener) {
       return pump.onPluginUpdated(listener);

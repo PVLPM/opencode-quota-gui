@@ -121,6 +121,14 @@ export interface EmbedHost {
   event(event: unknown): void;
   /** The window's event connection went up or down. */
   connected(connected: boolean): void;
+  /**
+   * Makes the page run its reconnect refetch: a synthetic drop and recovery.
+   *
+   * Used when the data behind the page moved without any connection edge: a
+   * server switch, or a plugin reload with a ready page. The recovery is claimed
+   * only when the window really is connected; a down connection is left down.
+   */
+  refetch(): void;
   /** The server reloaded a plugin: a held read may answer again now. */
   pluginUpdated(): void;
   dispose(): void;
@@ -538,6 +546,25 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     restart();
   }
 
+  /**
+   * The page's own reconnect refetch: a drop, then a recovery.
+   *
+   * The recovery is sent only when the window really is connected: a page told
+   * "live" while the stream is down would refetch into failures and then draw a
+   * connection it does not have. A page that is not listening is left alone.
+   */
+  function refetchPage(): void {
+    if (!pageListening) return;
+    const connection: EmbedBridgeConnection = {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "connection",
+      connected: false,
+    };
+    post(connection);
+    if (options.connectedNow() !== true) return;
+    post({ ...connection, connected: true });
+  }
+
   // The embed's own status is the other way the page disappears: the host can
   // close it (engine restart, window policy) without the page saying anything.
   try {
@@ -612,9 +639,17 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       if (connectedNow) signal();
     },
 
+    refetch: refetchPage,
+
     pluginUpdated(): void {
-      if (disposed || phase === "ready") return;
+      if (disposed) return;
       resetBudget();
+      if (phase === "ready") {
+        // The page is up: a read that failed during the reload keeps its error
+        // unless the page re-reads, and nothing else tells it to.
+        refetchPage();
+        return;
+      }
       if (!wanted) {
         // The panel is not drawn: no surface is built here. The next id()
         // starts the attempt, with the budget this reload emptied.
@@ -648,6 +683,7 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
 export interface EmbedReports {
   readonly invalidated: (event: unknown) => void;
   readonly connected: (connected: boolean) => void;
+  readonly serverSwitched: () => void;
   readonly pluginUpdated: () => void;
 }
 
@@ -665,6 +701,9 @@ export function embedReports(hosts: readonly EmbedHost[]): EmbedReports {
     },
     connected: (connected) => {
       for (const host of hosts) host.connected(connected);
+    },
+    serverSwitched: () => {
+      for (const host of hosts) host.refetch();
     },
     pluginUpdated: () => {
       for (const host of hosts) host.pluginUpdated();

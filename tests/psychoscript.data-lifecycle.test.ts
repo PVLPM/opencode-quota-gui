@@ -356,6 +356,35 @@ describe("the data lifecycle", () => {
     expect(route.listeners()).toBe(0);
   });
 
+  it("reports a server switch only after the epoch moved, and only for a new server", () => {
+    const route = createRoute("local");
+    const epoch = createServerEpoch();
+    const lifecycle = startDataLifecycle({
+      connection: { onConnected: () => () => undefined },
+      tokens: createDataTokens(),
+      notifications: { reset: () => undefined },
+      viewers: { reacquire: () => undefined, failed: () => false },
+      epoch,
+      server: route.source,
+    });
+    const seen: number[] = [];
+    lifecycle.onServerSwitch(() => {
+      seen.push(epoch.current());
+    });
+
+    // The same server's record change is no switch.
+    route.changed.emit();
+    expect(seen).toEqual([]);
+
+    route.moveTo("remote-a");
+    route.routedChanged.emit();
+    // The listener runs when the epoch has already moved: its re-reads are the
+    // new server's.
+    expect(seen).toEqual([1]);
+
+    lifecycle.dispose();
+  });
+
   it("re-reads on an explicit retry without forgetting notification identities", () => {
     const rig = createRig();
     rig.connected(true);

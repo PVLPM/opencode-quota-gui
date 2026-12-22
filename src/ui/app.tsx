@@ -317,6 +317,18 @@ export function App(props: {
     return undefined;
   };
 
+  /** Re-reads the build/contract diagnostic and anchors it. */
+  function readHealth(): void {
+    void props.client
+      .health()
+      .then((currentHealth) => {
+        setHealth(currentHealth);
+        setHealthError(undefined);
+        setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
+      })
+      .catch(setHealthError);
+  }
+
   /**
    * 1.4.0's panel Retry: the shell reads first, then a forced quota read, then
    * the active route.
@@ -332,14 +344,7 @@ export function App(props: {
     void settingsQuery.run().then((applied) => {
       if (applied && epoch === reconnectEpoch()) setSettingsFreshEpoch(epoch);
     });
-    void props.client
-      .health()
-      .then((currentHealth) => {
-        setHealth(currentHealth);
-        setHealthError(undefined);
-        setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
-      })
-      .catch(setHealthError);
+    readHealth();
     void quotaQuery.refresh();
     setReloadToken((token) => token + 1);
     setQuotaReloadToken((token) => token + 1);
@@ -456,6 +461,10 @@ export function App(props: {
     quotaQuery.reconnected();
     const epoch = reconnectEpoch() + 1;
     setReconnectEpoch(epoch);
+    // Health is not a route read, so no token re-runs it: without this a
+    // plugin reload or a server switch would keep the old build/contract
+    // diagnostic on screen.
+    readHealth();
     void settingsQuery.run().then((applied) => {
       if (applied) setSettingsFreshEpoch(epoch);
     });

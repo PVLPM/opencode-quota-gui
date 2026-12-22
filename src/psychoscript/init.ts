@@ -157,6 +157,7 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   data.onInvalidated(reports.invalidated);
   data.onConnected(reports.connected);
   data.onConnectionReading(reports.connected);
+  data.onServerSwitch(reports.serverSwitched);
   data.onPluginUpdated(reports.pluginUpdated);
 
   // The cache observer is the layer's own runtime, so the contributions take it

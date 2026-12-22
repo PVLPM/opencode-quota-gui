@@ -453,6 +453,39 @@ describe("the embedded dashboard's host", () => {
     expect(instance.state()).toBe("ready");
   });
 
+  it("asks a ready page to refetch when a plugin reloads", async () => {
+    const { embeds, instance } = host({ connected: () => true });
+    instance.id();
+    await settle();
+    embeds.send("embed-1", READY);
+    embeds.posted.length = 0;
+
+    // A read failed during the reload and the page is up: without the refetch
+    // the page keeps the error, because no connection edge follows a reload.
+    instance.pluginUpdated();
+
+    expect(embeds.posted.map(({ payload }) => payload)).toEqual([
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: true },
+    ]);
+    expect(instance.state()).toBe("ready");
+  });
+
+  it("never claims a recovery from a ready page when the connection is down", async () => {
+    const { embeds, instance } = host({ connected: () => false });
+    instance.id();
+    await settle();
+    embeds.send("embed-1", READY);
+    embeds.posted.length = 0;
+
+    instance.pluginUpdated();
+
+    // The drop is drawn, the recovery is not: the connection is really down.
+    expect(embeds.posted.map(({ payload }) => payload)).toEqual([
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
+    ]);
+  });
+
   it("builds nothing on a plugin reload before the panel was ever drawn", () => {
     const { embeds, instance, calls } = host();
 

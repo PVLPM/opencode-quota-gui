@@ -212,6 +212,26 @@ describe("the embedded app", () => {
     await vi.waitFor(() => expect(target.querySelector(".qg-stale")).toBeNull());
   });
 
+  it("re-reads health when the connection returns", async () => {
+    let pushConnection: (state: ConnectionState) => void = () => {};
+    const client = fakeClient({
+      onConnectionChange: (listener: (state: ConnectionState) => void) => {
+        pushConnection = listener;
+        return () => {};
+      },
+    });
+    mount(client);
+    // The mount read, once.
+    await vi.waitFor(() => expect(calls(client.health)).toBe(1));
+
+    pushConnection("reconnecting");
+    pushConnection("live");
+
+    // Health is not a route read: only the reconnect asks for it again, and a
+    // plugin reload or server switch reaches the page as this same reconnect.
+    await vi.waitFor(() => expect(calls(client.health)).toBe(2));
+  });
+
   it("keeps the browser's own stale order when not embedded", async () => {
     const settings = vi.fn(async () => {
       throw new Error("settings read failed");

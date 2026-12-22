@@ -339,6 +339,10 @@ function createWindow() {
     sendEmbedMessage(from: string, payload: unknown): void {
       embedMessageListener?.(from, payload);
     },
+    /** The routed session is now on another server, as a switch reports it. */
+    moveToServer(serverId: string): void {
+      session.serverId = serverId;
+    },
     setup(): void {
       const setup = setups[0];
       if (setup === undefined) throw new Error("the entry registered no window setup");
@@ -602,6 +606,41 @@ describe("the Psychoscript window entry", () => {
       for (const message of window.embeds.posted) {
         expect((message.payload as { kind?: string }).kind).toBe("event");
       }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("tells every open page to refetch when the routed session moves to another server", async () => {
+    vi.useFakeTimers();
+    try {
+      stubTaskHost();
+      const window = createWindow();
+      window.setup();
+      window.panels[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+      window.sendEmbedMessage("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+      window.connected.emit(true);
+      window.embeds.posted.length = 0;
+
+      // The connection never dropped: only the switch says the server changed.
+      window.moveToServer("remote-1");
+      window.sessionsRoutedChanged.emit();
+
+      // The page runs its reconnect refetch against the new server.
+      expect(window.embeds.posted.map((message) => message.payload)).toEqual([
+        { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
+        { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: true },
+      ]);
+
+      // With the connection down, the same switch never claims a recovery.
+      window.connected.emit(false);
+      window.embeds.posted.length = 0;
+      window.moveToServer("local");
+      window.sessionsChanged.emit();
+      expect(window.embeds.posted.map((message) => message.payload)).toEqual([
+        { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
+      ]);
     } finally {
       vi.useRealTimers();
     }
