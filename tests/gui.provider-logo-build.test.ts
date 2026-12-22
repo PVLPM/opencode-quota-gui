@@ -72,7 +72,7 @@ describe("packaged provider logo assets", () => {
     const notice = readFileSync(path.join(noticeDir, "NOTICE.md"), "utf8");
     expect(license).toContain("MIT License");
     expect(license).toContain("Copyright (c) 2025 models.dev");
-    expect(notice).toContain("30a8b13a5a5507979ddbf8d339c7746cf7e4f442");
+    expect(notice).toContain("8cab8af18a0ca523c1b913a1ad78875e6a3178b8");
     expect(notice).toMatch(/trademark|brand rights/iu);
     expect(notice).toMatch(/no affiliation|not affiliated/iu);
     expect(notice).toMatch(/opencode-go/iu);
@@ -99,6 +99,6 @@ describe("packaged provider logo assets", () => {
       encoding: "utf8",
     });
     expect(output).toContain("npm contents verified");
-    expect(output).toContain("225 provider logos");
+    expect(output).toContain("332 provider logos");
   });
 });

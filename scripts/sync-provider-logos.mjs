@@ -22,16 +22,16 @@ import { gunzipSync } from "node:zlib";
  */
 
 export const MODELS_DEV_REPOSITORY = "https://github.com/anomalyco/models.dev";
-export const MODELS_DEV_REVISION = "30a8b13a5a5507979ddbf8d339c7746cf7e4f442";
-export const EXPECTED_LOGO_COUNT = 222;
-export const EXPECTED_UPSTREAM_BYTES = 623_957;
+export const MODELS_DEV_REVISION = "8cab8af18a0ca523c1b913a1ad78875e6a3178b8";
+export const EXPECTED_LOGO_COUNT = 329;
+export const EXPECTED_UPSTREAM_BYTES = 859_986;
 /**
  * SHA-256 over every normalized file path and byte in the codeload archive for
  * MODELS_DEV_REVISION. Computed from the pinned upstream archive; change only
  * with a deliberate revision bump, never to accommodate an unverified file.
  */
 export const EXPECTED_ARCHIVE_CONTENT_SHA256 =
-  "b6c75b60a9d81c75e6ea2ce2b13a14116cf572dcdd8e08c8d950f0e099953267";
+  "2836bee565beea33efd7ac723c1e75168b24570b288a7d50afb9a0026a7d7f7e";
 export const PROVIDER_LOGO_DIR = "src/ui/assets/provider-logos";
 export const GENERATED_CATALOG_PATH = "src/ui/provider-logos.generated.json";
 export const GENERIC_LOGO_FILE = "generic.svg";
