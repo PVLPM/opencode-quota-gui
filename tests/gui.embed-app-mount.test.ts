@@ -1,11 +1,12 @@
 import { createComponent } from "solid-js";
 import { render } from "solid-js/web";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import {
   DASHBOARD_CONTRACT_VERSION,
   type QuotaSnapshot,
   type SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
+import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
 import { DEFAULT_RANGE_KEY } from "../src/contracts/ranges.js";
 import { App } from "../src/ui/app.js";
 import type { ConnectionState, DashboardClient } from "../src/ui/dashboard-client.js";
@@ -34,6 +35,19 @@ describe("the embedded app", () => {
    * unsubscribes) and a route no app consumed is drained.
    */
   const mounted: Array<() => void> = [];
+
+  /**
+   * happy-dom leaves `offsetParent` undefined, but @opencode/ui's segmented
+   * control measures it as an object whenever a segment is selected. A browser
+   * answers null for an element that is not laid out, which is the value the
+   * measurement already handles.
+   */
+  beforeAll(() => {
+    Object.defineProperty(HTMLElement.prototype, "offsetParent", {
+      configurable: true,
+      get: () => null,
+    });
+  });
 
   afterEach(() => {
     for (const dispose of mounted.splice(0)) dispose();
@@ -210,5 +224,51 @@ describe("the embedded app", () => {
 
     await vi.waitFor(() => expect(target.querySelector(".qg-stale")).not.toBeNull());
     expect(target.querySelector(".qg-stale")?.textContent).toBe("Data may be stale");
+  });
+
+  it("adds 1.4.0's Desktop settings controls to the embedded page", async () => {
+    const target = mount(fakeClient(), { path: "/settings" });
+    await vi.waitFor(() => expect(target.querySelector(".qg-settings")).not.toBeNull());
+
+    expect(target.querySelector('button[aria-label="Copy diagnostics"]')).not.toBeNull();
+    expect(target.textContent).toContain("Quota alerts");
+    expect(target.textContent).toContain("Web dashboard");
+  });
+
+  it("keeps the browser settings page unchanged", async () => {
+    const target = mount(fakeClient(), { embedded: false, path: "/settings" });
+    await vi.waitFor(() => expect(target.querySelector(".qg-settings")).not.toBeNull());
+
+    expect(target.querySelector('button[aria-label="Copy diagnostics"]')).toBeNull();
+    expect(target.textContent).not.toContain("Quota alerts");
+    expect(target.textContent).not.toContain("Web dashboard");
+  });
+
+  it("copies diagnostics with the host version the window sent", async () => {
+    const writeText = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    try {
+      const target = mount(fakeClient(), { path: "/settings" });
+      await vi.waitFor(() =>
+        expect(target.querySelector('button[aria-label="Copy diagnostics"]')).not.toBeNull(),
+      );
+
+      // The window answers the page's ready with its own version; the copied
+      // text carries it, and the page cannot know it any other way.
+      window.dispatchEvent(
+        new CustomEvent("opencode:message", {
+          detail: { protocol: EMBED_BRIDGE_PROTOCOL, kind: "host", version: "2.6.6" },
+        }),
+      );
+      target.querySelector<HTMLButtonElement>('button[aria-label="Copy diagnostics"]')?.click();
+
+      await vi.waitFor(() => expect(writeText).toHaveBeenCalledOnce());
+      expect(writeText.mock.calls[0]?.[0]).toContain("Host version: 2.6.6");
+    } finally {
+      Reflect.deleteProperty(navigator, "clipboard");
+    }
   });
 });

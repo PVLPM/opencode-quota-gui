@@ -10,12 +10,15 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import type {
-  AnalyticsDimension,
-  DashboardHealth,
-  QuotaSnapshot,
-  SettingsSnapshot,
+import { BUILD_IDENTITY } from "../contracts/build-identity";
+import {
+  type AnalyticsDimension,
+  DASHBOARD_CONTRACT_VERSION,
+  type DashboardHealth,
+  type QuotaSnapshot,
+  type SettingsSnapshot,
 } from "../contracts/dashboard";
+import { EMBED_BRIDGE_PROTOCOL } from "../contracts/embed-bridge-protocol";
 import { isRangeKey, RANGE_KEYS, type RangeKey } from "../contracts/ranges";
 import { isUsageRangeKey, USAGE_RANGE_KEYS, type UsageRangeKey } from "../contracts/usage";
 import { createAnalyticsPresentationStore } from "./analytics-cache";
@@ -29,9 +32,13 @@ import { createToaster, ToastRegion } from "./components/toast";
 import type { ActiveViewScope, ConnectionState, DashboardClient } from "./dashboard-client";
 import { onNavigate as onHostNavigate, takePendingNavigate } from "./embed/navigation";
 import { embedStaleLabel } from "./embed/panel-state";
+import {
+  copySettingsDiagnostics,
+  settingsDiagnosticsWithServerFacts,
+} from "./embed/settings-copy-action";
 import { RANGE_LABELS, USAGE_RANGE_LABELS } from "./format";
 import { analyticsTabForRoute, viewScopeForRoute } from "./navigation-model";
-import { Icon, SegmentedControl, SegmentedControlItem, Tooltip } from "./opencode-ui";
+import { Button, Icon, SegmentedControl, SegmentedControlItem, Tooltip } from "./opencode-ui";
 import { createQuery } from "./query";
 import { createQuotaQuery } from "./quota-query";
 import { AnalyticsViews, QuotaRoute, SettingsRoute, UsageRoute } from "./routes";
@@ -129,6 +136,9 @@ export function App(props: {
   const [location, setLocation] = createSignal<Location>(props.location ?? initialLocation());
   const [connection, setConnection] = createSignal<ConnectionState>(props.client.connection());
   const [navTooltip, setNavTooltip] = createSignal<"home" | "analytics" | "settings" | undefined>();
+  /** The window half's own version, from its `host` bridge message. */
+  const [hostVersion, setHostVersion] = createSignal<string | undefined>();
+  const [diagnosticsCopied, setDiagnosticsCopied] = createSignal(false);
   const [health, setHealth] = createSignal<DashboardHealth | undefined>(undefined);
   const [healthError, setHealthError] = createSignal<unknown>();
   const [contractMismatch, setContractMismatch] = createSignal<string | undefined>(undefined);
@@ -260,12 +270,33 @@ export function App(props: {
     const queued = takePendingNavigate();
     if (queued !== undefined) navigate(queued);
     onCleanup(onHostNavigate(navigate));
+    // The window half is the only source of the host's version: the page cannot
+    // read the installed package. It answers `ready` with one `host` message,
+    // which the transport drops like any kind it does not carry, so the page's
+    // own settings view listens for it here.
+    const onHostMessage = (event: Event): void => {
+      const detail = (event as CustomEvent<unknown>).detail;
+      if (typeof detail !== "object" || detail === null) return;
+      const message = detail as { protocol?: unknown; kind?: unknown; version?: unknown };
+      if (message.protocol !== EMBED_BRIDGE_PROTOCOL || message.kind !== "host") return;
+      if (typeof message.version === "string") setHostVersion(message.version);
+    };
+    window.addEventListener("opencode:message", onHostMessage);
+    onCleanup(() => window.removeEventListener("opencode:message", onHostMessage));
   }
 
   /** True when the settings payload is failed or older than the last reconnect. */
   const settingsStale = (): boolean =>
     settingsQuery.error() !== undefined ||
     isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch());
+
+  /** What the page marks stale: the value SettingsRoute shows and a copy records. */
+  const settingsPageStale = (): boolean =>
+    connection() !== "live" || isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch());
+
+  /** 1.4.0's quota staleness: the read failed, or the server flagged the payload. */
+  const quotaStale = (): boolean =>
+    quotaQuery.error() !== undefined || quotaQuery.data()?.stale === true;
 
   /**
    * The one status label.
@@ -331,6 +362,56 @@ export function App(props: {
     setUsageReloadToken((token) => token + 1);
     setActivityReloadToken((token) => token + 1);
   }
+
+  /**
+   * 1.4.0's About action: copy a privacy-safe diagnostics summary.
+   *
+   * The server facts are not readable from this page - the embed relay exposes
+   * no `diagnostics` method - so no server section is printed. The host version
+   * is the one the window sent over the bridge, and is copied once it has.
+   */
+  function copyDiagnostics(): void {
+    setDiagnosticsCopied(false);
+    const clipboard = globalThis.navigator?.clipboard;
+    const appVersion = BUILD_IDENTITY.version === "unknown" ? undefined : BUILD_IDENTITY.version;
+    const build = BUILD_IDENTITY.build === "unknown" ? undefined : BUILD_IDENTITY.build;
+    void copySettingsDiagnostics(
+      () =>
+        settingsDiagnosticsWithServerFacts(
+          undefined,
+          homeSnapshot(),
+          settingsQuery.data(),
+          settingsPageStale(),
+          {
+            appVersion,
+            hostVersion: hostVersion(),
+            build,
+            dashboardContractVersion: DASHBOARD_CONTRACT_VERSION,
+            quotaUnavailable: homeSnapshot() === undefined && quotaStale(),
+            settingsUnavailable:
+              settingsQuery.data() === undefined && settingsQuery.error() !== undefined,
+          },
+        ),
+      clipboard?.writeText?.bind(clipboard),
+      (tone, message) => {
+        setDiagnosticsCopied(tone === "success");
+        toaster.push(tone, message);
+      },
+    );
+  }
+
+  const diagnosticsAction = (): JSX.Element => (
+    <Button
+      variant="ghost-muted"
+      size="small"
+      aria-label="Copy diagnostics"
+      title="Copy diagnostics"
+      onClick={copyDiagnostics}
+    >
+      <Icon name={diagnosticsCopied() ? "check" : "copy"} size="small" />
+      <span>Copy diagnostics</span>
+    </Button>
+  );
 
   /** Grouping is view state, so it replaces the current history entry, not adds one. */
   function replaceModelsDimension(dimension: AnalyticsDimension): void {
@@ -709,10 +790,11 @@ export function App(props: {
                   catalog={catalog()}
                   temporal={homeSnapshot()?.temporal}
                   toaster={toaster}
-                  stale={
-                    connection() !== "live" ||
-                    isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch())
-                  }
+                  stale={settingsPageStale()}
+                  onRetry={props.embedded ? retryEmbedded : undefined}
+                  webDashboardToggle={props.embedded ? true : undefined}
+                  nativeQuotaAlerts={props.embedded ? true : undefined}
+                  aboutAction={props.embedded ? diagnosticsAction() : undefined}
                 />
               </Match>
 
