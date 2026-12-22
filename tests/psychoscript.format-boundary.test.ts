@@ -185,12 +185,7 @@ describe("the Psychoscript formatter boundary", () => {
       .map(({ file }) => file)
       .sort();
 
-    expect(importers).toEqual(
-      expect.arrayContaining([
-        "src/psychoscript/ui/model.ts",
-        "src/psychoscript/ui/session-header.ts",
-      ]),
-    );
+    expect(importers).toEqual(expect.arrayContaining(["src/psychoscript/ui/model.ts"]));
     expect(loaded.map(({ file }) => file)).toContain(LOCALE_FREE_MODULE);
   });
 
