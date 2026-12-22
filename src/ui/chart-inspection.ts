@@ -4,7 +4,8 @@ import { type Accessor, createSignal } from "solid-js";
  * Shared chart inspection state.
  *
  * Pointer inspection wins while the pointer is over the plot; keyboard focus
- * survives pointer exit until the element really blurs. There are no timers, so
+ * survives pointer exit until the element really blurs. Focus a click leaves
+ * behind is not keyboard focus (`isPointerFocus`). There are no timers, so
  * a pointer move or an arrow key updates the tooltip and crosshair on the same
  * tick.
  */
@@ -26,6 +27,15 @@ export function createChartInspection(): ChartInspection {
     clearPointer: () => setPointerIndex(undefined),
     clearFocus: () => setFocusIndex(undefined),
   };
+}
+
+/**
+ * True when a click, not the keyboard, focused the chart. Such focus must not
+ * hold the tooltip open after the pointer has left the plot.
+ */
+export function isPointerFocus(event: FocusEvent): boolean {
+  const target = event.currentTarget as HTMLElement | null;
+  return target?.matches?.(":focus-visible") === false;
 }
 
 export interface ChartIndexInput {

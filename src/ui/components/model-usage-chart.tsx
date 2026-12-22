@@ -6,7 +6,7 @@ import type {
   AnalyticsSeries,
   CostedTokens,
 } from "../../contracts/dashboard";
-import { createChartInspection } from "../chart-inspection";
+import { createChartInspection, isPointerFocus } from "../chart-inspection";
 import { createChartLayout, plotInsetStyle, slotHitStyle } from "../chart-layout";
 import {
   axisRangeCaption,
@@ -607,7 +607,9 @@ export function ModelUsageChart(props: {
                       geometry().slot,
                     )}
                     onPointerEnter={() => inspection.inspectPointer(index())}
-                    onFocus={() => inspection.inspectFocus(index())}
+                    onFocus={(event) => {
+                      if (!isPointerFocus(event)) inspection.inspectFocus(index());
+                    }}
                     onBlur={inspection.clearFocus}
                   />
                 )}
@@ -625,7 +627,6 @@ export function ModelUsageChart(props: {
                       left: `${tooltipLayout.position().left}px`,
                       top: `${tooltipLayout.position().top}px`,
                       "max-width": `${tooltipLayout.position().maxWidth}px`,
-                      "max-height": `${tooltipLayout.position().maxHeight}px`,
                       visibility: tooltipLayout.position().visible ? "visible" : "hidden",
                     }}
                   >

@@ -192,7 +192,8 @@
   flex-wrap: wrap;
 }
 
-/* The Quota/route tab bar keeps its status controls on the right edge. */
+/* Status controls stay on the right edge, with or without the navigation. */
+.qg-chrome > .qg-topbar__actions,
 .qg-frame > .qg-topbar > .qg-topbar__actions {
   margin-left: auto;
 }
@@ -3226,11 +3227,10 @@
 }
 
 /*
- * The Session tooltip may be taller than its plot. Let it leave the panel box
- * instead of being clipped by the shared rounded frame; its placement already
- * stays inside the visible scroller viewport.
+ * A tooltip may be taller than its plot. Let it leave the panel box instead of
+ * being clipped by the shared rounded frame.
  */
-.qg-chart-shell__panel:has(> .qg-usage--session) {
+.qg-chart-shell__panel:has(.qg-tooltip) {
   overflow: visible;
 }
 .qg-usage--session .qg-legend {
