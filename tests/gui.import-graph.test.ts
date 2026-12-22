@@ -84,6 +84,7 @@ describe("contract layer import rules", () => {
       "src/contracts/openai-quota.ts",
       "src/contracts/provider-auto-resume.ts",
       "src/contracts/provider-failure.ts",
+      "src/contracts/provider-identity.ts",
       "src/contracts/ranges.ts",
       "src/contracts/row-order.ts",
       "src/contracts/row-visibility.ts",
