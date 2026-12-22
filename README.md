@@ -19,6 +19,44 @@ The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get 
 
 The panel and the browser dashboard draw the same views from one shared answer, so a frame that is already reading never starts a second request: the quota cards, the Usage tab's account cards and their per-window plots, the Analytics and Inference rankings, and the drilldown that walks a project down to one session.
 
+<p align="center">
+  <img src="images/opencode-quota-gui_quota.png" alt="OpenCode Desktop with the Quota & Usage side panel showing provider account cards, remaining quota windows, and reset countdowns" />
+</p>
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/opencode-quota-gui_session.png" alt="Session analytics in the panel showing scoped context, cumulative and cache-rate series with user-prompt markers, longest idle and high-reuse gaps, and a session tree listing each session's agent, model, cache rate and tokens" />
+      <br />
+      <sub><strong>Session analytics</strong> - scoped context, cumulative and cache-rate series with prompt markers, and a session tree with model and cache columns.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/opencode-quota-gui_providers.png" alt="Inference analytics grouped by provider with a stacked token chart, an API-equivalent cost line, and a cost and token breakdown by provider and model" />
+      <br />
+      <sub><strong>Inference by provider</strong> — token and API-equivalent cost breakdown by provider and model.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <img src="images/opencode-quota-gui_analytics.png" alt="Daily token usage with total tokens, an API-equivalent estimate, a stacked daily chart with cache hit rate, and project token totals" />
+      <br />
+      <sub><strong>Daily analytics</strong> — daily token usage, cache hit rate, and project totals.</sub>
+    </td>
+    <td width="50%" valign="top">
+      <img src="images/opencode-quota-gui_slot.png" alt="Session header quota rings with the combined quota preview popup open, listing each provider's windows and reset countdowns" />
+      <br />
+      <sub><strong>Header quota strip</strong> — at-a-glance quota rings with the combined preview open.</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2" align="center" valign="top">
+      <img src="https://raw.githubusercontent.com/PVLPM/opencode-quota-gui/main/images/opencode-quota-gui_composer_pill.png" alt="OpenCode composer cache observation popover showing per-session cache reuse and estimated TTL" width="320" />
+      <br />
+      <sub><strong>Cache pill</strong> — measured cache-read share, estimated TTL, and recent session or agent observations. TTL is not a provider-confirmed expiry.</sub>
+    </td>
+  </tr>
+</table>
+
 ## What you get
 
 The panel is the surface this GUI is built around: Quota, Usage, Analytics and Inference, all in OpenCode Desktop, with the full settings view one click away. A header strip and a composer pill put the same answers beside the session you are working in.
@@ -99,6 +137,10 @@ Native notifications cover low quota, exhausted quota, quota reset, and provider
 ## Usage view
 
 **Usage** is the second tab of the panel, beside **Quota**, and the browser dashboard keeps the same route at `/usage`. It reads the quota history the existing provider poll already records, so opening it makes no provider request, and nothing it shows leaves this machine.
+
+<p align="center">
+  <img src="images/opencode-quota-gui_usage.png" alt="Usage view: OpenCode Go and Claude Agent cards with per-window charts, runway forecasts and recorded cost" width="640" />
+</p>
 
 The tab carries its own range selector — `Current`, `24h`, `7d`, `30d`, and `lifetime`, with `Current` the default. Every range is measured from the plugin's own stored history, so switching it re-reads that history and asks no provider anything.
 
