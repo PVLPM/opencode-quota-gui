@@ -1033,6 +1033,15 @@ describe("usage snapshot: current hides windows the live plan no longer reports"
         errors: [{ label: "Anthropic", message: "filtered", kind: "intentional-filter" }],
       }),
       card(CARD, []),
+      // Credits alone: a balance names no window, so it says nothing about them.
+      card(CARD, [
+        {
+          rowId: `${CARD}#component:credits|balance:quantity` as RowId,
+          label: "Credits",
+          kind: "quantity",
+          resultType: "balance",
+        },
+      ]),
       // Configured, but nothing observed yet: a status line is not a quota read.
       card(CARD, [
         {

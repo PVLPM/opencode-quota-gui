@@ -135,7 +135,8 @@ function hasScheduledReset(row: QuotaCardRow): boolean {
   return row.resetAtIso !== undefined && Number.isFinite(Date.parse(row.resetAtIso));
 }
 
-function isEligiblePercentRow(row: QuotaCardRow): boolean {
+/** A row the history records as a quota window; status and balance rows are not. */
+export function isEligiblePercentRow(row: QuotaCardRow): boolean {
   return (
     row.kind === "percent" &&
     (row.resultType === "quota" ||

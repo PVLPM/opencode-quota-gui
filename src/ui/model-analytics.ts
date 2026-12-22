@@ -324,7 +324,7 @@ export function isAuthoritativelyFree(tokens: CostBearingTokens): boolean {
   );
 }
 
-/** The visible Inference cost text for one total: Free, Unpriced, a value or an em dash. */
+/** The visible cost text for one total: Free, Unpriced, a value or an em dash. */
 export function formatCostText(tokens: CostBearingTokens): string {
   if (!(tokens.total > 0)) return "—";
   if (tokens.apiEquivalentCostUsd === null || !Number.isFinite(tokens.apiEquivalentCostUsd)) {

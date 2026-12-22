@@ -6,7 +6,7 @@ User-facing release notes for OpenCode Quota GUI.
 
 ### Improved
 
-- **The panel draws 1.4.0's dashboard as an embedded page.** Quota, Usage, Analytics and Models are the same views and the same cards as 1.4.0, drawn in OpenCode Desktop's own web surface inside the side panel. There is no separate native chart dashboard.
+- **The panel draws 1.4.0's dashboard as an embedded page.** Quota, Usage, Analytics and Inference (called Models in 1.4.0) are the same views and the same cards as 1.4.0, drawn in OpenCode Desktop's own web surface inside the side panel. There is no separate native chart dashboard.
 - **Settings in a dialog.** OpenCode Settings → **Quota & Analytics** has one row with an **Open settings** button, which opens the full settings view in a dialog. The gear in the panel opens the same view.
 - **Session header.** Round tokens with up to three rings and the provider's logo replace the percentage figures. Hovering a token shows the preview card.
 - **A narrow window says so.** A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.

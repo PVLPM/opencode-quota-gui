@@ -101,7 +101,7 @@ import {
   type UsageSamplePoint,
   usagePointsFromRuns,
 } from "./usage-intervals.js";
-import { USAGE_HISTORY_FILE } from "./usage-recorder.js";
+import { isEligiblePercentRow, USAGE_HISTORY_FILE } from "./usage-recorder.js";
 
 const FINITE_RANGE_MS: Readonly<Record<"24h" | "7d" | "30d", number>> = {
   "24h": 24 * 60 * 60 * 1000,
@@ -433,13 +433,13 @@ function windowKeyOf(plan: WindowPlan): string {
 /**
  * A live card only while it is complete evidence: present, not stale, no error
  * of any kind (an intentional filter still means its row list may be short)
- * and at least one quota row. A card that only carries a status line ("not
- * observed yet") has read no quota, so it proves nothing about the plan.
+ * and at least one row the history would record. A card with only a status line
+ * ("not observed yet") or a credit balance names no quota window, so it proves
+ * nothing about the plan.
  */
 function cleanLiveCard(card: ProviderCard | undefined): ProviderCard | undefined {
   if (card === undefined || card.stale === true) return undefined;
-  const readsQuota = card.rows.some((row) => row.resultType !== "status");
-  return card.errors.length === 0 && readsQuota ? card : undefined;
+  return card.errors.length === 0 && card.rows.some(isEligiblePercentRow) ? card : undefined;
 }
 
 /**
