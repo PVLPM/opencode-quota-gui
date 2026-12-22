@@ -443,6 +443,29 @@ describe("the window's data layer", () => {
     data.dispose();
   });
 
+  it("has the cache observer live in a window that opens on a running server", () => {
+    stubTaskHost();
+    const changed = createSignalHarness<[]>();
+    const servers = {
+      List: () => [{ key: "local", name: "Local", state: "ready", isLocal: true, current: true }],
+      Current: () => "local",
+      Health: () => null,
+      Connect: () => undefined,
+      Endpoint: () => null,
+      Changed: changed.signal,
+    } as unknown as ServersService;
+    const window = createWindow({ servers });
+    const data = createGuiData(window.ctx);
+
+    // Before it is live the observer reads no history, and the stream's first
+    // report only repeats the reading: it is no edge that could correct it.
+    expect(data.cacheObserver.runtime.transport().rpc).toBe("live");
+    window.connected.emit(true);
+    expect(data.cacheObserver.runtime.transport().rpc).toBe("live");
+
+    data.dispose();
+  });
+
   it("re-reads every token and tells its listeners when the server reloads a plugin", () => {
     stubTaskHost();
     const window = createWindow();

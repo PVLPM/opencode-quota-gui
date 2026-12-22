@@ -369,6 +369,16 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     // value replaces `"Connecting…"` with whatever it landed on.
     options.redraw?.();
   });
+  // A window that opens on a running server already has its connection, so the
+  // stream's first report repeats the setup reading and is no edge. The runtime
+  // reads no history, no child list and no model baseline before it is live, so
+  // the reading has to reach it too. Only a live one: a `false` reading would
+  // mark a gap for a drop that never happened.
+  const followReading = (connected: boolean | undefined): void => {
+    if (connected === true) cacheObserver.connectionChanged(true);
+  };
+  followReading(lifecycle.connected());
+  lifecycle.onConnectionReading(followReading);
   lifecycle.onReconnect(() => cacheObserver.reconnected());
   // A plugin reload disposes the plugin's RPC registrations before loading them
   // again, so reads fail with `rpc.unavailable` while the event connection
