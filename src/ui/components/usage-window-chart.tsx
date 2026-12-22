@@ -295,18 +295,7 @@ export function UsageWindowChart(props: {
     return step === undefined ? 0 : geometry().xForMs(step.anchorMs);
   };
 
-  const tooltipLayout = createChartTooltipLayout(
-    () => {
-      const step = activeStep();
-      if (step === undefined) return 0;
-      return geometry().xForMs(step.anchorMs) / size.width;
-    },
-    undefined,
-    () => {
-      const step = activeStep();
-      return step === undefined ? 0 : geometry().yForPercent(step.remainingPercent);
-    },
-  );
+  const tooltipLayout = createChartTooltipLayout(() => activeX() / size.width);
   const tooltipStyle = (): JSX.CSSProperties =>
     chartTooltipStyle(tooltipLayout.position(), { minWidth: 150 });
 

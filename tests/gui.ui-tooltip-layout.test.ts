@@ -106,30 +106,17 @@ describe("chart tooltip collision bounds", () => {
     );
   });
 
-  it("centers a compact tooltip on the active point when one is given", () => {
-    const chart = { left: 100, top: 100, width: 600, height: 132 };
-    const result = placeChartTooltip({
-      chart,
-      bounds: { left: 0, top: 0, width: 800, height: 800 },
-      tooltip: { width: 150, height: 44 },
-      anchor: 0.75,
-      anchorY: 60,
-    });
-    expect(chart.top + result.top).toBe(100 + 60 - 22);
-  });
-
-  it("clamps a point-anchored tooltip inside the chart, at any scroll position", () => {
+  it("keeps one height on the chart for every point and scroll position", () => {
     for (const top of [112, 40, -60]) {
-      const place = (anchorY: number) =>
-        placeChartTooltip({
+      for (const anchor of [0.1, 0.5, 0.9]) {
+        const result = placeChartTooltip({
           chart: { left: 100, top, width: 600, height: 132 },
           bounds: { left: 0, top: 0, width: 800, height: 300 },
           tooltip: { width: 150, height: 44 },
-          anchor: 0.1,
-          anchorY,
-        }).top;
-      expect(place(4)).toBe(8);
-      expect(place(130)).toBe(132 - 8 - 44);
+          anchor,
+        });
+        expect(result.top).toBe((132 - 44) / 2);
+      }
     }
   });
 

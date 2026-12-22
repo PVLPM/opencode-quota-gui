@@ -9,17 +9,15 @@ export interface TooltipRect {
 
 /**
  * Places the custom tooltip over the plot, on the half opposite the active
- * bucket. Vertically it belongs to the chart: centred on the plot (or on the
- * active point), kept inside it, and never moved by scrolling the page. A
- * tooltip taller than its plot is centred over it and drawn whole.
+ * bucket. Vertically it belongs to the chart: always centred on the plot,
+ * whatever the active point and wherever the page is scrolled. A tooltip taller
+ * than its plot is drawn whole.
  */
 export function placeChartTooltip(input: {
   chart: TooltipRect;
   bounds: TooltipRect;
   tooltip: { width: number; height: number };
   anchor: number;
-  /** Optional vertical point in chart pixels; absent centers on the chart. */
-  anchorY?: number;
   /** Optional clearance from the active mark; defaults to a small gap. */
   gap?: number;
 }) {
@@ -41,11 +39,7 @@ export function placeChartTooltip(input: {
     clipLeft + inset,
     Math.max(clipLeft + inset, clipRight - inset - width),
   );
-  const centredTop = (chart.height - height) / 2;
-  const top =
-    input.anchorY === undefined || centredTop < inset
-      ? centredTop
-      : clamp(input.anchorY - height / 2, inset, chart.height - inset - height);
+  const top = (chart.height - height) / 2;
   // Visibility still requires the chart itself in view, not merely the scroller.
   const chartVisibleVertically =
     Math.min(chart.top + chart.height, clipBottom) > Math.max(chart.top, clipTop);
@@ -81,11 +75,7 @@ export function chartTooltipStyle(
   };
 }
 
-export function createChartTooltipLayout(
-  anchor: () => number,
-  gap?: () => number,
-  anchorY?: () => number,
-) {
+export function createChartTooltipLayout(anchor: () => number, gap?: () => number) {
   const [position, setPosition] = createSignal({
     left: 0,
     top: 0,
@@ -118,7 +108,6 @@ export function createChartTooltipLayout(
         bounds: { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
         tooltip: { width: tooltip.offsetWidth, height: tooltip.offsetHeight },
         anchor: anchor(),
-        ...(anchorY === undefined ? {} : { anchorY: anchorY() }),
         gap: gap?.(),
       }),
     );
@@ -126,7 +115,6 @@ export function createChartTooltipLayout(
 
   createEffect(() => {
     anchor();
-    anchorY?.();
     update();
   });
   onMount(() => {
