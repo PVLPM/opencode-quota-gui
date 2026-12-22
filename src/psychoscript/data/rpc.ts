@@ -53,9 +53,10 @@ export type ViewScope = "quota" | "analytics";
 
 /**
  * The reads that aggregate history on the server. They outlive the host's
- * ordinary RPC deadline often enough that the client asks for its own.
+ * ordinary RPC deadline often enough that the client asks for its own, and the
+ * relay runs only a couple of them at once (see `../embed/relay.ts`).
  */
-const HEAVY_READS: readonly DataReadMethod[] = ["usage", "usageActivity", "home", "groups"];
+export const HEAVY_READS: readonly DataReadMethod[] = ["usage", "usageActivity", "home", "groups"];
 const HEAVY_READ_TIMEOUT_SECONDS = 180;
 
 export type ReadFailureKind =

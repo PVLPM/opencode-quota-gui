@@ -48,7 +48,12 @@ import {
   type EmbedBridgeResponse,
 } from "../../contracts/embed-bridge-protocol.js";
 import { dashboardFailureFromRpc, decodeRpcOutput } from "../../contracts/rpc-response.js";
-import { type DashboardRpcRequest, type DataReadMethod, requestOptions } from "../data/rpc.js";
+import {
+  type DashboardRpcRequest,
+  type DataReadMethod,
+  HEAVY_READS,
+  requestOptions,
+} from "../data/rpc.js";
 
 /**
  * Every method the embedded page may ask for.
@@ -120,11 +125,71 @@ const CHUNK_ENVELOPE_BYTES = 512;
 /** The part budget one chunk's text may use. */
 const CHUNK_PART_BYTES = POST_LIMIT_BYTES - CHUNK_ENVELOPE_BYTES;
 
+/**
+ * How many heavy reads run at once, across every relay of one window.
+ *
+ * `Server.RpcAsync` blocks a thread of the host's shared plugin-worker pool for
+ * the whole request (`tasks.rs:48-52` at v2.6.6), and the panel and the
+ * settings dialog each own a relay in the same window. Two is the most one
+ * window should ever take there; the rest wait in order.
+ */
+const HEAVY_LIMIT = 2;
+
+/** One heavy read waiting for a slot. */
+interface HeavyWait {
+  /** Told whether a slot was granted; a dropped wait is never sent. */
+  start(granted: boolean): void;
+  /** Whether the page that asked is gone. */
+  dropped(): boolean;
+}
+
+let heavyRunning = 0;
+const heavyQueue: HeavyWait[] = [];
+
+/** Starts queued heavy reads while slots are free, dropping the dead ones. */
+function drainHeavy(): void {
+  while (heavyRunning < HEAVY_LIMIT && heavyQueue.length > 0) {
+    const next = heavyQueue.shift();
+    if (next === undefined) return;
+    if (next.dropped()) {
+      next.start(false);
+      continue;
+    }
+    heavyRunning += 1;
+    next.start(true);
+  }
+}
+
+/** Runs `start` now when a heavy slot is free, otherwise when one frees. */
+function takeHeavySlot(dropped: () => boolean, start: (granted: boolean) => void): void {
+  heavyQueue.push({ start, dropped });
+  drainHeavy();
+}
+
+/** Frees the slot one heavy read took, and lets the next one in. */
+function releaseHeavy(): void {
+  heavyRunning = Math.max(0, heavyRunning - 1);
+  drainHeavy();
+}
+
+/** Resolves every waiting heavy read as dropped: the transport is gone. */
+function dropHeavy(): void {
+  for (const wait of heavyQueue.splice(0)) wait.start(false);
+}
+
 export interface EmbedRelayOptions {
   /** The host call the native layer makes too: `Server.RpcAsync` narrowed. */
   readonly request: DashboardRpcRequest;
   /** Posts one message into the page; the host's `Embeds.PostMessage`, whose result it reports. */
   readonly post: (message: EmbedBridgeMessage) => boolean;
+  /**
+   * Whether the page this relay serves still exists.
+   *
+   * A queued heavy read (`HEAVY_READS`) belongs to a page that may close before
+   * its turn comes; the relay asks this before it sends it, so a closed embed
+   * never starts a request nobody can answer. Absent means always alive.
+   */
+  readonly alive?: () => boolean;
   /**
    * Called once when the embed stops accepting messages.
    *
@@ -210,6 +275,8 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
   function abortOnce(): void {
     if (aborted) return;
     aborted = true;
+    // Queued reads can never be sent now: their pages are gone with it.
+    dropHeavy();
     try {
       options.abort?.();
     } catch {
@@ -308,7 +375,29 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
     );
   }
 
-  async function relay(id: string, method: string, input: unknown): Promise<void> {
+  function relay(id: string, method: string, input: unknown): Promise<void> {
+    if (!HEAVY_READS.includes(method as DataReadMethod)) return callHost(id, method, input);
+    return new Promise<void>((resolve) => {
+      takeHeavySlot(
+        () => aborted || options.alive?.() === false,
+        (granted) => {
+          // The page that asked is gone (or the transport is): nothing is sent.
+          if (!granted) {
+            resolve();
+            return;
+          }
+          const done = () => {
+            releaseHeavy();
+            resolve();
+          };
+          callHost(id, method, input).then(done, done);
+        },
+      );
+    });
+  }
+
+  /** The one host call and the page's answer, once any heavy slot is held. */
+  async function callHost(id: string, method: string, input: unknown): Promise<void> {
     let response: ServerResponse;
     try {
       response = await options.request(

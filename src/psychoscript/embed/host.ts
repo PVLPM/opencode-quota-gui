@@ -437,6 +437,9 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
         }
         return accepted;
       },
+      // A queued read is the page's, not this relay's: once another embed is
+      // current, or this one is released, it is never sent.
+      alive: () => embedId === id,
       // Every post this relay makes is under a quarter of the host's
       // per-message cap, so a refusal is a closed embed rather than an
       // oversized payload (`embeds/service.rs:120-141` at v2.6.4). A page

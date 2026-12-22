@@ -539,4 +539,84 @@ describe("the embedded dashboard's relay", () => {
       expect(sink.posted).toHaveLength(0);
     });
   });
+
+  describe("the heavy reads", () => {
+    /**
+     * A request fake that keeps every call pending until the test settles it,
+     * and signals when `starts` calls have been made.
+     */
+    function heldRequest(starts: number): {
+      readonly request: DashboardRpcRequest;
+      readonly pending: Array<(response: ServerResponse) => void>;
+      readonly started: Promise<void>;
+    } {
+      const pending: Array<(response: ServerResponse) => void> = [];
+      let signalStarted: () => void = () => undefined;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      return {
+        pending,
+        started,
+        request: () =>
+          new Promise<ServerResponse>((resolve) => {
+            pending.push(resolve);
+            if (pending.length === starts) signalStarted();
+          }),
+      };
+    }
+
+    it("runs two at once, queues the third and never queues a light read", async () => {
+      const held = heldRequest(4);
+      const sink = relayed();
+      const relay = createEmbedRelay({ request: held.request, post: sink.post });
+
+      relay.receive(request("h1", "usage", {}));
+      relay.receive(request("h2", "home", {}));
+      relay.receive(request("h3", "groups", {}));
+      expect(held.pending).toHaveLength(2);
+
+      // A light read goes straight through the two heavy ones.
+      relay.receive(request("l1", "health", {}));
+      expect(held.pending).toHaveLength(3);
+
+      // One heavy settles, the third starts: FIFO, one for one.
+      held.pending[0]?.(output({}));
+      await sink.take();
+      await held.started;
+      expect(held.pending).toHaveLength(4);
+
+      // Settle the rest so no slot outlives this test.
+      for (const index of [1, 2, 3]) {
+        held.pending[index]?.(output({}));
+        await sink.take();
+      }
+    });
+
+    it("drops a queued read whose page is gone, without sending it", async () => {
+      let alive = true;
+      const held = heldRequest(2);
+      const sink = relayed();
+      const relay = createEmbedRelay({
+        request: held.request,
+        post: sink.post,
+        alive: () => alive,
+      });
+
+      relay.receive(request("h1", "usage", {}));
+      relay.receive(request("h2", "home", {}));
+      relay.receive(request("h3", "groups", {}));
+      expect(held.pending).toHaveLength(2);
+
+      // The embed closes while the third waits: its turn comes, and it is
+      // dropped instead of being sent for a page that cannot hear it.
+      alive = false;
+      held.pending[0]?.(output({}));
+      await sink.take();
+      held.pending[1]?.(output({}));
+      await sink.take();
+
+      expect(held.pending).toHaveLength(2);
+    });
+  });
 });
