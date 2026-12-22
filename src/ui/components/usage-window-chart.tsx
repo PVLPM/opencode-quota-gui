@@ -7,7 +7,12 @@ import type {
   UsageWindowSeries,
 } from "../../contracts/usage";
 import type { ChartSize } from "../chart-geometry";
-import { createChartInspection, nextInspectionIndex, pointerPlotX } from "../chart-inspection";
+import {
+  createChartInspection,
+  nextInspectionIndex,
+  pointerPlotUnitsPerPixel,
+  pointerPlotX,
+} from "../chart-inspection";
 import { createChartLayout, plotInsetStyle } from "../chart-layout";
 import {
   formatClock,
@@ -19,8 +24,13 @@ import {
 import { plotRect } from "../plot-rect";
 import { quotaSeverity } from "../quota-semantics";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
-import { mergeUsageIntervalActivity } from "../usage-chart-activity";
-import { buildUsageStepGeometry, type UsageTimeStep } from "../usage-chart-geometry";
+import { boundaryEventText } from "../usage-boundary-text";
+import { mergeUsageIntervalActivity, recordedWindowTotals } from "../usage-chart-activity";
+import {
+  buildUsageStepGeometry,
+  type UsageBoundaryMarker,
+  type UsageTimeStep,
+} from "../usage-chart-geometry";
 import { USAGE_MEASUREMENT_DOT_RADIUS } from "../usage-mark";
 import {
   activityCostText,
@@ -61,6 +71,8 @@ const WINDOW_CHART_SIZE: ChartSize = {
 const PERCENT_TICKS = [100, 50, 0] as const;
 const AXIS_FRACTIONS = [0, 0.5, 1] as const;
 const TIME_ONLY_SPAN_MS = 36 * 60 * 60 * 1_000;
+/** A boundary line's hit area on either side, in CSS pixels. */
+const MARKER_HIT_PX = 8;
 
 function axisTickLabel(ms: number, span: number, timeZone: string): string {
   return span <= TIME_ONLY_SPAN_MS ? formatClock(ms, timeZone) : formatDay(ms, timeZone);
@@ -119,6 +131,11 @@ export function UsageWindowChart(props: {
    * stay — marked busy — instead of going blank while the read catches up.
    */
   activityRetained?: boolean;
+  /**
+   * A global sync that can still complete this card is running: the numbers
+   * are in flight and the header marks them busy. A failed sync clears it.
+   */
+  activitySyncing?: boolean;
   /** The chart read is revalidating the latest balance; keep showing it. */
   percentRefreshing?: boolean;
 }): JSX.Element {
@@ -208,59 +225,17 @@ export function UsageWindowChart(props: {
    * the window's own elementary intervals, which never overlap. A card-wide
    * total would be wrong here. `undefined` means the enrichment read has not
    * answered for this window at all, which is not the same as a recorded zero.
+   * The summation is shared with the breakdown group, so the header and that
+   * group print the same numbers.
    */
   const recordedTotals = createMemo(() => {
     const window = props.activityWindow;
     if (window === undefined) return undefined;
-    // Only an interval that still describes the plotted one contributes: a
-    // payload whose list shifted since the chart read is not this window's
-    // numbers. The two reads carry their own clock, and a finite range clips
-    // each interval to `[now - duration, now]`, so an interval at the axis edge
-    // legitimately moves by the milliseconds between them: overlapping spans are
-    // the same interval, an interval that does not overlap at all is another
-    // read's. A dropped interval makes the total a lower bound, and dropping all
-    // of them would print no number for a card that recorded plenty.
-    //
-    // A retained payload is a read from before this plot by definition, so its
-    // own intervals are this window's last known totals even where the grid has
-    // moved since: every one of them counts, including the whole window when
-    // none lines up any more.
-    const retained = props.activityRetained === true;
-    let matched = 0;
-    let tokens = 0;
-    let unidentified = 0;
-    let cost = 0;
-    let priced = false;
-    let incomplete = false;
-    let upperBound = false;
-    for (const entry of window.intervals) {
-      const plotted = props.window.intervals[entry.index];
-      if (plotted !== undefined) {
-        if (!retained && (entry.endMs <= plotted.startMs || entry.startMs >= plotted.endMs)) {
-          continue;
-        }
-        matched += 1;
-      }
-      tokens += entry.tokens.total;
-      unidentified += entry.unidentifiedTokens ?? 0;
-      incomplete ||= entry.incomplete;
-      upperBound ||= entry.tokens.upperBound === true;
-      const usd = entry.tokens.apiEquivalentCostUsd;
-      if (typeof usd === "number" && Number.isFinite(usd)) {
-        cost += usd;
-        priced = true;
-      }
-    }
-    // A payload whose intervals match none of the plotted ones describes another
-    // read, not a recorded zero, so it contributes no number at all.
-    if (!retained && window.intervals.length > 0 && matched === 0) return undefined;
-    return {
-      tokens,
-      unidentified,
-      incomplete: incomplete || (!retained && matched < props.window.intervals.length),
-      ...(priced ? { cost } : {}),
-      ...(upperBound ? { upperBound } : {}),
-    };
+    return recordedWindowTotals({
+      activityWindow: window,
+      plottedIntervals: props.window.intervals,
+      retained: props.activityRetained === true,
+    });
   });
   /**
    * The header's right side, one number per entry. Monitored usage comes from
@@ -280,6 +255,25 @@ export function UsageWindowChart(props: {
     return index === undefined ? undefined : geometry().timeSteps[index];
   };
   /**
+   * The boundary events of each inspection step, so one hover shows every event
+   * at that spot: several links, or several source series merged into the same
+   * window, all land in one tooltip instead of hiding each other.
+   */
+  const markersByStep = createMemo(() => {
+    const byStep = new Map<number, UsageBoundaryMarker[]>();
+    for (const marker of geometry().markers) {
+      if (marker.stepIndex === undefined) continue;
+      const list = byStep.get(marker.stepIndex);
+      if (list === undefined) byStep.set(marker.stepIndex, [marker]);
+      else list.push(marker);
+    }
+    return byStep;
+  });
+  const activeMarkers = (): readonly UsageBoundaryMarker[] => {
+    const index = active();
+    return index === undefined ? [] : (markersByStep().get(index) ?? []);
+  };
+  /**
    * The crosshair sits on the step's own mark. It is read inside the render
    * bindings, not once when the selection first appears: Solid runs a `Show`
    * child untracked, so a local `const x` would freeze at the first inspected
@@ -290,18 +284,11 @@ export function UsageWindowChart(props: {
     return step === undefined ? 0 : geometry().xForMs(step.anchorMs);
   };
 
-  const tooltipLayout = createChartTooltipLayout(
-    () => {
-      const step = activeStep();
-      if (step === undefined) return 0;
-      return geometry().xForMs(step.anchorMs) / size.width;
-    },
-    undefined,
-    () => {
-      const step = activeStep();
-      return step === undefined ? 0 : geometry().yForPercent(step.remainingPercent);
-    },
-  );
+  // Pinned to the plot's top: the readout grows with the events it names, and a
+  // centred box would move every line as that height changed between steps.
+  const tooltipLayout = createChartTooltipLayout(() => activeX() / size.width, undefined, {
+    vertical: "top",
+  });
   const tooltipStyle = (): JSX.CSSProperties =>
     chartTooltipStyle(tooltipLayout.position(), { minWidth: 150 });
 
@@ -359,7 +346,10 @@ export function UsageWindowChart(props: {
 
   const stateNote = (): string | undefined => {
     const step = activeStep();
-    return step === undefined ? undefined : stepStateText(step);
+    if (step === undefined) return undefined;
+    // The named events below already say what ended this step.
+    if (step.kind === "boundary" && activeMarkers().length > 0) return undefined;
+    return stepStateText(step);
   };
 
   /** A session, week or month step names what it stands for, then its span. */
@@ -384,8 +374,15 @@ export function UsageWindowChart(props: {
         `observed change ${observedChangeText(step.burnPercentPoints, props.mode)} of the allowance`,
       );
     }
+    for (const marker of activeMarkers()) {
+      const event = boundaryEventText(marker, props.timeZone);
+      parts.push(
+        `${event.title}, ${event.when}${event.detail === undefined ? "" : `, ${event.detail}`}`,
+      );
+    }
     const note = stateNote();
-    parts.push(note ?? "Observed");
+    if (note !== undefined) parts.push(note);
+    else if (activeMarkers().length === 0) parts.push("Observed");
     return parts.join(", ");
   };
 
@@ -405,7 +402,11 @@ export function UsageWindowChart(props: {
   const pointerAt = (event: PointerEvent): void => {
     const x = pointerPlotX(event, geometry().plot);
     if (x === undefined) return;
-    inspection.inspectPointer(geometry().stepAtX(x));
+    // A boundary line is a hit target of its own: within a few pixels of one,
+    // the pointer inspects that event's step instead of the nearest step mark.
+    const unitsPerPixel = pointerPlotUnitsPerPixel(event, geometry().plot) ?? 1;
+    const markerStep = geometry().markerStepAtX(x, MARKER_HIT_PX * unitsPerPixel);
+    inspection.inspectPointer(markerStep ?? geometry().stepAtX(x));
   };
 
   const keyAt = (event: KeyboardEvent): void => {
@@ -469,7 +470,7 @@ export function UsageWindowChart(props: {
                   </>
                 )}
               </For>
-              <Show when={props.activityRefreshing === true || props.activityRetained === true}>
+              <Show when={props.activityRefreshing === true || props.activitySyncing === true}>
                 <InlineBusy
                   label="Updating recorded tokens and cost"
                   class="qg-usage-window__busy"
@@ -627,7 +628,7 @@ export function UsageWindowChart(props: {
           style={plotInsetStyle(geometry().plot, size)}
           onPointerMove={pointerAt}
           onPointerLeave={inspection.clearPointer}
-          onFocus={() => inspection.inspectFocus(active() ?? 0)}
+          onFocus={(event) => inspection.inspectFocus(active() ?? 0, event)}
           onBlur={inspection.clearFocus}
           onKeyDown={keyAt}
         />
@@ -703,6 +704,28 @@ export function UsageWindowChart(props: {
                     </Show>
                   );
                 }}
+              </Show>
+              {/* Every event at this spot, in one readout: several links or
+                  several merged source series never hide each other. */}
+              <Show when={activeMarkers().length > 0}>
+                <div class="qg-usage-tooltip__events">
+                  <For each={activeMarkers()}>
+                    {(marker) => {
+                      const text = () => boundaryEventText(marker, props.timeZone);
+                      return (
+                        <div class="qg-usage-tooltip__event" data-boundary={marker.boundary}>
+                          <div class="qg-usage-tooltip__event-head">
+                            <span class="qg-usage-tooltip__event-title">{text().title}</span>
+                            <span class="qg-usage-tooltip__event-time">{text().when}</span>
+                          </div>
+                          <Show when={text().detail}>
+                            {(detail) => <p class="qg-usage-tooltip__note">{detail()}</p>}
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
               </Show>
               <Show when={stateNote()}>
                 {(note) => <p class="qg-usage-tooltip__note">{note()}</p>}

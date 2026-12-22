@@ -9,7 +9,7 @@ import type { Route } from "./routing";
  * transport; each shell decides how a route change is applied.
  */
 
-/** The Analytics | Models peer tab a route belongs to, if any. */
+/** The Analytics | Inference peer tab a route belongs to, if any. */
 export function analyticsTabForRoute(route: Route): "analytics" | "models" | undefined {
   const name = route.name;
   if (name === "models" || name === "model" || name === "provider") return "models";

@@ -114,7 +114,13 @@ function windowTotals(window: UsageActivityWindowTotals): UsageActivityWindowTot
     incomplete,
     ...(unidentified > 0 ? { unidentifiedTokens: unidentified } : {}),
   };
-  return { rowId: window.rowId, intervals: [total] };
+  // The pool is the window's identity, not its numbers: the retained first
+  // paint groups it exactly as the read that wrote it did.
+  return {
+    rowId: window.rowId,
+    ...(window.pool === undefined ? {} : { pool: window.pool }),
+    intervals: [total],
+  };
 }
 
 /** The persisted form of one payload: card totals and one sum per window. */
@@ -122,8 +128,12 @@ function summarize(snapshot: UsageActivitySnapshot): UsageActivitySnapshot {
   return {
     ...snapshot,
     accounts: snapshot.accounts.map((entry): UsageAccountActivity => {
-      if (entry.state !== "recorded" || entry.windows.length === 0) return entry;
-      return { ...entry, windows: entry.windows.map(windowTotals) };
+      if (entry.state !== "recorded") return entry;
+      // A running sync is a display state of this answer: the file keeps the
+      // numbers, never the busy marker.
+      const { syncing: _syncing, ...known } = entry;
+      if (known.windows.length === 0) return known;
+      return { ...known, windows: known.windows.map(windowTotals) };
     }),
   };
 }

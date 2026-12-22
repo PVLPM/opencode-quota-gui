@@ -1,9 +1,14 @@
 import { chmod, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-resolved-auth-identity-tests";
-const TEST_SYMLINK_TARGET = `${TEST_RUNTIME_ROOT}-symlink-target`;
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const { TEST_RUNTIME_ROOT, TEST_SYMLINK_TARGET } = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  const root = `/tmp/opencode-quota-resolved-auth-identity-tests-${run}`;
+  return { TEST_RUNTIME_ROOT: root, TEST_SYMLINK_TARGET: `${root}-symlink-target` };
+});
 const POSIX_IDENTITY_STORAGE = process.platform !== "win32" && typeof process.getuid === "function";
 
 vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
@@ -26,6 +31,13 @@ describe("resolved-auth identity", () => {
 
   afterEach(async () => {
     vi.resetModules();
+    await Promise.all([
+      rm(TEST_RUNTIME_ROOT, { recursive: true, force: true }),
+      rm(TEST_SYMLINK_TARGET, { recursive: true, force: true }),
+    ]);
+  });
+
+  afterAll(async () => {
     await Promise.all([
       rm(TEST_RUNTIME_ROOT, { recursive: true, force: true }),
       rm(TEST_SYMLINK_TARGET, { recursive: true, force: true }),

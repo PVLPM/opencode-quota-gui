@@ -8,6 +8,7 @@ import type {
   JsonValue,
   SettingsSnapshot,
 } from "../../contracts/dashboard";
+import { AUTO_RESUME_SUPPORTED_PROVIDERS } from "../../contracts/provider-auto-resume";
 import { orderRowsByPreference } from "../../contracts/row-order";
 import {
   effectiveHiddenRowIds,
@@ -83,6 +84,29 @@ function importedHistorySummary(label: string, result: DeleteImportedHistoryResu
       ? ` and ${result.rateLimitSeries} imported quota ${result.rateLimitSeries === 1 ? "window" : "windows"}`
       : "";
   return `Deleted ${invocations}${windows} for ${label}.`;
+}
+
+/**
+ * The providers auto-resume can read, as marks under its help sentence.
+ *
+ * The ids are the registration metadata's, mirrored in the contract because
+ * this layer cannot import it; a provider with no artwork gets the neutral
+ * mark from `ProviderLogo`. The trigger is focusable, so the tooltip opens on
+ * keyboard focus as well as hover.
+ */
+function AutoResumeProviderLogos(): JSX.Element {
+  return (
+    <span class="qg-provider-logos">
+      <For each={AUTO_RESUME_SUPPORTED_PROVIDERS}>
+        {(provider) => (
+          <Tooltip value={provider.label} triggerTabIndex={0} class="qg-provider-logos__item">
+            <span class="sr-only">{provider.label}</span>
+            <ProviderLogo providerId={provider.id} />
+          </Tooltip>
+        )}
+      </For>
+    </span>
+  );
 }
 
 /**
@@ -1417,6 +1441,9 @@ export function SettingsView(props: {
                                   <span class="qg-field__label">{field.label}</span>
                                   <span class="qg-field__meta">
                                     <Show when={field.help}>{(help) => <span>{help()}</span>}</Show>
+                                    <Show when={field.key === "autoResumeOnQuotaRecovery"}>
+                                      <AutoResumeProviderLogos />
+                                    </Show>
                                     <Show when={sourceNote(field.key)}>
                                       {(note) => <span>{note()}</span>}
                                     </Show>

@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { createFakeIntegration } from "./helpers/fake-integration.js";
 import {
@@ -12,7 +12,12 @@ import {
 } from "./helpers/plugin-test-harness.js";
 import { createProviderAvailabilityContext } from "./helpers/provider-test-harness.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-opencode-go-surfaces";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-opencode-go-surfaces-${run}`;
+});
 const TEST_TOKEN = "distinctive-opencode-go-surface-token";
 
 let provider: typeof import("../src/providers/opencode-go.js")["opencodeGoProvider"];
@@ -221,6 +226,10 @@ describe("OpenCode Go shared projections", () => {
     unbindAuth = undefined;
     const { __resetQuotaStateForTests } = await import("../src/lib/quota-state.js");
     __resetQuotaStateForTests();
+    await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 

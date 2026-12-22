@@ -4,14 +4,16 @@ import { type Accessor, createSignal } from "solid-js";
  * Shared chart inspection state.
  *
  * Pointer inspection wins while the pointer is over the plot; keyboard focus
- * survives pointer exit until the element really blurs. There are no timers, so
+ * survives pointer exit until the element really blurs. Focus a click leaves
+ * behind is not keyboard focus (`isPointerFocus`). There are no timers, so
  * a pointer move or an arrow key updates the tooltip and crosshair on the same
  * tick.
  */
 export interface ChartInspection {
   active: Accessor<number | undefined>;
   inspectPointer: (index: number | undefined) => void;
-  inspectFocus: (index: number | undefined) => void;
+  /** Pass the focus event so that focus from a click is ignored. */
+  inspectFocus: (index: number | undefined, event?: FocusEvent) => void;
   clearPointer: () => void;
   clearFocus: () => void;
 }
@@ -22,10 +24,21 @@ export function createChartInspection(): ChartInspection {
   return {
     active: () => pointerIndex() ?? focusIndex(),
     inspectPointer: setPointerIndex,
-    inspectFocus: setFocusIndex,
+    inspectFocus: (index, event) => {
+      if (event === undefined || !isPointerFocus(event)) setFocusIndex(index);
+    },
     clearPointer: () => setPointerIndex(undefined),
     clearFocus: () => setFocusIndex(undefined),
   };
+}
+
+/**
+ * True when a click, not the keyboard, focused the chart. Such focus must not
+ * hold the tooltip open after the pointer has left the plot.
+ */
+export function isPointerFocus(event: FocusEvent): boolean {
+  const target = event.currentTarget as HTMLElement | null;
+  return target?.matches?.(":focus-visible") === false;
 }
 
 export interface ChartIndexInput {
@@ -34,6 +47,12 @@ export interface ChartIndexInput {
   left: number;
   width: number;
   count: number;
+}
+
+/** The inspection surface's box, or `undefined` before layout. */
+function surfaceRect(event: PointerEvent): DOMRect | undefined {
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+  return rect !== undefined && rect.width > 0 ? rect : undefined;
 }
 
 /**
@@ -45,11 +64,23 @@ export function pointerPlotX(
   event: PointerEvent,
   plot: { left: number; width: number },
 ): number | undefined {
-  const surface = event.currentTarget as HTMLElement | null;
-  if (!surface) return undefined;
-  const rect = surface.getBoundingClientRect();
-  if (!(rect.width > 0)) return undefined;
+  const rect = surfaceRect(event);
+  if (rect === undefined) return undefined;
   return plot.left + ((event.clientX - rect.left) / rect.width) * plot.width;
+}
+
+/**
+ * How many plot units one CSS pixel spans over the inspection surface, or
+ * `undefined` before layout. A hit area stated in pixels converts through this,
+ * so it stays the same physical size however the plot is scaled.
+ */
+export function pointerPlotUnitsPerPixel(
+  event: PointerEvent,
+  plot: { width: number },
+): number | undefined {
+  const rect = surfaceRect(event);
+  if (rect === undefined) return undefined;
+  return plot.width / rect.width;
 }
 
 /** Arrow/Home/End step navigation shared by the keyboard-inspectable charts. */

@@ -1,4 +1,3 @@
-import { BUILD_IDENTITY, type BuildIdentity } from "../contracts/build-identity";
 import {
   isCardHidden,
   isLegacyProviderHidden,
@@ -16,17 +15,7 @@ import { DashboardError } from "./dashboard-client";
 
 /** UI consumers keep the existing view-model import path. */
 export { isCardHidden, isLegacyProviderHidden, isPresentationDuplicate };
-
-/** Diagnostic only: never pass this warning to the contract/load-state gate. */
-export function buildMismatchMessage(
-  server: { contractVersion: number; version?: string; build?: string } | undefined,
-  browser: BuildIdentity = BUILD_IDENTITY,
-): string | undefined {
-  if (!server || server.contractVersion !== DASHBOARD_CONTRACT_VERSION) return undefined;
-  if (!browser.build || browser.build === "unknown") return undefined;
-  if (server.build === browser.build && server.version === browser.version) return undefined;
-  return "Build mismatch · restart OpenCode";
-}
+export { buildMismatchMessage } from "../contracts/build-identity";
 
 /**
  * Section state machine (design spec §10 "States", R33).

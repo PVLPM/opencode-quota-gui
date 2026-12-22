@@ -72,6 +72,14 @@ function requiredPackageFiles(): string[] {
     "dist/provider-logos/OPENCODE-MIT.txt",
     "dist/provider-logos/OPENCODE-NOTICE.md",
     "dist/ui/assets/providers/generic.svg",
+    // The host runs the `init.js` beside the manifest, so both ship and
+    // verify-package-contents requires the pair.
+    "dist/gui-psychoscript/init.js",
+    // The page the window half reads over the `embedDocument` RPC and hands to
+    // `Embeds.CreateAsync`; without it the panel falls back to the native body.
+    "dist/ui-embed/dashboard.html",
+    // The OFL notice for the Inter face inlined into that document.
+    "dist/ui-embed/OFL.txt",
   ]);
   for (const id of Object.keys(providerLogoManifest.logos)) {
     paths.add(`dist/ui/assets/providers/${id}.svg`);
@@ -152,7 +160,7 @@ describe("v4 release gates", () => {
     const typescript = run(typescriptScript);
     expect(typescript.status).toBe(0);
     expect(typescript.stdout).toContain(
-      "TypeScript 7.0.2 and @opencode/plugin 2.4.1 (peer >=2.0.16 <2.5.0) lock entries verified",
+      "TypeScript 7.0.2 and @opencode/plugin 2.6.4 (peer >=2.6.4 <3) lock entries verified",
     );
 
     const historyRepo = path.join(tempDir, "clean-history");
@@ -390,6 +398,25 @@ describe("v4 release gates", () => {
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("npm package is missing required release output");
     expect(missing.stderr).toContain(omitted);
+  });
+
+  it("rejects a package that omits the embedded dashboard font licence", async () => {
+    const omitted = "dist/ui-embed/OFL.txt";
+    const manifestPath = path.join(tempDir, "missing-ui-embed-ofl.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        files: requiredPackageFiles()
+          .filter((entry) => entry !== omitted)
+          .map((entry) => ({ path: entry })),
+      }),
+      "utf8",
+    );
+
+    const result = run(packageScript, [manifestPath]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("npm package is missing required release output");
+    expect(result.stderr).toContain(omitted);
   });
 
   it("rejects a package that omits the local OpenCode Go mark and its attribution files", async () => {

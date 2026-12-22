@@ -46,6 +46,10 @@ async function main(): Promise<void> {
     onGeneration: (generation) => {
       port.postMessage({ type: "analytics-generation", generation });
     },
+    onSyncing: (active) => {
+      // Sent before the sync's first synchronous read blocks this thread.
+      port.postMessage({ type: "analytics-syncing", active });
+    },
   });
 
   const pricingUpkeep = createAnalyticsPricingUpkeep({

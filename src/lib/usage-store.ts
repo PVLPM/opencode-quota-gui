@@ -39,7 +39,7 @@ import {
   type SqliteConn,
   type WritableSqliteConn,
 } from "./opencode-sqlite.js";
-import { hashQuotaCardIdentity } from "./quota-identity.js";
+import { hashQuotaCardIdentity, PLAN_KEY_PREFIX, splitPlanKey } from "./quota-identity.js";
 import type { PricingResolution } from "./quota-stats.js";
 import type { TokenBuckets } from "./token-buckets.js";
 import {
@@ -753,7 +753,8 @@ const LATEST_EPOCH_PAGE = 256;
  */
 function startsNewEpoch(older: RunReadRow, newer: RunReadRow): boolean {
   if (older.quantity_unit_json !== newer.quantity_unit_json) return true;
-  if (older.capacity_key !== newer.capacity_key) return true;
+  // The plan is judged by the walk: a run without one did not observe it.
+  if (splitPlanKey(older.capacity_key).rest !== splitPlanKey(newer.capacity_key).rest) return true;
   // The older epoch's known boundary passed and the newer run reports none:
   // comparability is not established, so the walk stops at that boundary.
   if (
@@ -785,9 +786,35 @@ function startsNewEpoch(older: RunReadRow, newer: RunReadRow): boolean {
 }
 
 /**
+ * The plan of the newest run older than `run` that reported one. Walks the
+ * series-time index back and stops there.
+ */
+function lastReportedPlan(conn: SqliteConn, columns: string, run: RunReadRow): string | undefined {
+  const [reported] = conn.all<RunReadRow>(
+    `SELECT ${columns} FROM usage_runs
+     WHERE series_id = ? AND first_at_ms <= ? AND (first_at_ms < ? OR run_id < ?)
+       AND instr(capacity_key, ?) > 0
+     ORDER BY first_at_ms DESC, run_id DESC LIMIT 1`,
+    [run.series_id, run.first_at_ms, run.first_at_ms, run.run_id, PLAN_KEY_PREFIX],
+  );
+  return splitPlanKey(reported?.capacity_key).plan;
+}
+
+/** A read copy of `run` carrying `plan` in its key; the stored row is untouched. */
+function withPlan(run: RunReadRow, plan: string): RunReadRow {
+  const { rest } = splitPlanKey(run.capacity_key);
+  return { ...run, capacity_key: rest === "" ? plan : `${rest}|${plan}` };
+}
+
+/**
  * Newest run first, stopping at the first boundary; uses the series-time index.
  * The run that opened the epoch is returned beside it: the derivation needs its
  * evidence to place the window start without inventing one.
+ *
+ * A plan change starts the epoch at the first run reporting the new plan, even
+ * when the old one was last reported across a gap or another boundary. The
+ * preceding run is then returned carrying that old plan, so the derivation sees
+ * the same change next to the same reset evidence. Stored rows are not changed.
  */
 function latestEpochRuns(
   conn: SqliteConn,
@@ -795,8 +822,12 @@ function latestEpochRuns(
   columns: string,
 ): { epoch: RunReadRow[]; preceding?: RunReadRow } {
   const descending: RunReadRow[] = [];
+  // The plan of the collected runs, and the oldest of them that reported it.
+  let plan: string | undefined;
+  let planStart = -1;
+  let boundary: RunReadRow | undefined;
   let cursor: { firstAtMs: number; runId: number } | undefined;
-  for (;;) {
+  while (boundary === undefined) {
     const page =
       cursor === undefined
         ? conn.all<RunReadRow>(
@@ -806,23 +837,42 @@ function latestEpochRuns(
           )
         : conn.all<RunReadRow>(
             `SELECT ${columns} FROM usage_runs
-             WHERE series_id = ? AND (first_at_ms < ? OR (first_at_ms = ? AND run_id < ?))
+             WHERE series_id = ? AND first_at_ms <= ? AND (first_at_ms < ? OR run_id < ?)
              ORDER BY first_at_ms DESC, run_id DESC LIMIT ?`,
             [seriesId, cursor.firstAtMs, cursor.firstAtMs, cursor.runId, LATEST_EPOCH_PAGE],
           );
     for (const row of page) {
       const newer = descending[descending.length - 1];
-      if (newer !== undefined && startsNewEpoch(row, newer)) {
-        return { epoch: descending.reverse(), preceding: row };
+      const observed = splitPlanKey(row.capacity_key).plan;
+      const planChanged = observed !== undefined && plan !== undefined && observed !== plan;
+      if (newer !== undefined && (planChanged || startsNewEpoch(row, newer))) {
+        boundary = row;
+        break;
       }
       descending.push(row);
+      if (observed !== undefined) {
+        plan = observed;
+        planStart = descending.length - 1;
+      }
     }
     const last = page[page.length - 1];
-    if (page.length < LATEST_EPOCH_PAGE || last === undefined) {
-      return { epoch: descending.reverse() };
-    }
+    if (page.length < LATEST_EPOCH_PAGE || last === undefined) break;
     cursor = { firstAtMs: last.first_at_ms, runId: last.run_id };
   }
+
+  const first = descending[planStart];
+  if (first !== undefined) {
+    const before = lastReportedPlan(conn, columns, first);
+    const adjacent = descending[planStart + 1] ?? boundary;
+    if (before !== undefined && before !== plan && adjacent !== undefined) {
+      return {
+        epoch: descending.slice(0, planStart + 1).reverse(),
+        preceding: withPlan(adjacent, before),
+      };
+    }
+  }
+  const epoch = descending.reverse();
+  return boundary === undefined ? { epoch } : { epoch, preceding: boundary };
 }
 
 /** Read-only queries shared by the writer store and the dashboard read path. */
@@ -965,7 +1015,17 @@ function createReader(conn: SqliteConn): UsageReadStore {
            ORDER BY last_at_ms DESC, run_id DESC LIMIT 1`,
           [seriesId, startMs],
         );
-        if (row !== null) preceding.push(runRowToStored(row));
+        if (row === null) continue;
+        // Look further back only where it can matter: this run observed no plan
+        // and a run inside the span reports one to compare.
+        const carries =
+          splitPlanKey(row.capacity_key).plan === undefined &&
+          runs.some(
+            (run) =>
+              run.series_id === seriesId && splitPlanKey(run.capacity_key).plan !== undefined,
+          );
+        const plan = carries ? lastReportedPlan(conn, runColumns, row) : undefined;
+        preceding.push(runRowToStored(plan === undefined ? row : withPlan(row, plan)));
       }
       const interruptions = conn.all<InterruptionRow>(
         `SELECT interruption_id, card_id, provider_id, kind, first_at_ms, last_at_ms, count
@@ -1642,7 +1702,7 @@ function createStore(conn: WritableSqliteConn, path: string): UsageStore {
       const identity = codexWindowIdentity(observation);
       const planKey =
         observation.planType !== undefined && observation.planType.trim().length > 0
-          ? `plan:${hashQuotaCardIdentity(CODEX_IMPORT_PROVIDER, observation.planType)}`
+          ? `${PLAN_KEY_PREFIX}${hashQuotaCardIdentity(CODEX_IMPORT_PROVIDER, observation.planType)}`
           : undefined;
       samples.push({
         series: {

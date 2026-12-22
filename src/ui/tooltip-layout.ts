@@ -9,19 +9,23 @@ export interface TooltipRect {
 
 /**
  * Places the custom tooltip over the plot, on the half opposite the active
- * bucket. Horizontal collision stays inside the chart card, while vertical
- * collision uses the visible scroller viewport: a short plot must not clip a
- * tall multi-row tooltip, and a scrolled chart never leaves it floating.
+ * bucket. Vertically it belongs to the chart: centred on the plot by default,
+ * whatever the active point; a caller may pin it to the top instead, and that
+ * pin never leaves the visible area of the scroller. A tooltip taller than its
+ * plot is drawn whole.
  */
 export function placeChartTooltip(input: {
   chart: TooltipRect;
   bounds: TooltipRect;
   tooltip: { width: number; height: number };
   anchor: number;
-  /** Optional vertical point in chart pixels; absent centers on the scroller. */
-  anchorY?: number;
   /** Optional clearance from the active mark; defaults to a small gap. */
   gap?: number;
+  /**
+   * Vertical placement: centred on the plot (default), or pinned to its top so
+   * content that grows with the inspected detail never moves the tooltip.
+   */
+  vertical?: "center" | "top";
 }) {
   const { chart, bounds, tooltip } = input;
   const inset = 8;
@@ -31,9 +35,8 @@ export function placeChartTooltip(input: {
   const clipTop = bounds.top;
   const clipBottom = bounds.top + bounds.height;
   const maxWidth = Math.max(0, clipRight - clipLeft - inset * 2);
-  const maxHeight = Math.max(0, clipBottom - clipTop - inset * 2);
   const width = Math.min(tooltip.width, maxWidth);
-  const height = Math.min(tooltip.height, maxHeight);
+  const height = tooltip.height;
   const clamp = (value: number, low: number, high: number) => Math.max(low, Math.min(value, high));
   const anchorX = chart.left + chart.width * input.anchor;
   const preferredLeft = input.anchor < 0.5 ? anchorX + gap : anchorX - gap - width;
@@ -42,64 +45,68 @@ export function placeChartTooltip(input: {
     clipLeft + inset,
     Math.max(clipLeft + inset, clipRight - inset - width),
   );
-  const preferredTop =
-    input.anchorY === undefined
-      ? clipTop + (clipBottom - clipTop - height) / 2
-      : chart.top + input.anchorY - height / 2;
-  const top = clamp(
-    preferredTop,
-    clipTop + inset,
-    Math.max(clipTop + inset, clipBottom - inset - height),
+  // The top pin stays inside the visible part of the scroller: never above it,
+  // and shifted up just enough when the box would pass its bottom.
+  const visibleTop = Math.max(0, clipTop - chart.top);
+  const visibleBottom = Math.min(chart.height, clipBottom - chart.top);
+  const pinnedTop = Math.min(
+    Math.max(inset, visibleTop),
+    Math.max(visibleTop, visibleBottom - height),
   );
+  const top = input.vertical === "top" ? pinnedTop : (chart.height - height) / 2;
   // Visibility still requires the chart itself in view, not merely the scroller.
   const chartVisibleVertically =
     Math.min(chart.top + chart.height, clipBottom) > Math.max(chart.top, clipTop);
   return {
     left: left - chart.left,
-    top: top - chart.top,
+    top,
     maxWidth,
-    maxHeight,
     visible: clipRight > clipLeft && chartVisibleVertically && width > 0 && height > 0,
   };
 }
 
-export function chartTooltipStyle(
-  position: {
-    left: number;
-    top: number;
-    maxWidth: number;
-    maxHeight: number;
-    visible: boolean;
-  },
-  options: { minWidth?: number } = {},
-): {
+interface TooltipPosition {
+  left: number;
+  top: number;
+  maxWidth: number;
+  visible: boolean;
+}
+
+/** Where a placed tooltip is drawn, and whether it is. */
+export function chartTooltipPlacement(position: TooltipPosition): {
   left: string;
   top: string;
-  "min-width": string;
   "max-width": string;
-  "max-height": string;
   visibility: "visible" | "hidden";
 } {
   return {
     left: `${position.left}px`,
     top: `${position.top}px`,
-    "min-width": `min(${options.minWidth ?? 280}px, ${position.maxWidth}px)`,
     "max-width": `${position.maxWidth}px`,
-    "max-height": `${position.maxHeight}px`,
     visibility: position.visible ? "visible" : "hidden",
+  };
+}
+
+/** The placement, with the least width a tooltip keeps while the chart has room. */
+export function chartTooltipStyle(
+  position: TooltipPosition,
+  options: { minWidth?: number } = {},
+): ReturnType<typeof chartTooltipPlacement> & { "min-width": string } {
+  return {
+    ...chartTooltipPlacement(position),
+    "min-width": `min(${options.minWidth ?? 280}px, ${position.maxWidth}px)`,
   };
 }
 
 export function createChartTooltipLayout(
   anchor: () => number,
   gap?: () => number,
-  anchorY?: () => number,
+  options: { vertical?: "center" | "top" } = {},
 ) {
   const [position, setPosition] = createSignal({
     left: 0,
     top: 0,
     maxWidth: 240,
-    maxHeight: 240,
     visible: false,
   });
   let chart: HTMLDivElement | undefined;
@@ -128,15 +135,14 @@ export function createChartTooltipLayout(
         bounds: { left, top, width: Math.max(0, right - left), height: Math.max(0, bottom - top) },
         tooltip: { width: tooltip.offsetWidth, height: tooltip.offsetHeight },
         anchor: anchor(),
-        ...(anchorY === undefined ? {} : { anchorY: anchorY() }),
         gap: gap?.(),
+        ...(options.vertical === undefined ? {} : { vertical: options.vertical }),
       }),
     );
   }
 
   createEffect(() => {
     anchor();
-    anchorY?.();
     update();
   });
   onMount(() => {

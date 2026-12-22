@@ -163,6 +163,8 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
   let nextRequestId = 1;
   let upkeepActive = 0;
   let upkeepWaitTimer: ReturnType<typeof setTimeout> | undefined;
+  let syncing = false;
+  let syncingWaitTimer: ReturnType<typeof setTimeout> | undefined;
   const pending = new Map<number, PendingRequest>();
   /**
    * In-flight reads keyed by command identity. Identical reads from reconnect
@@ -194,6 +196,16 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
     pending.clear();
   }
 
+  function notifyListeners(): void {
+    for (const listener of Array.from(listeners)) {
+      try {
+        listener();
+      } catch {
+        // A subscriber failure never breaks the bridge.
+      }
+    }
+  }
+
   function backoffMs(): number {
     const exponent = Math.max(0, failures - 1);
     return Math.min(MAX_RETRY_DELAY_MS, retryBaseMs * 2 ** exponent);
@@ -213,6 +225,7 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
   function retire(instance: AnalyticsWorkerLike | undefined, code: "unavailable" | "closed"): void {
     cancelIdleRetire();
     resetUpkeep();
+    resetSyncing();
     if (instance !== undefined) {
       retiredInstances.add(instance);
       if (worker === instance) {
@@ -247,17 +260,15 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
       if (typeof value !== "object" || value === null) return;
       const record = value as Record<string, unknown>;
       if (record.type === "analytics-generation") {
-        for (const listener of Array.from(listeners)) {
-          try {
-            listener();
-          } catch {
-            // A subscriber failure never breaks the bridge.
-          }
-        }
+        notifyListeners();
         return;
       }
       if (record.type === "analytics-upkeep") {
         setUpkeepActive(record.active === true);
+        return;
+      }
+      if (record.type === "analytics-syncing") {
+        setSyncingActive(record.active === true);
         return;
       }
       const response = value as AnalyticsWorkerResponse;
@@ -447,7 +458,57 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
     pump();
   }
 
+  function clearSyncingWait(): void {
+    if (syncingWaitTimer === undefined) return;
+    clearTimeout(syncingWaitTimer);
+    syncingWaitTimer = undefined;
+  }
+
+  function resetSyncing(): void {
+    clearSyncingWait();
+    syncing = false;
+  }
+
+  /**
+   * Track a running index sync. Its synchronous SQLite reads block the worker
+   * thread, so idle retirement (and the shorter upkeep cap) must not end it
+   * while it runs. The request budget bounds a sync that never reports back:
+   * that worker is retired as unavailable, and the usual backoff applies.
+   */
+  function setSyncingActive(active: boolean): void {
+    if (active) {
+      syncing = true;
+      cancelIdleRetire();
+      // Every batch announcement re-arms the same cap: one slow batch is
+      // bounded, while a healthy multi-batch drain is not mistaken for a hang.
+      clearSyncingWait();
+      const instance = worker;
+      syncingWaitTimer = setTimeout(() => {
+        syncingWaitTimer = undefined;
+        syncing = false;
+        if (instance !== undefined && worker === instance) {
+          retire(instance, "unavailable");
+          // The terminated worker cannot send the engine's failed-batch
+          // signal, so imitate that single generation notification: a card
+          // waiting on the sync re-derives once, and the backoff bounds it.
+          notifyListeners();
+          // Like a request timeout, a capped sync frees queued work for the
+          // next worker instead of leaving it waiting for another caller.
+          pump();
+        }
+      }, requestTimeoutMs);
+      // SAFETY: the host Node timer owns `unref`; the browser/DOM timer shape
+      // simply omits it, which the optional call tolerates.
+      (syncingWaitTimer as { unref?: () => void }).unref?.();
+      return;
+    }
+    syncing = false;
+    clearSyncingWait();
+    pump();
+  }
+
   function retireWhenIdle(instance: AnalyticsWorkerLike): void {
+    if (syncing) return;
     if (upkeepActive > 0) return;
     if (idleRetireMs === 0) {
       drainIdleWorker(instance);
@@ -461,6 +522,7 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
         running ||
         queue.length > 0 ||
         pending.size > 0 ||
+        syncing ||
         upkeepActive > 0 ||
         draining ||
         worker !== instance
@@ -572,6 +634,7 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
       closed = true;
       cancelIdleRetire();
       resetUpkeep();
+      resetSyncing();
       for (const job of queue.splice(0)) job.reject(new AnalyticsReadError("closed"));
       if (draining) await draining;
       const instance = worker;

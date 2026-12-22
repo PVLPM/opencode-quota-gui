@@ -272,6 +272,10 @@ const PROVIDER_MODEL_PRICING_ALIASES: Readonly<Record<string, Readonly<Record<st
     sonnet: "claude-sonnet-5-5",
     opus: "claude-opus-5-5",
   },
+  // One model under two ids: https://docs.mistral.ai/models/mistral-large-4-0
+  mistral: {
+    "mistral-large-4-0": "mistral-large-4",
+  },
   "opencode-go": {
     "deepseek-v4-flash": "deepseek-v4.1-flash",
   },
@@ -472,6 +476,8 @@ function resolveClaudeAgentAliasPricing(
 
 const SOURCE_PROVIDER_ALIASES: Record<string, string> = {
   "claude-agent": "anthropic",
+  // Mistral Vibe bills its models at the Mistral API rates.
+  "vibe-agent": "mistral",
   cursor: "cursor",
   "cursor-acp": "cursor",
   "github-copilot": "openai",

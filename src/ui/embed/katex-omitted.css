@@ -1,0 +1,13 @@
+/*
+ * KaTeX's stylesheet, omitted from the embed build.
+ *
+ * `@opencode/ui` imports it (`node_modules/@opencode/ui/src/styles/index.css:7`)
+ * for the math its markdown surfaces draw, and this dashboard draws none of
+ * them: no view renders a formula, and the only library components the page
+ * mounts are controls, inputs, a tooltip and a popover. Its 20 `@font-face`
+ * rules would also point at font files the embed's single document cannot load.
+ *
+ * `vite.ui.embed.config.mjs` aliases `katex/dist/katex.min.css` here so the
+ * embed carries neither the rules nor the assets. The browser build is
+ * untouched: a served page can fetch the fonts.
+ */

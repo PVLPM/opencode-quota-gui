@@ -45,7 +45,7 @@ import type {
   QuotaCardRow,
 } from "../contracts/dashboard.js";
 import { addCostedTokens, hasUnpricedTokens } from "../contracts/dashboard.js";
-import { buildRowKey, type CardId, type RowId } from "../contracts/identity.js";
+import { buildRowKey, type CardId, type RowId, rowFieldKey } from "../contracts/identity.js";
 import type {
   UsageAccount,
   UsageAccountActivity,
@@ -85,7 +85,7 @@ import {
   type UsageSeriesInfo,
   type UsageStoredRun,
 } from "../lib/usage-store.js";
-import { resolveHostTimeZone } from "./time-zone.js";
+import { resolveHostTimeZone, utcOffsetTable } from "./time-zone.js";
 import type { UsageActivityRetention } from "./usage-activity-retention.js";
 import {
   attributionProviderIdsAt,
@@ -101,7 +101,7 @@ import {
   type UsageSamplePoint,
   usagePointsFromRuns,
 } from "./usage-intervals.js";
-import { USAGE_HISTORY_FILE } from "./usage-recorder.js";
+import { isEligiblePercentRow, USAGE_HISTORY_FILE } from "./usage-recorder.js";
 
 const FINITE_RANGE_MS: Readonly<Record<"24h" | "7d" | "30d", number>> = {
   "24h": 24 * 60 * 60 * 1000,
@@ -182,6 +182,14 @@ export interface UsageSnapshotBuilderOptions {
   timeZone?: string;
   /** Current quota cards, for display labels only. Must never start a poll. */
   latestQuotaCards?: () => ProviderCard[] | undefined;
+  /**
+   * Billing-account links a provider persisted (`duplicate card id -> shown
+   * card id`). Applied only where no live card states the marker itself, so a
+   * proven duplicate stays one account across a restart, before the first poll
+   * and while a read fails. Presentation only: no account or history is
+   * deleted, and an absent link brings the account straight back.
+   */
+  presentationLinks?: () => Promise<ReadonlyMap<string, string>>;
 }
 
 export interface UsageSnapshotBuilder {
@@ -247,6 +255,10 @@ interface ProviderActivity {
   harness?: UsageImportHarness;
   segments: { startMs: number; endMs: number }[];
   result?: UsageActivityResult;
+  /** The index certified `result` over every segment it was asked for. */
+  certified?: boolean;
+  /** A global sync that can still complete `result` is pending or running. */
+  syncing?: boolean;
   imported?: UsageActivityResult;
 }
 
@@ -321,6 +333,29 @@ function finiteDuration(range: UsageRangeKey): number | undefined {
   return range === "24h" || range === "7d" || range === "30d" ? FINITE_RANGE_MS[range] : undefined;
 }
 
+/**
+ * Every instant a Usage answer dates: each plotted window's axis, the answer's
+ * own span, and the read time.
+ *
+ * The window axes are what matter for `current` and `lifetime`: `current` has no
+ * snapshot span and an axis that may run to a future reset, and `lifetime`'s
+ * axis is the stored extent itself, so the table follows the plotted span rather
+ * than a fixed horizon around "now". `utcOffsetTable` adds its own margin, so
+ * every instant on any of those axes reads its own side of a transition.
+ */
+function usageInstants(
+  accounts: readonly WorkingAccount[],
+  span: { startMs: number; endMs: number } | undefined,
+  nowMs: number,
+): number[] {
+  const instants: number[] = [nowMs];
+  if (span !== undefined) instants.push(span.startMs, span.endMs);
+  for (const account of accounts) {
+    for (const window of account.windows) instants.push(window.axis.startMs, window.axis.endMs);
+  }
+  return instants;
+}
+
 function compareIds(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
@@ -393,6 +428,33 @@ function bareRowKey(rowKey: string): string {
  */
 function windowKeyOf(plan: WindowPlan): string {
   return plan.metric !== undefined ? buildRowKey(plan.metric) : bareRowKey(plan.series.rowKey);
+}
+
+/**
+ * A live card only while it is complete evidence: present, not stale, no error
+ * of any kind (an intentional filter still means its row list may be short)
+ * and at least one row the history would record. A card with only a status line
+ * ("not observed yet") or a credit balance names no quota window, so it proves
+ * nothing about the plan.
+ */
+function cleanLiveCard(card: ProviderCard | undefined): ProviderCard | undefined {
+  if (card === undefined || card.stale === true) return undefined;
+  return card.errors.length === 0 && card.rows.some(isEligiblePercentRow) ? card : undefined;
+}
+
+/**
+ * Whether a live card reports a planned window: by row id, or by the semantic
+ * metric key `windowKeyOf` names (two observers of one window store different
+ * row-key text). Never by label or array order.
+ */
+function reportsPlannedWindow(card: ProviderCard, planned: PlannedWindow): boolean {
+  const rowId = planned.primary.plan.series.rowId;
+  const key = windowKeyOf(planned.primary.plan);
+  return card.rows.some(
+    (row) =>
+      row.rowId === rowId ||
+      (row.metric !== undefined ? buildRowKey(row.metric) : rowFieldKey(row.rowId)) === key,
+  );
 }
 
 function neutralAccountLabel(providerLabel: string, cardId: string): string {
@@ -788,6 +850,65 @@ function harnessActivity(
   return { ...part, entries: part.entries.filter((entry) => isEligibleModel(entry.modelId)) };
 }
 
+/** The local index did not certify this card: its OpenCode numbers are a lower bound. */
+const missedOpenCode = (entry: UsageAccountActivityRecorded): boolean =>
+  entry.unavailableHarnesses?.includes("opencode") === true;
+
+/**
+ * The billing pool each window row draws on, as one ordinal per row.
+ *
+ * Two rows are one pool when the attribution rules give them the same billing
+ * scope: the same runtime provider ids over the same validity periods. A row
+ * narrowed to a model family is a subset of its provider scope's unnarrowed
+ * row, so it joins that pool when the card reports one (Claude's Fable weekly
+ * beside Weekly); a card that reports only narrowed rows keeps one pool per
+ * family (Antigravity's Gemini rows stay apart from its Claude/GPT rows). The
+ * ordinal is presentation-neutral: the view titles a pool from the card's own
+ * window labels, never from this number.
+ */
+function activityPoolOrdinals(
+  rowIds: readonly RowId[],
+  scopes: ReadonlyMap<RowId, UsageAttributionScope>,
+): Map<RowId, number> {
+  const billingKey = (scope: UsageAttributionScope): string =>
+    scope.providerWindows === undefined
+      ? scope.providerIds.join(",")
+      : scope.providerWindows
+          .map(
+            (window) =>
+              `${window.providerIds.join(",")}@${window.fromMs ?? ""}-${window.untilMs ?? ""}`,
+          )
+          .join("|");
+  const byBilling = new Map<string, { rowId: RowId; model: string }[]>();
+  for (const rowId of rowIds) {
+    const scope = scopes.get(rowId);
+    if (scope === undefined || !scope.known) continue;
+    const key = billingKey(scope);
+    const rows = byBilling.get(key) ?? [];
+    rows.push({ rowId, model: scope.modelFragments?.join("+") ?? "" });
+    byBilling.set(key, rows);
+  }
+  const ordinals = new Map<RowId, number>();
+  let next = 0;
+  for (const rows of byBilling.values()) {
+    // One unnarrowed row makes every narrowed sibling a subset of it; without
+    // one, each model family is a pool of its own.
+    const broad = rows.some((row) => row.model === "");
+    const ordinalByModel = new Map<string, number>();
+    for (const row of rows) {
+      const model = broad ? "" : row.model;
+      let ordinal = ordinalByModel.get(model);
+      if (ordinal === undefined) {
+        ordinal = next;
+        next += 1;
+        ordinalByModel.set(model, ordinal);
+      }
+      ordinals.set(row.rowId, ordinal);
+    }
+  }
+  return ordinals;
+}
+
 /**
  * A card this read could not certify keeps the numbers its last certified read
  * recorded, stamped with the instant they were recorded. Every card therefore
@@ -808,12 +929,19 @@ function withRetainedCards(
   if (recorded.size === 0) return fresh;
   let kept = false;
   const accounts = fresh.accounts.map((entry): UsageAccountActivity => {
-    if (entry.state === "recorded") return entry;
+    if (entry.state === "recorded" && !missedOpenCode(entry)) return entry;
     const last = recorded.get(entry.accountKey);
     // The same account key under another provider is another card's history.
     if (last === undefined || last.providerId !== entry.providerId) return entry;
+    // Of two partial answers the newer one wins.
+    if (entry.state === "recorded" && missedOpenCode(last)) return entry;
     kept = true;
-    return { ...last, retainedAtMs: last.retainedAtMs ?? retained.generatedAtMs };
+    return {
+      ...last,
+      retainedAtMs: last.retainedAtMs ?? retained.generatedAtMs,
+      // Busy follows this read's sync, never the age of the kept numbers.
+      ...(entry.state === "recorded" && entry.syncing === true ? { syncing: true } : {}),
+    };
   });
   return kept ? { ...fresh, accounts } : fresh;
 }
@@ -872,11 +1000,20 @@ export function createUsageSnapshotBuilder(
     }
   }
 
+  async function presentationLinks(): Promise<ReadonlyMap<string, string>> {
+    try {
+      return (await options.presentationLinks?.()) ?? new Map();
+    } catch {
+      return new Map();
+    }
+  }
+
   function buildAccounts(
     slice: UsageHistorySlice,
     range: UsageRangeKey,
     nowMs: number,
     span: { startMs: number; endMs: number } | undefined,
+    links: ReadonlyMap<string, string>,
   ): WorkingAccount[] {
     const cards = latestCards();
     const { groups, cardById } = groupSeries(slice, cards);
@@ -909,10 +1046,30 @@ export function createUsageSnapshotBuilder(
     // A card that another card stands in for belongs to the same billing
     // account, so this list names that account once. Its rows stay recorded
     // under its own id and return the moment the provider stops marking it.
-    const visible = groups.filter((group) => {
+    const groupCardIds = new Set(groups.map((group) => group.cardId));
+    // The live marker is the provider's current answer; a persisted link is
+    // only the memory of an earlier one, so the live answer wins whenever the
+    // two disagree in direction.
+    const liveHidden = new Set<string>();
+    for (const group of groups) {
       const card = cardById.get(group.cardId);
-      return card === undefined || !isPresentationDuplicate(card);
-    });
+      if (card !== undefined && isPresentationDuplicate(card)) liveHidden.add(group.cardId);
+    }
+    const linkHidden = new Set<string>();
+    for (const group of groups) {
+      if (liveHidden.has(group.cardId)) continue;
+      // A link hides a card only while its target stays visible: one the live
+      // cards hide, or one linked away itself, hides nothing.
+      const shown = links.get(group.cardId);
+      if (shown === undefined || liveHidden.has(shown) || links.has(shown)) continue;
+      // With live cards, an absent shown card means its login is gone and this
+      // card must show again. Without any, recorded history is the evidence.
+      if (cardById.size > 0 ? !cardById.has(shown) : !groupCardIds.has(shown)) continue;
+      linkHidden.add(group.cardId);
+    }
+    const visible = groups.filter(
+      (group) => !liveHidden.has(group.cardId) && !linkHidden.has(group.cardId),
+    );
     // Imported Codex rate limits are the OpenAI account's own readings, and
     // every import scope merges into the one OpenAI card the view shows: they
     // join the first live OpenAI account in the existing order, or become that
@@ -933,6 +1090,24 @@ export function createUsageSnapshotBuilder(
     const absorbedInto = openAICard;
     const absorbed =
       absorbedInto === undefined ? [] : importedGroups.filter((group) => group !== absorbedInto);
+
+    /**
+     * Whether the live evidence still reports a planned window; only `current`
+     * hides one it does not. Only a clean card is evidence, so a stale, failed,
+     * filtered or empty read hides nothing. The OpenAI card that absorbs imports
+     * needs every live OpenAI login clean and silent about an import-only
+     * window, because either login could have produced the reading; with no
+     * live login nothing is hidden.
+     */
+    const windowReported = (group: SeriesGroup, planned: PlannedWindow): boolean => {
+      const importOnly = planned.primary.group !== group;
+      const observers = importOnly ? liveOpenAI : [group];
+      if (observers.length === 0) return true;
+      return observers.some((observer) => {
+        const card = cleanLiveCard(cardById.get(observer.cardId));
+        return card === undefined || reportsPlannedWindow(card, planned);
+      });
+    };
 
     /**
      * The card's windows in presentation order: its own rows first, then any
@@ -974,19 +1149,25 @@ export function createUsageSnapshotBuilder(
       const { primary } = planned;
       const conflicts: UsageConflictPoint[] = [];
       let points: UsageSamplePoint[] = [];
+      const beforeRange: UsageSamplePoint[] = [];
       for (const entry of [primary, ...planned.secondary]) {
         const rowId = entry.plan.series.rowId;
         const stored = entry.group.runsBySeries.get(rowId) ?? [];
         const recorded = conflictsBySeries.get(rowId) ?? [];
         conflicts.push(...recorded);
-        // `current` also receives the run that opened the latest epoch: the
-        // derivation slices it off again, and keeps it only as evidence for a
-        // proven exact window start.
-        const preceding = range === "current" ? precedingBySeries.get(rowId) : undefined;
+        // The run before the queried runs is evidence only: the derivation
+        // never plots it. `current` needs it for a proven exact window start, a
+        // finite range for the plan last observed before it.
+        const preceding = precedingBySeries.get(rowId);
         const entryPoints = usagePointsFromRuns(
-          preceding === undefined ? stored : [preceding, ...stored],
+          range === "current" && preceding !== undefined ? [preceding, ...stored] : stored,
           entry.group.source,
         );
+        // Kept out of the merge on a finite range: a run outside it must not
+        // become conflict evidence against a reading inside it.
+        if (range !== "current" && preceding !== undefined) {
+          beforeRange.push(...usagePointsFromRuns([preceding], entry.group.source));
+        }
         points =
           points.length === 0 ? entryPoints : mergeImportedPoints(points, entryPoints, conflicts);
       }
@@ -998,7 +1179,7 @@ export function createUsageSnapshotBuilder(
           ...(primary.plan.metric !== undefined ? { metric: primary.plan.metric } : {}),
           measurement: primary.plan.series.measurement,
           source: primary.group.source,
-          points,
+          points: [...beforeRange, ...points],
           ...(merged.length > 0 ? { conflicts: merged } : {}),
           ...(hasUnconfirmedUsageAccountContinuity(primary.group.providerId)
             ? { accountContinuity: "unconfirmed" as const }
@@ -1039,6 +1220,11 @@ export function createUsageSnapshotBuilder(
       };
 
       for (const planned of plannedWindows(group, group === absorbedInto ? absorbed : [])) {
+        // `current` shows the plan as the live card states it: a window no
+        // clean live read reports is hidden, and returns by itself when one
+        // reports it again (stateless, nothing persisted). Every longer range
+        // keeps the recorded history unchanged.
+        if (range === "current" && !windowReported(group, planned)) continue;
         account.windows.push(buildWindow(planned));
         // Billing scope per row, reused from the reviewed attribution map: a
         // row no OpenCode runtime provider bills contributes no ids, so its card
@@ -1060,6 +1246,9 @@ export function createUsageSnapshotBuilder(
         }
       }
       account.activityProviderIds.sort(compareIds);
+      // A clean live read can leave an account with no window at all in
+      // `current`; it has nothing to show there.
+      if (range === "current" && account.windows.length === 0) continue;
       accounts.push(account);
     }
 
@@ -1348,10 +1537,12 @@ export function createUsageSnapshotBuilder(
       const group = pendingWorker[index];
       if (group === undefined || outcome.status !== "fulfilled") return;
       const result = outcome.value;
-      // An uncertified coverage cannot prove that no activity was missed, so the
-      // provider's totals stay unavailable rather than possibly incomplete.
-      if (!alignedWith(result, group) || result.coverage?.complete !== true) return;
+      if (!alignedWith(result, group)) return;
+      // An uncertified coverage cannot prove that no activity was missed: what it
+      // did record is shown, but only ever as a partial total.
       group.result = result;
+      group.certified = result.coverage?.complete === true;
+      group.syncing = result.coverage?.syncing === true;
     });
     settledImported.forEach((outcome, index) => {
       const group = pendingImported[index];
@@ -1424,18 +1615,22 @@ export function createUsageSnapshotBuilder(
       startMs: Math.min(firstPlottedMs(account.windows) ?? envelope.startMs, nowMs),
       endMs: Math.min(envelope.endMs, nowMs),
     };
-    // A card with OpenCode routes needs the worker's own certified answer, and a
-    // card without them needs the harness read: either way an absent read is
-    // unavailable, never a recorded zero.
+    // A card with OpenCode routes needs the worker's answer, and a card without
+    // them needs the harness read: either way an absent read is unavailable,
+    // never a recorded zero.
     const needsWorker = account.activityProviderIds.length > 0;
     const worker =
       group.result === undefined ? undefined : segmentsWithin(group.result.intervals, clamped);
-    if (needsWorker && (worker === undefined || worker.length === 0)) {
-      return { ...base, state: "unavailable" };
-    }
     const imported =
       group.imported === undefined ? undefined : segmentsWithin(group.imported.intervals, clamped);
     if (!needsWorker && (imported === undefined || imported.length === 0)) {
+      return { ...base, state: "unavailable" };
+    }
+    // Without a certified worker answer the card shows only what was actually
+    // recorded; with nothing recorded there is no number to show.
+    const openCodeMissing =
+      needsWorker && !(group.certified === true && worker !== undefined && worker.length > 0);
+    if (openCodeMissing && !recordedAnything([...(worker ?? []), ...(imported ?? [])])) {
       return { ...base, state: "unavailable" };
     }
     // The card total is the provider's whole picture over this card's own span:
@@ -1459,16 +1654,30 @@ export function createUsageSnapshotBuilder(
     // An enabled harness that bills this card but whose read failed or did not
     // align is a state of its own: the total counts what answered, and the card
     // can say what is missing instead of falling silent.
-    const unavailableHarnesses =
-      group.harness !== undefined && group.imported === undefined ? [group.harness] : undefined;
+    const unavailableHarnesses: UsageActivitySource[] = [];
+    if (openCodeMissing) unavailableHarnesses.push("opencode");
+    if (group.harness !== undefined && group.imported === undefined) {
+      unavailableHarnesses.push(group.harness);
+    }
+    const partial = unavailableHarnesses.length > 0;
+    // A running global sync can still complete the OpenCode read, so the card
+    // is busy, not finished. A certified answer is final whatever the sync is
+    // doing, and a failed one is not running at all.
+    const syncing = group.syncing === true && group.certified !== true;
     const windows: UsageActivityWindowTotals[] = [];
+    const poolByRow = activityPoolOrdinals(
+      account.windows.map((window) => window.rowId),
+      account.rowScopes,
+    );
     for (const window of account.windows) {
       const scope = account.rowScopes.get(window.rowId);
       // No verified billing link for this row: it carries no recorded-activity
       // rows at all instead of the card's provider-wide totals.
       if (scope === undefined || !scope.known) continue;
-      windows.push({
+      const pool = poolByRow.get(window.rowId);
+      const output: UsageActivityWindowTotals = {
         rowId: window.rowId,
+        ...(pool === undefined ? {} : { pool }),
         intervals: window.intervals.map((interval, index) => {
           // Both sources are read over this card's own segments, so one interval
           // holds OpenCode's steps and the harness's steps of that same span,
@@ -1511,7 +1720,10 @@ export function createUsageSnapshotBuilder(
           };
           return output;
         }),
-      });
+      };
+      // A partial read that recorded nothing in this window has no number for it.
+      if (partial && output.intervals.every((interval) => interval.stepCount === 0)) continue;
+      windows.push(output);
     }
     return {
       ...base,
@@ -1531,7 +1743,8 @@ export function createUsageSnapshotBuilder(
       stepCount: totals.stepCount,
       incomplete: totals.incomplete,
       ...(models.length > 0 ? { models } : {}),
-      ...(unavailableHarnesses !== undefined ? { unavailableHarnesses } : {}),
+      ...(partial ? { unavailableHarnesses } : {}),
+      ...(syncing ? { syncing: true } : {}),
       windows,
     };
   }
@@ -1543,12 +1756,16 @@ export function createUsageSnapshotBuilder(
       const span = duration === undefined ? undefined : { startMs: nowMs - duration, endMs: nowMs };
       const { slice, historyUnavailable } = await readSlice(query.range, nowMs);
       const imports = await importStatus();
-      const accounts = buildAccounts(slice, query.range, nowMs, span);
+      const links = await presentationLinks();
+      const accounts = buildAccounts(slice, query.range, nowMs, span, links);
 
       return {
         generatedAtMs: nowMs,
         range: query.range,
         timeZone,
+        // The server zone across every axis this answer plots, as Home's answer
+        // carries it; the window has no `Intl` to resolve `timeZone` itself.
+        utcOffsets: utcOffsetTable(usageInstants(accounts, span, nowMs), timeZone),
         ...(span !== undefined ? { span } : {}),
         accounts: accounts.map((account) => {
           const output: UsageAccount = {
@@ -1581,7 +1798,8 @@ export function createUsageSnapshotBuilder(
       const span = duration === undefined ? undefined : { startMs: nowMs - duration, endMs: nowMs };
       const { slice } = await readSlice(query.range, nowMs);
       const imports = await importStatus();
-      const accounts = buildAccounts(slice, query.range, nowMs, span);
+      const links = await presentationLinks();
+      const accounts = buildAccounts(slice, query.range, nowMs, span, links);
       // Imported activity is local to the plugin's own store; start it before
       // the worker reads so the two overlap.
       const imported = loadImportedActivity(

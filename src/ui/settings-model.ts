@@ -1,8 +1,7 @@
 import type { JsonValue, SettingsSnapshot, SettingsWriteResult } from "../contracts/dashboard";
 import { isRecord, isText } from "../contracts/dto-guards";
-import { AUTO_RESUME_SUPPORTED_PROVIDER_LABELS } from "../contracts/provider-auto-resume";
 import { isLegacyImportKey } from "../contracts/settings";
-import type { DisplayPreferences } from "./components/quota-card";
+import type { DisplayPreferences } from "./quota-semantics";
 
 /**
  * Settings model (design spec §5.4, §7, §10; R14, R15).
@@ -108,8 +107,9 @@ function withImportEligibility(fields: SettingsField[]): readonly SettingsField[
   return fields.map((field) => ({ ...field, importable: isLegacyImportKey(field.key) }));
 }
 
-/** Provider labels come from the registration metadata so Settings cannot drift from eligibility. */
-export const AUTO_RESUME_ON_QUOTA_RECOVERY_HELP = `When a quota-limited session stops, waits for the same account's window to reset, then after 2 minutes sends one continue. Supported: ${AUTO_RESUME_SUPPORTED_PROVIDER_LABELS.join(", ")}.`;
+/** The sentence alone: the supported providers are drawn as marks below it. */
+export const AUTO_RESUME_ON_QUOTA_RECOVERY_HELP =
+  "When a quota-limited session stops, waits for the same account's window to reset, then after 2 minutes sends one continue.";
 
 export const SETTINGS_FIELDS: readonly SettingsField[] = withImportEligibility([
   {

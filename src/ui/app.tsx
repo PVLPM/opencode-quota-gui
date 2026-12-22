@@ -10,11 +10,13 @@ import {
   Show,
   Switch,
 } from "solid-js";
-import type {
-  AnalyticsDimension,
-  DashboardHealth,
-  QuotaSnapshot,
-  SettingsSnapshot,
+import { BUILD_IDENTITY } from "../contracts/build-identity";
+import {
+  type AnalyticsDimension,
+  DASHBOARD_CONTRACT_VERSION,
+  type DashboardHealth,
+  type QuotaSnapshot,
+  type SettingsSnapshot,
 } from "../contracts/dashboard";
 import { isRangeKey, RANGE_KEYS, type RangeKey } from "../contracts/ranges";
 import { isUsageRangeKey, USAGE_RANGE_KEYS, type UsageRangeKey } from "../contracts/usage";
@@ -23,13 +25,19 @@ import { AnalyticsTabs, QuotaUsageTabs } from "./components/analytics-tabs";
 import { BuildMismatchStatus } from "./components/build-info";
 import { AnalyticsIcon, QuotaIcon } from "./components/icons";
 import { RangeLabel } from "./components/range-label";
-import { ReloadRequired } from "./components/states";
+import { ErrorCard, ReloadRequired } from "./components/states";
 import { TemporalStatusStrip } from "./components/temporal-status";
 import { createToaster, ToastRegion } from "./components/toast";
 import type { ActiveViewScope, ConnectionState, DashboardClient } from "./dashboard-client";
+import { onNavigate as onHostNavigate, takePendingNavigate } from "./embed/navigation";
+import { embedStaleLabel } from "./embed/panel-state";
+import {
+  copySettingsDiagnostics,
+  settingsDiagnosticsWithServerFacts,
+} from "./embed/settings-copy-action";
 import { RANGE_LABELS, USAGE_RANGE_LABELS } from "./format";
 import { analyticsTabForRoute, viewScopeForRoute } from "./navigation-model";
-import { Icon, SegmentedControl, SegmentedControlItem, Tooltip } from "./opencode-ui";
+import { Button, Icon, SegmentedControl, SegmentedControlItem, Tooltip } from "./opencode-ui";
 import { createQuery } from "./query";
 import { createQuotaQuery } from "./quota-query";
 import { AnalyticsViews, QuotaRoute, SettingsRoute, UsageRoute } from "./routes";
@@ -51,6 +59,7 @@ import {
   isStaleAfterReconnect,
   shouldRefetchOnReconnect,
 } from "./view-model";
+import { QuotaLoading } from "./views/home";
 import {
   catalogFromQuotaSnapshot,
   mergeVisibilityCatalog,
@@ -72,12 +81,32 @@ export { SettingsRoute };
  * route never refetches on a range change at all.
  */
 
+/**
+ * Applies a route to the document's URL.
+ *
+ * A document without one to rewrite keeps its route in memory instead, and the
+ * embed is that document: the host hands the page to `ui.embed` as a string
+ * (`Embeds.CreateAsync({ html })`), so it has no served path, and
+ * `history.replaceState` on such a document throws. Its own navigation still
+ * works - `navigate` sets the signal either way - it simply has no URL and no
+ * back stack, which the embed's own history (`Embeds.Back`) replaces.
+ *
+ * That is passed in, not guessed from a thrown exception: only the page that
+ * supplied its own starting location is the in-memory one, so a browser's
+ * history failure stays a failure instead of being hidden in every browser.
+ */
+function writeHistory(path: string, mode: "push" | "replace", inMemory: boolean): void {
+  if (inMemory) return;
+  if (mode === "push") window.history.pushState(null, "", path);
+  else window.history.replaceState(null, "", path);
+}
+
 function initialLocation(): Location {
   const fallback = readStoredRange(browserStorage());
   if (typeof window === "undefined") return parseLocation("/quota", fallback);
   const initial = canonicalizeLocation(window.location, fallback);
   if (window.location.pathname + window.location.search + window.location.hash !== initial.path) {
-    window.history.replaceState(null, "", initial.path);
+    writeHistory(initial.path, "replace", false);
   }
   writeStoredRange(browserStorage(), initial.location.range);
   return initial.location;
@@ -91,10 +120,34 @@ function browserStorage(): Storage | undefined {
   }
 }
 
-export function App(props: { client: DashboardClient }): JSX.Element {
-  const [location, setLocation] = createSignal<Location>(initialLocation());
+export function App(props: {
+  client: DashboardClient;
+  location?: Location;
+  /**
+   * Set by the plugin embed (`embed-main.tsx`): the page runs inside
+   * `ui.embed`, not in a browser of its own.
+   */
+  embedded?: boolean;
+}): JSX.Element {
+  // A page that was handed its own starting route is the embed: its document has
+  // no URL to rewrite, so every route is kept in memory (`writeHistory`).
+  const inMemoryHistory = props.location !== undefined;
+  const [location, setLocation] = createSignal<Location>(props.location ?? initialLocation());
   const [connection, setConnection] = createSignal<ConnectionState>(props.client.connection());
   const [navTooltip, setNavTooltip] = createSignal<"home" | "analytics" | "settings" | undefined>();
+
+  /** Opens a navigation link's tooltip on hover or focus, and closes it again. */
+  const navTooltipHandlers = (name: NonNullable<ReturnType<typeof navTooltip>>) => ({
+    onFocus: () => setNavTooltip(name),
+    onBlur: () => setNavTooltip(undefined),
+    onPointerEnter: () => setNavTooltip(name),
+    onPointerLeave: () => setNavTooltip(undefined),
+    onClick: () => setNavTooltip(undefined),
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNavTooltip(undefined);
+    },
+  });
+  const [diagnosticsCopied, setDiagnosticsCopied] = createSignal(false);
   const [health, setHealth] = createSignal<DashboardHealth | undefined>(undefined);
   const [healthError, setHealthError] = createSignal<unknown>();
   const [contractMismatch, setContractMismatch] = createSignal<string | undefined>(undefined);
@@ -121,6 +174,7 @@ export function App(props: { client: DashboardClient }): JSX.Element {
   /** Bumped on every reconnection: it refetches each route and anchors staleness. */
   const [reconnectEpoch, setReconnectEpoch] = createSignal(0);
   const [settingsFreshEpoch, setSettingsFreshEpoch] = createSignal(0);
+
   const toaster = createToaster();
   onCleanup(() => analyticsStore.dispose());
 
@@ -136,8 +190,8 @@ export function App(props: { client: DashboardClient }): JSX.Element {
   const modelsDimension = (): AnalyticsDimension | undefined => {
     return modelsGroupForRoute(route());
   };
-  // Models links elsewhere in the Analytics section return to the last grouping
-  // the user chose, while the URL remains the source of truth on Models itself.
+  // Inference links elsewhere in the Analytics section return to the last grouping
+  // the user chose, while the URL remains the source of truth on Inference itself.
   const [rememberedModelsDimension, setRememberedModelsDimension] =
     createSignal<AnalyticsDimension>("provider");
   createEffect(() => {
@@ -213,10 +267,167 @@ export function App(props: { client: DashboardClient }): JSX.Element {
     if (next.route.name === "not-found") return;
     const canonical = formatPath(next.route, next.range);
     if (window.location.pathname + window.location.search === canonical) return;
-    window.history.pushState(null, "", canonical);
+    writeHistory(canonical, "push", inMemoryHistory);
     writeStoredRange(browserStorage(), next.range);
     setLocation(next);
   }
+
+  /**
+   * OpenCode's Settings opens the page in a dialog for its settings alone: the
+   * window sends `/settings` there and nowhere else, so that route from the
+   * host, unlike the page's own gear, leaves no way to the other views.
+   */
+  const [openedForSettings, setOpenedForSettings] = createSignal(false);
+  const settingsOnly = (): boolean => openedForSettings() && route().name === "settings";
+
+  function navigateFromHost(path: string): void {
+    setOpenedForSettings(parseLocation(path, range()).route.name === "settings");
+    navigate(path);
+  }
+
+  if (props.embedded) {
+    // The window may have sent a route before this app existed (it answers the
+    // page's `ready`, which is posted before the first render). Apply it once,
+    // then follow every later one through the same parse-and-navigate path.
+    const queued = takePendingNavigate();
+    if (queued !== undefined) navigateFromHost(queued);
+    onCleanup(onHostNavigate(navigateFromHost));
+  }
+
+  /** True when the settings payload is failed or older than the last reconnect. */
+  const settingsStale = (): boolean =>
+    settingsQuery.error() !== undefined ||
+    isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch());
+
+  /** What the page marks stale: the value SettingsRoute shows and a copy records. */
+  const settingsPageStale = (): boolean =>
+    connection() !== "live" || isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch());
+
+  /** 1.4.0's quota staleness: the read failed, or the server flagged the payload. */
+  const quotaStale = (): boolean =>
+    quotaQuery.error() !== undefined || quotaQuery.data()?.stale === true;
+
+  /**
+   * The one status label.
+   *
+   * The embed follows 1.4.0's Desktop panel (`native/panel.tsx` at 74e8fcfd):
+   * connection first, then display settings (which gate the Quota cards), then
+   * anything else that may be out of date. The browser page keeps its own
+   * order, and marks settings stale only while the Settings route is open, so
+   * `embedded` selects between the two and the browser dashboard does not move.
+   */
+  const staleLabel = (): string | undefined => {
+    if (props.embedded) {
+      return embedStaleLabel({
+        connection: connection(),
+        settingsLoaded: settingsQuery.data() !== undefined,
+        settingsStale: settingsStale(),
+        // Settings is the one route that reports no staleness of its own, so the
+        // marker there would be the previous route's.
+        routeStale: route().name !== "settings" && routeStale(),
+        quotaFailed: quotaQuery.error() !== undefined,
+        healthFailed: healthError() !== undefined,
+      });
+    }
+    if (
+      connection() !== "live" ||
+      quotaQuery.error() !== undefined ||
+      healthError() !== undefined ||
+      (route().name === "settings" ? settingsStale() : routeStale())
+    ) {
+      return connection() === "connecting"
+        ? "Connecting…"
+        : connection() === "reconnecting"
+          ? "Reconnecting…"
+          : "Data may be stale";
+    }
+    return undefined;
+  };
+
+  /** Re-reads the build/contract diagnostic and anchors it. */
+  function readHealth(): void {
+    void props.client
+      .health()
+      .then((currentHealth) => {
+        setHealth(currentHealth);
+        setHealthError(undefined);
+        setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
+      })
+      .catch(setHealthError);
+  }
+
+  /**
+   * 1.4.0's panel Retry: the shell reads first, then a forced quota read, then
+   * the active route.
+   *
+   * Every route token is bumped, but only the mounted route reads on them, so
+   * this re-runs exactly the settings, health, quota and active-route reads the
+   * panel showed (`native/panel-state.ts:280-305` at 74e8fcfd). A settings
+   * answer is anchored as fresh only when it applied in the reconnect epoch it
+   * was asked in: a late answer for an older epoch says nothing about now.
+   */
+  function retryEmbedded(): void {
+    const epoch = reconnectEpoch();
+    void settingsQuery.run().then((applied) => {
+      if (applied && epoch === reconnectEpoch()) setSettingsFreshEpoch(epoch);
+    });
+    readHealth();
+    void quotaQuery.refresh();
+    setReloadToken((token) => token + 1);
+    setQuotaReloadToken((token) => token + 1);
+    setUsageReloadToken((token) => token + 1);
+    setActivityReloadToken((token) => token + 1);
+  }
+
+  /**
+   * 1.4.0's About action: copy a privacy-safe diagnostics summary.
+   *
+   * Server facts are read on demand through the bridge and never cached, so a
+   * copy always reports the build, runtime (OpenCode's own version included)
+   * and store facts the server has right now. A failed read keeps every other
+   * section and says the server facts are unavailable.
+   */
+  function copyDiagnostics(): void {
+    setDiagnosticsCopied(false);
+    const clipboard = globalThis.navigator?.clipboard;
+    const appVersion = BUILD_IDENTITY.version === "unknown" ? undefined : BUILD_IDENTITY.version;
+    const build = BUILD_IDENTITY.build === "unknown" ? undefined : BUILD_IDENTITY.build;
+    void copySettingsDiagnostics(
+      () =>
+        settingsDiagnosticsWithServerFacts(
+          () => props.client.diagnostics(),
+          homeSnapshot(),
+          settingsQuery.data(),
+          settingsPageStale(),
+          {
+            appVersion,
+            build,
+            dashboardContractVersion: DASHBOARD_CONTRACT_VERSION,
+            quotaUnavailable: homeSnapshot() === undefined && quotaStale(),
+            settingsUnavailable:
+              settingsQuery.data() === undefined && settingsQuery.error() !== undefined,
+          },
+        ),
+      clipboard?.writeText?.bind(clipboard),
+      (tone, message) => {
+        setDiagnosticsCopied(tone === "success");
+        toaster.push(tone, message);
+      },
+    );
+  }
+
+  const diagnosticsAction = (): JSX.Element => (
+    <Button
+      variant="ghost-muted"
+      size="small"
+      aria-label="Copy diagnostics"
+      title="Copy diagnostics"
+      onClick={copyDiagnostics}
+    >
+      <Icon name={diagnosticsCopied() ? "check" : "copy"} size="small" />
+      <span>Copy diagnostics</span>
+    </Button>
+  );
 
   /** Grouping is view state, so it replaces the current history entry, not adds one. */
   function replaceModelsDimension(dimension: AnalyticsDimension): void {
@@ -225,7 +436,7 @@ export function App(props: { client: DashboardClient }): JSX.Element {
     const next: Location = { ...current, route: { name: "models", dimension } };
     const path = formatPath(next.route, next.range);
     if (window.location.pathname + window.location.search === path) return;
-    window.history.replaceState(null, "", path);
+    writeHistory(path, "replace", inMemoryHistory);
     setLocation(next);
   }
 
@@ -277,6 +488,10 @@ export function App(props: { client: DashboardClient }): JSX.Element {
     quotaQuery.reconnected();
     const epoch = reconnectEpoch() + 1;
     setReconnectEpoch(epoch);
+    // Health is not a route read, so no token re-runs it: without this a
+    // plugin reload or a server switch would keep the old build/contract
+    // diagnostic on screen.
+    readHealth();
     void settingsQuery.run().then((applied) => {
       if (applied) setSettingsFreshEpoch(epoch);
     });
@@ -335,86 +550,80 @@ export function App(props: { client: DashboardClient }): JSX.Element {
 
   return (
     <div class="qg-app">
-      <header class="qg-chrome">
-        <nav class="qg-topbar__brand" aria-label="Views">
-          <Tooltip value="Quota" forceOpen={navTooltip() === "home"}>
-            <a
-              class="qg-topbar__link qg-nav-icon"
-              aria-label="Quota"
-              onFocus={() => setNavTooltip("home")}
-              onBlur={() => setNavTooltip(undefined)}
-              onPointerEnter={() => setNavTooltip("home")}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onClick={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setNavTooltip(undefined);
-              }}
-              aria-current={route().name === "home" ? "page" : undefined}
-              href={formatPath({ name: "home" }, range())}
-            >
-              <QuotaIcon />
-            </a>
-          </Tooltip>
-          <Tooltip value="Analytics" forceOpen={navTooltip() === "analytics"}>
-            <a
-              class="qg-topbar__link qg-nav-icon"
-              aria-label="Analytics"
-              data-section-active={analyticsTab() === undefined ? undefined : "true"}
-              href={formatPath({ name: "analytics" }, range())}
-              onFocus={() => setNavTooltip("analytics")}
-              onBlur={() => setNavTooltip(undefined)}
-              onPointerEnter={() => setNavTooltip("analytics")}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onClick={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setNavTooltip(undefined);
-              }}
-            >
-              <AnalyticsIcon />
-            </a>
-          </Tooltip>
-        </nav>
-        <div class="qg-topbar__actions">
-          <BuildMismatchStatus message={buildWarning()} />
-          <Show
-            when={
-              connection() !== "live" ||
-              quotaQuery.error() !== undefined ||
-              healthError() !== undefined ||
-              (route().name === "settings"
-                ? isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch()) ||
-                  settingsQuery.error() !== undefined
-                : routeStale())
-            }
-          >
-            <span class="qg-stale" aria-live="polite">
-              {connection() === "connecting"
-                ? "Connecting…"
-                : connection() === "reconnecting"
-                  ? "Reconnecting…"
-                  : "Data may be stale"}
-            </span>
+      <Show when={!settingsOnly() || staleLabel() || buildWarning()}>
+        <header class="qg-chrome">
+          <Show when={!settingsOnly()}>
+            <nav class="qg-topbar__brand" aria-label="Views">
+              <Tooltip value="Quota" forceOpen={navTooltip() === "home"}>
+                <a
+                  class="qg-topbar__link qg-nav-icon"
+                  aria-label="Quota"
+                  {...navTooltipHandlers("home")}
+                  aria-current={route().name === "home" ? "page" : undefined}
+                  href={formatPath({ name: "home" }, range())}
+                >
+                  <QuotaIcon />
+                </a>
+              </Tooltip>
+              <Tooltip value="Analytics" forceOpen={navTooltip() === "analytics"}>
+                <a
+                  class="qg-topbar__link qg-nav-icon"
+                  aria-label="Analytics"
+                  data-section-active={analyticsTab() === undefined ? undefined : "true"}
+                  href={formatPath({ name: "analytics" }, range())}
+                  {...navTooltipHandlers("analytics")}
+                >
+                  <AnalyticsIcon />
+                </a>
+              </Tooltip>
+            </nav>
           </Show>
-          <Tooltip value="Settings" forceOpen={navTooltip() === "settings"}>
-            <a
-              class="qg-topbar__link"
-              aria-label="Settings"
-              onFocus={() => setNavTooltip("settings")}
-              onBlur={() => setNavTooltip(undefined)}
-              onPointerEnter={() => setNavTooltip("settings")}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onClick={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setNavTooltip(undefined);
-              }}
-              aria-current={route().name === "settings" ? "page" : undefined}
-              href={formatPath({ name: "settings" }, range())}
-            >
-              <Icon name="settings-gear" />
-            </a>
-          </Tooltip>
-        </div>
-      </header>
+          <div class="qg-topbar__actions">
+            <BuildMismatchStatus message={buildWarning()} />
+            <Show when={staleLabel()}>
+              {(label) => (
+                <Show
+                  when={props.embedded}
+                  fallback={
+                    <span class="qg-stale" aria-live="polite">
+                      {label()}
+                    </span>
+                  }
+                >
+                  <div class="qg-stale-group">
+                    <span class="qg-stale" aria-live="polite">
+                      {label()}
+                    </span>
+                    <Show when={connection() !== "connecting"}>
+                      <button
+                        type="button"
+                        class="qg-stale__retry"
+                        aria-label="Retry dashboard data"
+                        onClick={retryEmbedded}
+                      >
+                        Retry
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+              )}
+            </Show>
+            <Show when={!settingsOnly()}>
+              <Tooltip value="Settings" forceOpen={navTooltip() === "settings"}>
+                <a
+                  class="qg-topbar__link"
+                  aria-label="Settings"
+                  {...navTooltipHandlers("settings")}
+                  aria-current={route().name === "settings" ? "page" : undefined}
+                  href={formatPath({ name: "settings" }, range())}
+                >
+                  <Icon name="settings-gear" />
+                </a>
+              </Tooltip>
+            </Show>
+          </div>
+        </header>
+      </Show>
       <div class="qg-frame">
         <header class="qg-topbar">
           <div class="qg-topbar__left">
@@ -502,29 +711,51 @@ export function App(props: { client: DashboardClient }): JSX.Element {
           >
             <Switch>
               <Match when={route().name === "home"}>
-                <QuotaRoute
-                  client={props.client}
-                  quotaQuery={quotaQuery}
-                  reloadToken={quotaReloadToken()}
-                  reconnectEpoch={reconnectEpoch()}
-                  preferences={preferences()}
-                  hiddenCards={settingsQuery.data()?.visibility.hiddenCards ?? []}
-                  hiddenRows={settingsQuery.data()?.visibility.hiddenRows ?? []}
-                  onSnapshot={setHomeSnapshot}
-                  onStale={setRouteStale}
-                  onRetryShell={() => {
-                    void settingsQuery.run();
-                    setReloadToken((token) => token + 1);
-                    void props.client
-                      .health()
-                      .then((currentHealth) => {
-                        setHealth(currentHealth);
-                        setHealthError(undefined);
-                        setContractMismatch(contractMismatchMessage(currentHealth.contractVersion));
-                      })
-                      .catch(setHealthError);
-                  }}
-                />
+                {/*
+                  The embed waits for the first settings read, as 1.4.0's panel
+                  did: hidden cards and display preferences come only from a real
+                  payload, so mounting earlier would draw defaults. A failed first
+                  read shows the retry instead; a later failure keeps the
+                  last-known payload and the route stays.
+                */}
+                <Show
+                  when={!props.embedded || settingsQuery.data() !== undefined}
+                  fallback={
+                    <Show when={settingsQuery.error() !== undefined} fallback={<QuotaLoading />}>
+                      <ErrorCard
+                        message="Display settings could not be loaded. Quota cards are unavailable until the settings read succeeds."
+                        retryable
+                        onRetry={retryEmbedded}
+                      />
+                    </Show>
+                  }
+                >
+                  <QuotaRoute
+                    client={props.client}
+                    quotaQuery={quotaQuery}
+                    reloadToken={quotaReloadToken()}
+                    reconnectEpoch={reconnectEpoch()}
+                    preferences={preferences()}
+                    hiddenCards={settingsQuery.data()?.visibility.hiddenCards ?? []}
+                    hiddenRows={settingsQuery.data()?.visibility.hiddenRows ?? []}
+                    onSnapshot={setHomeSnapshot}
+                    onStale={setRouteStale}
+                    onRetryShell={() => {
+                      void settingsQuery.run();
+                      setReloadToken((token) => token + 1);
+                      void props.client
+                        .health()
+                        .then((currentHealth) => {
+                          setHealth(currentHealth);
+                          setHealthError(undefined);
+                          setContractMismatch(
+                            contractMismatchMessage(currentHealth.contractVersion),
+                          );
+                        })
+                        .catch(setHealthError);
+                    }}
+                  />
+                </Show>
               </Match>
               <Match when={usageRoute()}>
                 {(usageRoute) => (
@@ -564,10 +795,11 @@ export function App(props: { client: DashboardClient }): JSX.Element {
                   catalog={catalog()}
                   temporal={homeSnapshot()?.temporal}
                   toaster={toaster}
-                  stale={
-                    connection() !== "live" ||
-                    isStaleAfterReconnect(reconnectEpoch(), settingsFreshEpoch())
-                  }
+                  stale={settingsPageStale()}
+                  onRetry={props.embedded ? retryEmbedded : undefined}
+                  webDashboardToggle={props.embedded ? true : undefined}
+                  nativeQuotaAlerts={props.embedded ? true : undefined}
+                  aboutAction={props.embedded ? diagnosticsAction() : undefined}
                 />
               </Match>
 

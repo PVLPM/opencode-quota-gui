@@ -640,7 +640,7 @@ export function SessionChart(props: {
             }}
             onPointerMove={pointerAt}
             onPointerLeave={inspection.clearPointer}
-            onFocus={() => inspection.inspectFocus(active() ?? 0)}
+            onFocus={(event) => inspection.inspectFocus(active() ?? 0, event)}
             onBlur={inspection.clearFocus}
             onKeyDown={keyAt}
           />

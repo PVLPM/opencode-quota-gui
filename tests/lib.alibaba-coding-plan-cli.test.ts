@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 const childProcessMock = vi.hoisted(() => ({
   taskkillSpawn: undefined as (() => unknown) | undefined,
+  /** Settles when the real taskkill, once spawned, has finished. */
+  taskkillClosed: undefined as Promise<void> | undefined,
 }));
 
 vi.mock("node:child_process", async (importOriginal) => {
@@ -15,13 +17,17 @@ vi.mock("node:child_process", async (importOriginal) => {
   return {
     ...actual,
     spawn: (...args: Parameters<typeof actual.spawn>) => {
-      if (
-        childProcessMock.taskkillSpawn &&
-        String(args[0]).toLowerCase().endsWith("taskkill.exe")
-      ) {
+      const isTaskkill = String(args[0]).toLowerCase().endsWith("taskkill.exe");
+      if (isTaskkill && childProcessMock.taskkillSpawn) {
         return childProcessMock.taskkillSpawn() as ReturnType<typeof actual.spawn>;
       }
-      return actual.spawn(...args);
+      const child = actual.spawn(...args);
+      if (isTaskkill) {
+        childProcessMock.taskkillClosed = new Promise((resolve) => {
+          child.once("close", () => resolve());
+        });
+      }
+      return child;
     },
   };
 });
@@ -327,7 +333,10 @@ describe("bounded Alibaba Coding Plan child process", () => {
         });
         const descendantPid = await waitForDescendantPid(fixture.descendantPidPath);
         await vi.advanceTimersByTimeAsync(250);
-        await delay(200);
+        // The grace period may only end after taskkill has walked the tree:
+        // killing the child first would hide its descendant from it.
+        expect(childProcessMock.taskkillClosed).toBeDefined();
+        await childProcessMock.taskkillClosed;
         await vi.advanceTimersByTimeAsync(100);
         vi.useRealTimers();
         const result = await Promise.race([

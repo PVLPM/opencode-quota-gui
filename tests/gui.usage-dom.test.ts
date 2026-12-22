@@ -371,6 +371,8 @@ function mount(
     activityFailed?: boolean;
     activityRefreshing?: boolean;
     usageRefreshing?: boolean;
+    /** Extra display preferences, e.g. a saved card order. */
+    preferences?: Partial<Parameters<typeof UsageView>[0]["preferences"]>;
   } = {},
 ) {
   const target = document.createElement("div");
@@ -379,7 +381,7 @@ function mount(
     () =>
       createComponent(UsageView, {
         snapshot: options.snapshot ?? SNAPSHOT,
-        preferences: { percentMode: mode, detailed: false },
+        preferences: { percentMode: mode, detailed: false, ...options.preferences },
         ...(options.cards === undefined ? {} : { cards: options.cards }),
         ...(options.cardsStale === undefined ? {} : { cardsStale: options.cardsStale }),
         ...(options.activity === "none" ? {} : { activity: options.activity ?? ACTIVITY }),
@@ -421,6 +423,31 @@ describe("Usage view DOM", () => {
     expect(target.textContent).toContain("claude-sonnet-4-5");
 
     dispose();
+  });
+
+  it("applies a saved card order at once, before the first quota poll", () => {
+    const titles = (target: HTMLElement): (string | null)[] =>
+      [...target.querySelectorAll("article.qg-usage-account h2")].map(
+        (heading) => heading.textContent,
+      );
+
+    const plain = mount("remaining");
+    // The backend order is the fallback while nothing is saved.
+    expect(titles(plain.target)).toEqual(["OpenAI", "OpenAI", "Claude Agent"]);
+    plain.dispose();
+
+    const ordered = mount("remaining", {
+      preferences: { cardOrder: ["synthetic-claude-agent"] },
+    });
+    expect(titles(ordered.target)).toEqual(["Claude Agent", "OpenAI", "OpenAI"]);
+    ordered.dispose();
+
+    // The legacy provider order feeds the same shared ordering function.
+    const byProvider = mount("remaining", {
+      preferences: { providerOrder: ["claude-agent"] },
+    });
+    expect(titles(byProvider.target)).toEqual(["Claude Agent", "OpenAI", "OpenAI"]);
+    byProvider.dispose();
   });
 
   it("keeps a compressed run one blue line with one mark per step, and no two touch", () => {
@@ -1586,6 +1613,27 @@ describe("Usage recorded activity (D13)", () => {
       .filter((text) => text.includes("tokens"));
   }
 
+  /** The Claude Agent card: the fixture's one mixed-source recorded card. */
+  function agentCard(target: HTMLElement): HTMLElement | undefined {
+    return [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")].find((node) =>
+      node.textContent?.includes("Claude Agent"),
+    );
+  }
+
+  /** The fixture's activity payload with the Claude Agent card changed. */
+  function withAgentCard(changed: Record<string, unknown>) {
+    const agent = ACTIVITY.accounts.find((account) => account.providerId === "claude-agent");
+    if (agent === undefined || agent.state !== "recorded") {
+      throw new Error("the usage fixture has no recorded Claude Agent account");
+    }
+    return {
+      ...ACTIVITY,
+      accounts: ACTIVITY.accounts.map((account) =>
+        account.accountKey === agent.accountKey ? { ...account, ...changed } : account,
+      ),
+    };
+  }
+
   /**
    * A persisted snapshot is a read from before this page existed, so its
    * intervals no longer line up with the plot on screen. It still describes the
@@ -1627,32 +1675,51 @@ describe("Usage recorded activity (D13)", () => {
   });
 
   /**
-   * A card whose own read could not certify is not an empty card: it keeps the
-   * numbers recorded a moment ago, says it is busy, and names what failed.
+   * A card whose own read could not certify keeps its last known numbers and
+   * names the failure; the busy marker follows the sync, not the age of the
+   * numbers, so a finished or failed sync stops it.
    */
-  it("keeps a failed part's last known numbers, marked busy and named", () => {
-    const agent = ACTIVITY.accounts.find((account) => account.providerId === "claude-agent");
-    if (agent === undefined || agent.state !== "recorded") {
-      throw new Error("the usage fixture has no recorded Claude Agent account");
-    }
-    const retained = {
-      ...ACTIVITY,
-      accounts: ACTIVITY.accounts.map((account) =>
-        account.accountKey === agent.accountKey && account.state === "recorded"
-          ? { ...account, retainedAtMs: NOW - HOUR_MS }
-          : account,
-      ),
-    };
-    const { target, dispose } = mount("remaining", { activity: retained });
+  it("keeps a failed part's last known numbers, named, and busy only while syncing", () => {
+    const settled = mount("remaining", {
+      activity: withAgentCard({ retainedAtMs: NOW - HOUR_MS }),
+    });
+    const settledCard = agentCard(settled.target);
+    expect(settledCard).toBeDefined();
+    expect(headersWithTokens(settledCard as HTMLElement).length).toBeGreaterThan(0);
+    expect(settledCard?.querySelectorAll(".qg-inline-busy")).toHaveLength(0);
+    expect(settledCard?.textContent).toContain("Recorded activity unavailable");
+    settled.dispose();
 
-    const card = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")].find(
-      (node) => node.textContent?.includes("Claude Agent"),
-    );
-    expect(card).toBeDefined();
-    expect(headersWithTokens(card as HTMLElement).length).toBeGreaterThan(0);
-    expect(card?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
-    expect(card?.textContent).toContain("Recorded activity unavailable");
-    dispose();
+    const running = mount("remaining", {
+      activity: withAgentCard({ retainedAtMs: NOW - HOUR_MS, syncing: true }),
+    });
+    const runningCard = agentCard(running.target);
+    expect(runningCard?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
+    expect(runningCard?.textContent).toContain("Recorded activity unavailable");
+    running.dispose();
+  });
+
+  /**
+   * A partial card whose sync still runs is loading, not broken: it shows the
+   * numbers it has with the busy spinner, and names the source only once the
+   * sync has failed.
+   */
+  it("marks a partial card busy while its sync runs instead of calling the source unreadable", () => {
+    const running = mount("remaining", {
+      activity: withAgentCard({ unavailableHarnesses: ["opencode"], syncing: true }),
+    });
+    const runningCard = agentCard(running.target);
+    expect(runningCard?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
+    expect(runningCard?.textContent).not.toContain("OpenCode history could not be read");
+    running.dispose();
+
+    const failed = mount("remaining", {
+      activity: withAgentCard({ unavailableHarnesses: ["opencode"] }),
+    });
+    const failedCard = agentCard(failed.target);
+    expect(failedCard?.querySelectorAll(".qg-inline-busy")).toHaveLength(0);
+    expect(failedCard?.textContent).toContain("OpenCode history could not be read");
+    failed.dispose();
   });
 
   /** A card with no numbers at all says so instead of standing empty. */
@@ -2004,7 +2071,7 @@ describe("Usage recorded activity (D13)", () => {
                   stepCount: 3,
                 },
               ],
-              unavailableHarnesses: ["claude-code" as const],
+              unavailableHarnesses: ["opencode" as const, "claude-code" as const],
               windows: entry.state === "recorded" ? entry.windows : [],
             },
       ),
@@ -2018,7 +2085,10 @@ describe("Usage recorded activity (D13)", () => {
     const notes = [
       ...(card?.querySelectorAll<HTMLElement>(".qg-usage-account__sources p") ?? []),
     ].map((note) => note.textContent);
-    expect(notes).toEqual(["Claude Code history could not be read"]);
+    expect(notes).toEqual([
+      "OpenCode history could not be read",
+      "Claude Code history could not be read",
+    ]);
     // The card keeps the numbers that did answer, never a zero.
     const summary = card?.querySelector("details.qg-usage-breakdown summary")?.textContent ?? "";
     expect(summary).toContain("3 steps");
@@ -2633,6 +2703,37 @@ describe("Usage route", () => {
     expect(tokensOf(breakdown)).toBe(formatTokenCount(1500));
   });
 
+  /**
+   * In the live range every window has its own chart header, so its breakdown
+   * group prints that header's number from that window's own intervals. The
+   * group and the header share one summation; this pins that they agree on the
+   * rendered page for every window, not only when one window covers the plot.
+   */
+  it("heads each live-range breakdown group with its window's own header total", () => {
+    const snapshot = buildSyntheticUsageSnapshot({ range: "current", nowMs: NOW });
+    const activity = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    const { target, dispose } = mount("remaining", { snapshot, activity });
+    const tokenAtom = (text: string | undefined): string | undefined =>
+      /([\d.,]+[km]?) tokens/.exec(text ?? "")?.[1];
+    let compared = 0;
+    for (const card of target.querySelectorAll("article.qg-usage-account")) {
+      if (card.querySelector("details.qg-usage-breakdown") === null) continue;
+      const windows = [...card.querySelectorAll(".qg-usage-window")];
+      const groups = [...card.querySelectorAll(".qg-usage-breakdown__group")];
+      expect(groups).toHaveLength(windows.length);
+      windows.forEach((window, index) => {
+        const header = window.querySelector(".qg-usage-window__stats")?.textContent ?? undefined;
+        const meta =
+          groups[index]?.querySelector(".qg-usage-breakdown__group-meta")?.textContent ?? undefined;
+        if (header === undefined) return;
+        expect(tokenAtom(meta)).toBe(tokenAtom(header));
+        compared += 1;
+      });
+    }
+    expect(compared).toBeGreaterThan(0);
+    dispose();
+  });
+
   it("re-reads only the recorded activity for a new analytics generation", async () => {
     const [activityReloadToken, setActivityReloadToken] = createSignal(0);
     const { target, usageCalls, activityCalls } = mountUsageRoute({
@@ -2664,7 +2765,6 @@ describe("Usage route", () => {
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const PRODUCT_STYLES = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
-const NATIVE_STYLES = readFileSync(path.join(repoRoot, "src/native/native.css"), "utf8");
 
 /** First exact rule body for a selector; an absent selector is an empty body. */
 function cssRuleBody(source: string, selector: string): string {
@@ -2721,6 +2821,20 @@ describe("Usage header layout contract", () => {
     expect(stats).not.toContain("nowrap");
     expect(stats).toContain("min-width: 0");
     expect(cssRuleBody(PRODUCT_STYLES, ".qg-usage-window__stat")).toContain("white-space: nowrap");
+  });
+
+  it("draws the latest-balance chip without the row divider or hover surface", () => {
+    // The chip borrows `.qg-row` for its severity colours, so the row's own
+    // divider and hover fill have to be reset on it alone.
+    expect(cssRuleBody(PRODUCT_STYLES, ".qg-usage-window__badge")).toContain(
+      "border-top-color: transparent",
+    );
+    const hover = /\.qg-usage-window__badge:hover[^{]*\{([^}]*)\}/s.exec(PRODUCT_STYLES)?.[1] ?? "";
+    expect(hover).toContain("background: none");
+    // Same specificity as `.qg-row:hover`, so the reset has to come after it.
+    expect(PRODUCT_STYLES.indexOf(".qg-usage-window__badge:hover")).toBeGreaterThan(
+      PRODUCT_STYLES.indexOf(".qg-row:hover"),
+    );
   });
 
   it("lets the status rail move under the navigation instead of past the pane edge", () => {
@@ -2835,7 +2949,6 @@ if (output) output.textContent = JSON.stringify({ innerWidth: window.innerWidth,
 <title>Usage panel layout probe</title>
 <style>
 ${PRODUCT_STYLES}
-${NATIVE_STYLES}
 /* The pane height belongs to the host; the widths under test are the copies'. */
 .qg-panel-root { height: 560px; }
 html, body { margin: 0; }

@@ -10,6 +10,12 @@
 
 const UNKNOWN_RANK = Number.POSITIVE_INFINITY;
 
+/** The two opaque ids the saved orders rank: the card's own and its provider's. */
+export interface CardOrderKey {
+  cardId: string;
+  providerId: string;
+}
+
 export function rankByIds(
   preference: readonly string[] | undefined,
   knownIds: ReadonlySet<string>,
@@ -43,21 +49,41 @@ export function stableSortByRank<T>(cards: readonly T[], rankOf: (card: T) => nu
  *   providers listed in `providerOrder` come first in saved order, and their
  *   cards keep stable input order; unlisted providers keep input order after
  *   them. Unknown providers are ignored.
+ *
+ * A card that is not shaped `{ cardId, providerId }` passes `keyOf`, which
+ * projects the two opaque ids from it (Usage accounts key on `accountKey`).
  */
-export function orderCardsByPreference<T extends { cardId: string; providerId: string }>(
+export function orderCardsByPreference<T extends CardOrderKey>(
   cards: readonly T[],
   cardOrder?: readonly string[],
   providerOrder?: readonly string[],
+): T[];
+export function orderCardsByPreference<T>(
+  cards: readonly T[],
+  cardOrder: readonly string[] | undefined,
+  providerOrder: readonly string[] | undefined,
+  keyOf: (card: T) => CardOrderKey,
+): T[];
+export function orderCardsByPreference<T>(
+  cards: readonly T[],
+  cardOrder?: readonly string[],
+  providerOrder?: readonly string[],
+  keyOf?: (card: T) => CardOrderKey,
 ): T[] {
   const input = [...cards];
+  const key = (card: T): CardOrderKey =>
+    keyOf === undefined ? (card as unknown as CardOrderKey) : keyOf(card);
 
   if (cardOrder !== undefined && cardOrder.length > 0) {
-    const cardRanks = rankByIds(cardOrder, new Set(input.map((card) => card.cardId)));
-    return stableSortByRank(input, (card) => cardRanks.get(card.cardId) ?? UNKNOWN_RANK);
+    const cardRanks = rankByIds(cardOrder, new Set(input.map((card) => key(card).cardId)));
+    return stableSortByRank(input, (card) => cardRanks.get(key(card).cardId) ?? UNKNOWN_RANK);
   }
 
-  const providerRanks = rankByIds(providerOrder, new Set(input.map((card) => card.providerId)));
+  const providerRanks = rankByIds(
+    providerOrder,
+    new Set(input.map((card) => key(card).providerId)),
+  );
   if (providerRanks.size === 0) return input;
 
-  return stableSortByRank(input, (card) => providerRanks.get(card.providerId) ?? UNKNOWN_RANK);
+  return stableSortByRank(input, (card) => providerRanks.get(key(card).providerId) ?? UNKNOWN_RANK);
 }

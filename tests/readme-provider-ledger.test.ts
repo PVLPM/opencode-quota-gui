@@ -143,10 +143,10 @@ describe("native-first public documentation", () => {
 
   it("presents the requested README sections in native-first order", () => {
     const headings = [
-      "Native OpenCode Desktop",
+      "OpenCode Desktop",
       "What you get",
       "Quick start",
-      "Native panel",
+      "Psychoscript panel",
       "Optional browser dashboard",
       "Scope and limitations",
       "Providers",
@@ -173,7 +173,9 @@ describe("native-first public documentation", () => {
     expect(quickStart).toContain("opencode plugin add opencode-quota-gui");
     expect(quickStart).toContain('"plugins": ["opencode-quota-gui"]');
     expect(quickStart).toContain("Quota & Usage");
-    expect(quickStart).toContain("OpenCode Desktop 2.2.1");
+    // The host the shipped GUI needs: a Psychoscript folder, which no 2.2
+    // release of Desktop loads.
+    expect(quickStart).toContain("OpenCode Desktop 2.6.4");
     expect(quickStart).toContain("installs the configured npm plugin");
     expect(quickStart).toContain("http://localhost:4144/quota");
     expect(quickStart).not.toContain("npx opencode-quota-gui init");
@@ -185,11 +187,19 @@ describe("native-first public documentation", () => {
     const settings = readMarkdownSection(readme, "Settings and privacy");
     const compatibility = readMarkdownSection(readme, "OpenCode and upstream compatibility");
 
+    // Every place that states the default says it follows the host version, and
+    // none of them flattens it into a fixed installation fact.
     for (const section of [quickStart, browser, settings, compatibility]) {
-      expect(section).toContain("2.2.1");
       expect(section).toContain("by default");
       expect(section).not.toMatch(/off by default for (?:new and upgraded|every) installs?/i);
     }
+    for (const section of [browser, settings, compatibility]) {
+      expect(section).toContain("2.2.1");
+    }
+    // The quick start states the threshold this package's own peer range makes
+    // moot — 2.6.4 is the lowest host it installs on.
+    expect(quickStart).toContain("follows the OpenCode host version");
+    expect(quickStart).toContain("2.6.4");
 
     expect(browser).toContain("below **2.2.1**");
     expect(browser).toContain("including **2.2.0**");
@@ -202,7 +212,7 @@ describe("native-first public documentation", () => {
   });
 
   it("documents the Native surfaces, the optional loopback fallback, and canonical settings", () => {
-    const native = readMarkdownSection(readme, "Native panel");
+    const native = readMarkdownSection(readme, "Psychoscript panel");
     expect(native).toContain("Quota & Usage");
     expect(native).toContain("OpenCode Settings");
     expect(native).toContain("session header");
@@ -216,9 +226,11 @@ describe("native-first public documentation", () => {
     expect(browser).toContain("no cloud");
     expect(browser).toContain("fallback");
 
-    const hero = readMarkdownSection(readme, "Native OpenCode Desktop");
-    expect(hero).toContain("OpenCode Desktop 2.2.1");
-    expect(hero).toContain("v1.4.0");
+    // The hero names the host the shipped GUI needs and the version that
+    // carries it: the GUI is a Psychoscript folder, which no 2.2 host loads.
+    const hero = readMarkdownSection(readme, "OpenCode Desktop");
+    expect(hero).toContain("OpenCode Desktop 2.6.4");
+    expect(hero).toContain("**1.5.0**");
 
     const settings = readMarkdownSection(readme, "Settings and privacy");
     expect(settings).toContain("~/.config/opencode/opencode-quota-gui/config.jsonc");
@@ -234,13 +246,23 @@ describe("native-first public documentation", () => {
     expect(compatibility).toContain("no dependency or conflict guard");
   });
 
-  it("uses the Native screenshots as the main gallery with four in the grid", () => {
-    expect(readme).toContain('src="images/opencode-quota-gui_quota.png"');
-    for (const image of ["session", "providers", "analytics", "slot"]) {
-      expect(readme).toContain(`src="images/opencode-quota-gui_${image}.png"`);
-    }
+  it("shows only screenshots of the GUI this tree ships, and every one it names exists", () => {
+    // The page shows no screenshot of the Electron GUI: the assets are kept for
+    // the 1.x branch, but nothing on this page may point at a GUI this tree does
+    // not ship until fresh Psychoscript captures replace them.
+    expect(readme).not.toContain('src="images/opencode-quota-gui_quota.png"');
     expect(readme).not.toContain("-1.1.0.png");
-    expect(readme).toContain("combined quota preview popup open");
+    // The screenshots of the deleted Electron GUI — its charts, its session
+    // series, and the header popover — are gone from the page with it. A page
+    // that still showed them would be the claim the docs test forbids.
+    for (const image of ["quota", "usage", "session", "providers", "analytics", "slot"]) {
+      expect(readme).not.toContain(`src="images/opencode-quota-gui_${image}.png"`);
+    }
+    expect(readme).not.toContain("combined quota preview popup open");
+    // Every local image the page points at is a file, not a dead path.
+    for (const [, file] of readme.matchAll(/src="(images\/[^"]+)"/gu)) {
+      expect(existsSync(new URL(`../${file}`, import.meta.url))).toBe(true);
+    }
   });
 
   it("keeps the npm version and license badges and omits download and CI badges", () => {

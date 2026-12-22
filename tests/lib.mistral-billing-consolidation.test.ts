@@ -399,6 +399,30 @@ describe("Mistral billing duplicate detection", () => {
 
     expect(pairs([first, second])).toEqual([]);
   });
+
+  it("never chains two known organizations through remembered links", () => {
+    const failed = candidate({ key: "key-a", source: "env", sourceId: "vibe-env" }, failure());
+    const firstOrganization = candidate(
+      { key: "key-b", source: "opencode.db", sourceId: "studio-a" },
+      success({ identity: { organizationId: ORGANIZATION_ID } }),
+    );
+    const secondOrganization = candidate(
+      { key: "key-c", source: "opencode.db", sourceId: "studio-b" },
+      success({ identity: { organizationId: OTHER_ORGANIZATION_ID } }),
+    );
+
+    const { duplicates } = mistralBillingConsolidation(
+      [failed, firstOrganization, secondOrganization],
+      new Map([
+        [failed.credential.identityKey, firstOrganization.credential.identityKey],
+        [firstOrganization.credential.identityKey, secondOrganization.credential.identityKey],
+      ]),
+    );
+
+    // The stale chain may join the failed key to one organization, but two
+    // proven organizations never meet through it.
+    expect([...duplicates]).toEqual([["vibe-env", "studio-a"]]);
+  });
 });
 
 describe("Mistral billing complementary budgets", () => {

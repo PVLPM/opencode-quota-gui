@@ -1,5 +1,4 @@
 import { describe, expect, it, vi } from "vitest";
-import { projectOpenCodeCacheObserverEvent } from "../src/lib/cache-observer-ingestion.js";
 import type {
   ClaudeObservedTtlOutcome,
   ClaudeObservedTtlResult,
@@ -7,6 +6,7 @@ import type {
   ClaudeTranscriptQuery,
 } from "../src/lib/claude-agent-transcript-ttl.js";
 import { createClaudeAgentTtlTracker } from "../src/lib/claude-agent-ttl-tracker.js";
+import { projectOpenCodeCacheObserverEvent } from "../src/shared/cache-observer-ingestion.js";
 
 const SES = "ses_1";
 const STEP = "msg_1";

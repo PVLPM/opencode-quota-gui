@@ -10,7 +10,7 @@
  * to *used* at render time from the existing `percentDisplayMode` preference.
  * See USAGE_IMPLEMENTATION.md for the semantics behind every field.
  */
-import type { AccountingMetric, CostedTokens } from "./dashboard.js";
+import type { AccountingMetric, CostedTokens, UtcOffsetSpan } from "./dashboard.js";
 import type { CardId, RowId } from "./identity.js";
 
 export const USAGE_RANGE_KEYS = ["current", "24h", "7d", "30d", "lifetime"] as const;
@@ -93,17 +93,30 @@ export interface UsagePoint {
 export type UsageBoundaryKind = "reset" | "replenished" | "identity-change" | "uncertain";
 
 /**
+ * The part of a window's identity an `identity-change` boundary changed.
+ * - `plan`: the plan reported for the window changed.
+ * - `capacity`: the window's limit or unit changed.
+ */
+export type UsageIdentityChange = "plan" | "capacity";
+
+/**
  * Relation of `points[i]` to `points[i + 1]` (same length as `points - 1`).
  * - `observed`: continuously monitored; draw a solid step.
  * - `unobserved`: comparable endpoints but monitoring was interrupted; draw a
  *   dashed neutral connector. The trajectory in between is unknown.
  * - `boundary`: incomparable endpoints; draw disconnected segments and a
- *   marker. `atMs` is present only when the provider evidence fixes the time.
+ *   marker. `atMs` is present only when the provider evidence fixes the time,
+ *   and `change` only on an `identity-change` whose part is known.
  */
 export type UsageLink =
   | { kind: "observed" }
   | { kind: "unobserved" }
-  | { kind: "boundary"; boundary: UsageBoundaryKind; atMs?: number };
+  | {
+      kind: "boundary";
+      boundary: UsageBoundaryKind;
+      atMs?: number;
+      change?: UsageIdentityChange;
+    };
 
 /** Why some or all of an interval's observed burn is not attributed. */
 export type UsageUnattributedReason =
@@ -242,6 +255,15 @@ export interface UsageSnapshot {
   generatedAtMs: number;
   range: UsageRangeKey;
   timeZone: string;
+  /**
+   * Additive: the zone's offsets across every instant this answer dates — each
+   * window's axis, and the stored extent `lifetime` spans — so a client without
+   * `Intl` can place them on the server's calendar. Sorted by `fromMs`; every
+   * earlier instant takes the first entry and every later one the last. Absent
+   * on a server older than this field, where a client falls back to the window's
+   * own offset. See `UtcOffsetSpan` (`./dashboard.ts:291-294`).
+   */
+  utcOffsets?: UtcOffsetSpan[];
   /** Requested span for finite ranges; per-window `axis` for `current`. */
   span?: { startMs: number; endMs: number };
   accounts: UsageAccount[];
@@ -336,6 +358,15 @@ export interface UsageActivityIntervalTotals {
 /** One quota window's interval totals, for the chart tooltip. */
 export interface UsageActivityWindowTotals {
   rowId: RowId;
+  /**
+   * Ordinal of the billing pool this window draws on, within its card. Windows
+   * with the same ordinal share one allowance (a subscription's five-hour and
+   * weekly limits); different ordinals are separate pools (a Vibe allowance
+   * beside a Studio API budget). A model-scoped window that narrows a broader
+   * one joins that broader pool. Absent from payloads recorded before pools
+   * were reported, where every window is treated as its own unknown pool.
+   */
+  pool?: number;
   intervals: UsageActivityIntervalTotals[];
 }
 
@@ -374,11 +405,12 @@ export interface UsageAccountActivityRecorded {
    */
   models?: UsageActivityModelTotals[];
   /**
-   * An enabled harness that bills this card whose imported read failed or did
-   * not align. The total then counts only the sources that answered, and this
-   * field lets the card say so instead of falling silent.
+   * A source that bills this card but was not fully read: an enabled harness
+   * whose imported read failed or did not align, or `opencode` when the local
+   * index did not certify the card's span. The total then counts only what
+   * answered, and this field lets the card say so instead of falling silent.
    */
-  unavailableHarnesses?: UsageImportHarness[];
+  unavailableHarnesses?: UsageActivitySource[];
   /**
    * The numbers are the last known ones, recorded at this instant by an earlier
    * read: this read could not certify this card (its worker answer failed, or
@@ -387,6 +419,13 @@ export interface UsageAccountActivityRecorded {
    * certifies the card replaces them.
    */
   retainedAtMs?: number;
+  /**
+   * A global index sync that can still complete this card is pending or
+   * running: the numbers are what answered so far, and the card marks them
+   * busy instead of naming the missing source unreadable. Absent once the sync
+   * settled, whether it completed or failed.
+   */
+  syncing?: boolean;
   windows: UsageActivityWindowTotals[];
 }
 

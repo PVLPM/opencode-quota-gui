@@ -33,9 +33,7 @@ import {
   type UsageSeriesMetadata,
   type UsageStore,
 } from "../src/lib/usage-store.js";
-import { buildSessionHeaderView } from "../src/native/session-header-model.js";
 import { parseQuotaSnapshot } from "../src/ui/dashboard-client.js";
-import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
 import { isPresentationDuplicate, visibleCards } from "../src/ui/view-model.js";
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -44,12 +42,6 @@ const SHOWN_CARD_ID = `mistral:${"a".repeat(64)}` as CardId;
 const DUPLICATE_CARD_ID = `mistral:${"b".repeat(64)}` as CardId;
 const SHOWN_ROW_ID = `${SHOWN_CARD_ID}#named:Vibe budget|budget:percent` as RowId;
 const DUPLICATE_ROW_ID = `${DUPLICATE_CARD_ID}#named:Vibe budget|budget:percent` as RowId;
-
-const preferences: DisplayPreferences = {
-  percentMode: "remaining",
-  showRunway: false,
-  detailed: false,
-};
 
 function percentRow(rowId: RowId, percentRemaining: number): QuotaCardRow {
   return {
@@ -164,18 +156,6 @@ describe("card presentation on the Quota surfaces", () => {
       SHOWN_CARD_ID,
       DUPLICATE_CARD_ID,
     ]);
-  });
-
-  it("builds one native session-header token per shown account", () => {
-    const view = buildSessionHeaderView({
-      snapshot: snapshot([card(), duplicateCard()]),
-      hiddenCards: [],
-      hiddenRows: [],
-      preferences,
-      nowMs: NOW,
-    });
-    expect(view.cards.map((entry) => entry.cardId)).toEqual([SHOWN_CARD_ID]);
-    expect(view.cards[0]?.rings.length).toBeGreaterThan(0);
   });
 });
 
@@ -361,5 +341,123 @@ describe("card presentation in the Usage account list", () => {
     expect(restored.accounts.map((account) => account.accountKey).sort()).toEqual(
       [SHOWN_CARD_ID, DUPLICATE_CARD_ID].sort(),
     );
+  });
+
+  it("hides a proven duplicate before the first quota cycle of a restart", async () => {
+    const store = await openUsageStore(storePath);
+    stores.push(store);
+    recordCycle(store, [
+      series(SHOWN_CARD_ID, SHOWN_ROW_ID),
+      series(DUPLICATE_CARD_ID, DUPLICATE_ROW_ID),
+    ]);
+
+    const builder = createUsageSnapshotBuilder({
+      path: storePath,
+      // No live card yet: the first quota cycle has not answered.
+      latestQuotaCards: () => undefined,
+      presentationLinks: async () => new Map([[DUPLICATE_CARD_ID, SHOWN_CARD_ID]]),
+    });
+    const snapshot = await builder.usage({ range: "lifetime" });
+    expect(snapshot.accounts.map((account) => account.accountKey)).toEqual([SHOWN_CARD_ID]);
+  });
+
+  it("applies a persisted link to a live card that states no marker", async () => {
+    const store = await openUsageStore(storePath);
+    stores.push(store);
+    recordCycle(store, [
+      series(SHOWN_CARD_ID, SHOWN_ROW_ID),
+      series(DUPLICATE_CARD_ID, DUPLICATE_ROW_ID),
+    ]);
+
+    const builder = createUsageSnapshotBuilder({
+      path: storePath,
+      // A replayed cycle that could not prove the pair again: both cards exist,
+      // neither carries the marker.
+      latestQuotaCards: () => [card(), card({ cardId: DUPLICATE_CARD_ID })],
+      presentationLinks: async () => new Map([[DUPLICATE_CARD_ID, SHOWN_CARD_ID]]),
+    });
+    const snapshot = await builder.usage({ range: "lifetime" });
+    expect(snapshot.accounts.map((account) => account.accountKey)).toEqual([SHOWN_CARD_ID]);
+  });
+
+  it("lets the live marker win when the persisted link points the other way", async () => {
+    const store = await openUsageStore(storePath);
+    stores.push(store);
+    recordCycle(store, [
+      series(SHOWN_CARD_ID, SHOWN_ROW_ID),
+      series(DUPLICATE_CARD_ID, DUPLICATE_ROW_ID),
+    ]);
+
+    const builder = createUsageSnapshotBuilder({
+      path: storePath,
+      // The current cards say the duplicate stands behind the shown card...
+      latestQuotaCards: () => [
+        card({ cardId: DUPLICATE_CARD_ID, presentation: { duplicateOf: SHOWN_CARD_ID } }),
+        card(),
+      ],
+      // ...while a failed write left the link pointing back at it.
+      presentationLinks: async () => new Map([[SHOWN_CARD_ID, DUPLICATE_CARD_ID]]),
+    });
+    const snapshot = await builder.usage({ range: "lifetime" });
+    // The live marker wins and a link never hides its own target: one card.
+    expect(snapshot.accounts.map((account) => account.accountKey)).toEqual([SHOWN_CARD_ID]);
+  });
+
+  it("hides no account when the links form a cycle", async () => {
+    const THIRD_CARD_ID = `mistral:${"c".repeat(64)}` as CardId;
+    const THIRD_ROW_ID = `${THIRD_CARD_ID}#named:Vibe budget|budget:percent` as RowId;
+    const store = await openUsageStore(storePath);
+    stores.push(store);
+    recordCycle(store, [
+      series(SHOWN_CARD_ID, SHOWN_ROW_ID),
+      series(DUPLICATE_CARD_ID, DUPLICATE_ROW_ID),
+      series(THIRD_CARD_ID, THIRD_ROW_ID),
+    ]);
+
+    const builder = createUsageSnapshotBuilder({
+      path: storePath,
+      latestQuotaCards: () => undefined,
+      presentationLinks: async () =>
+        new Map([
+          [SHOWN_CARD_ID, DUPLICATE_CARD_ID],
+          [DUPLICATE_CARD_ID, THIRD_CARD_ID],
+          [THIRD_CARD_ID, SHOWN_CARD_ID],
+        ]),
+    });
+    const snapshot = await builder.usage({ range: "lifetime" });
+    // A cycle names no shown card, so it hides nothing (the file reader drops it too).
+    expect(snapshot.accounts).toHaveLength(3);
+  });
+
+  it("brings a card back when the persisted shown login is gone", async () => {
+    const store = await openUsageStore(storePath);
+    stores.push(store);
+    recordCycle(store, [
+      series(SHOWN_CARD_ID, SHOWN_ROW_ID),
+      series(DUPLICATE_CARD_ID, DUPLICATE_ROW_ID),
+    ]);
+
+    const builder = createUsageSnapshotBuilder({
+      path: storePath,
+      // Only the account that used to be hidden is still a live login.
+      latestQuotaCards: () => [card({ cardId: DUPLICATE_CARD_ID })],
+      presentationLinks: async () => new Map([[DUPLICATE_CARD_ID, SHOWN_CARD_ID]]),
+    });
+    const snapshot = await builder.usage({ range: "lifetime" });
+    expect(snapshot.accounts.map((account) => account.accountKey)).toContain(DUPLICATE_CARD_ID);
+  });
+
+  it("hides nothing when the linked card has no live card and no history", async () => {
+    const store = await openUsageStore(storePath);
+    stores.push(store);
+    recordCycle(store, [series(DUPLICATE_CARD_ID, DUPLICATE_ROW_ID)]);
+
+    const builder = createUsageSnapshotBuilder({
+      path: storePath,
+      latestQuotaCards: () => undefined,
+      presentationLinks: async () => new Map([[DUPLICATE_CARD_ID, SHOWN_CARD_ID]]),
+    });
+    const snapshot = await builder.usage({ range: "lifetime" });
+    expect(snapshot.accounts.map((account) => account.accountKey)).toEqual([DUPLICATE_CARD_ID]);
   });
 });

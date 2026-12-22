@@ -1,8 +1,13 @@
 import { access, readdir, readFile, rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ResolvedAuthIdentity } from "../src/lib/resolved-auth-identity.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-export-production-policy-tests";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-export-production-policy-tests-${run}`;
+});
 const RESOLVED_AUTH_PROVIDER_IDS = [
   "claude-agent",
   "copilot",
@@ -48,6 +53,10 @@ describe("quota export production cache policy", () => {
   afterEach(async () => {
     vi.restoreAllMocks();
     vi.resetModules();
+    await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 

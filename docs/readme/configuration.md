@@ -22,23 +22,23 @@ Provider credential sidecars are separate files in the same GUI namespace. For e
 
 ## Settings page
 
-In OpenCode Desktop 2.2.x, open the plugin's page in OpenCode Settings. Alternatively, when the web dashboard is enabled, open <http://localhost:4144/settings>. The page groups the supported controls:
+In OpenCode Desktop 2.6.4 and newer (plugin contract 1.22), open OpenCode Settings → **Quota & Analytics** and press **Open settings**; the gear in the panel opens the same view. Alternatively, when the web dashboard is enabled, open <http://localhost:4144/settings>. The page groups the supported controls:
 
-| Group | What it changes |
-| --- | --- |
+| Group                | What it changes                                                                                                                                                                                                                    |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Wait for quota reset | `waitForQuotaReset`; holds a request when a used-up quota window has a known reset. `autoResumeOnQuotaRecovery`; after a quota-limited session stops, sends one `continue` when the failed route's window resets (off by default). |
-| Display | `percentDisplayMode` (remaining or used) and `percentLabelStyle` (full or bare). |
-| Advanced | Provider selection, minimum refresh interval, Claude Agent polling interval, request timeout, and accounting detail. |
-| Temporal pricing | Shows or hides live peak and off-peak status per provider. Presentation only. |
-| Usage history import | `usageImport.claudeCode` and `usageImport.codex`; both off by default. See [Usage history import](#usage-history-import). |
-| Visibility | Shows or hides cards and rows, and reorders cards. Presentation only. |
-| Dashboard | Read-only address, the canonical file path, configuration issues, and build details. |
+| Display              | `percentDisplayMode` (remaining or used) and `percentLabelStyle` (full or bare).                                                                                                                                                   |
+| Advanced             | Provider selection, minimum refresh interval, Claude Agent polling interval, request timeout, and accounting detail.                                                                                                               |
+| Temporal pricing     | Shows or hides live peak and off-peak status per provider. Presentation only.                                                                                                                                                      |
+| Usage history import | `usageImport.claudeCode` and `usageImport.codex`; both off by default. See [Usage history import](#usage-history-import).                                                                                                          |
+| Visibility           | Shows or hides cards and rows, and reorders cards. Presentation only.                                                                                                                                                              |
+| Dashboard            | Read-only address, the canonical file path, configuration issues, and build details.                                                                                                                                               |
 
 Saving Settings writes to the canonical file atomically. If the file changed elsewhere, the save returns a conflict and keeps your draft. The Desktop Settings page includes the web dashboard switch; changing it requires an OpenCode restart. You can also use the manual recovery edit under [Web dashboard](#web-dashboard).
 
 ### Usage history import
 
-`usageImport.claudeCode` and `usageImport.codex` are both off by default. A switch turned on adds the tokens recorded in that harness's local transcript files on this computer to the [Usage view](../../README.md#usage-view) only; Quota, Analytics, and Models keep reading OpenCode's own records. The importer reads timestamps, models, effort and token counts (Codex also contributes its quota readings); prompts, responses and paths are not stored, and nothing is uploaded.
+`usageImport.claudeCode` and `usageImport.codex` are both off by default. A switch turned on adds the tokens recorded in that harness's local transcript files on this computer to the [Usage view](../../README.md#usage-view) only; Quota, Analytics, and Inference keep reading OpenCode's own records. The importer reads timestamps, models, effort and token counts (Codex also contributes its quota readings); prompts, responses and paths are not stored, and nothing is uploaded.
 
 ```jsonc
 {
@@ -88,7 +88,7 @@ For absolute price rules, status compares each rule with the base rates captured
 
 ### Web dashboard
 
-**Deprecated.** The browser dashboard is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes v1.4.0 and earlier.
+The browser dashboard is a fallback for when the panel gives you trouble. It works as it did in v1.4.0.
 
 The browser dashboard default follows the OpenCode host version. On supported hosts below 2.2.1, including 2.2.0, it is on by default, including after an upgrade from `1.2.0` or earlier, because the full Native panel requires 2.2.1 or newer. At 2.2.1 and newer it is off by default. A valid explicit `dashboard.enabled: true` or `false` always wins. If the host version is missing or unparseable and the switch is absent, web access fails closed. A malformed canonical file or invalid `dashboard.enabled` also fails closed. When on, it starts the optional HTTP/SSE/static transport; when off, none starts.
 
@@ -187,16 +187,16 @@ The legacy `claude` alias now selects `claude-agent`; use `anthropic` explicitly
 
 These keys live in the canonical file. They are provider-specific and optional.
 
-| Key | Default | Meaning |
-| --- | --- | --- |
-| `anthropicBinaryPath` | `"claude"` | Claude CLI command or path. With `"claude"`, OpenCode's `PATH` is tried first, then the usual install folders (not on Windows). |
-| `opencodeGoWindows` | `["rolling", "weekly", "monthly"]` | Which OpenCode Go windows appear: five-hour, weekly, and monthly. |
-| `opencodeMonthlyLimit` | unset | Override the OpenCode Zen monthly budget in USD. |
-| `cursorPlan` | `"none"` | Cursor included API budget: `none`, `pro`, `pro-plus`, or `ultra`. |
-| `cursorIncludedApiUsd` | unset | Override Cursor's monthly included API budget in USD. |
-| `cursorBillingCycleStartDay` | unset | Billing day `1`–`28`. Unset uses the local calendar month. |
-| `pricingSnapshot.source` | `"auto"` | Token pricing source: `auto`, `bundled`, or `runtime`. |
-| `pricingSnapshot.autoRefresh` | `1` | Refresh the runtime pricing snapshot after this many days. Automatic `models.dev` requests share a rolling 24-hour budget of 10. |
+| Key                           | Default                            | Meaning                                                                                                                          |
+| ----------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `anthropicBinaryPath`         | `"claude"`                         | Claude CLI command or path. With `"claude"`, OpenCode's `PATH` is tried first, then the usual install folders (not on Windows).  |
+| `opencodeGoWindows`           | `["rolling", "weekly", "monthly"]` | Which OpenCode Go windows appear: five-hour, weekly, and monthly.                                                                |
+| `opencodeMonthlyLimit`        | unset                              | Override the OpenCode Zen monthly budget in USD.                                                                                 |
+| `cursorPlan`                  | `"none"`                           | Cursor included API budget: `none`, `pro`, `pro-plus`, or `ultra`.                                                               |
+| `cursorIncludedApiUsd`        | unset                              | Override Cursor's monthly included API budget in USD.                                                                            |
+| `cursorBillingCycleStartDay`  | unset                              | Billing day `1`–`28`. Unset uses the local calendar month.                                                                       |
+| `pricingSnapshot.source`      | `"auto"`                           | Token pricing source: `auto`, `bundled`, or `runtime`.                                                                           |
+| `pricingSnapshot.autoRefresh` | `1`                                | Refresh the runtime pricing snapshot after this many days. Automatic `models.dev` requests share a rolling 24-hour budget of 10. |
 
 ## Custom providers
 

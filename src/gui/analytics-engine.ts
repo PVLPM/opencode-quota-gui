@@ -154,6 +154,11 @@ export interface AnalyticsEngineOptions {
    * row change, so `generation` may repeat the previous value.
    */
   onGeneration?: (generation: number) => void;
+  /**
+   * Host notification while a refresh/sync runs. The sync's synchronous storage
+   * reads block the worker thread, so a host must not retire it mid-sync.
+   */
+  onSyncing?: (active: boolean) => void;
   /** Bound on draining queued persistence during close. */
   closeWriteTimeoutMs?: number;
   /** Persistence for the defaults above (SQLite beside `snapshotPath`). */
@@ -260,8 +265,11 @@ interface Candidate {
   sourceCursorAtMs?: number | null;
   /** Set when this global refresh completed a baseline/full repair. */
   repairCompletedAtMs?: number;
-  /** Source-change signature captured before this snapshot's transaction. */
-  sourceSignature?: string;
+  /**
+   * Source-change signature captured before this snapshot's transaction; `null`
+   * clears it because a row is held for a later read of the same database.
+   */
+  sourceSignature?: string | null;
   /**
    * The source database/WAL signature matched the persisted one, so a first
    * detail load only fills in-memory metadata; cached DTOs already reflect it.
@@ -467,6 +475,8 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
   let coverageTrusted = false;
   let provisionalHome: Promise<HomeSnapshot | undefined> | undefined;
   let sidecarNewerThanIndex = false;
+  /** A global refresh succeeded in this process, so the next one is incremental. */
+  let syncedSinceStart = false;
   let closed = false;
   let closing = false;
   let closePromise: Promise<void> | undefined;
@@ -502,6 +512,9 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
   const pendingDetailSessions = new Set<string>();
   const pendingProjectScopes = new Map<string, RangeKey>();
   let refreshPromise: Promise<void> | undefined;
+  let syncing = false;
+  /** A global batch is being read right now (its job was taken from the queue). */
+  let runningGlobal = false;
   const lastGlobalRange = { value: undefined as RangeKey | undefined };
   const lastDetailSessionIds = new Set<string>();
   const lastProjectScopes = new Map<string, RangeKey>();
@@ -922,8 +935,16 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         extent !== undefined &&
         coversSince(span.sinceMs, extent) &&
         extent.untilMs >= span.untilMs);
+    // A global sync that can still extend the index is reported, so a Usage card
+    // marks its partial answer busy instead of calling the missing source
+    // unreadable. It ends with the batch, never with the answer.
+    const syncActive = syncing && (pendingGlobal !== undefined || runningGlobal);
     return {
-      coverage: { complete: covered, stale: isStale(atMs) },
+      coverage: {
+        complete: covered,
+        stale: isStale(atMs),
+        ...(syncActive ? { syncing: true } : {}),
+      },
       refreshNow: span !== undefined && trusted && !covered,
     };
   }
@@ -966,6 +987,28 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         ? Math.max(state.frontierAtMs, lastGlobalAttemptAtMs)
         : lastScopedAttemptAtMs;
     return atMs - baseline >= refreshIntervalMs;
+  }
+
+  /** A due repair (or a clock behind the cursor) re-reads payloads. */
+  function repairClockDue(atMs: number): boolean {
+    return (
+      state.lastFullRepairAtMs === undefined ||
+      atMs - state.lastFullRepairAtMs >= fullRepairIntervalMs ||
+      (state.sourceCursorAtMs !== undefined && atMs < state.sourceCursorAtMs)
+    );
+  }
+
+  /** The next global sync scans the whole source, which can take minutes. */
+  function fullSyncDue(atMs: number): boolean {
+    const cursor = state.sourceCursorAtMs;
+    const future = state.futureCompletionAtMs;
+    return (
+      cursor === undefined ||
+      repairClockDue(atMs) ||
+      (future !== undefined &&
+        atMs >= future &&
+        future - cursor > ANALYTICS_SOURCE_CURSOR_OVERLAP_MS)
+    );
   }
 
   function setHomeCache(range: RangeKey, snapshot: HomeSnapshot): void {
@@ -1495,12 +1538,37 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       state.presentation === undefined;
     const replaced = comparison === "changed" && !pristine;
 
+    // A storage phase can run for minutes on a large source. Announcing before
+    // each one lets the host bound one uninterrupted phase with its request
+    // budget instead of a whole multi-phase batch.
     const readHistoricalRows = (
       params: ReadCompletedAssistantRowsParams = {},
-    ): OpenCodeRawAssistantRow[] =>
-      measureSync("historicalPayloadRead", () => snapshot.readCompletedAssistantRows(params));
-    const readChangedRows = (messageIDs: readonly string[]): OpenCodeRawAssistantRow[] =>
-      measureSync("changedPayloadRead", () => snapshot.readCompletedAssistantRows({ messageIDs }));
+    ): OpenCodeRawAssistantRow[] => {
+      notifySyncing(true);
+      return measureSync("historicalPayloadRead", () =>
+        snapshot.readCompletedAssistantRows(params),
+      );
+    };
+    const readChangedRows = (messageIDs: readonly string[]): OpenCodeRawAssistantRow[] => {
+      notifySyncing(true);
+      return measureSync("changedPayloadRead", () =>
+        snapshot.readCompletedAssistantRows({ messageIDs }),
+      );
+    };
+    const readRevisions = (
+      params: Parameters<OpenCodeStorageSnapshot["readMessageRevisions"]>[0] = {},
+    ): ReturnType<OpenCodeStorageSnapshot["readMessageRevisions"]> => {
+      notifySyncing(true);
+      return measureSync("revisionDiscovery", () => snapshot.readMessageRevisions(params));
+    };
+    const readMarkers = (
+      sessionIDs: readonly string[],
+    ): ReturnType<OpenCodeStorageSnapshot["readCompactionMarkers"]> => {
+      notifySyncing(true);
+      return measureSync("historicalPayloadRead", () =>
+        snapshot.readCompactionMarkers({ sessionIDs }),
+      );
+    };
 
     const globalRefresh = job.globalRange !== undefined;
     const effectiveExtent = replaced ? undefined : state.extent;
@@ -1563,6 +1631,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     let deltaValid = false;
     let sourceCursorAtMs: number | null | undefined;
     let futureCompletionAtMs: number | null | undefined;
+    let heldRows = false;
 
     if (globalRefresh) {
       if (sourceUnchanged) {
@@ -1576,12 +1645,16 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
             ? Math.min(frontier.maxUpdatedAtMs ?? 0, atMs)
             : null;
         cursorBaseline = true;
-      } else if (priorCursor !== undefined && !repairDue && !futureDue) {
-        revisionSnapshot = measureSync("revisionDiscovery", () =>
-          snapshot.readMessageRevisions({
-            updatedSinceMs: Math.max(0, priorCursor - ANALYTICS_SOURCE_CURSOR_OVERLAP_MS),
-          }),
-        );
+      } else if (
+        priorCursor !== undefined &&
+        !repairDue &&
+        // A completion this close to the cursor sits in the delta's own overlap.
+        (!futureDue ||
+          priorFutureCompletionAtMs - priorCursor <= ANALYTICS_SOURCE_CURSOR_OVERLAP_MS)
+      ) {
+        revisionSnapshot = readRevisions({
+          updatedSinceMs: Math.max(0, priorCursor - ANALYTICS_SOURCE_CURSOR_OVERLAP_MS),
+        });
         if (!revisionSnapshot.available) return "unavailable";
         if (!revisionSnapshot.updatedAtAvailable) {
           // The storage filter is not applicable without a time_updated column,
@@ -1590,17 +1663,30 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         } else if (!revisionSnapshot.completedAtAvailable) {
           // The timestamp filter applied, but completion identity is missing;
           // reconcile the full identity set conservatively.
-          revisionSnapshot = measureSync("revisionDiscovery", () =>
-            snapshot.readMessageRevisions(),
-          );
+          revisionSnapshot = readRevisions();
           if (!revisionSnapshot.available) return "unavailable";
           fullProjection = true;
+        } else if (
+          futureDue &&
+          priorFutureCompletionAtMs !== undefined &&
+          !revisionSnapshot.revisions.some(
+            (revision) =>
+              revision.type === "assistant" && revision.completedAtMs === priorFutureCompletionAtMs,
+          )
+        ) {
+          // The due marker's row has a time_updated outside this delta's
+          // overlap, so the delta can never return it. Clearing the marker now
+          // would lose the row until a full repair: project the full identity
+          // set so it is fetched by id in this same refresh.
+          revisionSnapshot = readRevisions();
+          if (!revisionSnapshot.available) return "unavailable";
+          fullIdentityScan = true;
         }
       } else {
         // A due repair/clock rollback re-reads payloads; a future-completion
         // release only needs the full identity set so the now-eligible row is
         // fetched by id.
-        revisionSnapshot = measureSync("revisionDiscovery", () => snapshot.readMessageRevisions());
+        revisionSnapshot = readRevisions();
         if (!revisionSnapshot.available) return "unavailable";
         fullIdentityScan = true;
         fullProjection = repairDue;
@@ -1624,6 +1710,9 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         }
         let maxUpdated = priorCursor;
         let earliestFuture: number | undefined;
+        // A row completing slightly ahead of this read holds the cursor at its
+        // write time, so the next delta reads it again.
+        let holdAtMs: number | undefined;
         for (const revision of revisions) {
           if (
             revision.updatedAtMs !== null &&
@@ -1635,15 +1724,22 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
             revisionSnapshot.completedAtAvailable &&
             revision.type === "assistant" &&
             revision.completedAtMs !== null &&
-            revision.completedAtMs > atMs &&
-            (earliestFuture === undefined || revision.completedAtMs < earliestFuture)
+            revision.completedAtMs > atMs
           ) {
-            earliestFuture = revision.completedAtMs;
+            if (
+              revisionSnapshot.updatedAtAvailable &&
+              revision.completedAtMs - atMs <= ANALYTICS_SOURCE_CURSOR_OVERLAP_MS
+            ) {
+              holdAtMs = Math.min(holdAtMs ?? atMs, revision.updatedAtMs ?? atMs);
+            } else if (earliestFuture === undefined || revision.completedAtMs < earliestFuture) {
+              earliestFuture = revision.completedAtMs;
+            }
           }
         }
+        heldRows = holdAtMs !== undefined;
         sourceCursorAtMs =
           revisionSnapshot.updatedAtAvailable && revisionSnapshot.completedAtAvailable
-            ? Math.min(maxUpdated ?? 0, atMs)
+            ? Math.min(maxUpdated ?? 0, holdAtMs ?? atMs, atMs)
             : null;
         if (revisionSnapshot.completedAtAvailable) {
           if (fullIdentityScan) {
@@ -1655,12 +1751,8 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
               priorFutureCompletionAtMs !== undefined && priorFutureCompletionAtMs > atMs
                 ? priorFutureCompletionAtMs
                 : undefined;
-            futureCompletionAtMs =
-              earliestFuture === undefined
-                ? carried
-                : carried === undefined
-                  ? earliestFuture
-                  : Math.min(earliestFuture, carried);
+            const pending = Math.min(earliestFuture ?? Infinity, carried ?? Infinity);
+            futureCompletionAtMs = Number.isFinite(pending) ? pending : null;
           }
         }
       }
@@ -1876,9 +1968,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
       if (candidates.size === 0) return;
 
-      const revisions = measureSync("revisionDiscovery", () =>
-        snapshot.readMessageRevisions({ messageIDs: [...candidates] }),
-      );
+      const revisions = readRevisions({ messageIDs: [...candidates] });
       if (!revisions.available) return;
       const byId = new Map(revisions.revisions.map((revision) => [revision.messageID, revision]));
       const changedForOwner = new Map<string, number | null>();
@@ -2062,9 +2152,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
       const ids = candidateIndexes.treeIds(focusId);
       const idSet = new Set(ids);
-      const scopedRevisions = measureSync("revisionDiscovery", () =>
-        snapshot.readMessageRevisions({ sessionIDs: ids }),
-      );
+      const scopedRevisions = readRevisions({ sessionIDs: ids });
       const scopedWatermarks = new Map<string, number | null>();
       const focusUserMessages: InputMessagePosition[] = [];
       if (scopedRevisions.available) {
@@ -2188,9 +2276,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         } else {
           discoverExternalOwners(read);
         }
-        const markers = measureSync("historicalPayloadRead", () =>
-          snapshot.readCompactionMarkers({ sessionIDs: ids }),
-        );
+        const markers = readMarkers(ids);
         detailCompactionChanges.push([focusId, markers]);
         detailCoverageChanges.push([focusId, { signature: ids.join("\u0001"), untilMs: atMs }]);
       } else {
@@ -2205,9 +2291,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           stageBulk(row, scopedWatermarks.get(row.messageID) ?? null);
         }
         discoverExternalOwners(read);
-        const markers = measureSync("historicalPayloadRead", () =>
-          snapshot.readCompactionMarkers({ sessionIDs: ids }),
-        );
+        const markers = readMarkers(ids);
         detailCompactionChanges.push([focusId, markers]);
         detailCoverageChanges.push([focusId, { signature: ids.join("\u0001"), untilMs: atMs }]);
       }
@@ -2359,7 +2443,8 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       ...(globalRefresh && (cursorBaseline || fullProjection) ? { repairCompletedAtMs: atMs } : {}),
     };
     if (globalRefresh && snapshot.changeSignature) {
-      candidate.sourceSignature = snapshot.changeSignature;
+      // An unchanged database must not skip the delta that releases a held row.
+      candidate.sourceSignature = heldRows ? null : snapshot.changeSignature;
     }
     if (globalRefresh && futureCompletionAtMs !== undefined) {
       candidate.futureCompletionAtMs = futureCompletionAtMs;
@@ -2398,7 +2483,25 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     indexes.rebuild(state.occurrences.values(), state.sessions);
   }
 
+  /**
+   * A failed batch leaves its read uncertified and no longer running. A global
+   * failure also ends the sync a Usage card was told about, so the host is
+   * notified once through the same generation hook a coverage change uses; the
+   * refresh interval and attempt backoff still decide when the next attempt may
+   * run, so the re-read this triggers cannot start another one.
+   */
+  function failedBatch(job: RefreshJob): void {
+    runningGlobal = false;
+    if (job.globalRange === undefined || closed || closing) return;
+    try {
+      options.onGeneration?.(generation);
+    } catch {
+      // A host notification failure never breaks the refresh.
+    }
+  }
+
   async function refreshBatch(job: RefreshJob): Promise<void> {
+    runningGlobal = job.globalRange !== undefined;
     await ensureIndexLoaded();
     const atMs = now();
     const priorSourceCursorAtMs = state.sourceCursorAtMs;
@@ -2416,11 +2519,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     // in scoped data are caught by the same persisted cadence.
     let effectiveJob = job;
     const repairDue =
-      job.globalRange !== undefined &&
-      (state.lastFullRepairAtMs === undefined ||
-        atMs - state.lastFullRepairAtMs >= fullRepairIntervalMs ||
-        (state.sourceCursorAtMs !== undefined && atMs < state.sourceCursorAtMs) ||
-        job.repair === true);
+      job.globalRange !== undefined && (repairClockDue(atMs) || job.repair === true);
     if (repairDue) {
       const projectScopes = new Map<string, RangeKey>();
       for (const scope of job.projectScopes) {
@@ -2455,14 +2554,17 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       );
     } catch {
       unavailable = true;
+      failedBatch(job);
       return;
     }
     if (result.status !== "ok") {
       unavailable = true;
+      failedBatch(job);
       return;
     }
     if (result.value === "unavailable") {
       unavailable = true;
+      failedBatch(job);
       return;
     }
     const candidate = result.value;
@@ -2612,6 +2714,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       state.frontierAtMs = atMs;
       coverageTrusted = true;
       sidecarNewerThanIndex = false;
+      syncedSinceStart = true;
     }
     if (candidate.sourceCursorAtMs !== undefined) {
       if (candidate.sourceCursorAtMs === null) state.sourceCursorAtMs = undefined;
@@ -2621,13 +2724,15 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       state.lastFullRepairAtMs = candidate.repairCompletedAtMs;
     }
     if (candidate.sourceSignature !== undefined) {
-      state.sourceSignature = candidate.sourceSignature;
+      state.sourceSignature = candidate.sourceSignature ?? undefined;
     }
     if (candidate.futureCompletionAtMs !== undefined) {
       if (candidate.futureCompletionAtMs === null) state.futureCompletionAtMs = undefined;
       else state.futureCompletionAtMs = candidate.futureCompletionAtMs;
     }
-    unavailable = false;
+    // Only a global read proves the source-global trust again: a scoped batch
+    // succeeding must not reopen the attempt window a failed global batch closed.
+    if (effectiveJob.globalRange !== undefined) unavailable = false;
 
     for (const [focusId, signature] of candidate.detailSignatures) {
       if (signature === "") {
@@ -2801,6 +2906,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         // A host notification failure never breaks the refresh.
       }
     }
+    runningGlobal = false;
   }
 
   function takeBatch(): RefreshJob | undefined {
@@ -2819,30 +2925,59 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
     return { globalRange, detailSessionIds, projectScopes };
   }
 
+  function hasPendingRefresh(): boolean {
+    return (
+      pendingGlobal !== undefined || pendingDetailSessions.size > 0 || pendingProjectScopes.size > 0
+    );
+  }
+
+  /**
+   * The host bounds one sync phase with its request budget, so every batch and
+   * storage phase is announced: a long but healthy drain must not be retired as
+   * if it had hung. Repeats are intentional (the host re-arms its cap).
+   */
+  function notifySyncing(active: boolean): void {
+    syncing = active;
+    try {
+      options.onSyncing?.(active);
+    } catch {
+      // A host notification failure never breaks the refresh.
+    }
+  }
+
   function kickRefresh(): Promise<void> {
     if (!refreshPromise) {
+      // Announce before the first await: the sync's synchronous storage reads
+      // block this thread, so the host must know before it can retire us.
+      notifySyncing(true);
       refreshPromise = (async () => {
         await Promise.resolve();
+        // The first batch is already announced; every later batch announces
+        // again at its start so the host bounds one batch, not the whole drain.
+        let announced = true;
         for (;;) {
           const batch = takeBatch();
           if (!batch) {
             await Promise.resolve();
             const retry = takeBatch();
             if (!retry) break;
+            if (!announced) notifySyncing(true);
+            announced = false;
             await refreshBatch(retry);
             continue;
           }
+          if (!announced) notifySyncing(true);
+          announced = false;
           await refreshBatch(batch);
         }
       })().finally(() => {
+        runningGlobal = false;
         refreshPromise = undefined;
-        if (
-          pendingGlobal !== undefined ||
-          pendingDetailSessions.size > 0 ||
-          pendingProjectScopes.size > 0
-        ) {
+        if (hasPendingRefresh()) {
           void kickRefresh();
+          return;
         }
+        notifySyncing(false);
       });
     }
     return refreshPromise;
@@ -3045,21 +3180,33 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       await ensureIndexLoaded();
       const atMs = now();
       const span = activitySpan(query.intervals);
-      const { coverage, refreshNow } = activityCoverage(span, atMs);
+      let { coverage, refreshNow } = activityCoverage(span, atMs);
       if (span !== undefined && (!coverage.complete || coverage.stale)) {
-        // Same bounded background path as a Home/group read: it never scans in
-        // the foreground, and an already scheduled refresh is merged. A
-        // presentation saved after the index (every restart after a close)
-        // cannot certify coverage, so the first global attempt starts now;
-        // once one has started (running or failed), the usual interval applies.
-        requestBackground(
-          {
-            globalRange: activityRange(span.sinceMs, atMs),
-            detailSessionIds: [],
-            projectScopes: [],
-          },
-          refreshNow || (sidecarNewerThanIndex && lastGlobalAttemptAtMs === 0),
-        );
+        const job: RefreshJob = {
+          globalRange: activityRange(span.sinceMs, atMs),
+          detailSessionIds: [],
+          projectScopes: [],
+        };
+        if (refreshNow && syncedSinceStart && closePromise === undefined && !fullSyncDue(atMs)) {
+          // Only a sync newer than this request can cover it, so wait for that
+          // one: a read's intervals end "now", and answering first left the
+          // first read of every batch uncertified for good.
+          await requestRefresh(job).catch(() => {});
+          ({ coverage } = activityCoverage(span, atMs));
+        } else {
+          // The first sync after a start reconciles the index and can take
+          // minutes, so this read answers what it holds. A presentation saved
+          // after the index (every restart after a close) cannot certify
+          // coverage, so its first global attempt starts now too; once one has
+          // started (running or failed), the usual interval applies.
+          requestBackground(
+            job,
+            refreshNow || (sidecarNewerThanIndex && lastGlobalAttemptAtMs === 0),
+          );
+          // The sync may have started inside this read: report it, so the
+          // partial numbers are marked in flight instead of final.
+          coverage = activityCoverage(span, atMs).coverage;
+        }
       }
       // An activity read never hydrates the full model: it uses the full model
       // only when that is already current.

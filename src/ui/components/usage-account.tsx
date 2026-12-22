@@ -1,13 +1,15 @@
 import type { JSX } from "solid-js";
-import { For, Show } from "solid-js";
+import { createMemo, For, Show } from "solid-js";
 import type {
   UsageAccount,
   UsageAccountActivity,
   UsageAccountActivityRecorded,
+  UsageActivityModelTotals,
   UsageActivitySource,
   UsageRangeKey,
 } from "../../contracts/usage";
 import { formatExactCount, formatTokenCount } from "../format";
+import { groupTokenTotal, planUsageBreakdown, type UsageBreakdownGroup } from "../usage-breakdown";
 import {
   harnessLabel,
   type QuotaPercentMode,
@@ -42,10 +44,33 @@ function usageSourceNotes(activity: UsageAccountActivityRecorded): string[] {
     const list = names.length === 1 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
     notes.push(`Includes ${list} history`);
   }
-  for (const harness of activity.unavailableHarnesses ?? []) {
-    notes.push(`${harnessLabel(harness)} history could not be read`);
+  for (const source of activity.unavailableHarnesses ?? []) {
+    // A source the running sync can still complete is not unreadable.
+    if (source === "opencode" && activity.syncing === true) continue;
+    notes.push(`${activitySourceLabel(source)} history could not be read`);
   }
   return notes;
+}
+
+/** The four columns of one model row, shared by the flat list and a group. */
+function breakdownModelCells(model: UsageActivityModelTotals): JSX.Element {
+  return (
+    <>
+      <span class="qg-usage-breakdown__model-name">{model.modelId}</span>
+      <span class="qg-usage-breakdown__tokens" title={formatExactCount(model.tokens.total)}>
+        {formatTokenCount(model.tokens.total)} tokens
+      </span>
+      <CostValue tokens={model.tokens} class="qg-usage-breakdown__cost" label={model.modelId} />
+      <span class="qg-usage-breakdown__meta">{formatExactCount(model.stepCount)} steps</span>
+    </>
+  );
+}
+
+/** A group with steps or tokens is recorded; an empty window is not. */
+function groupHasRecordedUsage(group: UsageBreakdownGroup): boolean {
+  return (
+    group.totals !== undefined && (group.totals.stepCount > 0 || groupTokenTotal(group.totals) > 0)
+  );
 }
 
 /**
@@ -89,7 +114,7 @@ export function UsageAccountCard(props: {
   const titleId = () => `qg-usage-account-${props.index}`;
   const activityState = (): UsageActivityCardState =>
     usageActivityCardState(props.activity, props.activityFailed);
-  /** Window totals only exist for a certified read; both reads derive the rows. */
+  /** Window totals come from any recorded read; an uncertified one is marked incomplete. */
   const windowActivity = (rowId: string) => {
     const activity = props.activity;
     if (activity === undefined || activity.state !== "recorded") return undefined;
@@ -122,6 +147,11 @@ export function UsageAccountCard(props: {
   const retained = (): boolean =>
     props.activityStale === true || recorded()?.retainedAtMs !== undefined;
   /**
+   * A global sync that can still complete this card is running right now. A
+   * failed enrichment read is never busy: the sync it reported is gone.
+   */
+  const syncing = (): boolean => props.activityFailed !== true && recorded()?.syncing === true;
+  /**
    * The provenance note exists only when the merged picture needs it: a harness
    * contributed, one that bills this card could not be read, or the readings
    * this card shows are the last known ones because its own read failed.
@@ -150,6 +180,20 @@ export function UsageAccountCard(props: {
       ? activity
       : undefined;
   };
+  /**
+   * How the breakdown is laid out: one group per window for `current`, one per
+   * billing pool for a finite range, or the card's one flat list.
+   */
+  const plan = createMemo(() => {
+    const activity = recorded();
+    if (activity === undefined) return undefined;
+    return planUsageBreakdown({
+      activity,
+      windows: props.account.windows,
+      range: props.range,
+      retained: retained(),
+    });
+  });
 
   return (
     <article class="qg-card qg-usage-account" aria-labelledby={titleId()}>
@@ -199,6 +243,7 @@ export function UsageAccountCard(props: {
                 weekSource={weekSource()}
                 activityRefreshing={props.activityRefreshing === true}
                 activityRetained={retained()}
+                activitySyncing={syncing()}
                 percentRefreshing={props.usageRefreshing === true}
               />
             )}
@@ -216,34 +261,70 @@ export function UsageAccountCard(props: {
                 {formatTokenCount(activity().tokens.total + (activity().unidentifiedTokens ?? 0))}{" "}
                 tokens · <CostValue tokens={activity().tokens} /> API-equivalent
                 <Show when={activity().incomplete}>
-                  <span title="Some tokens are unpriced or have no model identity"> · partial</span>
+                  <span title="Some tokens are missing, unpriced or have no model identity">
+                    {" "}
+                    · partial
+                  </span>
                 </Show>
               </span>
             </summary>
             <div class="qg-usage-breakdown__list">
-              <For each={activity().models ?? []}>
-                {(model) => (
-                  <div class="qg-usage-breakdown__row">
-                    <span class="qg-usage-breakdown__model-name">{model.modelId}</span>
-                    <span
-                      class="qg-usage-breakdown__tokens"
-                      title={formatExactCount(model.tokens.total)}
-                    >
-                      {formatTokenCount(model.tokens.total)} tokens
-                    </span>
-                    <CostValue
-                      tokens={model.tokens}
-                      class="qg-usage-breakdown__cost"
-                      label={model.modelId}
-                    />
-                    <span class="qg-usage-breakdown__meta">
-                      {formatExactCount(model.stepCount)} steps
-                    </span>
-                  </div>
-                )}
-              </For>
-              <Show when={(activity().models?.length ?? 0) === 0}>
-                <p class="qg-usage-account__empty">No modelled token activity in this range.</p>
+              <Show
+                when={plan()?.flat !== false}
+                fallback={
+                  <For each={plan()?.groups ?? []}>
+                    {(group, groupIndex) => {
+                      const headingId = () => `qg-usage-breakdown-${props.index}-${groupIndex()}`;
+                      return (
+                        <section class="qg-usage-breakdown__group" aria-labelledby={headingId()}>
+                          <div class="qg-usage-breakdown__group-head">
+                            <h4 class="qg-usage-breakdown__group-title" id={headingId()}>
+                              {group.title}
+                            </h4>
+                            <Show when={groupHasRecordedUsage(group) ? group.totals : undefined}>
+                              {(totals) => (
+                                <span class="qg-usage-breakdown__group-meta">
+                                  {formatExactCount(totals().stepCount)} steps ·{" "}
+                                  {formatTokenCount(groupTokenTotal(totals()))} tokens ·{" "}
+                                  <CostValue tokens={totals().costed} /> API-equivalent
+                                  <Show when={totals().incomplete}>
+                                    <span title="Some tokens are missing, unpriced or have no model identity">
+                                      {" "}
+                                      · partial
+                                    </span>
+                                  </Show>
+                                </span>
+                              )}
+                            </Show>
+                          </div>
+                          <Show when={group.models.length > 0}>
+                            <ul class="qg-usage-breakdown__rows">
+                              <For each={group.models}>
+                                {(model) => (
+                                  <li class="qg-usage-breakdown__row">
+                                    {breakdownModelCells(model)}
+                                  </li>
+                                )}
+                              </For>
+                            </ul>
+                          </Show>
+                          <Show when={!groupHasRecordedUsage(group)}>
+                            <p class="qg-usage-account__empty">No recorded usage</p>
+                          </Show>
+                        </section>
+                      );
+                    }}
+                  </For>
+                }
+              >
+                <For each={activity().models ?? []}>
+                  {(model) => (
+                    <div class="qg-usage-breakdown__row">{breakdownModelCells(model)}</div>
+                  )}
+                </For>
+                <Show when={(activity().models?.length ?? 0) === 0}>
+                  <p class="qg-usage-account__empty">No modelled token activity in this range.</p>
+                </Show>
               </Show>
               <Show when={(activity().unidentifiedTokens ?? 0) > 0}>
                 <p class="qg-usage-breakdown__meta">

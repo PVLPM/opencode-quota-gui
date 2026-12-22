@@ -1,11 +1,11 @@
 {
   "source": "models.dev",
   "repository": "https://github.com/anomalyco/models.dev",
-  "revision": "30a8b13a5a5507979ddbf8d339c7746cf7e4f442",
+  "revision": "8cab8af18a0ca523c1b913a1ad78875e6a3178b8",
   "license": "MIT",
-  "logoCount": 222,
-  "logoBytes": 623580,
-  "upstreamBytes": 623957,
+  "logoCount": 329,
+  "logoBytes": 859610,
+  "upstreamBytes": 859986,
   "logos": {
     "302ai": {
       "label": "302.AI",
@@ -19,6 +19,12 @@
       "bytes": 2878,
       "sha256": "ff15f2b5aecf31d45b23a877484879a3d6a86b1f6523135a222656e896ba4882"
     },
+    "abliteratedllm": {
+      "label": "AbliteratedLLM",
+      "url": "/assets/providers/abliteratedllm.svg",
+      "bytes": 220,
+      "sha256": "4446327691b5faf11080d56ccaf1cb3a6721e6a3aafeda006d032e88053d35e5"
+    },
     "abliteration-ai": {
       "label": "abliteration.ai",
       "url": "/assets/providers/abliteration-ai.svg",
@@ -30,6 +36,18 @@
       "url": "/assets/providers/above.svg",
       "bytes": 148,
       "sha256": "494ff40f9952794c912ee72863f8ee89ae1bcc254ec470363abcc6dbbc8af609"
+    },
+    "adaption": {
+      "label": "Adaption",
+      "url": "/assets/providers/adaption.svg",
+      "bytes": 1998,
+      "sha256": "b1549f6f8b47f9de23f35e359be87cf05436cde70b768778e61a41557d7587c9"
+    },
+    "adzuki": {
+      "label": "Adzuki AI",
+      "url": "/assets/providers/adzuki.svg",
+      "bytes": 412,
+      "sha256": "5629e5616e20e46c9ec1fe546583a7da918375b918360483d10246ed5208561e"
     },
     "agentrouter": {
       "label": "AgentRouter",
@@ -49,17 +67,17 @@
       "bytes": 749,
       "sha256": "d5d1a28e4e95d36ebe865f0bd06d7854c98008389dc88a2d40470c7b22185fda"
     },
-    "ai21": {
-      "label": "AI21 Labs",
-      "url": "/assets/providers/ai21.svg",
-      "bytes": 249,
-      "sha256": "a2239e127be092089c00cf439f710ec588f73b22c6a7797134b33ed65eb6a6fc"
-    },
     "aiand": {
       "label": "ai&",
       "url": "/assets/providers/aiand.svg",
       "bytes": 634,
       "sha256": "a516d5ebc194f286ef62426b68d27937b482ff4995bbb2d9e5b7985820a72d04"
+    },
+    "aigrow": {
+      "label": "AIGROW",
+      "url": "/assets/providers/aigrow.svg",
+      "bytes": 2437,
+      "sha256": "8e6bae5e747ad696b27a4e4023c7132f07850433b54ce53f027fcad0e7ed4ac1"
     },
     "aihubmix": {
       "label": "AIHubMix",
@@ -78,6 +96,18 @@
       "url": "/assets/providers/ainetcafe.svg",
       "bytes": 151,
       "sha256": "38beb084c129cf89fda9f9a0b591c9b7a74f8b9e3b7f31f3323d06a2d76dc73a"
+    },
+    "aipg": {
+      "label": "AI Power Grid",
+      "url": "/assets/providers/aipg.svg",
+      "bytes": 2440,
+      "sha256": "cfb88b8baaa044957aa62b34b0fa3c1b471998db167256d90a7834a0d70ee5be"
+    },
+    "aistupidlevel": {
+      "label": "AI Stupid Level",
+      "url": "/assets/providers/aistupidlevel.svg",
+      "bytes": 1834,
+      "sha256": "4a9203d3ce99a26d6517c6dd82e0b945076e44f0fdabc1619a7cc642543ec6b8"
     },
     "aixy": {
       "label": "Aixy",
@@ -121,6 +151,12 @@
       "bytes": 2057,
       "sha256": "5f4c48b021079424f030d9e960440ee8741fb8113ec63464ee8c22c099671b92"
     },
+    "alibaba-token-plan-cn": {
+      "label": "Alibaba Token Plan (China)",
+      "url": "/assets/providers/alibaba-token-plan-cn.svg",
+      "bytes": 2057,
+      "sha256": "5f4c48b021079424f030d9e960440ee8741fb8113ec63464ee8c22c099671b92"
+    },
     "amazon-bedrock": {
       "label": "Amazon Bedrock",
       "url": "/assets/providers/amazon-bedrock.svg",
@@ -134,10 +170,22 @@
       "sha256": "1b44fa767cbe69568174c55f3727bd7c9f00aa9e11ad8d2b73cfca221e0da913"
     },
     "amd": {
-      "label": "AMD",
+      "label": "AMD Token Factory (China)",
       "url": "/assets/providers/amd.svg",
       "bytes": 563,
       "sha256": "b96f101460c7977fd7686c9e6916d492e96d50a896b8a779f10f0a20b2c9144b"
+    },
+    "amd-tokenlab": {
+      "label": "AMD Token Lab (Global)",
+      "url": "/assets/providers/amd-tokenlab.svg",
+      "bytes": 15275,
+      "sha256": "2b599f75b8b53bb30762ec802d14aef4c0106824299c8bbc26ba65f019eb9cd4"
+    },
+    "anonrouter": {
+      "label": "AnonRouter",
+      "url": "/assets/providers/anonrouter.svg",
+      "bytes": 12846,
+      "sha256": "5863572834eaccaa7395e93954ac34e1c71d9cce07dc13aaada06ba2346f30b0"
     },
     "anthropic": {
       "label": "Anthropic",
@@ -151,6 +199,12 @@
       "bytes": 374,
       "sha256": "b5953eeba56ecfd68236434eebd22f17fe122277ee1f6d754cb19caf85a37872"
     },
+    "apiko": {
+      "label": "APIKO",
+      "url": "/assets/providers/apiko.svg",
+      "bytes": 489,
+      "sha256": "0faa6c1a85d231af2616547ddee621f69732928afcb33a8497733f7603094444"
+    },
     "arcee": {
       "label": "Arcee",
       "url": "/assets/providers/arcee.svg",
@@ -163,11 +217,23 @@
       "bytes": 9650,
       "sha256": "c22d0edead876d86fe7d8ee048529645154c811e0b49d2a00adaf52577c7fb74"
     },
+    "augure": {
+      "label": "Augure",
+      "url": "/assets/providers/augure.svg",
+      "bytes": 712,
+      "sha256": "f689c42ba68fa6e9bad6b13f1c3593d2c98ae07ada52e4104718c5fceef1c829"
+    },
     "auriko": {
       "label": "Auriko",
       "url": "/assets/providers/auriko.svg",
       "bytes": 1361,
       "sha256": "f2ec3b627b7566e33a2e8b859decedff17604a93e88da298045f09fce43e2a75"
+    },
+    "autarcho": {
+      "label": "Autarcho",
+      "url": "/assets/providers/autarcho.svg",
+      "bytes": 407,
+      "sha256": "0332c67138cdeca729c05673c0edeb312a9aa26c49552c91f4e48e069620d623"
     },
     "azure": {
       "label": "Azure",
@@ -223,23 +289,65 @@
       "bytes": 3143,
       "sha256": "34c428735c921ea050348155eb9a92a4e6c5436955ed1cdcb208b71ce5931709"
     },
+    "bumo": {
+      "label": "Bumo Router",
+      "url": "/assets/providers/bumo.svg",
+      "bytes": 1586,
+      "sha256": "8a27e46ab24146b4a1f80e4d037fef6dd1e9be4c650c113003198226ca6532a9"
+    },
+    "butler": {
+      "label": "Butler",
+      "url": "/assets/providers/butler.svg",
+      "bytes": 14776,
+      "sha256": "83250f336d7de5527533eb1e83c38867779b2f38f4caff0e543627c9bd1ea584"
+    },
+    "byteplus": {
+      "label": "BytePlus ModelArk",
+      "url": "/assets/providers/byteplus.svg",
+      "bytes": 813,
+      "sha256": "55c6f0386c0e77c6781fc50d8be49f330f7bcef2a8ec68695157a1775e8eea12"
+    },
+    "cedarllm": {
+      "label": "CedarLLM",
+      "url": "/assets/providers/cedarllm.svg",
+      "bytes": 182,
+      "sha256": "10d39c250c2978c05b68f0a2b77ee267978398926c07cccec8448541f978bb25"
+    },
     "cerebras": {
       "label": "Cerebras",
       "url": "/assets/providers/cerebras.svg",
       "bytes": 3355,
       "sha256": "d41adb7b437895e13ee22742cf6eab98f7b5e2770aad12fb2103cdf7fa1574c9"
     },
-    "clarifai": {
-      "label": "Clarifai",
-      "url": "/assets/providers/clarifai.svg",
-      "bytes": 964,
-      "sha256": "6ad900551b3ef49434203e663c94e56515457ab56ef37628502a5b42a7e5fb4f"
+    "cheapaimodel": {
+      "label": "cheapaimodel",
+      "url": "/assets/providers/cheapaimodel.svg",
+      "bytes": 206,
+      "sha256": "30e3a9b3d8d09c6799f52cac2edb84fda348fd0fdd834b32faf692ea6fa54b21"
+    },
+    "cheapest-token": {
+      "label": "CheapestToken",
+      "url": "/assets/providers/cheapest-token.svg",
+      "bytes": 2411,
+      "sha256": "5f988ffb2de8b32b0349b39b3eeef0647d2ce5fd6839a5a2bead943ddd77edbc"
+    },
+    "cheapllm": {
+      "label": "cheapllm.shop",
+      "url": "/assets/providers/cheapllm.svg",
+      "bytes": 208,
+      "sha256": "a5bb2be8d1d236f45b696d4c664d6639bbd976e5c34e8fd12c018c921fd12507"
     },
     "claudinio": {
       "label": "Claudinio",
       "url": "/assets/providers/claudinio.svg",
       "bytes": 17979,
       "sha256": "d33ef0d873000f1621238a092424e1bf1e1fd30e576954e19ac3a2cc02b2c51a"
+    },
+    "cloudcode": {
+      "label": "CloudCode.ONE",
+      "url": "/assets/providers/cloudcode.svg",
+      "bytes": 377,
+      "sha256": "d3d8ecf96d9eff99fbcd620c9ea3a08614726ae11e22c078edb3bc6f15ee9b44"
     },
     "cloudferro-sherlock": {
       "label": "CloudFerro Sherlock",
@@ -271,6 +379,18 @@
       "bytes": 2268,
       "sha256": "cb1687d141edca792ca305d174c2f68ad2129044ae977feb61c5675d86eaa987"
     },
+    "concentrate": {
+      "label": "Concentrate",
+      "url": "/assets/providers/concentrate.svg",
+      "bytes": 14115,
+      "sha256": "e4329c635da08a33664a0ef956616c90eb08a99cf9e1fd19a5e2d6c23348ecab"
+    },
+    "confidential-ai": {
+      "label": "Confidential AI",
+      "url": "/assets/providers/confidential-ai.svg",
+      "bytes": 369,
+      "sha256": "2d5eb07fe7ab7dbf0e6bb110ee98e527f95156acf95ece9e2a72fc4e59728c28"
+    },
     "coralbricks": {
       "label": "CoralBricks",
       "url": "/assets/providers/coralbricks.svg",
@@ -301,6 +421,12 @@
       "bytes": 412,
       "sha256": "7caafae42afc2ef2f149d3ddec059880aee762e1d526563806d7f069efbd7ab2"
     },
+    "decisionmodels": {
+      "label": "Decision Models",
+      "url": "/assets/providers/decisionmodels.svg",
+      "bytes": 226,
+      "sha256": "5b22d3f9a1dc4b082c02eb93675a84e0ea705bd536705d9836934c00192f80b7"
+    },
     "deepinfra": {
       "label": "Deep Infra",
       "url": "/assets/providers/deepinfra.svg",
@@ -324,6 +450,18 @@
       "url": "/assets/providers/dinference.svg",
       "bytes": 253,
       "sha256": "08eef0681dea8abce9fac49dd1a694e8107ca8cf321011d2d5e4f5731692fff1"
+    },
+    "dothoosh": {
+      "label": "DotHoosh",
+      "url": "/assets/providers/dothoosh.svg",
+      "bytes": 3175,
+      "sha256": "7653ca185807452d7605d57450415dc4e3a1c217150ae49b955f3a6508bff2b6"
+    },
+    "doubleword": {
+      "label": "Doubleword",
+      "url": "/assets/providers/doubleword.svg",
+      "bytes": 1305,
+      "sha256": "ef7b32f5a6b8a5631a068bbc8d492e783b86b8680204ff28b460f1eec4e0aada"
     },
     "drun": {
       "label": "D.Run (China)",
@@ -349,6 +487,12 @@
       "bytes": 4201,
       "sha256": "73f5b4ee2ac370448fc147b3df03839019bfb4ef5f5201e25c32b5b561250648"
     },
+    "elevenlabs": {
+      "label": "ElevenLabs",
+      "url": "/assets/providers/elevenlabs.svg",
+      "bytes": 147,
+      "sha256": "5e62c4c0f9b24915c696289955de3539f51158cd6b7b8bb088b0191d8d6b3234"
+    },
     "empiriolabs": {
       "label": "EmpirioLabs AI",
       "url": "/assets/providers/empiriolabs.svg",
@@ -361,11 +505,23 @@
       "bytes": 259,
       "sha256": "dfbd93d610ef0fcc79fa6bfb3effead7fd03a3203ab091f700623a9a5f3a5da9"
     },
+    "entrim": {
+      "label": "Entrim",
+      "url": "/assets/providers/entrim.svg",
+      "bytes": 542,
+      "sha256": "ef1e8190aeb2cd8e1903d680f288c668bca52628ad57069d0afa3338943128ff"
+    },
     "evroc": {
       "label": "evroc",
       "url": "/assets/providers/evroc.svg",
       "bytes": 1792,
       "sha256": "e6b1b26c5c96331a1e93257c2383b1ea4d4bb80e0c64fe9b3160c667407b73d6"
+    },
+    "ezkielyna": {
+      "label": "Ezkielyna",
+      "url": "/assets/providers/ezkielyna.svg",
+      "bytes": 245,
+      "sha256": "2649fe59589d6636e7eb6f5004eee5b84ba1f6e9487949c78a7cf352582935ff"
     },
     "fastrouter": {
       "label": "FastRouter",
@@ -373,23 +529,35 @@
       "bytes": 488,
       "sha256": "435360e241e963c3f12289abe7d2632d4cb4512ac289b705c2c7ab1bc4340f0b"
     },
+    "fiftyx": {
+      "label": "50X",
+      "url": "/assets/providers/fiftyx.svg",
+      "bytes": 25497,
+      "sha256": "bb38fe87ff07b69c18a0e72e48a96a8afb7d2dbb3d461d8105f152936980be2d"
+    },
     "fireworks-ai": {
       "label": "Fireworks AI",
       "url": "/assets/providers/fireworks-ai.svg",
       "bytes": 992,
       "sha256": "c5d275fc8142a415bd678d50d7b0948a74f829139baf79122fb9e1934e6c05ac"
     },
-    "fluence": {
-      "label": "Fluence",
-      "url": "/assets/providers/fluence.svg",
-      "bytes": 662,
-      "sha256": "83c03ad0e5ef3f0f8c93a174bbd480d98086d8f75d58ef69ab5e9d9a697f0b3e"
+    "fortytwo": {
+      "label": "Fortytwo",
+      "url": "/assets/providers/fortytwo.svg",
+      "bytes": 814,
+      "sha256": "b5abacd3d2f57871cf12b29b64d2075a776ddfea78b7eebdf803801fbbf656ab"
     },
     "freemodel": {
       "label": "FreeModel",
       "url": "/assets/providers/freemodel.svg",
       "bytes": 334,
       "sha256": "428305a95af79b4b3a91f6f188fa7f37ade512ba63069f752e5161b11606559d"
+    },
+    "frequency": {
+      "label": "Frequency",
+      "url": "/assets/providers/frequency.svg",
+      "bytes": 673,
+      "sha256": "d85d7d32146be56886cbc95a2807f80a24a1be1f41f58e3a3b50b83fd0488317"
     },
     "friendli": {
       "label": "Friendli",
@@ -400,8 +568,14 @@
     "frogbot": {
       "label": "FrogBot",
       "url": "/assets/providers/frogbot.svg",
-      "bytes": 1697,
-      "sha256": "fe2407117358b0b01d8abb9019a5f249b27340b90cda66b913066cc3d2875751"
+      "bytes": 1927,
+      "sha256": "29af6ee612d430216767e5f228ee16b7b24fcdb5025e11702035c4f5c0ba8703"
+    },
+    "gisoo": {
+      "label": "Gisoo",
+      "url": "/assets/providers/gisoo.svg",
+      "bytes": 2809,
+      "sha256": "ceb827713dadbe26fbf8f92c6c1c3114df6dde52544a84de3439ac6a48b2f855"
     },
     "github-copilot": {
       "label": "GitHub Copilot",
@@ -415,11 +589,23 @@
       "bytes": 959,
       "sha256": "9696454235f3559a7f1af762e939c55100318db53dac7f3adebc99b3fab54084"
     },
+    "gnani": {
+      "label": "Gnani AI",
+      "url": "/assets/providers/gnani.svg",
+      "bytes": 1126,
+      "sha256": "783b6923a865ceee723978753d7aee735d7101a549c79538ab62ab234de73d89"
+    },
     "google": {
       "label": "Google",
       "url": "/assets/providers/google.svg",
       "bytes": 333,
       "sha256": "32768e91724a46b8f06c3999b491984ef7974194057cc617658635df4ea65240"
+    },
+    "google-ai-plan": {
+      "label": "Google AI Ultra plan",
+      "url": "/assets/providers/google-ai-plan.svg",
+      "bytes": 310,
+      "sha256": "089553276428b314abbc12d28a31082ea044fe3bf64de917951fbd0588ead4d7"
     },
     "google-vertex": {
       "label": "Vertex",
@@ -432,6 +618,12 @@
       "url": "/assets/providers/google-vertex-anthropic.svg",
       "bytes": 11243,
       "sha256": "525156915678d1093b96f4693c03df13cf2830005a544efaee7b42c55edc58ff"
+    },
+    "graphn": {
+      "label": "GraphN",
+      "url": "/assets/providers/graphn.svg",
+      "bytes": 1689,
+      "sha256": "797122a9e61da0bb89b98c2e257214e604924d816665e57d404007e2b128700a"
     },
     "greenpt": {
       "label": "GreenPT",
@@ -457,17 +649,47 @@
       "bytes": 5223,
       "sha256": "a1bd9d33107a0c69980d394a134377fba1150c2427c9eb1c606ca3fec2ea166f"
     },
+    "hopper": {
+      "label": "Hopper",
+      "url": "/assets/providers/hopper.svg",
+      "bytes": 307,
+      "sha256": "6d823600da8e95218aa02fe83db3a681ca991255a02f8497000fc7fdc15c62e2"
+    },
+    "hostinger-router": {
+      "label": "Hostinger Router",
+      "url": "/assets/providers/hostinger-router.svg",
+      "bytes": 763,
+      "sha256": "111f2a6ba50aa4a4dbf86aaf50a145380a88dedcc8247d68cdc57cdd0be1de6c"
+    },
     "hpc-ai": {
       "label": "HPC-AI",
       "url": "/assets/providers/hpc-ai.svg",
       "bytes": 34315,
       "sha256": "a3bc10825d537344913312a89df930bdb7cef44eaf966acc82fb9758647ac167"
     },
+    "huawei-maas": {
+      "label": "Huawei Cloud MAAS",
+      "url": "/assets/providers/huawei-maas.svg",
+      "bytes": 148,
+      "sha256": "879c664ffc23ecb4ff52eeadd0e8444b0ffe65484430071a32ddbbe14dd94462"
+    },
+    "hubris": {
+      "label": "Hubris",
+      "url": "/assets/providers/hubris.svg",
+      "bytes": 1077,
+      "sha256": "55a1ba2308ff1901d24d5026286f23aa4264bbc30f6f6a370ebe4dd07c9fe469"
+    },
     "huggingface": {
       "label": "Hugging Face",
       "url": "/assets/providers/huggingface.svg",
       "bytes": 8444,
       "sha256": "678d7de1bc3b085b9fda5d0ab5067f2ef2d68b87a0a0eb728e48da26cd93892e"
+    },
+    "humain": {
+      "label": "HUMAIN",
+      "url": "/assets/providers/humain.svg",
+      "bytes": 281,
+      "sha256": "636a1ae1adde41069a6b6e1fc25b872e72c608939542942c4013623e6a6b50b8"
     },
     "hyper": {
       "label": "Charm Hyper",
@@ -505,11 +727,41 @@
       "bytes": 254,
       "sha256": "08d7e42486009950b5b186e70b2cd7686ca52c6ba57ff597bac595525d872682"
     },
+    "inferall": {
+      "label": "InferAll",
+      "url": "/assets/providers/inferall.svg",
+      "bytes": 307,
+      "sha256": "07803b15215252b46aa119b17e6cfff1ac3c27fd804345bb848684f36c16d30d"
+    },
     "inference": {
       "label": "Inference",
       "url": "/assets/providers/inference.svg",
       "bytes": 314,
       "sha256": "dfc3c01df8beb21190bddafc23ff6d39e92c887d3a4a140d8fccb9dbfe9afbf3"
+    },
+    "inference-coop": {
+      "label": "Inference Cooperative",
+      "url": "/assets/providers/inference-coop.svg",
+      "bytes": 879,
+      "sha256": "662aaff476f3b436c7ccf2d682041794b3038ac2b4f9f9f8b7140ed290cad289"
+    },
+    "inferenceapis": {
+      "label": "Inference APIs",
+      "url": "/assets/providers/inferenceapis.svg",
+      "bytes": 873,
+      "sha256": "e92346deca381a4ab3b7ce0c8e050b1604b6bb67fea669f511d86d4eb1d826f1"
+    },
+    "inferris": {
+      "label": "Inferris",
+      "url": "/assets/providers/inferris.svg",
+      "bytes": 392,
+      "sha256": "f1d76ef48d2b05dec93e9edbaa148b63cf5ea4a3fdbfd9d9fe3c96332171b5d3"
+    },
+    "infersia": {
+      "label": "Infersia",
+      "url": "/assets/providers/infersia.svg",
+      "bytes": 1273,
+      "sha256": "f1cba3548ee3d49c34eabbf22509c05c33e4e52266cabf3ddfe94d65b55ad3cd"
     },
     "inferx": {
       "label": "InferX",
@@ -529,6 +781,12 @@
       "bytes": 645,
       "sha256": "c0e762bf720b7dcca3e887cd87a2cc5bad3d99374da67912b9eb51e13dc265d1"
     },
+    "isoquant": {
+      "label": "Isoquant",
+      "url": "/assets/providers/isoquant.svg",
+      "bytes": 175,
+      "sha256": "7bd957cd355902fc3aaeb6a7d843bee2931a70a0b043afb933e474d73101d641"
+    },
     "iteracompute": {
       "label": "IteraCompute",
       "url": "/assets/providers/iteracompute.svg",
@@ -547,6 +805,24 @@
       "bytes": 285,
       "sha256": "17f808d7f1814a06ca4314cb2e98f5496a4f580855bfcae5d386796738bfdd92"
     },
+    "joingonka": {
+      "label": "JoinGonka",
+      "url": "/assets/providers/joingonka.svg",
+      "bytes": 245,
+      "sha256": "1a44df0a329d61e7aca4595d6f2b50834d40b520d6389fc89256b727c843524b"
+    },
+    "jzstoken": {
+      "label": "JZSTOKEN",
+      "url": "/assets/providers/jzstoken.svg",
+      "bytes": 215,
+      "sha256": "a78c4a174a2dd645f28412aa1924f5df21bee506ffc7b25f6e3624e4379db1a5"
+    },
+    "keln": {
+      "label": "Keln",
+      "url": "/assets/providers/keln.svg",
+      "bytes": 302,
+      "sha256": "1b5329e1c2bf39ac32417b147b0c618cb4dff3e683d87b72a5216232d2b8b760"
+    },
     "kenari": {
       "label": "Kenari",
       "url": "/assets/providers/kenari.svg",
@@ -558,6 +834,12 @@
       "url": "/assets/providers/kilo.svg",
       "bytes": 291,
       "sha256": "8cbb6d388783dfe829d12e656cb2b15ff26ce42ecb8247bfd4f56c2221b14b11"
+    },
+    "kimchi": {
+      "label": "Kimchi Inference",
+      "url": "/assets/providers/kimchi.svg",
+      "bytes": 1413,
+      "sha256": "fa769a41c85e4fb85f648f96c4bc6a014298b124c21ea42192d523657acb9e42"
     },
     "kimi-code-plan-cn": {
       "label": "Kimi For Coding (kimi.com)",
@@ -571,11 +853,35 @@
       "bytes": 6785,
       "sha256": "23a89aaa3ed64f069381203f68967711028a3549026a808c305671f5ad09640b"
     },
+    "kitani": {
+      "label": "Kitani",
+      "url": "/assets/providers/kitani.svg",
+      "bytes": 192,
+      "sha256": "86500526d142bf625ef409e03dce176367224ae95c1e55d9f6f9feb4f36546e6"
+    },
+    "klavo": {
+      "label": "Klavo AI",
+      "url": "/assets/providers/klavo.svg",
+      "bytes": 250,
+      "sha256": "d6dc61063b54e2ee083a600833869c6fa9d9c18d846d06d2bec9342bfbd723a0"
+    },
+    "klingai": {
+      "label": "Kling AI",
+      "url": "/assets/providers/klingai.svg",
+      "bytes": 814,
+      "sha256": "0bd2ed3be5bb72184ae12cbb4bbbc179ce878b3773fa949dfe842f722c3c1d3b"
+    },
     "klokintegration": {
       "label": "klokintegration.se",
       "url": "/assets/providers/klokintegration.svg",
       "bytes": 5395,
       "sha256": "f35103831c6fdece4593f1ebb212f8ed02557947465af136e19980ac439d1255"
+    },
+    "korouter": {
+      "label": "KoRouter",
+      "url": "/assets/providers/korouter.svg",
+      "bytes": 355,
+      "sha256": "b94ebdc85d8ddac5f0647909c5adedbf6c7ddbacde214019c06fa0e28fcd0f8f"
     },
     "kosmik": {
       "label": "Kosmik Compute",
@@ -589,17 +895,23 @@
       "bytes": 279,
       "sha256": "2d3d79a2915942e386ba92441129c385c5d19790d7b148a055cb1f19bfce978b"
     },
-    "lilac": {
-      "label": "Lilac",
-      "url": "/assets/providers/lilac.svg",
-      "bytes": 1575,
-      "sha256": "95b700d53273840dcb9c18cafb4f8068a78ae8eb293335e87a07c9513e1c9642"
+    "kunavo": {
+      "label": "Kunavo",
+      "url": "/assets/providers/kunavo.svg",
+      "bytes": 310,
+      "sha256": "0ce088a39762a70f155a32967e199a427a8b75de56242464158ee161c16dadfe"
     },
     "liquid": {
-      "label": "Liquid Inference",
+      "label": "Architect Inference",
       "url": "/assets/providers/liquid.svg",
       "bytes": 232,
       "sha256": "515dd4f0d42e7fd469a99df62e44923692a96c86af6db3ccd14ae36c7dac7f62"
+    },
+    "lithosai": {
+      "label": "LithosAI",
+      "url": "/assets/providers/lithosai.svg",
+      "bytes": 501,
+      "sha256": "285ae376ed40f0f80c142341ca345b7d3c3eaf67cd438fcaac61f6acf07bd084"
     },
     "llmgateway": {
       "label": "DevPass (LLM Gateway)",
@@ -613,12 +925,6 @@
       "bytes": 1474,
       "sha256": "4a0d6855d78ea7f09240cc3da4d4efd903dd2854a5a6144b87a1a442c35db75d"
     },
-    "llmtech": {
-      "label": "LLM Tech",
-      "url": "/assets/providers/llmtech.svg",
-      "bytes": 300,
-      "sha256": "b7f12d6b3b78f0c84cc3bf406356a93f4a93961db39b5ff536fce15b3727389c"
-    },
     "llmtr": {
       "label": "LLMTR",
       "url": "/assets/providers/llmtr.svg",
@@ -630,6 +936,12 @@
       "url": "/assets/providers/lmstudio.svg",
       "bytes": 726,
       "sha256": "461acdf34bf96cb90b9767b521aefdd04ca7d40b5ccda88f0a0ffc43aaf736d4"
+    },
+    "logits": {
+      "label": "Logits",
+      "url": "/assets/providers/logits.svg",
+      "bytes": 272,
+      "sha256": "9a6ae3dde35a1700776632d8b21a7f7be5e6a81cd5543585015f29ba56ca362a"
     },
     "longcat": {
       "label": "LongCat",
@@ -649,11 +961,23 @@
       "bytes": 80010,
       "sha256": "a9d26d97ca51740169c290e00e8a91f31aa4fa61ca879474c730fe38b3eef520"
     },
+    "lyceum": {
+      "label": "Lyceum",
+      "url": "/assets/providers/lyceum.svg",
+      "bytes": 219,
+      "sha256": "99d5c5e6912392975bc6c6e544bbe6375ab360a6904381e428546a6c1134f4f6"
+    },
     "lynkr": {
       "label": "Lynkr",
       "url": "/assets/providers/lynkr.svg",
       "bytes": 173,
       "sha256": "ba07600d7c6bb63c5901f28081858f3f33e3d69578f53649f68096a368dabe7d"
+    },
+    "mallard": {
+      "label": "Mallard AI",
+      "url": "/assets/providers/mallard.svg",
+      "bytes": 976,
+      "sha256": "36719ff9529d220c58f2ddb539a433d01b50de98d8585ecef76b93bc3e0d4240"
     },
     "meganova": {
       "label": "Meganova",
@@ -666,6 +990,12 @@
       "url": "/assets/providers/melious.svg",
       "bytes": 507,
       "sha256": "f7c8c0e3cfa00a84a1587fb40f8ceb2d868ce27dae962e1f77fac77fe9343012"
+    },
+    "meragpt": {
+      "label": "meraGPT",
+      "url": "/assets/providers/meragpt.svg",
+      "bytes": 235,
+      "sha256": "b5f6d6ae0674ff0428cfb435a0cb6cf60e072ae42103968b40e5459ace163a1d"
     },
     "merge-gateway": {
       "label": "Merge Gateway",
@@ -745,6 +1075,18 @@
       "bytes": 726,
       "sha256": "1a5ada767aa3316c457f5a4b44ba98c545848cab4ebf172f5c4bdd70ec4dc3c7"
     },
+    "modular": {
+      "label": "Modular",
+      "url": "/assets/providers/modular.svg",
+      "bytes": 385,
+      "sha256": "6bae7b4bcff99b1e447238689b960258cc3da0b7e0edad1b21f5ac7f3dfbee58"
+    },
+    "moneo": {
+      "label": "Moneo",
+      "url": "/assets/providers/moneo.svg",
+      "bytes": 571,
+      "sha256": "ae29a83a40b44bb6bcdbfcc0ccb382305ec0ac174b01361c099e8289f5a06ec5"
+    },
     "moonshotai": {
       "label": "Moonshot AI",
       "url": "/assets/providers/moonshotai.svg",
@@ -811,6 +1153,18 @@
       "bytes": 6167,
       "sha256": "17c1f0f0b5d5ac3146533d497cb5246855b756eac6dc1433f81d71c9a2e16d91"
     },
+    "nodecode": {
+      "label": "Nodecode",
+      "url": "/assets/providers/nodecode.svg",
+      "bytes": 5685,
+      "sha256": "99eaa707002f8c1467adb07e7106770c120e0b4a1ad280ddf702b12e9ecee353"
+    },
+    "nokeep": {
+      "label": "nokeep",
+      "url": "/assets/providers/nokeep.svg",
+      "bytes": 764,
+      "sha256": "d1c996ca342f7fc6b85b051ae52af9f07fda80acacb0156c8f052eee01bebaa7"
+    },
     "nova": {
       "label": "Nova",
       "url": "/assets/providers/nova.svg",
@@ -828,6 +1182,18 @@
       "url": "/assets/providers/nvidia.svg",
       "bytes": 1439,
       "sha256": "9933406684df81e5fdd65e4ef28119c98d7b35f7b90a5ad6f387996c80ed81e6"
+    },
+    "oathbreaker": {
+      "label": "Oathbreaker AI",
+      "url": "/assets/providers/oathbreaker.svg",
+      "bytes": 310,
+      "sha256": "9608ccaab935c2b6a4069e9f427d6ef6d1fd13b658888735796a87f3ba8dc9b2"
+    },
+    "obscurify": {
+      "label": "Obscurify.ai",
+      "url": "/assets/providers/obscurify.svg",
+      "bytes": 7861,
+      "sha256": "710afc6385fead6074136fadfd056dc6a6b611d59f51254670219f1d5ad9efe3"
     },
     "oci": {
       "label": "OCI Generative AI",
@@ -852,6 +1218,18 @@
       "url": "/assets/providers/openai.svg",
       "bytes": 3695,
       "sha256": "a495ae1dee53ebf3eab642acb0c6e564ea23ceb7c1565c826f480cb2bf32beda"
+    },
+    "openai-chatgpt": {
+      "label": "OpenAI (Sign in with ChatGPT)",
+      "url": "/assets/providers/openai-chatgpt.svg",
+      "bytes": 3692,
+      "sha256": "3e2b2e3a1d54006d1f2327b29c7054c79c15e754efb81c4e587a0395c20a9179"
+    },
+    "openai-codex": {
+      "label": "OpenAI Codex (ChatGPT plan)",
+      "url": "/assets/providers/openai-codex.svg",
+      "bytes": 3672,
+      "sha256": "44e19672ad6d4b862e1cb9cc1ee1c932b7d6664586ed2313eccd82bd97e1b06a"
     },
     "opencode": {
       "label": "OpenCode",
@@ -889,11 +1267,23 @@
       "bytes": 3028,
       "sha256": "82c5cb3b956a3c2c772a8353b3cdf099bf96f31d9aa6cfa4e2549144740beb9e"
     },
+    "outerlabs": {
+      "label": "Outer Labs",
+      "url": "/assets/providers/outerlabs.svg",
+      "bytes": 280,
+      "sha256": "cb076cb903bfaf5ba2c27ec783f1336e3fcedbcc6e3023ab1623766e8f421a8f"
+    },
     "ovhcloud": {
       "label": "OVHcloud AI Endpoints",
       "url": "/assets/providers/ovhcloud.svg",
       "bytes": 429,
       "sha256": "d96983d0ed42a95455e9ff68a728b7f4c3ea7d491242b2105d8f797c9542d977"
+    },
+    "paraloncloud": {
+      "label": "ParalonCloud",
+      "url": "/assets/providers/paraloncloud.svg",
+      "bytes": 3570,
+      "sha256": "2e748c1059fb9ad5ee566483d5e0da21ee15f25bf7ae616a6e8f1322797bd207"
     },
     "pareto": {
       "label": "Pareto Inference",
@@ -919,6 +1309,18 @@
       "bytes": 604,
       "sha256": "2d0eb623b3fb33885f0b02de10c4078b909c7866b70a5a7bd323b7ac1aaa4d0d"
     },
+    "phala": {
+      "label": "Phala",
+      "url": "/assets/providers/phala.svg",
+      "bytes": 354,
+      "sha256": "66d85d069677f0de1589027b242c890855cd1fe26da91b1739916ccb78840e80"
+    },
+    "phase": {
+      "label": "Phase Router",
+      "url": "/assets/providers/phase.svg",
+      "bytes": 216,
+      "sha256": "b0780026850f2ff0471cdd932a83b716357b80412d94e948356848a70e16a974"
+    },
     "pioneer": {
       "label": "Pioneer",
       "url": "/assets/providers/pioneer.svg",
@@ -937,6 +1339,18 @@
       "bytes": 1863,
       "sha256": "132bbf92ec6359757642a81e972388bc83e2fe0d9a42a93ad46d94f418099d09"
     },
+    "powerspring": {
+      "label": "Powerspring",
+      "url": "/assets/providers/powerspring.svg",
+      "bytes": 632,
+      "sha256": "e00afda36d95ecf1690a9bbce8e7ae60808d2888441a8b8c77bd8a2a7048af26"
+    },
+    "primalabs": {
+      "label": "PrimaLabs",
+      "url": "/assets/providers/primalabs.svg",
+      "bytes": 238,
+      "sha256": "35f0dc7e98816bb14433e2d3c5c858833a4c5d610248088e052b460c96ff3c7a"
+    },
     "prime": {
       "label": "Prime Inference",
       "url": "/assets/providers/prime.svg",
@@ -944,10 +1358,16 @@
       "sha256": "179ee822486c6b52176950d1154a513dcf8cff7f93a6cf71aa6304e050307d6b"
     },
     "privatemode-ai": {
-      "label": "Privatemode AI",
+      "label": "Privatemode",
       "url": "/assets/providers/privatemode-ai.svg",
-      "bytes": 829,
-      "sha256": "edd35833567889573f4adaae1d47361362ada96a724098d3db18053f2c4bc4e8"
+      "bytes": 555,
+      "sha256": "8861b71905e6137f401fb7bf9622a763498cd520df0f3285e873f5659a12666d"
+    },
+    "proxystacks": {
+      "label": "ProxyStacks Relay",
+      "url": "/assets/providers/proxystacks.svg",
+      "bytes": 299,
+      "sha256": "26eb5bae3622dccbeedfbdf3952acbb97bd5b88eb0f72454cc26da507152aab7"
     },
     "qihang-ai": {
       "label": "QiHang",
@@ -967,11 +1387,23 @@
       "bytes": 1034,
       "sha256": "1879461e27731865d73fdb6af1a539a5cb0bc6453bb1e5a2ea403c1a89037d3e"
     },
+    "rayline": {
+      "label": "Rayline",
+      "url": "/assets/providers/rayline.svg",
+      "bytes": 549,
+      "sha256": "16f163e6e623ac0e11499a694960b423b8217b2a5273e077f8c8ec9d84b75ad3"
+    },
     "reflection": {
       "label": "Reflection",
       "url": "/assets/providers/reflection.svg",
       "bytes": 727,
       "sha256": "0175b1eda5a198954bd0d36f62d620f0308702c46acc24d9faec987b50816213"
+    },
+    "refuseless": {
+      "label": "Refuseless",
+      "url": "/assets/providers/refuseless.svg",
+      "bytes": 285,
+      "sha256": "7c726b94113019e4af9c411372f1c4d9f399128df803ade65a0fc9e0a53be2c7"
     },
     "regolo-ai": {
       "label": "Regolo AI",
@@ -979,17 +1411,41 @@
       "bytes": 3246,
       "sha256": "1bccfdef87c531a67ca0687ccb3a542d8873e5eae581cf2d2c654f9ff7b4b58f"
     },
+    "respan": {
+      "label": "Respan",
+      "url": "/assets/providers/respan.svg",
+      "bytes": 762,
+      "sha256": "014acbf0410b2684edb89d0bbe1778e14bac241328043326051f81959b0dc13f"
+    },
     "routing-run": {
       "label": "routing.run",
       "url": "/assets/providers/routing-run.svg",
       "bytes": 292,
       "sha256": "618ffad78e1862fd1c89cb4d6ceca802b7ad450ec60e579c6d29168e7ed6364a"
     },
+    "ruapi": {
+      "label": "RuAPI",
+      "url": "/assets/providers/ruapi.svg",
+      "bytes": 2596,
+      "sha256": "bdcc94d60d9e3ca2672926f4e6b726969f6f2f5a91a3b289a906ba86e1347475"
+    },
+    "runcrate": {
+      "label": "Runcrate",
+      "url": "/assets/providers/runcrate.svg",
+      "bytes": 328,
+      "sha256": "efb9d739905d1fcbc757eecaf2d8f324d8caacab13ea12e79100aff08eaeeb07"
+    },
     "runinfra": {
       "label": "RunInfra",
       "url": "/assets/providers/runinfra.svg",
       "bytes": 480,
       "sha256": "727c332e0f9114e36293e623113d867fa6c899f4a4dcb512dc06c15ee9905a68"
+    },
+    "sagg": {
+      "label": "SAGG",
+      "url": "/assets/providers/sagg.svg",
+      "bytes": 519,
+      "sha256": "eb09ea7bfc74515cc1df7bf05f9941a7509dd3430272979c9db515a13c74c1d9"
     },
     "salad-cloud": {
       "label": "SaladCloud AI Gateway",
@@ -1002,6 +1458,24 @@
       "url": "/assets/providers/sambanova.svg",
       "bytes": 12503,
       "sha256": "f962a30115db53c0ccd6689b975b058cee3561ad4264fd83645f9a49b987c48e"
+    },
+    "sandbase": {
+      "label": "SandBase",
+      "url": "/assets/providers/sandbase.svg",
+      "bytes": 458,
+      "sha256": "7ca2076400feeba3c5d232935561630191e5c4aa2ee8b1f40af6c26230060431"
+    },
+    "sarvam": {
+      "label": "Sarvam AI",
+      "url": "/assets/providers/sarvam.svg",
+      "bytes": 16161,
+      "sha256": "19f252eb57061d6711cd0c8490dfd103c7defad5c0b44e99027acddb4034dd4b"
+    },
+    "saygm": {
+      "label": "SayGM",
+      "url": "/assets/providers/saygm.svg",
+      "bytes": 1462,
+      "sha256": "6eaf43306f258e50ced903c2b05f924dde29c0a834e9fcc0f8807a0dc03d690c"
     },
     "scaleway": {
       "label": "Scaleway",
@@ -1045,6 +1519,18 @@
       "bytes": 2266,
       "sha256": "e69ccf15c9afeddf9c6f081a291bd60bbee80ea6130bffc0211705992ff8ecca"
     },
+    "sokkan": {
+      "label": "SOKKAN Router",
+      "url": "/assets/providers/sokkan.svg",
+      "bytes": 1026,
+      "sha256": "c5f3308dc8cabcdd0fc96e553432969ab15f11e9ae601c67991a5fd844b09c88"
+    },
+    "sparrowcodes": {
+      "label": "SparrowCodes",
+      "url": "/assets/providers/sparrowcodes.svg",
+      "bytes": 2976,
+      "sha256": "938314105a1168fa7af00ba88424a20fcc312b6a6ec23c96ed600aacd54ac152"
+    },
     "stackit": {
       "label": "STACKIT",
       "url": "/assets/providers/stackit.svg",
@@ -1056,6 +1542,12 @@
       "url": "/assets/providers/standardcompute.svg",
       "bytes": 310,
       "sha256": "bfd45022be508be22c2590957aaec7a6c768c9591b33265469cbe3ce8af9ae08"
+    },
+    "steadyrouter": {
+      "label": "SteadyRouter",
+      "url": "/assets/providers/steadyrouter.svg",
+      "bytes": 299,
+      "sha256": "9d0125f3d7d732974eb1d1d0657031b2d43f1c25a7486d802e8b693418575115"
     },
     "stepfun": {
       "label": "StepFun (China)",
@@ -1081,6 +1573,12 @@
       "bytes": 643,
       "sha256": "9615b38126d8345e4cb70a1b37cb58e2ae556aeb8ed78835ac143a9675b84741"
     },
+    "stepping-stone": {
+      "label": "stepping stone AG",
+      "url": "/assets/providers/stepping-stone.svg",
+      "bytes": 4689,
+      "sha256": "96cba204369910f20a02e005e7c2d6abc540f071603fcbfbf0675039364ee462"
+    },
     "subconscious": {
       "label": "Subconscious",
       "url": "/assets/providers/subconscious.svg",
@@ -1093,17 +1591,35 @@
       "bytes": 839,
       "sha256": "3d33d13a78826e8884b4e1898a8e6ba120ce45a6a11ffb4c06d8c873b05967bb"
     },
+    "subq": {
+      "label": "SubQ",
+      "url": "/assets/providers/subq.svg",
+      "bytes": 295,
+      "sha256": "b1d9442231c89c3b78c835dc2dea3258899a9431bc4facb2dc4d871d67747cc3"
+    },
+    "superbot-gg": {
+      "label": "superbot",
+      "url": "/assets/providers/superbot-gg.svg",
+      "bytes": 349,
+      "sha256": "b285ec71235df7b87b6931b461b7d06e6bd03c0c12cb36847c213a5e06457d3e"
+    },
+    "synthorai": {
+      "label": "Synthorai",
+      "url": "/assets/providers/synthorai.svg",
+      "bytes": 1476,
+      "sha256": "3defe73217fbc8223f4cb7d8cbb0d11949cb01439187002656a77a3974b7f57a"
+    },
     "teamorouter": {
-      "label": "TeamRouter",
+      "label": "TeamoRouter",
       "url": "/assets/providers/teamorouter.svg",
       "bytes": 1281,
       "sha256": "ca749780ae019ec8853cf58258d6a3ddc04dd41e6e99dfc4ac62292012dfb067"
     },
-    "tempr": {
-      "label": "Tempr Gateway",
-      "url": "/assets/providers/tempr.svg",
-      "bytes": 174,
-      "sha256": "560bf2f86833f22bdce2a6467066f0633e9d4c3adc5bd0a06ebf0c3a4afd0936"
+    "teapot-router": {
+      "label": "Teapot Router",
+      "url": "/assets/providers/teapot-router.svg",
+      "bytes": 781,
+      "sha256": "823636ed3a2bb1837c15714899661359f8c065f96b63683e14876b031be77655"
     },
     "tencent-coding-plan": {
       "label": "Tencent Coding Plan (China)",
@@ -1114,6 +1630,12 @@
     "tencent-token-plan": {
       "label": "Tencent Token Plan",
       "url": "/assets/providers/tencent-token-plan.svg",
+      "bytes": 2571,
+      "sha256": "88eb9638dd57e13df225f2b8e8094703abb5924810aa978c8744e635f1b7f2ed"
+    },
+    "tencent-token-plan-intl": {
+      "label": "Tencent Token Plan (International)",
+      "url": "/assets/providers/tencent-token-plan-intl.svg",
       "bytes": 2571,
       "sha256": "88eb9638dd57e13df225f2b8e8094703abb5924810aa978c8744e635f1b7f2ed"
     },
@@ -1129,11 +1651,23 @@
       "bytes": 415,
       "sha256": "f5ddaa061c226ef18b0fe01621912b327e3506654d7e0f4c2a84217fb9cd47ec"
     },
+    "tenstorrent": {
+      "label": "Tenstorrent",
+      "url": "/assets/providers/tenstorrent.svg",
+      "bytes": 385,
+      "sha256": "b40ef83cf37e00ac17b24ad9a3db2f1121ef34a425783e8722b0ab0afdfb80bf"
+    },
     "the-grid-ai": {
       "label": "The Grid AI",
       "url": "/assets/providers/the-grid-ai.svg",
       "bytes": 1060,
       "sha256": "723be418b1c309d350c69f4a8d351dc6bb2604c14d2903c60355219a0cbcbac7"
+    },
+    "therouter": {
+      "label": "TheRouter",
+      "url": "/assets/providers/therouter.svg",
+      "bytes": 462,
+      "sha256": "56119f54fe3f988cb547667dd94d2664f159e893420e5eb2c2c1d4284d7020b7"
     },
     "thinkingmachines": {
       "label": "Thinking Machines",
@@ -1147,6 +1681,12 @@
       "bytes": 242,
       "sha256": "731d1fbb296c68342587036dcc6c52ca45a44f14aa3a172c841d936f61c53802"
     },
+    "toapis": {
+      "label": "ToAPIs",
+      "url": "/assets/providers/toapis.svg",
+      "bytes": 210,
+      "sha256": "cd05e1e864bb0f2f112c4a7077e4d6682e7a2a20505856b46ca8267b4841794c"
+    },
     "togetherai": {
       "label": "Together AI",
       "url": "/assets/providers/togetherai.svg",
@@ -1159,17 +1699,59 @@
       "bytes": 196,
       "sha256": "76a9efce6ccd97456f2628515239020b119da6c8011b520cab6745de23b69323"
     },
+    "tokenharbor": {
+      "label": "Token Harbor",
+      "url": "/assets/providers/tokenharbor.svg",
+      "bytes": 1953,
+      "sha256": "fd862034090a9775a81c07d599194d7ef80d68133af7fb946326158e3d931078"
+    },
+    "tokenify": {
+      "label": "Tokenify",
+      "url": "/assets/providers/tokenify.svg",
+      "bytes": 826,
+      "sha256": "758ab9a3eb633bd3c33ac51e9817b76f6e2cde144d7c233465ebb7a8c1b997ad"
+    },
+    "tokenlab": {
+      "label": "TokenLab",
+      "url": "/assets/providers/tokenlab.svg",
+      "bytes": 160,
+      "sha256": "3747de36166ba9be889046e2708952ee7e8319eca9a005f3f9b471b513f502fc"
+    },
     "tokenrouter": {
       "label": "TokenRouter",
       "url": "/assets/providers/tokenrouter.svg",
       "bytes": 227,
       "sha256": "acfe740accf057e43cb345c8e13fa7130a30722b7092dd809179c0791d238a59"
     },
+    "tokenwatt": {
+      "label": "TokenWatt",
+      "url": "/assets/providers/tokenwatt.svg",
+      "bytes": 310,
+      "sha256": "05ce01313f6abc69d2111159803b3939ad5236357575d4d9eff8cb09bf7a75f1"
+    },
     "trustedrouter": {
       "label": "TrustedRouter",
       "url": "/assets/providers/trustedrouter.svg",
       "bytes": 264,
       "sha256": "27ed84715f0b17ed68b553425b946b11773e0c1961c1014bf3190699d1bbdb73"
+    },
+    "trustedtokens": {
+      "label": "TrustedTokens",
+      "url": "/assets/providers/trustedtokens.svg",
+      "bytes": 1203,
+      "sha256": "d705c2b98a4b254cf53f715ffb80a98809eb1a3bba77a663f2c3ac496af1d38e"
+    },
+    "turion": {
+      "label": "Turion",
+      "url": "/assets/providers/turion.svg",
+      "bytes": 4042,
+      "sha256": "b1f81ab46a451c14fb037c7389e0ae21bf73757ed6c4a519e1a2d1af8b4ba335"
+    },
+    "typesafe": {
+      "label": "TypeSafe",
+      "url": "/assets/providers/typesafe.svg",
+      "bytes": 853,
+      "sha256": "973df164df8730f6fe64b0fae60f6e168ef6936b9743c00d1cf29f68c0c4f21f"
     },
     "umans-ai": {
       "label": "Umans AI",
@@ -1183,11 +1765,35 @@
       "bytes": 2387,
       "sha256": "ebf5fe44f6f761cb14678c90a660bfc0760e89d9fb453eb9f0127c74985ac69f"
     },
+    "unbiased": {
+      "label": "Pareto by Unbiased",
+      "url": "/assets/providers/unbiased.svg",
+      "bytes": 553,
+      "sha256": "aa5e59a022a6dc516f7fb92f2bea54305f3187b6d131fe737f31c9e8ebee3a61"
+    },
+    "uncensuredai": {
+      "label": "UncensuredAI",
+      "url": "/assets/providers/uncensuredai.svg",
+      "bytes": 204,
+      "sha256": "f8aeeb4cdfb2a750bd3506218157552a9c2dfb2cce3548682cefec030370b622"
+    },
     "unorouter": {
       "label": "UnoRouter",
       "url": "/assets/providers/unorouter.svg",
       "bytes": 661,
       "sha256": "8f4586bba3d8dd42991c75a9fb98411a93bcbc840ea24a58edd3123b6433394f"
+    },
+    "unrestricted": {
+      "label": "Unrestricted",
+      "url": "/assets/providers/unrestricted.svg",
+      "bytes": 268,
+      "sha256": "523c30f1ead3f2444ce37ec8ff035255604f14e86d370503aafb9c3c7f426861"
+    },
+    "uplinkswitch": {
+      "label": "UplinkSwitch",
+      "url": "/assets/providers/uplinkswitch.svg",
+      "bytes": 602,
+      "sha256": "f24a57c64f2ad2d9c745bec3a7595381d62210f323a41b7df295119bf16c82f7"
     },
     "vancine": {
       "label": "Vancine",
@@ -1206,6 +1812,12 @@
       "url": "/assets/providers/vercel.svg",
       "bytes": 166,
       "sha256": "3b911debccdc0c8f305d2dc4ee11f6241dbf85495aaa3f366456198c36ea21d2"
+    },
+    "verda": {
+      "label": "Verda",
+      "url": "/assets/providers/verda.svg",
+      "bytes": 2043,
+      "sha256": "ac6eb957b7c3525f29122aadc5c3ff778cbd6bf858437c7fd8569b37a54ce27a"
     },
     "vispark": {
       "label": "Vispark",
@@ -1249,6 +1861,12 @@
       "bytes": 7973,
       "sha256": "a95aba11bd7864ea753022d54161d6309312754ab80e94b0cce9d4a2ff630155"
     },
+    "wally": {
+      "label": "Wally",
+      "url": "/assets/providers/wally.svg",
+      "bytes": 14324,
+      "sha256": "f337ce336562497d012391da38d6ab53249c69fd7fcc15f9b292f21b0d896929"
+    },
     "wandb": {
       "label": "CoreWeave",
       "url": "/assets/providers/wandb.svg",
@@ -1261,8 +1879,14 @@
       "bytes": 830,
       "sha256": "0508d13fa4e91f78102174f92bce9bc75e357a7a146898133ddffffe9da50716"
     },
+    "watt": {
+      "label": "Watt Cloud",
+      "url": "/assets/providers/watt.svg",
+      "bytes": 140,
+      "sha256": "c4c466d3d0bd301ea05ade6cb4c2a4287c72f572dccd0ab7b2d6f44ac8a0799f"
+    },
     "xai": {
-      "label": "xAI",
+      "label": "SpaceXSI",
       "url": "/assets/providers/xai.svg",
       "bytes": 364,
       "sha256": "ba49a4f1fa9a013612a184fb0a7c19857cf75eab051e7c03573cb05f02fe5924"
@@ -1297,6 +1921,12 @@
       "bytes": 2044,
       "sha256": "7e6b296f922dfa799acc715e82ae62ada3d6b33d04860d5f455fd6391095daae"
     },
+    "xxapi": {
+      "label": "xxapi",
+      "url": "/assets/providers/xxapi.svg",
+      "bytes": 2362,
+      "sha256": "78b74c2d8a5a091b3ce89a369218d4c0932591ac03887eb9f5dee8b63dab3ec5"
+    },
     "zai": {
       "label": "Z.AI",
       "url": "/assets/providers/zai.svg",
@@ -1327,6 +1957,12 @@
       "bytes": 2528,
       "sha256": "0c0af88d670c5a2c15c864efb620739377b249c40208693ec493c804b0a756ea"
     },
+    "zerogpu": {
+      "label": "ZeroGPU",
+      "url": "/assets/providers/zerogpu.svg",
+      "bytes": 11366,
+      "sha256": "298489e5324b2f3aa23d925bf0b00c70c25f782b4d824dd84a400cd5df194920"
+    },
     "zhipuai": {
       "label": "Zhipu AI",
       "url": "/assets/providers/zhipuai.svg",
@@ -1338,6 +1974,12 @@
       "url": "/assets/providers/zhipuai-coding-plan.svg",
       "bytes": 279,
       "sha256": "2d3d79a2915942e386ba92441129c385c5d19790d7b148a055cb1f19bfce978b"
+    },
+    "zro": {
+      "label": "Zro",
+      "url": "/assets/providers/zro.svg",
+      "bytes": 4119,
+      "sha256": "07dd92f82e29f350f5bdeb02b412a3b9320bbe818fe21e869027e3def93ed0a6"
     }
   }
 }

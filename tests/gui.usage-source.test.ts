@@ -3,14 +3,25 @@
  * snapshot without adding DTO fields: provider observation time when supplied,
  * otherwise the provider result's propagated fetch timestamp.
  */
-import { describe, expect, it } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { describe, expect, it, vi } from "vitest";
+import type { CardId, RowId } from "../src/contracts/identity.js";
 import { rowIdForEntry } from "../src/contracts/identity.js";
 import { buildProviderScopeCardId } from "../src/gui/identity.js";
 import { quotaObservationCycle } from "../src/gui/quota-observation.js";
 import { createDashboardReadSource } from "../src/gui/sources.js";
+import { updateBillingAccountLinks } from "../src/lib/billing-account-links.js";
 import type { QuotaProvider } from "../src/lib/entries.js";
 import { markQuotaResultMeasuredAt } from "../src/lib/quota-state.js";
 import { DEFAULT_CONFIG, type QuotaToastConfig } from "../src/lib/types.js";
+import {
+  openUsageStore,
+  type UsageSeriesMetadata,
+  type UsageStore,
+} from "../src/lib/usage-store.js";
 
 const BASE = Date.parse("2026-03-01T00:00:00.000Z");
 const ACCOUNTING = {
@@ -106,5 +117,71 @@ describe("quota cycle measurement identity", () => {
     const row = snapshot.providers.cards[0]?.rows[0];
     expect(row).not.toHaveProperty("resetPrecision");
     expect(row).not.toHaveProperty("basis");
+  });
+});
+
+describe("usage presentation links", () => {
+  it("reads the persisted billing links before the first quota cycle", async () => {
+    const root = await mkdtemp(join(tmpdir(), "ocq-usage-source-links-"));
+    try {
+      vi.stubEnv("XDG_STATE_HOME", root);
+      const storePath = join(root, "usage-history.sqlite");
+      const shown = `alpha:${"a".repeat(64)}` as CardId;
+      const duplicate = `alpha:${"b".repeat(64)}` as CardId;
+      const shownRow = `${shown}#named:Vibe budget|budget:percent` as RowId;
+      const duplicateRow = `${duplicate}#named:Vibe budget|budget:percent` as RowId;
+      const atMs = BASE - 60_000;
+      const series = (cardId: CardId, rowId: RowId): UsageSeriesMetadata => ({
+        rowId,
+        cardId,
+        rowKey: rowId.split("#")[1] ?? "row",
+        providerId: "alpha",
+        providerLabel: "Alpha",
+        label: "Vibe",
+        metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+        measurement: "provider-observed",
+        source: "opencode-poll",
+      });
+      const store: UsageStore = await openUsageStore(storePath);
+      try {
+        store.recordCycle({
+          collectorRunId: "run-1",
+          collectorSessionId: "session-1",
+          intervalMs: 60_000,
+          observedCards: [
+            { cardId: shown, providerId: "alpha", atMs },
+            { cardId: duplicate, providerId: "alpha", atMs },
+          ],
+          providerIds: ["alpha"],
+          samples: [
+            { series: series(shown, shownRow), remainingPercent: 57.5, measuredAtMs: atMs },
+            { series: series(duplicate, duplicateRow), remainingPercent: 57.5, measuredAtMs: atMs },
+          ],
+          interruptions: [],
+          nowMs: atMs,
+        });
+      } finally {
+        store.close();
+      }
+      await updateBillingAccountLinks(
+        () => ({ links: new Map([[duplicate, shown]]), value: undefined }),
+        join(root, "opencode", "opencode-quota-gui", "billing-account-links.json"),
+      );
+
+      const source = createDashboardReadSource({
+        client: {} as never,
+        workspaceRoot: process.cwd(),
+        loadConfig: async () => config(),
+        providers: [provider],
+        collectProviderResults: async () => [],
+        usageStorePath: storePath,
+      });
+      if (!source.usage) throw new Error("expected a usage read");
+      // No quota read at all: the first cycle has not run, so only the link knows.
+      const snapshot = await source.usage({ range: "lifetime" });
+      expect(snapshot.accounts.map((account) => account.accountKey)).toEqual([shown]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

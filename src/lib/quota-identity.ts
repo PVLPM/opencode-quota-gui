@@ -29,6 +29,17 @@ export const PROVIDER_SCOPE_IDENTITY_KEY = "provider";
 
 const CARD_HASH_DOMAIN = "ocq-card-v1";
 
+/** Prefix of the plan segment in a `|`-joined usage capacity key. */
+export const PLAN_KEY_PREFIX = "plan:";
+
+/** A usage identity key split into its plan segment and everything else. */
+export function splitPlanKey(key: string | null | undefined): { plan?: string; rest: string } {
+  const parts = key?.split("|") ?? [];
+  const plan = parts.find((part) => part.startsWith(PLAN_KEY_PREFIX));
+  const rest = parts.filter((part) => part !== plan).join("|");
+  return plan === undefined ? { rest } : { plan, rest };
+}
+
 /** The minimal provider-result fields row visibility needs. */
 export interface QuotaVisibilityProviderResult {
   readonly accounts?: readonly {

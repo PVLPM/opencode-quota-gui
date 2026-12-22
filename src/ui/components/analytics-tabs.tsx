@@ -10,7 +10,7 @@ import { formatPath } from "../routing";
  * are real links so middle-click, new-tab and history behavior stay native; the
  * range is carried into every href.
  *
- * One `FrameTabs` draws every peer row, so Analytics/Models and Quota/Usage
+ * One `FrameTabs` draws every peer row, so Analytics/Inference and Quota/Usage
  * share the same markup, gap and active underline by construction: the Native
  * panel styles `.qg-frame-tab:not(.qg-analytics-tabs)` with a full-width bottom
  * border, and a second implementation would draw an underline Analytics never
@@ -52,7 +52,7 @@ export function AnalyticsTabs(props: {
           active: () => props.active === "analytics",
         },
         {
-          label: "Models",
+          label: "Inference",
           href: () =>
             formatPath(
               { name: "models", dimension: props.modelsDimension ?? "model" },

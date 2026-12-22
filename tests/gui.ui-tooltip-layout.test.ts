@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
+import { createChartInspection, isPointerFocus } from "../src/ui/chart-inspection";
 import { placeChartTooltip } from "../src/ui/tooltip-layout";
 
 describe("chart tooltip collision bounds", () => {
@@ -28,7 +29,7 @@ describe("chart tooltip collision bounds", () => {
       top: 164,
       bounds: { left: 9, top: 122, width: 357, height: 713 },
     },
-  ])("keeps the entire tooltip inside $name", ({ left, top, bounds }) => {
+  ])("keeps the entire tooltip inside the chart, $name", ({ left, top, bounds }) => {
     const chart = { left, top, width: Math.min(1008, bounds.width - 32), height: 260 };
     for (const anchor of [0, 0.125, 0.5, 1]) {
       const result = placeChartTooltip({
@@ -38,8 +39,8 @@ describe("chart tooltip collision bounds", () => {
         anchor,
       });
       expect(result.visible).toBe(true);
-      expect(chart.top + result.top).toBeGreaterThanOrEqual(bounds.top + 8);
-      expect(chart.top + result.top + 153).toBeLessThanOrEqual(bounds.top + bounds.height - 8);
+      // One place in the chart, wherever the page is scrolled to.
+      expect(result.top).toBe((260 - 153) / 2);
       expect(chart.left + result.left).toBeGreaterThanOrEqual(bounds.left + 8);
       expect(chart.left + result.left + 240).toBeLessThanOrEqual(bounds.left + bounds.width - 8);
     }
@@ -55,7 +56,7 @@ describe("chart tooltip collision bounds", () => {
     expect(result.visible).toBe(false);
   });
 
-  it("caps overlay dimensions within a small resized inner viewport", () => {
+  it("caps the overlay width within a small resized inner viewport", () => {
     const chart = { left: 15, top: 100, width: 200, height: 220 };
     const bounds = { left: 9, top: 95, width: 180, height: 120 };
     const result = placeChartTooltip({
@@ -65,13 +66,10 @@ describe("chart tooltip collision bounds", () => {
       anchor: 1,
     });
     // Horizontal collision stays inside the visible chart/card intersection
-    // (174px); vertical collision uses the whole visible scroller (120px).
+    // (174px).
     expect(result.maxWidth).toBe(158);
-    expect(result.maxHeight).toBe(104);
     expect(chart.left + result.left).toBeGreaterThanOrEqual(bounds.left + 8);
     expect(chart.left + result.left + 158).toBeLessThanOrEqual(bounds.left + bounds.width - 8);
-    expect(chart.top + result.top).toBeGreaterThanOrEqual(bounds.top + 8);
-    expect(chart.top + result.top + 104).toBeLessThanOrEqual(bounds.top + bounds.height - 8);
   });
 
   it("keeps a tall tooltip's full content even when the plot itself is short", () => {
@@ -84,12 +82,9 @@ describe("chart tooltip collision bounds", () => {
       anchor: 0.5,
     });
     expect(result.visible).toBe(true);
-    // The plot box is 240px tall, but the overlay is not clamped to it.
-    expect(result.maxHeight).toBe(684);
-    expect(result.maxHeight).toBeGreaterThanOrEqual(430);
+    // The plot box is 240px tall: the overlay is centred over it, whole.
+    expect(result.top).toBe((240 - 430) / 2);
     expect(result.maxWidth).toBeGreaterThanOrEqual(240);
-    expect(chart.top + result.top).toBeGreaterThanOrEqual(bounds.top + 8);
-    expect(chart.top + result.top + 430).toBeLessThanOrEqual(bounds.top + bounds.height - 8);
     const styles = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
     expect(styles).toMatch(/\.qg-tooltip\s*\{[^}]*overflow:\s*hidden;/s);
     expect(styles).not.toMatch(/\.qg-tooltip\s*\{[^}]*overflow(?:-y)?:\s*(?:auto|scroll);/s);
@@ -105,34 +100,91 @@ describe("chart tooltip collision bounds", () => {
     expect(styles).toMatch(
       /\.qg-tooltip__value\s*\{[^}]*font-variant-numeric:\s*tabular-nums;[^}]*white-space:\s*nowrap;[^}]*text-align:\s*right;/s,
     );
-    // The Session panel must not clip a tooltip taller than its plot.
+    // No chart's panel may clip a tooltip taller than its plot.
     expect(styles).toMatch(
-      /\.qg-chart-shell__panel:has\(> \.qg-usage--session\)\s*\{[^}]*overflow:\s*visible;/s,
+      /\.qg-chart-shell__panel:has\(\.qg-tooltip\)\s*\{[^}]*overflow:\s*visible;/s,
     );
   });
 
-  it("centers a compact tooltip on the active point when one is given", () => {
-    const chart = { left: 100, top: 100, width: 600, height: 132 };
-    const result = placeChartTooltip({
-      chart,
-      bounds: { left: 0, top: 0, width: 800, height: 800 },
-      tooltip: { width: 150, height: 44 },
-      anchor: 0.75,
-      anchorY: 60,
-    });
-    expect(chart.top + result.top).toBe(100 + 60 - 22);
+  it("keeps one height on the chart for every point and scroll position", () => {
+    for (const top of [112, 40, -60]) {
+      for (const anchor of [0.1, 0.5, 0.9]) {
+        const result = placeChartTooltip({
+          chart: { left: 100, top, width: 600, height: 132 },
+          bounds: { left: 0, top: 0, width: 800, height: 300 },
+          tooltip: { width: 150, height: 44 },
+          anchor,
+        });
+        expect(result.top).toBe((132 - 44) / 2);
+      }
+    }
   });
 
-  it("clamps a point-anchored tooltip inside the visible scroller", () => {
-    const chart = { left: 100, top: 112, width: 600, height: 132 };
-    const result = placeChartTooltip({
-      chart,
-      bounds: { left: 0, top: 120, width: 800, height: 300 },
-      tooltip: { width: 150, height: 44 },
-      anchor: 0.1,
-      anchorY: 4,
+  it("lets a boundary event's time wrap inside a narrow tooltip", () => {
+    // The tooltip clips its overflow, so a nowrap time is cut at 244px and
+    // below; the head wraps and the time may break instead.
+    const styles = readFileSync(new URL("../src/ui/styles.css", import.meta.url), "utf8");
+    expect(styles).toMatch(/\.qg-usage-tooltip__event-head\s*\{[^}]*flex-wrap:\s*wrap;/s);
+    expect(styles).toMatch(/\.qg-usage-tooltip__event-time\s*\{[^}]*white-space:\s*normal;/s);
+    expect(styles).toMatch(/\.qg-usage-tooltip__event-time\s*\{[^}]*overflow-wrap:\s*anywhere;/s);
+  });
+
+  it("pins a tooltip that grows with its events to the chart's top", () => {
+    // The Usage readout gains a block per boundary event. A centred box would
+    // move every line as that height changed, so it stays at one top instead.
+    for (const height of [44, 120]) {
+      const result = placeChartTooltip({
+        chart: { left: 100, top: 40, width: 600, height: 132 },
+        bounds: { left: 0, top: 0, width: 800, height: 300 },
+        tooltip: { width: 150, height },
+        anchor: 0.3,
+        vertical: "top",
+      });
+      expect(result.top).toBe(8);
+    }
+    // Taller than its plot: the visible top is as high as it may start.
+    const taller = placeChartTooltip({
+      chart: { left: 100, top: 40, width: 600, height: 132 },
+      bounds: { left: 0, top: 0, width: 800, height: 300 },
+      tooltip: { width: 150, height: 200 },
+      anchor: 0.3,
+      vertical: "top",
     });
-    expect(chart.top + result.top).toBe(128);
+    expect(taller.top).toBe(0);
+  });
+
+  it("starts a pinned tooltip no higher than the visible area", () => {
+    // The chart begins above the scroller's viewport: the pin follows the
+    // visible top instead of sitting off-screen.
+    const result = placeChartTooltip({
+      chart: { left: 100, top: 100, width: 600, height: 132 },
+      bounds: { left: 0, top: 150, width: 800, height: 400 },
+      tooltip: { width: 150, height: 44 },
+      anchor: 0.3,
+      vertical: "top",
+    });
+    expect(result.top).toBe(50);
+  });
+
+  it("shifts a pinned tooltip up just enough to stay above the visible bottom", () => {
+    // It fits in the visible 100 units, but not below an 8-unit inset.
+    const shifted = placeChartTooltip({
+      chart: { left: 100, top: 100, width: 600, height: 132 },
+      bounds: { left: 0, top: 100, width: 800, height: 100 },
+      tooltip: { width: 150, height: 95 },
+      anchor: 0.3,
+      vertical: "top",
+    });
+    expect(shifted.top).toBe(5);
+    // Taller than the visible area: it starts at the visible top, never above.
+    const taller = placeChartTooltip({
+      chart: { left: 100, top: 100, width: 600, height: 132 },
+      bounds: { left: 0, top: 100, width: 800, height: 100 },
+      tooltip: { width: 150, height: 120 },
+      anchor: 0.3,
+      vertical: "top",
+    });
+    expect(taller.top).toBe(0);
   });
 
   it("places the tooltip on the opposite half of the plot", () => {
@@ -182,5 +234,34 @@ describe("chart tooltip collision bounds", () => {
     expect(result.maxWidth).toBe(144);
     expect(chart.left + result.left).toBeGreaterThanOrEqual(chart.left + 8);
     expect(chart.left + result.left + 144).toBeLessThanOrEqual(chart.left + chart.width - 8);
+  });
+});
+
+describe("chart focus", () => {
+  it("tells the focus a click leaves from the keyboard's", () => {
+    const focus = (visible: boolean) =>
+      ({
+        currentTarget: { matches: (selector: string) => selector === ":focus-visible" && visible },
+      }) as unknown as FocusEvent;
+    expect(isPointerFocus(focus(false))).toBe(true);
+    expect(isPointerFocus(focus(true))).toBe(false);
+
+    const inspection = createChartInspection();
+    inspection.inspectFocus(2, focus(false));
+    expect(inspection.active()).toBeUndefined();
+    inspection.inspectFocus(2, focus(true));
+    expect(inspection.active()).toBe(2);
+  });
+
+  it("passes the focus event in every chart that opens a tooltip on focus", () => {
+    for (const chart of ["usage", "model-usage", "session", "usage-window"]) {
+      const source = readFileSync(
+        new URL(`../src/ui/components/${chart}-chart.tsx`, import.meta.url),
+        "utf8",
+      );
+      expect(source).toMatch(
+        /onFocus=\{\(event\) =>\s*(\{\s*)?inspection\.inspectFocus\(.*, event\)/,
+      );
+    }
   });
 });

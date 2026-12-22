@@ -1,0 +1,274 @@
+import { describe, expect, it } from "vitest";
+import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
+import type { GuiData } from "../src/psychoscript/data/index.js";
+import { createDataTokens } from "../src/psychoscript/data/tokens.js";
+import { createSurfaceReads } from "../src/psychoscript/ui/state.js";
+
+/**
+ * The reads a panel and a pill share.
+ *
+ * One property is pinned here, and it is not visible from a render: a read
+ * belongs to the server that answered it. An answer that a switch overtook is
+ * dropped instead of drawn, so a server that rejects or is unreachable leaves
+ * the view reading or failed rather than showing the server it replaced.
+ *
+ * Nothing here waits on time: a settle is a promise the test resolves, and a
+ * frame is a call.
+ */
+
+type Outcome = { ok: true; data: unknown } | { ok: false; error: unknown };
+
+/** The RPC seam, with every request held open until the test settles it. */
+function createReads() {
+  const calls: { method: string; input: unknown }[] = [];
+  const held: {
+    resolve(outcome: Outcome): void;
+    reject(error: unknown): void;
+    promise: Promise<Outcome>;
+  }[] = [];
+  const reads = {
+    read(method: string, input?: unknown) {
+      calls.push({ method, input });
+      let resolve!: (outcome: Outcome) => void;
+      let reject!: (error: unknown) => void;
+      const promise = new Promise<Outcome>((settle, fail) => {
+        resolve = settle;
+        reject = fail;
+      });
+      held.push({ resolve, reject, promise });
+      return promise;
+    },
+    watch: () => Promise.resolve({ ok: true, data: { active: true } }),
+    failure: () => undefined,
+  };
+  return {
+    reads,
+    calls,
+    held,
+    countOf(method: string): number {
+      return calls.filter((call) => call.method === method).length;
+    },
+    /** Settles the `index`th request ever made, and lets its continuation run. */
+    async settle(index: number, data: unknown): Promise<void> {
+      const entry = held[index];
+      entry.resolve({ ok: true, data });
+      await entry.promise;
+      // The read's own continuation is a `.then` on that promise.
+      await Promise.resolve();
+    },
+    /**
+     * Rejects the `index`th request ever made, and lets its continuation run.
+     *
+     * The read attaches its rejection handler when it starts, so the failure is
+     * observed there; the `catch` here is only so this helper can await the same
+     * promise without throwing itself.
+     */
+    async reject(index: number, error: unknown): Promise<void> {
+      const entry = held[index];
+      entry.reject(error);
+      await entry.promise.catch(() => undefined);
+      await Promise.resolve();
+    },
+  };
+}
+
+function createRig() {
+  const tokens = createDataTokens();
+  const epoch = createServerEpoch();
+  const readHost = createReads();
+  let reconnects = 0;
+  let redraws = 0;
+  const data = {
+    tokens,
+    epoch,
+    reads: readHost.reads,
+    reconnectEpoch: () => reconnects,
+  } as unknown as GuiData;
+  const reads = createSurfaceReads(data, () => {
+    redraws += 1;
+  });
+  return {
+    tokens,
+    epoch,
+    reads,
+    readHost,
+    redraws: () => redraws,
+    bumpReconnect() {
+      reconnects += 1;
+    },
+  };
+}
+
+const QUOTA_OF_SERVER_A = { provider: "a" };
+const QUOTA_OF_SERVER_B = { provider: "b" };
+
+describe("a read across a reconnect", () => {
+  it("keeps the answer drawable but stale until a read started after the reconnect lands", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.fresh()).toBe(0);
+
+    // The stream dropped and came back: the old answer is still this server's,
+    // so it stays on screen, but it belongs to the previous generation.
+    rig.bumpReconnect();
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+    expect(quota.fresh()).toBe(0);
+
+    // A frame after the reconnect asks again, even though no topic moved. The
+    // generation is part of what the request answered.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    expect(quota.fresh()).toBe(0);
+
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_A);
+    expect(quota.fresh()).toBe(1);
+
+    // One read per generation: the frame after the answer asks for nothing.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+  });
+
+  it("starts the post-reconnect read beside one that predates it and drops the older answer", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+    expect(quota.status()).toBe("loading");
+
+    // The reconnect lands while that request is still open. It cannot clear the
+    // new generation's mark, so a frame starts the read that can.
+    rig.bumpReconnect();
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_B);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(quota.fresh()).toBe(1);
+
+    // The request from before the reconnect answers last and is not drawn.
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(quota.fresh()).toBe(1);
+  });
+});
+
+describe("a read across a server switch", () => {
+  /** Asks under the first server, then switches while the request is open. */
+  function switchWithRequestOpen() {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    expect(quota.status()).toBe("idle");
+
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(1);
+    expect(quota.status()).toBe("loading");
+
+    // The window now answers from another server: the switch bumps the token
+    // and the epoch, and the request for the old server is still in flight.
+    rig.epoch.bump();
+    rig.tokens.bumpAll();
+    expect(quota.data()).toBeUndefined();
+
+    // The next frame asks again — a request from another server never holds the
+    // read back — and the new one starts beside it.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    return { rig, quota };
+  }
+
+  it("drops an old answer that lands before the new one", async () => {
+    const { rig, quota } = switchWithRequestOpen();
+
+    // The old server finally answers. It is not this window's answer, so
+    // neither it nor a redraw of it reaches the view.
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.data()).toBeUndefined();
+    expect(quota.status()).not.toBe("ready");
+    expect(rig.redraws()).toBe(0);
+
+    // The new server's answer is the one drawn.
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_B);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(quota.status()).toBe("ready");
+    expect(rig.redraws()).toBe(1);
+  });
+
+  it("drops an old answer that lands after the new one", async () => {
+    const { rig, quota } = switchWithRequestOpen();
+
+    await rig.readHost.settle(1, QUOTA_OF_SERVER_B);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(rig.redraws()).toBe(1);
+
+    // The request the switch replaced answers late. Its settle belongs to a
+    // request this read no longer runs, so it neither draws nor redraws.
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_B);
+    expect(rig.redraws()).toBe(1);
+  });
+
+  it("says it has nothing for this server instead of drawing the previous one", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+
+    quota.ensure();
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.status()).toBe("ready");
+    expect(quota.data()).toEqual(QUOTA_OF_SERVER_A);
+
+    // Nothing has asked again yet: the previous answer is not drawable, and the
+    // read says it has nothing for this server instead of showing the other
+    // one's quota under this one's header.
+    rig.epoch.bump();
+    expect(quota.status()).toBe("idle");
+    expect(quota.data()).toBeUndefined();
+    expect(quota.failure()).toBeUndefined();
+
+    // The epoch alone is enough to ask again: the read knows its answer was
+    // another server's, so it does not wait for a token to move.
+    quota.ensure();
+    expect(rig.readHost.countOf("quota")).toBe(2);
+    expect(quota.status()).toBe("loading");
+  });
+
+  it("ignores a settle from the server the window left", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+
+    // The switch arrives while the request is open, and nothing asks again.
+    rig.epoch.bump();
+    const redraws = rig.redraws();
+
+    // The old server answers. Its settle belongs to another window, so it
+    // neither draws nor asks for a redraw: the view stays in the state that is
+    // true of the server in front of the user.
+    await rig.readHost.settle(0, QUOTA_OF_SERVER_A);
+    expect(quota.data()).toBeUndefined();
+    expect(quota.status()).toBe("idle");
+    expect(rig.redraws()).toBe(redraws);
+  });
+
+  it("reports a load that never answered as unreachable, and clears it on a switch", async () => {
+    const rig = createRig();
+    const quota = rig.reads.quota;
+    quota.ensure();
+
+    // The request rejects instead of answering: there is no quota to draw, and
+    // the view has to say why rather than stay blank.
+    await rig.readHost.reject(0, new Error("The window is gone."));
+    expect(quota.status()).toBe("failed");
+    expect(quota.failure()).toMatchObject({ kind: "unreachable" });
+    expect(quota.data()).toBeUndefined();
+    // A settle always asks for a frame, and this one carries the sentence.
+    expect(rig.redraws()).toBe(1);
+
+    // The failure belongs to the server it happened on: after a switch the view
+    // says it has nothing for this one instead of repeating the previous
+    // server's error.
+    rig.epoch.bump();
+    expect(quota.status()).toBe("idle");
+    expect(quota.failure()).toBeUndefined();
+  });
+});

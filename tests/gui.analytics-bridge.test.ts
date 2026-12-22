@@ -212,6 +212,252 @@ describe("analytics worker bridge", () => {
       vi.useRealTimers();
     }
   });
+  it("keeps a syncing worker past the idle grace and retires after the sync settles", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => worker,
+      idleRetireMs: 1_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      worker.emit("message", { type: "analytics-syncing", active: true });
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(worker.terminated).toBe(0);
+
+      // A settled (also failed) sync clears the flag and the grace restarts.
+      worker.emit("message", { type: "analytics-syncing", active: false });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+      expect(worker.terminated).toBe(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a syncing worker past the pricing-upkeep cap", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => worker,
+      idleRetireMs: 1_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      worker.emit("message", { type: "analytics-syncing", active: true });
+      worker.emit("message", { type: "analytics-upkeep", active: true });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(worker.terminated).toBe(0);
+
+      worker.emit("message", { type: "analytics-upkeep", active: false });
+      worker.emit("message", { type: "analytics-syncing", active: false });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+      expect(worker.terminated).toBe(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not drain a syncing worker when the idle grace is zero", async () => {
+    vi.useFakeTimers();
+    let worker!: FakeWorker;
+    worker = new FakeWorker((command) => {
+      if (command.kind === "init") {
+        worker.emit("message", { type: "analytics-syncing", active: true });
+      }
+      return answerEcho(command);
+    });
+    const bridge = createAnalyticsBridge({ createWorker: () => worker, logger });
+    try {
+      await bridge.init({});
+      await flushMicrotasks();
+      expect(framesOf(worker, "close")).toHaveLength(0);
+
+      worker.emit("message", { type: "analytics-syncing", active: false });
+      await flushMicrotasks();
+      expect(framesOf(worker, "close")).toHaveLength(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("retires a worker still syncing after the request budget and backs off", async () => {
+    vi.useFakeTimers();
+    let created = 0;
+    const stuck = new FakeWorker(answerEcho);
+    const healthy = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => (++created === 1 ? stuck : healthy),
+      requestTimeoutMs: 20,
+      retryBaseMs: 250,
+      idleRetireMs: 60_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      stuck.emit("message", { type: "analytics-syncing", active: true });
+      await vi.advanceTimersByTimeAsync(20);
+      expect(stuck.terminated).toBe(1);
+
+      // The capped sync counts as one unavailable worker, so the existing
+      // backoff delays the next start instead of re-reading immediately.
+      await expect(bridge.home("7d")).rejects.toMatchObject({ code: "unavailable" });
+      await vi.advanceTimersByTimeAsync(250);
+      await expect(bridge.home("7d")).resolves.toMatchObject({ marker: "home:7d" });
+      expect(created).toBe(2);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("reclaims a crashed syncing worker without a stale cap retiring its successor", async () => {
+    vi.useFakeTimers();
+    let created = 0;
+    const crashed = new FakeWorker(answerEcho);
+    const healthy = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => (++created === 1 ? crashed : healthy),
+      requestTimeoutMs: 10_000,
+      retryBaseMs: 0,
+      idleRetireMs: 1_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      crashed.emit("message", { type: "analytics-syncing", active: true });
+      crashed.emit("error", new Error("crashed"));
+      expect(crashed.terminated).toBe(1);
+
+      // The successor is ordinary idle-retirable: the crashed worker's sync
+      // state and cap timer did not leak into it.
+      await bridge.home("7d");
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+      expect(healthy.terminated).toBe(1);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(healthy.terminated).toBe(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("re-arms the sync cap when the next batch is announced", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => worker,
+      requestTimeoutMs: 1_000,
+      idleRetireMs: 60_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      worker.emit("message", { type: "analytics-syncing", active: true });
+      await vi.advanceTimersByTimeAsync(900);
+      // The engine announces the start of the next batch.
+      worker.emit("message", { type: "analytics-syncing", active: true });
+      await vi.advanceTimersByTimeAsync(900);
+      expect(worker.terminated).toBe(0);
+
+      await vi.advanceTimersByTimeAsync(101);
+      expect(worker.terminated).toBe(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("notifies subscribers once when the sync cap retires the worker", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => worker,
+      requestTimeoutMs: 1_000,
+      idleRetireMs: 60_000,
+      logger,
+    });
+    const listener = vi.fn();
+    bridge.subscribe?.(listener);
+    try {
+      await bridge.init({});
+      worker.emit("message", { type: "analytics-syncing", active: true });
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(worker.terminated).toBe(1);
+      // The terminated worker cannot send the engine's failed-batch signal, so
+      // the bridge emits one so a card waiting on the sync re-derives.
+      expect(listener).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(listener).toHaveBeenCalledTimes(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("closes a syncing worker promptly instead of waiting for the sync", async () => {
+    vi.useFakeTimers();
+    const worker = new FakeWorker((command) =>
+      command.kind === "close" ? "ignore" : answerEcho(command),
+    );
+    const bridge = createAnalyticsBridge({
+      createWorker: () => worker,
+      idleRetireMs: 60_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      worker.emit("message", { type: "analytics-syncing", active: true });
+      const closing = bridge.close();
+      // The graceful close frame waits only its own short bound, never the
+      // whole sync or the sync safety cap.
+      await vi.advanceTimersByTimeAsync(2_500);
+      await closing;
+      expect(worker.terminated).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reuses a warm worker within five minutes and retires after five idle minutes", async () => {
+    vi.useFakeTimers();
+    let created = 0;
+    const worker = new FakeWorker(answerEcho);
+    const bridge = createAnalyticsBridge({
+      createWorker: () => {
+        created += 1;
+        return worker;
+      },
+      idleRetireMs: 300_000,
+      logger,
+    });
+    try {
+      await bridge.init({});
+      await vi.advanceTimersByTimeAsync(299_000);
+      await bridge.home("7d");
+      expect(created).toBe(1);
+      expect(framesOf(worker, "init")).toHaveLength(1);
+
+      await vi.advanceTimersByTimeAsync(299_000);
+      expect(worker.terminated).toBe(0);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flushMicrotasks();
+      expect(worker.terminated).toBe(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("promotes a clicked queued range through the snapshot service without duplicate reads", async () => {
     const worker = new FakeWorker((command) => (command.kind === "home" ? "ignore" : undefined));
     const bridge = createAnalyticsBridge({ createWorker: () => worker, logger });

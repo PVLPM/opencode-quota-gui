@@ -85,6 +85,13 @@ export interface UsageActivityCoverage {
    * scheduled; freshness alone never changes an already covered interval.
    */
   stale: boolean;
+  /**
+   * A global sync that can still extend the index is pending or running. The
+   * numbers answered so far are on purpose partial, and the card marks them
+   * busy instead of naming the missing source unreadable. Absent once the sync
+   * settles, whether it completed or failed.
+   */
+  syncing?: boolean;
 }
 
 function isQueryInterval(value: unknown): value is UsageActivityQueryInterval {

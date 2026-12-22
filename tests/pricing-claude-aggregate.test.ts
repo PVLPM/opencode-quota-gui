@@ -1,4 +1,8 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../src/lib/opencode-storage.js", () => ({
   iterAssistantMessages: vi.fn(),
@@ -8,11 +12,29 @@ vi.mock("../src/lib/opencode-storage.js", () => ({
   SessionNotFoundError: class extends Error {},
 }));
 
-import { setPricingSnapshotSelection } from "../src/lib/modelsdev-pricing.js";
+import {
+  __resetPricingSnapshotForTests,
+  setPricingSnapshotSelection,
+} from "../src/lib/modelsdev-pricing.js";
 import * as storage from "../src/lib/opencode-storage.js";
 import { aggregateUsage, priceTokenBuckets } from "../src/lib/quota-stats.js";
 
-beforeEach(() => setPricingSnapshotSelection("bundled"));
+const TEMP_ROOTS: string[] = [];
+
+beforeEach(async () => {
+  const root = await mkdtemp(join(tmpdir(), "opencode-quota-claude-aggregate-"));
+  TEMP_ROOTS.push(root);
+  vi.stubEnv("XDG_CACHE_HOME", join(root, "cache"));
+  setPricingSnapshotSelection("bundled");
+});
+
+afterEach(async () => {
+  __resetPricingSnapshotForTests();
+  vi.unstubAllEnvs();
+  for (const root of TEMP_ROOTS.splice(0)) {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 it("keeps source identities and every token component consistent across aggregate views", async () => {
   const tokens = { input: 1000, output: 2000, reasoning: 300, cache_read: 4000, cache_write: 5000 };

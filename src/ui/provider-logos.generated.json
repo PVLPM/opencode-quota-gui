@@ -1,6 +1,6 @@
 {
   "source": "models.dev",
-  "revision": "30a8b13a5a5507979ddbf8d339c7746cf7e4f442",
+  "revision": "8cab8af18a0ca523c1b913a1ad78875e6a3178b8",
   "logos": {
     "302ai": {
       "label": "302.AI",
@@ -10,6 +10,10 @@
       "label": "Abacus",
       "url": "/assets/providers/abacus.svg"
     },
+    "abliteratedllm": {
+      "label": "AbliteratedLLM",
+      "url": "/assets/providers/abliteratedllm.svg"
+    },
     "abliteration-ai": {
       "label": "abliteration.ai",
       "url": "/assets/providers/abliteration-ai.svg"
@@ -17,6 +21,14 @@
     "above": {
       "label": "above.dev",
       "url": "/assets/providers/above.svg"
+    },
+    "adaption": {
+      "label": "Adaption",
+      "url": "/assets/providers/adaption.svg"
+    },
+    "adzuki": {
+      "label": "Adzuki AI",
+      "url": "/assets/providers/adzuki.svg"
     },
     "agentrouter": {
       "label": "AgentRouter",
@@ -30,13 +42,13 @@
       "label": "AI-ROUTER",
       "url": "/assets/providers/ai-router.svg"
     },
-    "ai21": {
-      "label": "AI21 Labs",
-      "url": "/assets/providers/ai21.svg"
-    },
     "aiand": {
       "label": "ai&",
       "url": "/assets/providers/aiand.svg"
+    },
+    "aigrow": {
+      "label": "AIGROW",
+      "url": "/assets/providers/aigrow.svg"
     },
     "aihubmix": {
       "label": "AIHubMix",
@@ -49,6 +61,14 @@
     "ainetcafe": {
       "label": "ainetcafe",
       "url": "/assets/providers/ainetcafe.svg"
+    },
+    "aipg": {
+      "label": "AI Power Grid",
+      "url": "/assets/providers/aipg.svg"
+    },
+    "aistupidlevel": {
+      "label": "AI Stupid Level",
+      "url": "/assets/providers/aistupidlevel.svg"
     },
     "aixy": {
       "label": "Aixy",
@@ -78,6 +98,10 @@
       "label": "Alibaba Token Plan",
       "url": "/assets/providers/alibaba-token-plan.svg"
     },
+    "alibaba-token-plan-cn": {
+      "label": "Alibaba Token Plan (China)",
+      "url": "/assets/providers/alibaba-token-plan-cn.svg"
+    },
     "amazon-bedrock": {
       "label": "Amazon Bedrock",
       "url": "/assets/providers/amazon-bedrock.svg"
@@ -87,8 +111,16 @@
       "url": "/assets/providers/ambient.svg"
     },
     "amd": {
-      "label": "AMD",
+      "label": "AMD Token Factory (China)",
       "url": "/assets/providers/amd.svg"
+    },
+    "amd-tokenlab": {
+      "label": "AMD Token Lab (Global)",
+      "url": "/assets/providers/amd-tokenlab.svg"
+    },
+    "anonrouter": {
+      "label": "AnonRouter",
+      "url": "/assets/providers/anonrouter.svg"
     },
     "anthropic": {
       "label": "Anthropic",
@@ -98,6 +130,10 @@
       "label": "AnyAPI",
       "url": "/assets/providers/anyapi.svg"
     },
+    "apiko": {
+      "label": "APIKO",
+      "url": "/assets/providers/apiko.svg"
+    },
     "arcee": {
       "label": "Arcee",
       "url": "/assets/providers/arcee.svg"
@@ -106,9 +142,17 @@
       "label": "Atomic Chat",
       "url": "/assets/providers/atomic-chat.svg"
     },
+    "augure": {
+      "label": "Augure",
+      "url": "/assets/providers/augure.svg"
+    },
     "auriko": {
       "label": "Auriko",
       "url": "/assets/providers/auriko.svg"
+    },
+    "autarcho": {
+      "label": "Autarcho",
+      "url": "/assets/providers/autarcho.svg"
     },
     "azure": {
       "label": "Azure",
@@ -146,17 +190,45 @@
       "label": "Boundless",
       "url": "/assets/providers/boundless.svg"
     },
+    "bumo": {
+      "label": "Bumo Router",
+      "url": "/assets/providers/bumo.svg"
+    },
+    "butler": {
+      "label": "Butler",
+      "url": "/assets/providers/butler.svg"
+    },
+    "byteplus": {
+      "label": "BytePlus ModelArk",
+      "url": "/assets/providers/byteplus.svg"
+    },
+    "cedarllm": {
+      "label": "CedarLLM",
+      "url": "/assets/providers/cedarllm.svg"
+    },
     "cerebras": {
       "label": "Cerebras",
       "url": "/assets/providers/cerebras.svg"
     },
-    "clarifai": {
-      "label": "Clarifai",
-      "url": "/assets/providers/clarifai.svg"
+    "cheapaimodel": {
+      "label": "cheapaimodel",
+      "url": "/assets/providers/cheapaimodel.svg"
+    },
+    "cheapest-token": {
+      "label": "CheapestToken",
+      "url": "/assets/providers/cheapest-token.svg"
+    },
+    "cheapllm": {
+      "label": "cheapllm.shop",
+      "url": "/assets/providers/cheapllm.svg"
     },
     "claudinio": {
       "label": "Claudinio",
       "url": "/assets/providers/claudinio.svg"
+    },
+    "cloudcode": {
+      "label": "CloudCode.ONE",
+      "url": "/assets/providers/cloudcode.svg"
     },
     "cloudferro-sherlock": {
       "label": "CloudFerro Sherlock",
@@ -178,6 +250,14 @@
       "label": "CommandCode",
       "url": "/assets/providers/commandcode.svg"
     },
+    "concentrate": {
+      "label": "Concentrate",
+      "url": "/assets/providers/concentrate.svg"
+    },
+    "confidential-ai": {
+      "label": "Confidential AI",
+      "url": "/assets/providers/confidential-ai.svg"
+    },
     "coralbricks": {
       "label": "CoralBricks",
       "url": "/assets/providers/coralbricks.svg"
@@ -198,6 +278,10 @@
       "label": "Databricks",
       "url": "/assets/providers/databricks.svg"
     },
+    "decisionmodels": {
+      "label": "Decision Models",
+      "url": "/assets/providers/decisionmodels.svg"
+    },
     "deepinfra": {
       "label": "Deep Infra",
       "url": "/assets/providers/deepinfra.svg"
@@ -213,6 +297,14 @@
     "dinference": {
       "label": "DInference",
       "url": "/assets/providers/dinference.svg"
+    },
+    "dothoosh": {
+      "label": "DotHoosh",
+      "url": "/assets/providers/dothoosh.svg"
+    },
+    "doubleword": {
+      "label": "Doubleword",
+      "url": "/assets/providers/doubleword.svg"
     },
     "drun": {
       "label": "D.Run (China)",
@@ -230,6 +322,10 @@
       "label": "Eden AI",
       "url": "/assets/providers/edenai.svg"
     },
+    "elevenlabs": {
+      "label": "ElevenLabs",
+      "url": "/assets/providers/elevenlabs.svg"
+    },
     "empiriolabs": {
       "label": "EmpirioLabs AI",
       "url": "/assets/providers/empiriolabs.svg"
@@ -238,25 +334,41 @@
       "label": "engy",
       "url": "/assets/providers/engy.svg"
     },
+    "entrim": {
+      "label": "Entrim",
+      "url": "/assets/providers/entrim.svg"
+    },
     "evroc": {
       "label": "evroc",
       "url": "/assets/providers/evroc.svg"
+    },
+    "ezkielyna": {
+      "label": "Ezkielyna",
+      "url": "/assets/providers/ezkielyna.svg"
     },
     "fastrouter": {
       "label": "FastRouter",
       "url": "/assets/providers/fastrouter.svg"
     },
+    "fiftyx": {
+      "label": "50X",
+      "url": "/assets/providers/fiftyx.svg"
+    },
     "fireworks-ai": {
       "label": "Fireworks AI",
       "url": "/assets/providers/fireworks-ai.svg"
     },
-    "fluence": {
-      "label": "Fluence",
-      "url": "/assets/providers/fluence.svg"
+    "fortytwo": {
+      "label": "Fortytwo",
+      "url": "/assets/providers/fortytwo.svg"
     },
     "freemodel": {
       "label": "FreeModel",
       "url": "/assets/providers/freemodel.svg"
+    },
+    "frequency": {
+      "label": "Frequency",
+      "url": "/assets/providers/frequency.svg"
     },
     "friendli": {
       "label": "Friendli",
@@ -266,6 +378,10 @@
       "label": "FrogBot",
       "url": "/assets/providers/frogbot.svg"
     },
+    "gisoo": {
+      "label": "Gisoo",
+      "url": "/assets/providers/gisoo.svg"
+    },
     "github-copilot": {
       "label": "GitHub Copilot",
       "url": "/assets/providers/github-copilot.svg"
@@ -274,9 +390,17 @@
       "label": "GitLab Duo",
       "url": "/assets/providers/gitlab.svg"
     },
+    "gnani": {
+      "label": "Gnani AI",
+      "url": "/assets/providers/gnani.svg"
+    },
     "google": {
       "label": "Google",
       "url": "/assets/providers/google.svg"
+    },
+    "google-ai-plan": {
+      "label": "Google AI Ultra plan",
+      "url": "/assets/providers/google-ai-plan.svg"
     },
     "google-vertex": {
       "label": "Vertex",
@@ -285,6 +409,10 @@
     "google-vertex-anthropic": {
       "label": "Vertex (Anthropic)",
       "url": "/assets/providers/google-vertex-anthropic.svg"
+    },
+    "graphn": {
+      "label": "GraphN",
+      "url": "/assets/providers/graphn.svg"
     },
     "greenpt": {
       "label": "GreenPT",
@@ -302,13 +430,33 @@
       "label": "Hetzner",
       "url": "/assets/providers/hetzner.svg"
     },
+    "hopper": {
+      "label": "Hopper",
+      "url": "/assets/providers/hopper.svg"
+    },
+    "hostinger-router": {
+      "label": "Hostinger Router",
+      "url": "/assets/providers/hostinger-router.svg"
+    },
     "hpc-ai": {
       "label": "HPC-AI",
       "url": "/assets/providers/hpc-ai.svg"
     },
+    "huawei-maas": {
+      "label": "Huawei Cloud MAAS",
+      "url": "/assets/providers/huawei-maas.svg"
+    },
+    "hubris": {
+      "label": "Hubris",
+      "url": "/assets/providers/hubris.svg"
+    },
     "huggingface": {
       "label": "Hugging Face",
       "url": "/assets/providers/huggingface.svg"
+    },
+    "humain": {
+      "label": "HUMAIN",
+      "url": "/assets/providers/humain.svg"
     },
     "hyper": {
       "label": "Charm Hyper",
@@ -334,9 +482,29 @@
       "label": "Infer by Flow7",
       "url": "/assets/providers/infer.svg"
     },
+    "inferall": {
+      "label": "InferAll",
+      "url": "/assets/providers/inferall.svg"
+    },
     "inference": {
       "label": "Inference",
       "url": "/assets/providers/inference.svg"
+    },
+    "inference-coop": {
+      "label": "Inference Cooperative",
+      "url": "/assets/providers/inference-coop.svg"
+    },
+    "inferenceapis": {
+      "label": "Inference APIs",
+      "url": "/assets/providers/inferenceapis.svg"
+    },
+    "inferris": {
+      "label": "Inferris",
+      "url": "/assets/providers/inferris.svg"
+    },
+    "infersia": {
+      "label": "Infersia",
+      "url": "/assets/providers/infersia.svg"
     },
     "inferx": {
       "label": "InferX",
@@ -350,6 +518,10 @@
       "label": "IO.NET",
       "url": "/assets/providers/io-net.svg"
     },
+    "isoquant": {
+      "label": "Isoquant",
+      "url": "/assets/providers/isoquant.svg"
+    },
     "iteracompute": {
       "label": "IteraCompute",
       "url": "/assets/providers/iteracompute.svg"
@@ -362,6 +534,18 @@
       "label": "Jiekou.AI",
       "url": "/assets/providers/jiekou.svg"
     },
+    "joingonka": {
+      "label": "JoinGonka",
+      "url": "/assets/providers/joingonka.svg"
+    },
+    "jzstoken": {
+      "label": "JZSTOKEN",
+      "url": "/assets/providers/jzstoken.svg"
+    },
+    "keln": {
+      "label": "Keln",
+      "url": "/assets/providers/keln.svg"
+    },
     "kenari": {
       "label": "Kenari",
       "url": "/assets/providers/kenari.svg"
@@ -369,6 +553,10 @@
     "kilo": {
       "label": "Kilo Gateway",
       "url": "/assets/providers/kilo.svg"
+    },
+    "kimchi": {
+      "label": "Kimchi Inference",
+      "url": "/assets/providers/kimchi.svg"
     },
     "kimi-code-plan-cn": {
       "label": "Kimi For Coding (kimi.com)",
@@ -378,9 +566,25 @@
       "label": "Kimi For Coding (kimi.ai)",
       "url": "/assets/providers/kimi-code-plan-global.svg"
     },
+    "kitani": {
+      "label": "Kitani",
+      "url": "/assets/providers/kitani.svg"
+    },
+    "klavo": {
+      "label": "Klavo AI",
+      "url": "/assets/providers/klavo.svg"
+    },
+    "klingai": {
+      "label": "Kling AI",
+      "url": "/assets/providers/klingai.svg"
+    },
     "klokintegration": {
       "label": "klokintegration.se",
       "url": "/assets/providers/klokintegration.svg"
+    },
+    "korouter": {
+      "label": "KoRouter",
+      "url": "/assets/providers/korouter.svg"
     },
     "kosmik": {
       "label": "Kosmik Compute",
@@ -390,13 +594,17 @@
       "label": "KUAE Cloud Coding Plan",
       "url": "/assets/providers/kuae-cloud-coding-plan.svg"
     },
-    "lilac": {
-      "label": "Lilac",
-      "url": "/assets/providers/lilac.svg"
+    "kunavo": {
+      "label": "Kunavo",
+      "url": "/assets/providers/kunavo.svg"
     },
     "liquid": {
-      "label": "Liquid Inference",
+      "label": "Architect Inference",
       "url": "/assets/providers/liquid.svg"
+    },
+    "lithosai": {
+      "label": "LithosAI",
+      "url": "/assets/providers/lithosai.svg"
     },
     "llmgateway": {
       "label": "DevPass (LLM Gateway)",
@@ -406,10 +614,6 @@
       "label": "LLM Gateway",
       "url": "/assets/providers/llmgateway-providers.svg"
     },
-    "llmtech": {
-      "label": "LLM Tech",
-      "url": "/assets/providers/llmtech.svg"
-    },
     "llmtr": {
       "label": "LLMTR",
       "url": "/assets/providers/llmtr.svg"
@@ -417,6 +621,10 @@
     "lmstudio": {
       "label": "LMStudio",
       "url": "/assets/providers/lmstudio.svg"
+    },
+    "logits": {
+      "label": "Logits",
+      "url": "/assets/providers/logits.svg"
     },
     "longcat": {
       "label": "LongCat",
@@ -430,9 +638,17 @@
       "label": "LucidQuery",
       "url": "/assets/providers/lucidquery.svg"
     },
+    "lyceum": {
+      "label": "Lyceum",
+      "url": "/assets/providers/lyceum.svg"
+    },
     "lynkr": {
       "label": "Lynkr",
       "url": "/assets/providers/lynkr.svg"
+    },
+    "mallard": {
+      "label": "Mallard AI",
+      "url": "/assets/providers/mallard.svg"
     },
     "meganova": {
       "label": "Meganova",
@@ -441,6 +657,10 @@
     "melious": {
       "label": "Melious",
       "url": "/assets/providers/melious.svg"
+    },
+    "meragpt": {
+      "label": "meraGPT",
+      "url": "/assets/providers/meragpt.svg"
     },
     "merge-gateway": {
       "label": "Merge Gateway",
@@ -494,6 +714,14 @@
       "label": "ModelScope",
       "url": "/assets/providers/modelscope.svg"
     },
+    "modular": {
+      "label": "Modular",
+      "url": "/assets/providers/modular.svg"
+    },
+    "moneo": {
+      "label": "Moneo",
+      "url": "/assets/providers/moneo.svg"
+    },
     "moonshotai": {
       "label": "Moonshot AI",
       "url": "/assets/providers/moonshotai.svg"
@@ -538,6 +766,14 @@
       "label": "Neuralwatt",
       "url": "/assets/providers/neuralwatt.svg"
     },
+    "nodecode": {
+      "label": "Nodecode",
+      "url": "/assets/providers/nodecode.svg"
+    },
+    "nokeep": {
+      "label": "nokeep",
+      "url": "/assets/providers/nokeep.svg"
+    },
     "nova": {
       "label": "Nova",
       "url": "/assets/providers/nova.svg"
@@ -549,6 +785,14 @@
     "nvidia": {
       "label": "Nvidia",
       "url": "/assets/providers/nvidia.svg"
+    },
+    "oathbreaker": {
+      "label": "Oathbreaker AI",
+      "url": "/assets/providers/oathbreaker.svg"
+    },
+    "obscurify": {
+      "label": "Obscurify.ai",
+      "url": "/assets/providers/obscurify.svg"
     },
     "oci": {
       "label": "OCI Generative AI",
@@ -565,6 +809,14 @@
     "openai": {
       "label": "OpenAI",
       "url": "/assets/providers/openai.svg"
+    },
+    "openai-chatgpt": {
+      "label": "OpenAI (Sign in with ChatGPT)",
+      "url": "/assets/providers/openai-chatgpt.svg"
+    },
+    "openai-codex": {
+      "label": "OpenAI Codex (ChatGPT plan)",
+      "url": "/assets/providers/openai-codex.svg"
     },
     "opencode": {
       "label": "OpenCode",
@@ -590,9 +842,17 @@
       "label": "OrcaRouter",
       "url": "/assets/providers/orcarouter.svg"
     },
+    "outerlabs": {
+      "label": "Outer Labs",
+      "url": "/assets/providers/outerlabs.svg"
+    },
     "ovhcloud": {
       "label": "OVHcloud AI Endpoints",
       "url": "/assets/providers/ovhcloud.svg"
+    },
+    "paraloncloud": {
+      "label": "ParalonCloud",
+      "url": "/assets/providers/paraloncloud.svg"
     },
     "pareto": {
       "label": "Pareto Inference",
@@ -610,6 +870,14 @@
       "label": "Perplexity Agent",
       "url": "/assets/providers/perplexity-agent.svg"
     },
+    "phala": {
+      "label": "Phala",
+      "url": "/assets/providers/phala.svg"
+    },
+    "phase": {
+      "label": "Phase Router",
+      "url": "/assets/providers/phase.svg"
+    },
     "pioneer": {
       "label": "Pioneer",
       "url": "/assets/providers/pioneer.svg"
@@ -622,13 +890,25 @@
       "label": "Poolside",
       "url": "/assets/providers/poolside.svg"
     },
+    "powerspring": {
+      "label": "Powerspring",
+      "url": "/assets/providers/powerspring.svg"
+    },
+    "primalabs": {
+      "label": "PrimaLabs",
+      "url": "/assets/providers/primalabs.svg"
+    },
     "prime": {
       "label": "Prime Inference",
       "url": "/assets/providers/prime.svg"
     },
     "privatemode-ai": {
-      "label": "Privatemode AI",
+      "label": "Privatemode",
       "url": "/assets/providers/privatemode-ai.svg"
+    },
+    "proxystacks": {
+      "label": "ProxyStacks Relay",
+      "url": "/assets/providers/proxystacks.svg"
     },
     "qihang-ai": {
       "label": "QiHang",
@@ -642,21 +922,45 @@
       "label": "QVAC",
       "url": "/assets/providers/qvac.svg"
     },
+    "rayline": {
+      "label": "Rayline",
+      "url": "/assets/providers/rayline.svg"
+    },
     "reflection": {
       "label": "Reflection",
       "url": "/assets/providers/reflection.svg"
+    },
+    "refuseless": {
+      "label": "Refuseless",
+      "url": "/assets/providers/refuseless.svg"
     },
     "regolo-ai": {
       "label": "Regolo AI",
       "url": "/assets/providers/regolo-ai.svg"
     },
+    "respan": {
+      "label": "Respan",
+      "url": "/assets/providers/respan.svg"
+    },
     "routing-run": {
       "label": "routing.run",
       "url": "/assets/providers/routing-run.svg"
     },
+    "ruapi": {
+      "label": "RuAPI",
+      "url": "/assets/providers/ruapi.svg"
+    },
+    "runcrate": {
+      "label": "Runcrate",
+      "url": "/assets/providers/runcrate.svg"
+    },
     "runinfra": {
       "label": "RunInfra",
       "url": "/assets/providers/runinfra.svg"
+    },
+    "sagg": {
+      "label": "SAGG",
+      "url": "/assets/providers/sagg.svg"
     },
     "salad-cloud": {
       "label": "SaladCloud AI Gateway",
@@ -665,6 +969,18 @@
     "sambanova": {
       "label": "SambaNova",
       "url": "/assets/providers/sambanova.svg"
+    },
+    "sandbase": {
+      "label": "SandBase",
+      "url": "/assets/providers/sandbase.svg"
+    },
+    "sarvam": {
+      "label": "Sarvam AI",
+      "url": "/assets/providers/sarvam.svg"
+    },
+    "saygm": {
+      "label": "SayGM",
+      "url": "/assets/providers/saygm.svg"
     },
     "scaleway": {
       "label": "Scaleway",
@@ -694,6 +1010,14 @@
       "label": "Snowflake Cortex",
       "url": "/assets/providers/snowflake-cortex.svg"
     },
+    "sokkan": {
+      "label": "SOKKAN Router",
+      "url": "/assets/providers/sokkan.svg"
+    },
+    "sparrowcodes": {
+      "label": "SparrowCodes",
+      "url": "/assets/providers/sparrowcodes.svg"
+    },
     "stackit": {
       "label": "STACKIT",
       "url": "/assets/providers/stackit.svg"
@@ -701,6 +1025,10 @@
     "standardcompute": {
       "label": "Standard Compute",
       "url": "/assets/providers/standardcompute.svg"
+    },
+    "steadyrouter": {
+      "label": "SteadyRouter",
+      "url": "/assets/providers/steadyrouter.svg"
     },
     "stepfun": {
       "label": "StepFun (China)",
@@ -718,6 +1046,10 @@
       "label": "StepFun Step Plan (China)",
       "url": "/assets/providers/stepfun-step-plan.svg"
     },
+    "stepping-stone": {
+      "label": "stepping stone AG",
+      "url": "/assets/providers/stepping-stone.svg"
+    },
     "subconscious": {
       "label": "Subconscious",
       "url": "/assets/providers/subconscious.svg"
@@ -726,13 +1058,25 @@
       "label": "submodel",
       "url": "/assets/providers/submodel.svg"
     },
+    "subq": {
+      "label": "SubQ",
+      "url": "/assets/providers/subq.svg"
+    },
+    "superbot-gg": {
+      "label": "superbot",
+      "url": "/assets/providers/superbot-gg.svg"
+    },
+    "synthorai": {
+      "label": "Synthorai",
+      "url": "/assets/providers/synthorai.svg"
+    },
     "teamorouter": {
-      "label": "TeamRouter",
+      "label": "TeamoRouter",
       "url": "/assets/providers/teamorouter.svg"
     },
-    "tempr": {
-      "label": "Tempr Gateway",
-      "url": "/assets/providers/tempr.svg"
+    "teapot-router": {
+      "label": "Teapot Router",
+      "url": "/assets/providers/teapot-router.svg"
     },
     "tencent-coding-plan": {
       "label": "Tencent Coding Plan (China)",
@@ -742,6 +1086,10 @@
       "label": "Tencent Token Plan",
       "url": "/assets/providers/tencent-token-plan.svg"
     },
+    "tencent-token-plan-intl": {
+      "label": "Tencent Token Plan (International)",
+      "url": "/assets/providers/tencent-token-plan-intl.svg"
+    },
     "tencent-tokenhub": {
       "label": "Tencent TokenHub",
       "url": "/assets/providers/tencent-tokenhub.svg"
@@ -750,9 +1098,17 @@
       "label": "TensorX",
       "url": "/assets/providers/tensorx.svg"
     },
+    "tenstorrent": {
+      "label": "Tenstorrent",
+      "url": "/assets/providers/tenstorrent.svg"
+    },
     "the-grid-ai": {
       "label": "The Grid AI",
       "url": "/assets/providers/the-grid-ai.svg"
+    },
+    "therouter": {
+      "label": "TheRouter",
+      "url": "/assets/providers/therouter.svg"
     },
     "thinkingmachines": {
       "label": "Thinking Machines",
@@ -762,6 +1118,10 @@
       "label": "Tinfoil",
       "url": "/assets/providers/tinfoil.svg"
     },
+    "toapis": {
+      "label": "ToAPIs",
+      "url": "/assets/providers/toapis.svg"
+    },
     "togetherai": {
       "label": "Together AI",
       "url": "/assets/providers/togetherai.svg"
@@ -770,13 +1130,41 @@
       "label": "TokenGo",
       "url": "/assets/providers/tokengo.svg"
     },
+    "tokenharbor": {
+      "label": "Token Harbor",
+      "url": "/assets/providers/tokenharbor.svg"
+    },
+    "tokenify": {
+      "label": "Tokenify",
+      "url": "/assets/providers/tokenify.svg"
+    },
+    "tokenlab": {
+      "label": "TokenLab",
+      "url": "/assets/providers/tokenlab.svg"
+    },
     "tokenrouter": {
       "label": "TokenRouter",
       "url": "/assets/providers/tokenrouter.svg"
     },
+    "tokenwatt": {
+      "label": "TokenWatt",
+      "url": "/assets/providers/tokenwatt.svg"
+    },
     "trustedrouter": {
       "label": "TrustedRouter",
       "url": "/assets/providers/trustedrouter.svg"
+    },
+    "trustedtokens": {
+      "label": "TrustedTokens",
+      "url": "/assets/providers/trustedtokens.svg"
+    },
+    "turion": {
+      "label": "Turion",
+      "url": "/assets/providers/turion.svg"
+    },
+    "typesafe": {
+      "label": "TypeSafe",
+      "url": "/assets/providers/typesafe.svg"
     },
     "umans-ai": {
       "label": "Umans AI",
@@ -786,9 +1174,25 @@
       "label": "Umans AI Coding Plan",
       "url": "/assets/providers/umans-ai-coding-plan.svg"
     },
+    "unbiased": {
+      "label": "Pareto by Unbiased",
+      "url": "/assets/providers/unbiased.svg"
+    },
+    "uncensuredai": {
+      "label": "UncensuredAI",
+      "url": "/assets/providers/uncensuredai.svg"
+    },
     "unorouter": {
       "label": "UnoRouter",
       "url": "/assets/providers/unorouter.svg"
+    },
+    "unrestricted": {
+      "label": "Unrestricted",
+      "url": "/assets/providers/unrestricted.svg"
+    },
+    "uplinkswitch": {
+      "label": "UplinkSwitch",
+      "url": "/assets/providers/uplinkswitch.svg"
     },
     "vancine": {
       "label": "Vancine",
@@ -801,6 +1205,10 @@
     "vercel": {
       "label": "Vercel AI Gateway",
       "url": "/assets/providers/vercel.svg"
+    },
+    "verda": {
+      "label": "Verda",
+      "url": "/assets/providers/verda.svg"
     },
     "vispark": {
       "label": "Vispark",
@@ -830,6 +1238,10 @@
       "label": "Wallaby",
       "url": "/assets/providers/wallaby.svg"
     },
+    "wally": {
+      "label": "Wally",
+      "url": "/assets/providers/wally.svg"
+    },
     "wandb": {
       "label": "CoreWeave",
       "url": "/assets/providers/wandb.svg"
@@ -838,8 +1250,12 @@
       "label": "watsonx.ai",
       "url": "/assets/providers/watsonx.svg"
     },
+    "watt": {
+      "label": "Watt Cloud",
+      "url": "/assets/providers/watt.svg"
+    },
     "xai": {
-      "label": "xAI",
+      "label": "SpaceXSI",
       "url": "/assets/providers/xai.svg"
     },
     "xiaomi": {
@@ -862,6 +1278,10 @@
       "label": "Xpersona",
       "url": "/assets/providers/xpersona.svg"
     },
+    "xxapi": {
+      "label": "xxapi",
+      "url": "/assets/providers/xxapi.svg"
+    },
     "zai": {
       "label": "Z.AI",
       "url": "/assets/providers/zai.svg"
@@ -882,6 +1302,10 @@
       "label": "ZenMux",
       "url": "/assets/providers/zenmux.svg"
     },
+    "zerogpu": {
+      "label": "ZeroGPU",
+      "url": "/assets/providers/zerogpu.svg"
+    },
     "zhipuai": {
       "label": "Zhipu AI",
       "url": "/assets/providers/zhipuai.svg"
@@ -889,6 +1313,10 @@
     "zhipuai-coding-plan": {
       "label": "Zhipu AI Coding Plan",
       "url": "/assets/providers/zhipuai-coding-plan.svg"
+    },
+    "zro": {
+      "label": "Zro",
+      "url": "/assets/providers/zro.svg"
     }
   }
 }

@@ -39,6 +39,7 @@ import {
   priceUsageRow,
   type UsageCostAccumulator,
 } from "../lib/usage-pricing.js";
+import { utcOffsetTable } from "./time-zone.js";
 
 /**
  * Pure, in-memory GUI analytics over the raw P1 reads (design spec §6,
@@ -538,6 +539,18 @@ function bucketIndexFor(buckets: readonly RangeBucketBoundary[], timestampMs: nu
   return -1;
 }
 
+/**
+ * Every instant a usage answer labels: each bucket opens and closes with one, and
+ * the client dates both — the end of the last bucket is the Home poll time.
+ */
+function bucketInstants(buckets: readonly RangeBucketBoundary[]): number[] {
+  const instants: number[] = [];
+  for (const bucket of buckets) {
+    instants.push(bucket.startMs, bucket.endMs);
+  }
+  return instants;
+}
+
 function buildUsage(
   range: RangeKey,
   nowMs: number,
@@ -559,16 +572,20 @@ function buildUsage(
     if (index >= 0) addRawStep(bucketAccumulators[index]!, step.row, pricingCache);
   }
 
+  const buckets = boundaries.map((boundary, index) => ({
+    startMs: boundary.startMs,
+    endMs: boundary.endMs,
+    tokens: finalizeUsageCost(bucketAccumulators[index]!),
+  }));
+
   return {
     range,
     window,
     bucketUnit: rangeBucketUnit(range),
     timeZone,
-    buckets: boundaries.map((boundary, index) => ({
-      startMs: boundary.startMs,
-      endMs: boundary.endMs,
-      tokens: finalizeUsageCost(bucketAccumulators[index]!),
-    })),
+    // Every boundary is a label the client formats, so the table covers them all.
+    utcOffsets: utcOffsetTable(bucketInstants(buckets), timeZone),
+    buckets,
     totals: finalizeUsageCost(totals),
     stepCount: steps.length,
     sessionCount: sessionIds.size,
@@ -1088,10 +1105,19 @@ function buildSessionSnapshot(
       .map(messagePositionMs),
   ].sort((a, b) => a - b);
 
+  // Every instant this answer dates, so the table covers each label it drives.
+  const datedInstants = [...unobservedAtMs];
+  for (const step of steps) {
+    datedInstants.push(step.atMs);
+    if (step.createdAtMs !== undefined) datedInstants.push(step.createdAtMs);
+  }
+  for (const marker of compactionMarkers) datedInstants.push(marker.atMs);
+
   return {
     ...(unobservedAtMs.length > 0 ? { unobservedAtMs } : {}),
     focusSessionId: sessionId,
     timeZone,
+    utcOffsets: utcOffsetTable(datedInstants, timeZone),
     projectId: focusProjectId,
     projectName: focusProjectName,
     breadcrumbs,

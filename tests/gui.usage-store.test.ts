@@ -18,6 +18,7 @@ import {
   markQuotaObservationCycle,
   markQuotaObservationLive,
 } from "../src/gui/quota-observation.js";
+import { buildUsageWindowSeries, usagePointsFromRuns } from "../src/gui/usage-intervals.js";
 import { createUsageRecorder } from "../src/gui/usage-recorder.js";
 import { openOpenCodeSqliteReadOnly } from "../src/lib/opencode-sqlite.js";
 import {
@@ -27,6 +28,7 @@ import {
   type UsageCycleSample,
   type UsageSeriesInfo,
   type UsageStore,
+  type UsageStoredRun,
 } from "../src/lib/usage-store.js";
 
 const BASE = Date.parse("2026-02-01T00:00:00.000Z");
@@ -1850,5 +1852,80 @@ describe("usage recorder: store recovery and lock carry-over", () => {
     expect(recorded).toHaveLength(0);
     expect(logs.some((line) => line.includes("carry-over-handoff"))).toBe(true);
     await recorder.close();
+  });
+});
+
+describe("usage store: latest epoch with a plan that is not always observed", () => {
+  const A = "limit:100:requests|plan:a";
+  const B = "limit:100:requests|plan:b";
+  const NONE = "limit:100:requests";
+  type Reading = [capacityKey: string | undefined, resetAtMs?: number];
+
+  /** One run per reading, a minute apart and one point lower each time. */
+  async function epochs(readings: readonly Reading[]) {
+    const db = await store();
+    readings.forEach(([capacityKey, resetAtMs], index) => {
+      const overrides: Partial<UsageCycleSample> = {};
+      if (capacityKey !== undefined) overrides.capacityKey = capacityKey;
+      if (resetAtMs !== undefined) overrides.resetAtMs = resetAtMs;
+      db.recordCycle(
+        observation([sample(ROW_A, BASE + index * MINUTE, 90 - index, overrides)], {
+          collectorRunId: `run-${index}`,
+        }),
+      );
+    });
+    const latest = db.queryLatestEpochs();
+    const view = (runs: UsageStoredRun[]) =>
+      buildUsageWindowSeries(
+        {
+          rowId: ROW_A as RowId,
+          label: "Quota",
+          measurement: "provider-observed",
+          points: usagePointsFromRuns(runs),
+        },
+        { range: "current", nowMs: BASE + 20 * MINUTE },
+      );
+    const starts = (runs: UsageStoredRun[]) =>
+      view(runs).points.map((item) => (item.startMs - BASE) / MINUTE);
+    const viaStore = [...latest.preceding, ...latest.runs];
+    const all = runsOf(db, ROW_A);
+    return {
+      epoch: latest.runs.map((run) => (run.firstAtMs - BASE) / MINUTE),
+      layers: { points: starts(viaStore), axis: view(viaStore).axis },
+      full: { points: starts(all), axis: view(all).axis },
+    };
+  }
+
+  it.each<[string, Reading[], number[]]>([
+    ["a lost and returned plan", [[A], [NONE], [A], [NONE]], [0, 1, 2, 3]],
+    ["a change across a gap", [[A], [A], [NONE], [B], [NONE], [B]], [3, 4, 5]],
+    ["a change just before a later gap", [[A], [NONE], [B], [NONE], [B]], [2, 3, 4]],
+    ["a plan first observed late", [[undefined], [undefined], ["plan:a"]], [0, 1, 2]],
+    ["a limit change while the plan is missing", [[A], ["limit:2:requests"]], [1]],
+    [
+      "a reset inside the gap before a change",
+      [
+        [A, BASE + 2 * MINUTE],
+        [NONE, BASE + 2 * MINUTE],
+        [NONE, BASE + 30 * MINUTE],
+        [NONE, BASE + 30 * MINUTE],
+        [B, BASE + 30 * MINUTE],
+      ],
+      [4],
+    ],
+    [
+      "a reset at the first reading of a new plan",
+      [
+        [A, BASE + 2 * MINUTE],
+        [NONE, BASE + 2 * MINUTE],
+        [B, BASE + 30 * MINUTE],
+      ],
+      [2],
+    ],
+  ])("agrees with the derivation on %s", async (_name, readings, expected) => {
+    const result = await epochs(readings);
+    expect(result.epoch).toEqual(expected);
+    expect(result.layers.points).toEqual(expected);
+    expect(result.layers).toEqual(result.full);
   });
 });

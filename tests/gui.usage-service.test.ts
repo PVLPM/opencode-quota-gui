@@ -13,9 +13,11 @@ import type {
   CostedTokens,
   ProviderCard,
   QuotaCardRow,
+  UtcOffsetSpan,
 } from "../src/contracts/dashboard.js";
 import { isUsageActivitySnapshot, isUsageSnapshot } from "../src/contracts/dto-guards.js";
 import type { RowId } from "../src/contracts/identity.js";
+import { zoneOffsetSeconds } from "../src/contracts/time-zone.js";
 import { USAGE_RANGE_KEYS } from "../src/contracts/usage.js";
 import type { UsageActivityEntry, UsageActivityQuery } from "../src/contracts/usage-activity.js";
 import {
@@ -29,10 +31,21 @@ import {
   type UsageSeriesMetadata,
   type UsageStore,
 } from "../src/lib/usage-store.js";
+import { isUsageSnapshot as isUsageSnapshotV140 } from "./fixtures/dto-guards-1.4.0.js";
 
 const BASE = Date.parse("2026-05-01T00:00:00.000Z");
 const MINUTE = 60_000;
 const at = (minutes: number): number => BASE + minutes * MINUTE;
+
+/** The offset a table claims at `ms`, read the way the window reads it. */
+function offsetAt(table: readonly UtcOffsetSpan[], ms: number): number {
+  let offset = table[0]?.offsetSeconds ?? 0;
+  for (const entry of table) {
+    if (entry.fromMs > ms) break;
+    offset = entry.offsetSeconds;
+  }
+  return offset;
+}
 
 let root: string;
 let path: string;
@@ -117,7 +130,12 @@ function card(
 function record(
   db: UsageStore,
   atMs: number,
-  items: readonly { series: UsageSeriesMetadata; remaining: number; resetAtMs?: number }[],
+  items: readonly {
+    series: UsageSeriesMetadata;
+    remaining: number;
+    resetAtMs?: number;
+    capacityKey?: string;
+  }[],
   interruptions: UsageCycleInterruption[] = [],
 ): void {
   const cards = new Map(
@@ -131,6 +149,7 @@ function record(
     remainingPercent: item.remaining,
     measuredAtMs: atMs,
     ...(item.resetAtMs !== undefined ? { resetAtMs: item.resetAtMs } : {}),
+    ...(item.capacityKey !== undefined ? { capacityKey: item.capacityKey } : {}),
   }));
   db.recordCycle({
     collectorRunId: `run-${runSequence}`,
@@ -957,6 +976,256 @@ describe("usage snapshot: imported Codex history in the OpenAI card", () => {
   });
 });
 
+describe("usage snapshot: current hides windows the live plan no longer reports", () => {
+  const CARD = "anthropic:aaaaaa";
+  const fiveHourMetric: AccountingMetric = { kind: "window", window: "five_hour" };
+  const weekMetric: AccountingMetric = { kind: "window", window: "week" };
+  const fiveHour = series(CARD, "window:five_hour|quota:percent", { label: "5h" });
+  const week = series(CARD, "window:week|quota:percent", {
+    label: "Week",
+    metricJson: JSON.stringify(weekMetric),
+  });
+
+  async function history(): Promise<UsageStore> {
+    const db = await store();
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: week, remaining: 60 },
+    ]);
+    record(db, at(1), [
+      { series: fiveHour, remaining: 75 },
+      { series: week, remaining: 55 },
+    ]);
+    return db;
+  }
+
+  const fiveHourRow = () => cardRow(CARD, "window:five_hour|quota:percent", "5h", fiveHourMetric);
+
+  it("hides a window the clean live card no longer reports, in current only", async () => {
+    const db = await history();
+    const live = () => [card(CARD, [fiveHourRow()])];
+
+    const current = await build(db, { now: () => at(2), latestQuotaCards: live }).usage({
+      range: "current",
+    });
+    expect(current.accounts[0]?.windows.map((window) => window.metric)).toEqual([fiveHourMetric]);
+
+    for (const range of ["24h", "7d", "30d", "lifetime"] as const) {
+      const snapshot = await build(db, { now: () => at(2), latestQuotaCards: live }).usage({
+        range,
+      });
+      expect(snapshot.accounts[0]?.windows.map((window) => window.metric)).toEqual([
+        fiveHourMetric,
+        weekMetric,
+      ]);
+    }
+  });
+
+  it("hides nothing without a clean live card", async () => {
+    const db = await history();
+    const cases: ProviderCard[] = [
+      card(CARD, [fiveHourRow()], { stale: true }),
+      card(CARD, [fiveHourRow()], { errors: [{ label: "Anthropic", message: "failed" }] }),
+      card(CARD, [fiveHourRow()], {
+        errors: [{ label: "Anthropic", message: "wait", attemptOutcome: "cooldown" }],
+      }),
+      card(CARD, [fiveHourRow()], {
+        errors: [{ label: "Anthropic", message: "filtered", kind: "intentional-filter" }],
+      }),
+      card(CARD, []),
+      // Credits alone: a balance names no window, so it says nothing about them.
+      card(CARD, [
+        {
+          rowId: `${CARD}#component:credits|balance:quantity` as RowId,
+          label: "Credits",
+          kind: "quantity",
+          resultType: "balance",
+        },
+      ]),
+      // Configured, but nothing observed yet: a status line is not a quota read.
+      card(CARD, [
+        {
+          ...fiveHourRow(),
+          rowId: `${CARD}#rate_limit:none` as RowId,
+          metric: undefined,
+          kind: "value",
+          resultType: "status",
+        },
+      ]),
+    ];
+    for (const live of cases) {
+      const snapshot = await build(db, {
+        now: () => at(2),
+        latestQuotaCards: () => [live],
+      }).usage({ range: "current" });
+      expect(snapshot.accounts[0]?.windows).toHaveLength(2);
+    }
+
+    // Before the first poll there is no live card at all: nothing is hidden.
+    const cold = await build(db, { now: () => at(2) }).usage({ range: "current" });
+    expect(cold.accounts[0]?.windows).toHaveLength(2);
+  });
+
+  it("brings the window back as soon as a live read reports it again", async () => {
+    const db = await history();
+    const absent = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: () => [card(CARD, [fiveHourRow()])],
+    }).usage({ range: "current" });
+    expect(absent.accounts[0]?.windows.map((window) => window.metric)).toEqual([fiveHourMetric]);
+
+    // The same semantic window under another observer's row-key text counts too.
+    const back = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: () => [
+        card(CARD, [
+          cardRow(CARD, "window:five_hour|rate_limit:percent", "5h", fiveHourMetric),
+          cardRow(CARD, "window:week|rate_limit:percent", "Week", weekMetric),
+        ]),
+      ],
+    }).usage({ range: "current" });
+    expect(back.accounts[0]?.windows.map((window) => window.metric)).toEqual([
+      fiveHourMetric,
+      weekMetric,
+    ]);
+  });
+
+  it("omits an account with no window left in current", async () => {
+    const db = await history();
+    const unrelated = () => [
+      card(CARD, [
+        cardRow(CARD, "window:day|quota:percent", "Day", { kind: "window", window: "day" }),
+      ]),
+    ];
+
+    const current = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: unrelated,
+    }).usage({ range: "current" });
+    expect(current.accounts).toEqual([]);
+
+    const lifetime = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: unrelated,
+    }).usage({ range: "lifetime" });
+    expect(lifetime.accounts[0]?.windows).toHaveLength(2);
+  });
+
+  describe("the OpenAI card that absorbs Codex imports", () => {
+    const OPENAI_CARD = "openai:aaaaaa";
+    const SECOND_OPENAI = "openai:bbbbbb";
+    const IMPORT_CARD = "codex-import:90eb33";
+    const namedMetric: AccountingMetric = {
+      kind: "named",
+      name: "codex-152eb009ed2505d4|primary|43200",
+    };
+    const OPENAI = { providerId: "openai", providerLabel: "OpenAI" } as const;
+    const IMPORT = {
+      providerId: "codex-import",
+      providerLabel: "OpenAI Codex (imported)",
+      source: "codex-import",
+    } as const;
+
+    const liveFiveHour = series(OPENAI_CARD, "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const importNamed = series(IMPORT_CARD, "named:codex-152eb009ed2505d4|primary|43200", {
+      ...IMPORT,
+      label: "Codex limit",
+      metricJson: JSON.stringify(namedMetric),
+    });
+    const secondNamed = series(
+      SECOND_OPENAI,
+      "named:codex-152eb009ed2505d4|primary|43200|rate_limit:percent",
+      { ...OPENAI, label: "Codex limit", metricJson: JSON.stringify(namedMetric) },
+    );
+
+    async function openAIHistory(secondLogin: boolean): Promise<UsageStore> {
+      const db = await store();
+      record(db, at(0), [{ series: importNamed, remaining: 40 }]);
+      record(db, at(1), [
+        { series: liveFiveHour, remaining: 80 },
+        ...(secondLogin ? [{ series: secondNamed, remaining: 45 }] : []),
+      ]);
+      return db;
+    }
+
+    const liveRow = () =>
+      cardRow(OPENAI_CARD, "window:five_hour|rate_limit:percent", "5h", fiveHourMetric);
+    const namedRow = () =>
+      cardRow(
+        SECOND_OPENAI,
+        "named:codex-152eb009ed2505d4|primary|43200|rate_limit:percent",
+        "Codex limit",
+        namedMetric,
+      );
+
+    async function currentMetrics(
+      db: UsageStore,
+      cards: ProviderCard[] | undefined,
+    ): Promise<(AccountingMetric | undefined)[]> {
+      const snapshot = await build(db, {
+        now: () => at(2),
+        latestQuotaCards: () => cards,
+      }).usage({ range: "current" });
+      return (snapshot.accounts[0]?.windows ?? []).map((window) => window.metric);
+    }
+
+    it("hides an import-only window only when every live OpenAI login is clean and silent", async () => {
+      const one = await openAIHistory(false);
+      expect(await currentMetrics(one, [card(OPENAI_CARD, [liveRow()], OPENAI)])).toEqual([
+        fiveHourMetric,
+      ]);
+
+      const two = await openAIHistory(true);
+      const reporting = [
+        card(OPENAI_CARD, [liveRow()], OPENAI),
+        card(SECOND_OPENAI, [namedRow()], OPENAI),
+      ];
+      // A second clean login that reports the window keeps it.
+      expect(await currentMetrics(two, reporting)).toEqual([fiveHourMetric, namedMetric]);
+      // A second login that is not clean proves nothing about the window.
+      const unclean = [card(OPENAI_CARD, [liveRow()], OPENAI), card(SECOND_OPENAI, [], OPENAI)];
+      expect(await currentMetrics(two, unclean)).toEqual([fiveHourMetric, namedMetric]);
+    });
+
+    it("hides no import-only window when no live OpenAI login exists", async () => {
+      const db = await store();
+      record(db, at(0), [{ series: importNamed, remaining: 40 }]);
+      const snapshot = await build(db, { now: () => at(2) }).usage({ range: "current" });
+      expect(snapshot.accounts[0]?.windows.map((window) => window.metric)).toEqual([namedMetric]);
+    });
+
+    it("keeps a window the live primary reports together with its imported evidence", async () => {
+      const db = await store();
+      const importFiveHour = series(IMPORT_CARD, "window:five_hour", {
+        ...IMPORT,
+        label: "5h",
+      });
+      record(db, at(0), [{ series: importFiveHour, remaining: 60 }]);
+      record(db, at(10), [
+        { series: liveFiveHour, remaining: 80 },
+        // A disagreeing imported reading at the same instant is evidence of the
+        // one window its primary keeps, never a second chart.
+        { series: importFiveHour, remaining: 40 },
+      ]);
+      record(db, at(12), [{ series: liveFiveHour, remaining: 70 }]);
+
+      const snapshot = await build(db, {
+        now: () => at(13),
+        latestQuotaCards: () => [card(OPENAI_CARD, [liveRow()], OPENAI)],
+      }).usage({ range: "current" });
+
+      // The live primary reports the window, so it stays one window: the import
+      // is merged as evidence and never becomes a chart of its own.
+      expect(snapshot.accounts[0]?.windows.map((window) => window.rowId)).toEqual([
+        liveFiveHour.rowId,
+      ]);
+    });
+  });
+});
+
 describe("usage snapshot: history availability", () => {
   it("distinguishes a fresh install from an unreadable history database", async () => {
     const fresh = await build(undefined, { path: join(root, "missing.sqlite") }).usage({
@@ -1119,6 +1388,103 @@ describe("usage snapshot: ranges and coverage", () => {
   });
 });
 
+describe("usage snapshot: the server zone's offset table", () => {
+  /** Europe/London's spring-forward: 29 March 2026, 01:00Z, +00:00 → +01:00. */
+  const SPRING_FORWARD_MS = Date.UTC(2026, 2, 29, 1, 0, 0);
+
+  it("carries two spans across a DST-crossing range, one on each side", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
+    const firstMs = Date.UTC(2026, 2, 27, 12, 0, 0);
+    const nowMs = Date.UTC(2026, 2, 30, 12, 0, 0);
+    record(db, firstMs, [{ series: fiveHour, remaining: 80 }]);
+    record(db, nowMs, [{ series: fiveHour, remaining: 60 }]);
+
+    const snapshot = await build(db, {
+      now: () => nowMs,
+      timeZone: "Europe/London",
+    }).usage({ range: "7d" });
+    const table = snapshot.utcOffsets ?? [];
+
+    expect(table.map((entry) => entry.offsetSeconds)).toEqual([0, 3600]);
+    // The transition is the exact instant the zone changed, not a probe that saw it.
+    expect(table[1]?.fromMs).toBe(SPRING_FORWARD_MS);
+    // The table starts before the range and runs past it, so no instant on any
+    // window's axis is clamped to the nearest entry.
+    expect(table[0]?.fromMs).toBeLessThan(snapshot.span?.startMs ?? firstMs);
+    expect(offsetAt(table, nowMs + 2 * 24 * 60 * MINUTE)).toBe(
+      table[table.length - 1]?.offsetSeconds,
+    );
+    for (const window of snapshot.accounts.flatMap((account) => account.windows)) {
+      for (const instant of [window.axis.startMs, window.axis.endMs]) {
+        expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, "Europe/London"));
+      }
+    }
+  });
+
+  it("covers a current axis that runs to a future reset past the table's margin", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
+    // A seven-day reset rather than one two days out: the table's own margin
+    // (`src/gui/time-zone.ts:37`) stops two days after the read and never reaches
+    // the 29 March change, so this fails if the window axes are dropped from
+    // `usageInstants`.
+    const observedMs = Date.UTC(2026, 2, 25, 12, 0, 0);
+    const resetAtMs = Date.UTC(2026, 3, 1, 12, 0, 0);
+    record(db, observedMs, [{ series: fiveHour, remaining: 70, resetAtMs }]);
+
+    const snapshot = await build(db, {
+      now: () => observedMs + 60 * MINUTE,
+      timeZone: "Europe/London",
+    }).usage({ range: "current" });
+    const table = snapshot.utcOffsets ?? [];
+    const window = snapshot.accounts[0]?.windows[0];
+
+    expect(snapshot.span).toBeUndefined();
+    // The axis is the open epoch, which ends at the provider's reset: past the
+    // transition, and inside the table rather than past its last entry.
+    expect(window?.axis).toEqual({ startMs: observedMs, endMs: resetAtMs });
+    expect(table.map((entry) => entry.offsetSeconds)).toEqual([0, 3600]);
+    for (const instant of [window?.axis.startMs, window?.axis.endMs]) {
+      if (instant === undefined) continue;
+      expect(offsetAt(table, instant)).toBe(zoneOffsetSeconds(instant, "Europe/London"));
+    }
+    // The reset itself reads BST, which the table would miss without the axis.
+    expect(offsetAt(table, resetAtMs)).toBe(3600);
+    // The fifth dated answer, and one v1.4.0's own guard must still accept with
+    // the table on it, exactly as it accepts it without the key.
+    expect(isUsageSnapshotV140(snapshot)).toBe(true);
+    const { utcOffsets, ...withoutTable } = snapshot;
+    expect(utcOffsets).toBeDefined();
+    expect(isUsageSnapshotV140(withoutTable)).toBe(true);
+  });
+
+  it("covers the whole lifetime extent, from its first reading to the read time", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent", { label: "5h" });
+    const firstMs = Date.UTC(2026, 0, 5, 8, 0, 0);
+    const nowMs = Date.UTC(2026, 2, 30, 12, 0, 0);
+    record(db, firstMs, [{ series: fiveHour, remaining: 90 }]);
+    record(db, nowMs, [{ series: fiveHour, remaining: 40 }]);
+
+    const snapshot = await build(db, {
+      now: () => nowMs,
+      timeZone: "Europe/London",
+    }).usage({ range: "lifetime" });
+    const table = snapshot.utcOffsets ?? [];
+    const window = snapshot.accounts[0]?.windows[0];
+
+    expect(snapshot.span).toBeUndefined();
+    expect(window?.axis).toEqual({ startMs: firstMs, endMs: nowMs });
+    expect(table.map((entry) => entry.offsetSeconds)).toEqual([0, 3600]);
+    // The table's own edges bracket the extent, so the first reading and the
+    // read time both read the real offset rather than a clamped neighbour.
+    expect(table[0]?.fromMs).toBeLessThan(firstMs);
+    expect(offsetAt(table, firstMs)).toBe(zoneOffsetSeconds(firstMs, "Europe/London"));
+    expect(offsetAt(table, nowMs)).toBe(zoneOffsetSeconds(nowMs, "Europe/London"));
+  });
+});
+
 describe("usage snapshot: labels", () => {
   it("names identity-less import sessions as unknown accounts, told apart by session", async () => {
     const db = await store();
@@ -1185,5 +1551,81 @@ describe("usage snapshot: labels", () => {
       planLabel: "Live Plan",
     });
     expect(live.accounts[0]?.windows[0]?.label).toBe("5h live");
+  });
+});
+
+describe("usage snapshot: a plan last observed before a finite range", () => {
+  const A = "limit:100:requests|plan:a";
+  const B = "limit:100:requests|plan:b";
+  const NONE = "limit:100:requests";
+  /** A day and four hours after the first reading: 24h starts at `at(240)`. */
+  const now = at(24 * 60 + 240);
+  const poll = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+    providerId: "openai",
+    providerLabel: "OpenAI",
+  });
+
+  async function window24h(db: UsageStore) {
+    const snapshot = await build(db, { now: () => now }).usage({ range: "24h" });
+    return snapshot.accounts[0]?.windows[0];
+  }
+
+  it.each([
+    ["on the run before the range", [[0, 90, A]]],
+    [
+      "further back than the run before the range",
+      [
+        [0, 95, A],
+        [10, 90, NONE],
+      ],
+    ],
+  ] as const)("marks the change when the old plan is %s", async (_name, earlier) => {
+    const db = await store();
+    for (const [minute, remaining, capacityKey] of earlier) {
+      record(db, at(minute), [{ series: poll, remaining, capacityKey }]);
+    }
+    record(db, at(300), [{ series: poll, remaining: 80, capacityKey: NONE }]);
+    record(db, at(310), [{ series: poll, remaining: 50, capacityKey: B }]);
+
+    const window = await window24h(db);
+
+    expect(window?.links).toEqual([
+      { kind: "boundary", boundary: "identity-change", change: "plan" },
+    ]);
+    expect(window?.points.map((point) => point.remainingPercent)).toEqual([80, 50]);
+    expect(window?.axis).toEqual({ startMs: at(240), endMs: now });
+    expect(window?.totals.observedBurnPercentPoints).toBe(0);
+  });
+
+  it("does the same on a merged window without comparing the run before the range", async () => {
+    const db = await store();
+    const imported = series("codex-import:bbbbbb", "window:five_hour|quota:percent", {
+      providerId: "codex-import",
+      providerLabel: "OpenAI Codex (imported)",
+      source: "codex-import",
+    });
+    record(db, at(0), [{ series: poll, remaining: 90, capacityKey: A }]);
+    record(db, at(20), [{ series: poll, remaining: 90, capacityKey: A }]);
+    // One imported run spanning the range start and disagreeing with the poll
+    // run that ended before it.
+    record(db, at(10), [{ series: imported, remaining: 85 }]);
+    record(db, at(250), [{ series: imported, remaining: 85 }]);
+    record(db, at(300), [{ series: poll, remaining: 80, capacityKey: NONE }]);
+    record(db, at(310), [{ series: poll, remaining: 50, capacityKey: B }]);
+
+    const window = await window24h(db);
+
+    expect(window?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 85],
+      ["opencode-poll", 80],
+      ["opencode-poll", 50],
+    ]);
+    expect(window?.links.at(-1)).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "plan",
+    });
+    expect(window?.conflicts).toBeUndefined();
+    expect(window?.totals.observedBurnPercentPoints).toBe(5);
   });
 });

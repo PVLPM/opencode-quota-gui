@@ -8,7 +8,7 @@ import {
   classifyCacheObserverState,
   createCacheObserverState,
   observeCacheInvocation,
-} from "../src/lib/cache-observer.js";
+} from "../src/shared/cache-observer.js";
 
 const route: CacheRouteProvenance = {
   providerId: "anthropic",

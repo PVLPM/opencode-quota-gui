@@ -7,9 +7,11 @@
  * Charts have no library equivalent. No font is fetched from another origin.
  *
  * Document-level rules (`html`, `body`, the global box model, the reduced-motion
- * reset) live in `base.css`. This file is also injected into the OpenCode
- * Desktop window by the native GUI bundle, so `.qg-native` joins `:root` as a
- * variable carrier: the panel gets the same palette without restyling the host.
+ * reset) live in `base.css`. This is the browser dashboard's sheet, imported by
+ * `main.tsx`; the Psychoscript window paints with the host's own tokens instead
+ * (`../psychoscript/ui/design.ts`). `.qg-native` joins `:root` as a variable
+ * carrier so a page that embeds the panel gets the palette without restyling
+ * its own root, and it scopes the `sr-only` utility to that page.
  */
 
 :root,
@@ -60,7 +62,7 @@
   --qg-chart-cost: #b9b9b9;
   --qg-chart-cost-strong: #ffb900;
 
-  /* Models chart rank palette: token hues for ranks 1-4, an independent green
+  /* Inference chart rank palette: token hues for ranks 1-4, an independent green
      for rank 5, and one neutral Other. */
   --qg-rank-1: var(--qg-token-cache-read);
   --qg-rank-2: var(--qg-token-input);
@@ -74,15 +76,14 @@
   --qg-transition: 120ms ease;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root,
-  .qg-native {
-    --qg-token-cache-read: #51a2ff;
-    --qg-token-input: #a684ff;
-    --qg-token-reasoning: #00d5be;
-    --qg-token-output: #9ae600;
-    --qg-token-cache-write: #00d3f2;
-  }
+/* The page's own scheme, not the OS's: the embed is always dark, and the
+   library's tokens follow the same `data-color-scheme` attribute. */
+[data-color-scheme="dark"] {
+  --qg-token-cache-read: #51a2ff;
+  --qg-token-input: #a684ff;
+  --qg-token-reasoning: #00d5be;
+  --qg-token-output: #9ae600;
+  --qg-token-cache-write: #00d3f2;
 }
 
 .qg-native .sr-only {
@@ -191,7 +192,8 @@
   flex-wrap: wrap;
 }
 
-/* The Quota/route tab bar keeps its status controls on the right edge. */
+/* Status controls stay on the right edge, with or without the navigation. */
+.qg-chrome > .qg-topbar__actions,
 .qg-frame > .qg-topbar > .qg-topbar__actions {
   margin-left: auto;
 }
@@ -253,7 +255,7 @@
   background: var(--qg-text-secondary);
 }
 
-/* Peer Analytics / Models and Quota / Usage tabs replace the single frame label. */
+/* Peer Analytics / Inference and Quota / Usage tabs replace the single frame label. */
 .qg-analytics-tabs {
   gap: 20px;
 }
@@ -2835,6 +2837,26 @@
   overflow-wrap: anywhere;
 }
 
+/* The auto-resume help's provider marks: one wrapped line under the sentence. */
+.qg-provider-logos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 2px;
+}
+
+.qg-provider-logos__item {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+}
+
+.qg-provider-logos__item:focus-visible {
+  outline: 1px solid var(--qg-accent-border);
+  outline-offset: 2px;
+}
+
 .qg-field__error {
   min-width: 0;
   color: var(--qg-danger);
@@ -3225,11 +3247,10 @@
 }
 
 /*
- * The Session tooltip may be taller than its plot. Let it leave the panel box
- * instead of being clipped by the shared rounded frame; its placement already
- * stays inside the visible scroller viewport.
+ * A tooltip may be taller than its plot. Let it leave the panel box instead of
+ * being clipped by the shared rounded frame.
  */
-.qg-chart-shell__panel:has(> .qg-usage--session) {
+.qg-chart-shell__panel:has(.qg-tooltip) {
   overflow: visible;
 }
 .qg-usage--session .qg-legend {
@@ -3968,6 +3989,14 @@
   display: inline-flex;
   gap: 3px;
   padding: 0;
+  /* It is a chip, not a row: no divider above it (the footprint stays) ... */
+  border-top-color: transparent;
+}
+
+/* ... and no hover surface. Same specificity as `.qg-row:hover`, declared later. */
+.qg-usage-window__badge:hover,
+.qg-usage-window__badge:focus-within {
+  background: none;
 }
 
 /* The right side of the header, one atom per number. An atom is never broken,
@@ -4159,6 +4188,44 @@
   overflow-wrap: anywhere;
 }
 
+/* Boundary events at the inspected spot: one compact block each, the kind and
+   its time on one line and the evidence under it. They stack instead of
+   replacing each other, so several events never hide behind one tooltip. */
+.qg-usage-tooltip__events {
+  display: grid;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.qg-usage-tooltip__event {
+  display: grid;
+  gap: 1px;
+  padding-top: 3px;
+  border-top: 1px solid var(--qg-border);
+}
+
+.qg-usage-tooltip__event-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.qg-usage-tooltip__event-title {
+  color: var(--qg-text);
+  font-weight: var(--font-weight-medium);
+}
+
+/* The tooltip is narrow on a phone and clips its overflow: the time wraps
+   instead of being cut at 244 px and below. */
+.qg-usage-tooltip__event-time {
+  color: var(--qg-text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 /* The inspected interval's recorded tokens per model: one short muted line
    each, below the interval's own totals and never beside them. */
 .qg-usage-tooltip__models {
@@ -4204,6 +4271,49 @@
   grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   padding-top: 8px;
+}
+
+/* One billing pool (or one window in the live range) of the breakdown: a small
+   heading row with its own totals, then the same model rows the flat list
+   draws. Groups stack; the dashed rule separates two allowances. */
+.qg-usage-breakdown__group {
+  display: grid;
+  gap: 6px;
+}
+
+.qg-usage-breakdown__group + .qg-usage-breakdown__group {
+  padding-top: 8px;
+  border-top: 1px dashed var(--qg-border);
+}
+
+.qg-usage-breakdown__group-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.qg-usage-breakdown__group-title {
+  margin: 0;
+  color: var(--qg-text);
+  font-size: var(--font-size-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.qg-usage-breakdown__group-meta {
+  color: var(--qg-text-muted);
+  font-size: var(--font-size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.qg-usage-breakdown__rows {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 /* One model row of the provider's merged list: the model's tokens,

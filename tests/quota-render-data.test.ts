@@ -1,8 +1,13 @@
 import { rm } from "fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { QuotaProviderResult } from "../src/lib/entries.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-render-data-tests";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-render-data-tests-${run}`;
+});
 const TEST_ACCOUNTING = {
   resultType: "quota",
   acquisitionMethod: "remote_api",
@@ -86,6 +91,10 @@ describe("collectQuotaRenderData shared quota state", () => {
     mockProviders.length = 0;
     vi.restoreAllMocks();
     __resetQuotaStateForTests();
+    await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 

@@ -8,7 +8,7 @@ import { rejoinAnalyticsRead } from "./view-model";
  * Shell-owned Analytics presentation store.
  *
  * It is not a data cache: it keeps the same already-fetched payloads the route
- * containers used to hold locally, so leaving Analytics for Models (or opening
+ * containers used to hold locally, so leaving Analytics for Inference (or opening
  * a detail route) and coming back paints the previous view immediately instead
  * of disposing it and waiting behind the worker again. The worker/snapshot
  * service remains the source of truth; every retained payload is revalidated in

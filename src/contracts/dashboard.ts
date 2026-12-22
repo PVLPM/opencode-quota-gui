@@ -30,6 +30,16 @@ export interface DashboardHealth {
 /** Contract revision advertised by `DashboardDataSource.health()`. */
 export const DASHBOARD_CONTRACT_VERSION = 2;
 
+/**
+ * The RPC definition id both halves agree on.
+ *
+ * It lives with the contract, not next to the server's definition: a window
+ * half calls it and derives its event-`type` prefixes from it, and this module
+ * is reachable from the GUI window's VM, where the full RPC module (zod schemas
+ * and Node-side command specs) is not.
+ */
+export const DASHBOARD_RPC_ID = "opencode-quota-gui.dashboard";
+
 /** Closed outcome kinds for the host's analytics worker. */
 export const ANALYTICS_WORKER_STATES = ["ready", "failed", "disabled", "unknown"] as const;
 export type AnalyticsWorkerState = (typeof ANALYTICS_WORKER_STATES)[number];
@@ -268,6 +278,21 @@ export interface Bucket {
   tokens: CostedTokens;
 }
 
+/**
+ * One entry of a payload's zone-offset table.
+ *
+ * From `fromMs` until the next entry, `timeZone`'s offset from UTC is
+ * `offsetSeconds`, so `ms + offsetSeconds * 1000` read as UTC gives the zone's
+ * wall clock. The table exists because the Psychoscript window VM has no
+ * `Intl`: a client there cannot resolve a zone name, but it can add a number.
+ * A transition the span contains is its own entry, which is what makes a
+ * 23/25-hour local day format correctly on both sides of it.
+ */
+export interface UtcOffsetSpan {
+  fromMs: number;
+  offsetSeconds: number;
+}
+
 export interface Usage {
   range: RangeKey;
   window: RangeWindow;
@@ -278,6 +303,14 @@ export interface Usage {
    * zone rather than its own.
    */
   timeZone: string;
+  /**
+   * Additive: the zone's offsets across the instants this payload dates, so a
+   * client without `Intl` can put every one of them on the host's calendar.
+   * Sorted by `fromMs`; every earlier instant takes the first entry and every
+   * later one the last. Absent on a server older than this field, where a
+   * client falls back to the window's own offset.
+   */
+  utcOffsets?: UtcOffsetSpan[];
   buckets: Bucket[];
   totals: CostedTokens;
   stepCount: number;
@@ -411,6 +444,8 @@ export interface AnalyticsGroupSnapshot {
   window: RangeWindow;
   bucketUnit: BucketUnit;
   timeZone: string;
+  /** Additive: the zone's offsets across this answer's bucket boundaries. See `Usage`. */
+  utcOffsets?: UtcOffsetSpan[];
   /** Echo of the applied query filter; absent for an unfiltered query. */
   filter?: AnalyticsGroupFilter;
   /** Range bucket boundaries; every series bucket aligns by index. */
@@ -653,6 +688,11 @@ export interface QuotaSnapshot {
   stale: boolean;
   /** Host zone used to format `polledAtMs` and quota reset timestamps. */
   timeZone: string;
+  /**
+   * Additive: the zone's offsets across this answer's poll time, its reset and
+   * expiry instants, and the phase changes it names. See `Usage`.
+   */
+  utcOffsets?: UtcOffsetSpan[];
   providers: HomeSnapshot["providers"];
   /**
    * Additive live peak/off-peak status for every temporal-capable provider.
@@ -779,6 +819,8 @@ export interface SessionSnapshot {
   focusSessionId: string;
   /** Host zone used to format every step/compaction timestamp. */
   timeZone: string;
+  /** Additive: the zone's offsets across every instant this answer dates. See `Usage`. */
+  utcOffsets?: UtcOffsetSpan[];
   /** Owning project of the focus session; the explicit parent crumb above session ancestors. */
   projectId: string;
   projectName: string;

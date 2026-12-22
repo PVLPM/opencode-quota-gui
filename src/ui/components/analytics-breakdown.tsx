@@ -68,7 +68,7 @@ function PhaseRow(props: {
 }
 
 /**
- * The Models breakdown: exactly Name, Cost, Tokens.
+ * The Inference breakdown: exactly Name, Cost, Tokens.
  *
  * Cost | Tokens reorders each hierarchy level only. Parent rows are ranked
  * globally; children are always rendered, including a singleton, sorted within
@@ -86,7 +86,7 @@ export function AnalyticsBreakdown(props: {
   showChildren?: boolean;
   /** Chart series keys, so rows outside the top five emphasize Other. */
   seriesKeys?: readonly string[];
-  /** Models grouping to restore if this row opens a detail page. */
+  /** Inference grouping to restore if this row opens a detail page. */
   modelsGroup?: AnalyticsDimension;
   activeSeries?: string;
   /** Child emphasis shared with the chart, scoped to its parent series. */

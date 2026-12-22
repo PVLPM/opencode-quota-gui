@@ -35,7 +35,7 @@ body {
   box-sizing: border-box;
 }
 
-/* Browser-only: the product stylesheet scopes this utility to the native panel. */
+/* The product stylesheet also scopes this utility to `.qg-native`. */
 .sr-only {
   position: absolute;
   width: 1px;

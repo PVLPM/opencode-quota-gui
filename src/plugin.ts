@@ -12,7 +12,6 @@ import { type DashboardLease, startDashboard } from "./gui/lifecycle.js";
 import { scrubLogReason } from "./gui/log.js";
 import { registerDashboardRpc } from "./gui/rpc.js";
 import { observeAnthropicApiResponse } from "./lib/anthropic-api-rate-limits.js";
-import { projectOpenCodeCacheObserverEvent } from "./lib/cache-observer-ingestion.js";
 import { readClaudeObservedTtl } from "./lib/claude-agent-transcript-ttl.js";
 import { createClaudeAgentTtlTracker } from "./lib/claude-agent-ttl-tracker.js";
 import { resolveOpenCodeLocationRoots } from "./lib/config-file-utils.js";
@@ -35,6 +34,7 @@ import {
   resolveQuotaResetRetryDelayMs,
 } from "./lib/quota-retry-wait.js";
 import type { QuotaSurfaceHost } from "./lib/quota-surface-data.js";
+import { projectOpenCodeCacheObserverEvent } from "./shared/cache-observer-ingestion.js";
 
 /** An error as one line that is safe to log: tokens redacted, at most 120 characters. */
 function logReason(error: unknown): string {
@@ -477,10 +477,13 @@ export const QuotaToastPlugin = Plugin.define({
 
     // Attach the native RPC transport to the same host runtime the web
     // transport receives. It is available when web is disabled or its bind
-    // failed, and it never constructs another source/snapshot/service.
+    // failed, and it never constructs another source/snapshot/service. The
+    // Session domain is the host's own read, so it joins the runtime here
+    // rather than being reconstructed by the transport.
     if (dashboardLease?.runtime && ctx.rpc) {
       try {
-        dashboardRpc = await registerDashboardRpc(ctx.rpc, dashboardLease.runtime, {
+        const rpcRuntime = { ...dashboardLease.runtime, session: ctx.session };
+        dashboardRpc = await registerDashboardRpc(ctx.rpc, rpcRuntime, {
           location: ctx.location,
           onWatchSnapshot: (attemptNonce) => {
             const at = Date.now();

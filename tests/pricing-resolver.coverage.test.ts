@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURSOR_OFFICIAL_MODEL_ALIASES,
   lookupCursorLocalCost,
   resolveCursorModel,
 } from "../src/lib/cursor-pricing.js";
 import {
+  __resetPricingSnapshotForTests,
   listModelsForProvider,
   listProviders,
   lookupCost,
@@ -33,6 +37,22 @@ const CURSOR_UPSTREAM_INTENTIONALLY_UNKNOWN_MODELS = new Set<string>([
   "glm-5.3-flash",
   "muse-spark-1.3",
 ]);
+
+const TEMP_ROOTS: string[] = [];
+
+beforeEach(async () => {
+  const root = await mkdtemp(join(tmpdir(), "opencode-quota-resolver-coverage-"));
+  TEMP_ROOTS.push(root);
+  vi.stubEnv("XDG_CACHE_HOME", join(root, "cache"));
+});
+
+afterEach(async () => {
+  __resetPricingSnapshotForTests();
+  vi.unstubAllEnvs();
+  for (const root of TEMP_ROOTS.splice(0)) {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function getCursorUpstreamPricedModelIds(): string[] {
   const source = readFileSync(CURSOR_UPSTREAM_PRICING_PATH, "utf8");
@@ -1009,5 +1029,29 @@ describe("resolvePricingKey snapshot coverage", () => {
         recordedCostUsd: 99,
       }),
     ).toMatchObject({ status: "priced", costUsd: 0 });
+  });
+
+  // Mistral bills Vibe's models at its own API rates, including the hosted GLM
+  // ids that no other catalog knows.
+  it("prices vibe-agent routes from the Mistral catalog", () => {
+    for (const modelID of ["zai-glm-5-3", "zai-glm-5-3-flash", "mistral-large-4"]) {
+      expect(resolvePricingKey({ providerID: "vibe-agent", modelID })).toMatchObject({
+        ok: true,
+        key: { provider: "mistral", model: modelID },
+      });
+    }
+  });
+});
+
+describe("resolvePricingKey Mistral Large 4 ids", () => {
+  // docs.mistral.ai lists mistral-large-4 and mistral-large-4-0 as one model.
+  it.each([
+    "mistral",
+    "vibe-agent",
+  ])("prices the versioned id of %s at Mistral's rates", (providerID) => {
+    expect(resolvePricingKey({ providerID, modelID: "mistral-large-4-0" })).toMatchObject({
+      ok: true,
+      key: { provider: "mistral", model: "mistral-large-4" },
+    });
   });
 });

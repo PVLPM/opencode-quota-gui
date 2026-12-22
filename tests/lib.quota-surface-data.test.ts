@@ -1,5 +1,5 @@
 import { mkdir, rm, writeFile } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { QuotaSurfaceHost } from "../src/lib/quota-surface-data.js";
 import {
@@ -12,7 +12,12 @@ import {
   seedDefaultPluginBootstrapMocks,
 } from "./helpers/plugin-test-harness.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-lib-quota-surface-data-tests";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-lib-quota-surface-data-tests-${run}`;
+});
 const TEST_ACCOUNTING = {
   resultType: "quota",
   acquisitionMethod: "remote_api",
@@ -112,6 +117,10 @@ describe("quota surface data", () => {
 
   afterEach(async () => {
     vi.restoreAllMocks();
+    await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 

@@ -42,7 +42,7 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."
 const logoDir = path.join(repoRoot, "src/ui/assets/provider-logos");
 const runtimeCatalogPath = path.join(repoRoot, "src/ui/provider-logos.generated.json");
 const manifestPath = path.join(logoDir, "manifest.json");
-const PINNED_REVISION = "30a8b13a5a5507979ddbf8d339c7746cf7e4f442";
+const PINNED_REVISION = "8cab8af18a0ca523c1b913a1ad78875e6a3178b8";
 const REMOTE_URL = /(?:https?:)?\/\//u;
 
 interface GeneratedLogo {
@@ -139,13 +139,13 @@ describe("provider presentation catalog", () => {
     expect(manifest.source).toBe("models.dev");
     expect(manifest.revision).toBe(PINNED_REVISION);
     expect(manifest.license).toBe("MIT");
-    expect(manifest.logoCount).toBe(222);
-    expect(Object.keys(runtimeCatalog.logos)).toHaveLength(222);
-    expect(Object.keys(manifest.logos)).toHaveLength(222);
-    expect(manifest.upstreamBytes).toBe(623_957);
-    expect(manifest.logoBytes).toBeGreaterThan(600_000);
-    expect(manifest.logoBytes).toBeLessThan(650_000);
-    expect(providerLogoFiles).toHaveLength(225);
+    expect(manifest.logoCount).toBe(329);
+    expect(Object.keys(runtimeCatalog.logos)).toHaveLength(329);
+    expect(Object.keys(manifest.logos)).toHaveLength(329);
+    expect(manifest.upstreamBytes).toBe(859_986);
+    expect(manifest.logoBytes).toBeGreaterThan(840_000);
+    expect(manifest.logoBytes).toBeLessThan(880_000);
+    expect(providerLogoFiles).toHaveLength(332);
     expect(providerLogoFiles).toContain("generic.svg");
     expect(providerLogoFiles).toContain("opencode-go-g.svg");
     expect(providerLogoFiles).toContain("claude-agent.svg");
@@ -376,6 +376,15 @@ describe("provider presentation catalog", () => {
     expect(synthetic.label).toBe("Synthetic");
     expect(synthetic.logoSrc).toBe("/assets/providers/generic.svg");
     expect(synthetic.hasSpecificLogo).toBe(false);
+  });
+
+  it("resolves SubQ's own upstream mark by its direct provider id", () => {
+    const subq = resolveProviderPresentation("subq");
+    expect(subq.providerId).toBe("subq");
+    expect(subq.label).toBe("SubQ");
+    expect(subq.logoKey).toBe("subq");
+    expect(subq.logoSrc).toBe("/assets/providers/subq.svg");
+    expect(subq.hasSpecificLogo).toBe(true);
   });
 
   it("covers every internal canonical, runtime, synonym and label id", () => {

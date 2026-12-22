@@ -38,6 +38,10 @@ describe("Quota/Usage tab contract", () => {
 
     const analyticsLinks = [...(analyticsNav?.querySelectorAll("a") ?? [])];
     const quotaLinks = [...(quotaNav?.querySelectorAll("a") ?? [])];
+    expect(analyticsLinks.map((link) => link.textContent?.trim())).toEqual([
+      "Analytics",
+      "Inference",
+    ]);
     expect(quotaLinks).toHaveLength(analyticsLinks.length);
     for (const [index, link] of quotaLinks.entries()) {
       expect([...link.classList]).toEqual([...(analyticsLinks[index]?.classList ?? [])]);

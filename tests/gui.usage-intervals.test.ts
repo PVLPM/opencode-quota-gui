@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import type { AccountingMetric } from "../src/contracts/dashboard.js";
 import type { RowId } from "../src/contracts/identity.js";
 import {
   buildUsageWindowSeries,
@@ -139,7 +140,11 @@ describe("usage intervals: reset proof", () => {
       ]),
       { range: "lifetime", nowMs: BASE + 60 * SECOND },
     );
-    expect(window.links[0]).toEqual({ kind: "boundary", boundary: "identity-change" });
+    expect(window.links[0]).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "capacity",
+    });
   });
 });
 
@@ -266,7 +271,9 @@ describe("usage intervals: uncertain epoch boundaries", () => {
     expect(window.points.map((item) => item.startMs)).toEqual([at(0), at(180)]);
   });
 
-  it("classifies the same uncertain rollover after a remaining increase as uncertain", () => {
+  // Intended contract change: a passed announced boundary plus a rising
+  // allowance is the reset itself, seen one poll late, not an uncertain break.
+  it("classifies a passed rollover with a remaining increase as a reset", () => {
     const window = buildUsageWindowSeries(
       series([
         point({ firstAtMs: at(0), remainingPercent: 20, resetAtMs: at(120) }),
@@ -275,7 +282,7 @@ describe("usage intervals: uncertain epoch boundaries", () => {
       { range: "lifetime", nowMs: at(250) },
     );
 
-    expect(window.links).toEqual([{ kind: "boundary", boundary: "uncertain" }]);
+    expect(window.links).toEqual([{ kind: "boundary", boundary: "reset", atMs: at(120) }]);
     expect(
       window.intervals.find((interval) => interval.fromPoint === 0 && interval.toPoint === 1)
         ?.burnPercentPoints,
@@ -538,6 +545,43 @@ describe("usage intervals: current window coverage", () => {
     expect(window.coverage.firstObservedAtMs).toBe(at(180));
     expect(window.intervals.every((interval) => interval.startMs >= at(180))).toBe(true);
     expect(window.coverage.observedMs).toBe(60 * SECOND);
+  });
+
+  it("leaves the idle time before a first-use window out of its axis", () => {
+    const hour = 3_600;
+    const points = [
+      point({ firstAtMs: at(0), remainingPercent: 66, resetAtMs: at(hour) }),
+      point({ firstAtMs: at(6.1 * hour), remainingPercent: 95, resetAtMs: at(11 * hour) }),
+    ];
+    const axis = (metric: AccountingMetric) =>
+      buildUsageWindowSeries(
+        { ...series(points), metric },
+        { range: "current", nowMs: at(7 * hour) },
+      ).axis;
+
+    // The next window opened five hours before its own reset, not at the last one.
+    expect(axis({ kind: "window", window: "five_hour" })).toEqual({
+      startMs: at(6 * hour),
+      endMs: at(11 * hour),
+    });
+    // A window that reset right on schedule still starts at that reset.
+    expect(axis({ kind: "window", window: "week" }).startMs).toBe(at(hour));
+    // A row with no fixed length keeps the proven reset as its start.
+    expect(axis({ kind: "window", window: "month" }).startMs).toBe(at(hour));
+  });
+
+  it("never starts a window after its own first reading", () => {
+    const hour = 3_600;
+    const window = buildUsageWindowSeries(
+      series([
+        point({ firstAtMs: at(0), remainingPercent: 66, resetAtMs: at(hour) }),
+        // The provider moved the next reset, so reset minus length is too late.
+        point({ firstAtMs: at(2 * hour), remainingPercent: 95, resetAtMs: at(8 * hour) }),
+      ]),
+      { range: "current", nowMs: at(4 * hour) },
+    );
+    expect(window.axis.startMs).toBe(at(2 * hour));
+    expect(window.points.map((item) => item.startMs)).toEqual([at(2 * hour)]);
   });
 
   it("keeps the first observed point as the start when the window start is unknown", () => {
@@ -804,5 +848,224 @@ describe("usage intervals: multi-reset ranges", () => {
       { range: "lifetime", nowMs: BASE + 60 * SECOND },
     );
     expect(window.points.map((item) => item.remainingPercent)).toEqual([80, 40]);
+  });
+});
+
+describe("usage intervals: plan not observed", () => {
+  const A = "limit:100:requests|plan:a";
+  const B = "limit:100:requests|plan:b";
+  const NONE = "limit:100:requests";
+
+  /** One run per entry, each burning 10 points; `undefined` records no key at all. */
+  function runs(
+    entries: readonly (string | undefined | [string, UsageSamplePoint["source"]])[],
+  ): UsageSamplePoint[] {
+    return entries.map((entry, index) => {
+      const [unitKey, source] = Array.isArray(entry) ? entry : [entry, undefined];
+      const run = point({ firstAtMs: BASE + index * SECOND, remainingPercent: 90 - index * 10 });
+      if (unitKey !== undefined) run.unitKey = unitKey;
+      if (source !== undefined) run.source = source;
+      return run;
+    });
+  }
+
+  function identityChanges(points: readonly UsageSamplePoint[]): number[] {
+    const window = buildUsageWindowSeries(series(points), {
+      range: "lifetime",
+      nowMs: BASE + 60 * SECOND,
+    });
+    return window.links.flatMap((link, index) =>
+      link.boundary === "identity-change" ? [index + 1] : [],
+    );
+  }
+
+  it.each([
+    ["A, unobserved, A", [A, NONE, A], []],
+    ["A, unobserved, unobserved, B", [A, NONE, NONE, B], [3]],
+    ["A, B", [A, B], [1]],
+    ["unobserved, then A", [NONE, A], []],
+    ["no key, then a plan-only key", [undefined, "plan:a"], []],
+    ["plan-only A, no key, plan-only B", ["plan:a", undefined, "plan:b"], [2]],
+    ["a changed limit while the plan is missing", [A, "limit:200:requests", A], [1, 2]],
+  ])("%s", (_name, keys, changedAt) => {
+    expect(identityChanges(runs(keys))).toEqual(changedAt);
+  });
+
+  it("keeps each source's last observed plan through interleaved sources", () => {
+    const poll = (key: string): [string, "opencode-poll"] => [key, "opencode-poll"];
+    const imported: [string, "codex-import"] = ["plan:z", "codex-import"];
+    expect(identityChanges(runs([poll(A), imported, poll(NONE), imported, poll(A)]))).toEqual([]);
+    expect(identityChanges(runs([poll(A), poll(NONE), imported, poll(B)]))).toEqual([3]);
+  });
+
+  it("measures consumption across a poll that did not report the plan", () => {
+    const window = buildUsageWindowSeries(series(runs([A, NONE, A])), {
+      range: "lifetime",
+      nowMs: BASE + 60 * SECOND,
+    });
+    expect(window.totals.observedBurnPercentPoints).toBe(20);
+  });
+
+  it("uses a plan observed before the requested range and the current epoch", () => {
+    const points = runs([A, NONE, B, NONE, B]);
+    const finite = buildUsageWindowSeries(series(points), {
+      range: "24h",
+      nowMs: BASE + 60 * SECOND,
+      span: { startMs: BASE + SECOND, endMs: BASE + 60 * SECOND },
+    });
+    expect(finite.links[0]).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "plan",
+    });
+
+    const current = buildUsageWindowSeries(series(points), {
+      range: "current",
+      nowMs: BASE + 60 * SECOND,
+    });
+    expect(current.points.map((item) => item.startMs)).toEqual(
+      [2, 3, 4].map((index) => BASE + index * SECOND),
+    );
+  });
+});
+
+describe("usage intervals: boundary detail", () => {
+  const PLAN_A = "limit:100:requests|plan:a";
+  const PLAN_B = "limit:100:requests|plan:b";
+  const LIMIT_B = "limit:200:requests|plan:a";
+
+  function firstLink(left: string, right: string) {
+    const points = [
+      point({ firstAtMs: BASE, remainingPercent: 80, unitKey: left }),
+      point({ firstAtMs: BASE + 10 * SECOND, remainingPercent: 70, unitKey: right }),
+    ];
+    return buildUsageWindowSeries(series(points), {
+      range: "lifetime",
+      nowMs: BASE + 60 * SECOND,
+    }).links[0];
+  }
+
+  it("names the identity part that changed", () => {
+    expect(firstLink(PLAN_A, PLAN_B)).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "plan",
+    });
+    expect(firstLink(PLAN_A, LIMIT_B)).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "capacity",
+    });
+  });
+
+  it("reads a Claude window's late reset as a reset, never a plan change", () => {
+    // The observed shape: a poll carries the reset time, the next one after it
+    // carries none and the window reads 100% again, then the reset time returns.
+    const at = (seconds: number): number => BASE + seconds * SECOND;
+    const points = [
+      point({
+        firstAtMs: at(0),
+        lastAtMs: at(30),
+        remainingPercent: 64,
+        resetAtMs: at(60),
+        unitKey: PLAN_A,
+      }),
+      point({ firstAtMs: at(70), lastAtMs: at(70), remainingPercent: 100, unitKey: PLAN_A }),
+      point({
+        firstAtMs: at(120),
+        remainingPercent: 99,
+        resetAtMs: at(360),
+        unitKey: PLAN_A,
+      }),
+    ];
+    const window = buildUsageWindowSeries(series(points), { range: "24h", nowMs: at(200) });
+    expect(window.links).toEqual([
+      { kind: "boundary", boundary: "reset", atMs: at(60) },
+      { kind: "observed" },
+    ]);
+    expect(window.links.at(-1)).not.toMatchObject({ boundary: "reset" });
+    expect(
+      window.links.some((link) => link.kind === "boundary" && link.boundary === "identity-change"),
+    ).toBe(false);
+  });
+});
+
+describe("usage intervals: reset seen one poll late", () => {
+  const at = (seconds: number): number => BASE + seconds * SECOND;
+
+  function links(points: UsageSamplePoint[]) {
+    return buildUsageWindowSeries(series(points), { range: "lifetime", nowMs: at(500) }).links;
+  }
+
+  it("places an exact reset at the announced boundary when the allowance rose", () => {
+    expect(
+      links([
+        point({ firstAtMs: at(0), lastAtMs: at(30), remainingPercent: 64, resetAtMs: at(60) }),
+        point({ firstAtMs: at(70), remainingPercent: 100 }),
+      ]),
+    ).toEqual([{ kind: "boundary", boundary: "reset", atMs: at(60) }]);
+  });
+
+  it("keeps no exact time for an estimated boundary", () => {
+    expect(
+      links([
+        point({
+          firstAtMs: at(0),
+          lastAtMs: at(30),
+          remainingPercent: 64,
+          resetAtMs: at(60),
+          resetPrecision: "estimated",
+        }),
+        point({ firstAtMs: at(70), remainingPercent: 100 }),
+      ]),
+    ).toEqual([{ kind: "boundary", boundary: "reset" }]);
+  });
+
+  it("stays uncertain when the allowance did not rise", () => {
+    for (const remaining of [64, 50]) {
+      expect(
+        links([
+          point({ firstAtMs: at(0), lastAtMs: at(30), remainingPercent: 64, resetAtMs: at(60) }),
+          point({ firstAtMs: at(70), remainingPercent: remaining }),
+        ]),
+      ).toEqual([{ kind: "boundary", boundary: "uncertain" }]);
+    }
+  });
+
+  it("is unaffected while the announced boundary has not passed", () => {
+    expect(
+      links([
+        point({ firstAtMs: at(0), lastAtMs: at(30), remainingPercent: 64, resetAtMs: at(60) }),
+        point({ firstAtMs: at(55), remainingPercent: 50 }),
+      ]),
+    ).toEqual([{ kind: "observed" }]);
+  });
+
+  it("fixes the Current axis at an exact announced boundary, like a proven reset", () => {
+    const exact = buildUsageWindowSeries(
+      series([
+        point({ firstAtMs: at(0), remainingPercent: 20, resetAtMs: at(120) }),
+        point({ firstAtMs: at(180), remainingPercent: 40 }),
+      ]),
+      { range: "current", nowMs: at(250) },
+    );
+    expect(exact.points.map((item) => item.remainingPercent)).toEqual([40]);
+    expect(exact.axis).toEqual({ startMs: at(120), endMs: at(250) });
+
+    // An estimated boundary is not enough to place the axis: it stays at the
+    // first observation, exactly as an estimated proven reset does.
+    const estimated = buildUsageWindowSeries(
+      series([
+        point({
+          firstAtMs: at(0),
+          remainingPercent: 20,
+          resetAtMs: at(120),
+          resetPrecision: "estimated",
+        }),
+        point({ firstAtMs: at(180), remainingPercent: 40 }),
+      ]),
+      { range: "current", nowMs: at(250) },
+    );
+    expect(estimated.axis).toEqual({ startMs: at(180), endMs: at(250) });
   });
 });

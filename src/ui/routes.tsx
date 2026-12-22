@@ -218,7 +218,7 @@ function readRetained<T extends object>(input: {
 }
 
 /**
- * The retained-payload effect shared by Models, detail, Project, and Session
+ * The retained-payload effect shared by Inference, detail, Project, and Session
  * routes: paint a matching payload, revalidate it, then anchor the epoch.
  */
 function useRetainedRoute<T extends object>(

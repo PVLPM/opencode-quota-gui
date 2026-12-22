@@ -23,7 +23,7 @@ import {
   costContribution,
   type ProjectChartComposition,
 } from "../project-composition";
-import { createChartTooltipLayout } from "../tooltip-layout";
+import { chartTooltipPlacement, createChartTooltipLayout } from "../tooltip-layout";
 import { ChartShell, ChartSummary, type ChartSummaryItem } from "./chart-shell";
 import { EstimateInfo } from "./estimate";
 import { EmptyNotice } from "./states";
@@ -473,8 +473,8 @@ export function UsageChart(props: {
                       props.onCompositionPointerChange?.(props.composition.projectId);
                     }
                   }}
-                  onFocus={() => {
-                    inspection.inspectFocus(index());
+                  onFocus={(event) => {
+                    inspection.inspectFocus(index(), event);
                     if (props.composition !== undefined) {
                       props.onCompositionFocusChange?.(props.composition.projectId);
                     }
@@ -498,13 +498,7 @@ export function UsageChart(props: {
               <output
                 ref={tooltipLayout.tooltipRef}
                 class="qg-tooltip"
-                style={{
-                  left: `${tooltipLayout.position().left}px`,
-                  top: `${tooltipLayout.position().top}px`,
-                  "max-width": `${tooltipLayout.position().maxWidth}px`,
-                  "max-height": `${tooltipLayout.position().maxHeight}px`,
-                  visibility: tooltipLayout.position().visible ? "visible" : "hidden",
-                }}
+                style={chartTooltipPlacement(tooltipLayout.position())}
               >
                 <p class="qg-tooltip__head">
                   <span>

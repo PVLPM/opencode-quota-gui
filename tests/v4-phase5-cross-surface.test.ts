@@ -1,6 +1,6 @@
 import { rm } from "node:fs/promises";
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { QuotaProvider } from "../src/lib/entries.js";
 
@@ -25,7 +25,12 @@ import {
   seedDefaultPluginBootstrapMocks,
 } from "./helpers/plugin-test-harness.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-v4-phase5-cross-surface";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-v4-phase5-cross-surface-${run}`;
+});
 const POSIX_IDENTITY_STORAGE = process.platform !== "win32" && typeof process.getuid === "function";
 const MINIMAX_QUOTA_URL = "https://api.minimax.io/v1/api/openplatform/coding_plan/remains";
 const MINIMAX_CHINA_QUOTA_URL = "https://api.minimaxi.com/v1/token_plan/remains";
@@ -369,6 +374,10 @@ describe("v1 supported backend release evidence", () => {
     __resetQuotaStateForTests();
     const { __resetQuotaTelemetryForTests } = await import("../src/lib/quota-telemetry.js");
     __resetQuotaTelemetryForTests();
+    await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 

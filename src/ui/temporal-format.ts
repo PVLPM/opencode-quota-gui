@@ -595,7 +595,7 @@ export interface TemporalDatedSchedule {
 
 export type TemporalScheduleDescription = TemporalWeeklyScheduleDescription | TemporalDatedSchedule;
 
-interface LocalDaySegment {
+export interface LocalDaySegment {
   day: TemporalWeekday;
   startMinute: number;
   endMinute: number;
@@ -617,7 +617,7 @@ function weeklyWindowKey(window: {
   ]);
 }
 
-function firstWeeklyDay(days: readonly TemporalWeekday[]): number {
+export function firstWeeklyDay(days: readonly TemporalWeekday[]): number {
   const indices = days.map((day) => WEEKDAY_ORDER.indexOf(day)).filter((index) => index >= 0);
   return indices.length === 0 ? Number.POSITIVE_INFINITY : Math.min(...indices);
 }
@@ -629,7 +629,7 @@ function firstWeeklyDay(days: readonly TemporalWeekday[]): number {
  * next local weekday. The caller only reaches this when the local offset is
  * stable for the probe period.
  */
-function localWeeklySegments(
+export function localWeeklySegments(
   weekly: TemporalWeeklySchedule,
   shiftMinutes: number,
 ): LocalDaySegment[] {
@@ -667,7 +667,7 @@ function localWeeklySegments(
 }
 
 /** Merge identical local windows across their matching local weekdays. */
-function groupLocalWeeklySegments(
+export function groupLocalWeeklySegments(
   segments: readonly LocalDaySegment[],
 ): TemporalLocalWeeklyWindow[] {
   const grouped = new Map<

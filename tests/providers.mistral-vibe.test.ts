@@ -6,10 +6,11 @@
  * asserted through the provider result, and no credential value or private path
  * is ever reported.
  */
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const credentialMock = vi.hoisted(() => ({
   resolveMistralVibeCredentials: vi.fn(),
@@ -29,12 +30,16 @@ vi.mock("../src/lib/mistral-vibe.js", async (importOriginal) => ({
   queryMistralVibeQuota: queryMock.queryMistralVibeQuota,
 }));
 
-import { optionalRowId } from "../src/contracts/identity.js";
+import { type CardId, optionalRowId } from "../src/contracts/identity.js";
 import {
   MISTRAL_VIBE_API_BUDGET_ROW_KEY,
   MISTRAL_VIBE_BUDGET_ROW_KEY,
 } from "../src/contracts/mistral-vibe-quota.js";
 import { buildProviderCards } from "../src/gui/provider-cards.js";
+import {
+  readBillingAccountLinks,
+  updateBillingAccountLinks,
+} from "../src/lib/billing-account-links.js";
 import type { QuotaProviderContext, QuotaProviderResult } from "../src/lib/entries.js";
 import type { MistralVibeCredential } from "../src/lib/mistral-vibe-auth.js";
 import { mistralVibeIdentityKey } from "../src/lib/mistral-vibe-auth.js";
@@ -46,9 +51,19 @@ import {
 import { cardIdentityLabel } from "../src/ui/settings-model.js";
 
 // Proven identities are remembered per key for the process; every test starts
-// from none so one test's identities never group another test's keys.
-beforeEach(() => {
+// from none so one test's identities never group another test's keys. The
+// persisted billing links live in the product's private state dir, so each test
+// gets its own empty one instead of the developer's real file.
+let stateHome: string;
+
+beforeEach(async () => {
   resetMistralVibeIdentityCache();
+  stateHome = await mkdtemp(path.join(os.tmpdir(), "ocq-mistral-links-"));
+  vi.stubEnv("XDG_STATE_HOME", stateHome);
+});
+
+afterEach(async () => {
+  await rm(stateHome, { recursive: true, force: true });
 });
 
 const NOW = Date.UTC(2026, 11, 2, 12, 0, 0);
@@ -740,6 +755,27 @@ describe("Mistral Vibe billing consolidation", () => {
     });
   }
 
+  const envKey = () => credential({ key: "key-one", source: "env", sourceId: "vibe-env" });
+  const storedKey = () =>
+    credential({ key: "key-two", source: "opencode.db", sourceId: "credential-row-1" });
+
+  /** One cycle that proves both saved keys bill the same organization. */
+  async function proveSameOrganization(): Promise<void> {
+    await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+      ],
+    });
+  }
+
+  function duplicatesBySource(result: QuotaProviderResult): Map<string, string | undefined> {
+    return new Map(
+      (result.accounts ?? []).map((account) => [account.sourceId, account.duplicateOfSourceId]),
+    );
+  }
+
   it("asks for the identity read only when two credentials must be compared", async () => {
     queryMock.queryMistralVibeQuota.mockClear();
     await fetchWith({ credentials: [credential()], results: [successResult()] });
@@ -1166,5 +1202,188 @@ describe("Mistral Vibe billing consolidation", () => {
       undefined,
       undefined,
     ]);
+  });
+
+  it("keeps one card after a restart when no identity read proves it again", async () => {
+    await proveSameOrganization();
+
+    // A restart keeps the private presentation state but loses process memory.
+    resetMistralVibeIdentityCache();
+    const afterRestart = await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [successResult(), successResult()],
+    });
+
+    // The same card survives: the env slot won the proven pair before, and the
+    // saved login stands behind it again without a fresh identity answer.
+    expect(duplicatesBySource(afterRestart)).toEqual(
+      new Map([
+        ["vibe-env", undefined],
+        ["credential-row-1", "vibe-env"],
+      ]),
+    );
+    expect(cardsFor(afterRestart).filter((card) => card.presentation === undefined)).toHaveLength(
+      1,
+    );
+  });
+
+  it("keeps one card while one key's budget read fails", async () => {
+    await proveSameOrganization();
+
+    resetMistralVibeIdentityCache();
+    const withFailure = await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [
+        {
+          success: false,
+          error: "Mistral request failed (network error).",
+          failureCategory: "provider_api",
+        },
+        successResult(),
+      ],
+    });
+
+    // The card that still reports a budget is shown; the failed one keeps its
+    // own account, error and history behind it instead of a second visible card.
+    expect(duplicatesBySource(withFailure)).toEqual(
+      new Map([
+        ["vibe-env", "credential-row-1"],
+        ["credential-row-1", undefined],
+      ]),
+    );
+  });
+
+  it("ends the relation once both keys prove different organizations", async () => {
+    await proveSameOrganization();
+
+    resetMistralVibeIdentityCache();
+    const apart = await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        successResult({ identity: { organizationId: OTHER_ORGANIZATION_ID } }),
+      ],
+    });
+    expect(apart.accounts?.every((account) => account.duplicateOfSourceId === undefined)).toBe(
+      true,
+    );
+
+    // The remembered relation is gone, not merely unused for one cycle.
+    resetMistralVibeIdentityCache();
+    const unproven = await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [successResult(), successResult()],
+    });
+    expect(unproven.accounts?.every((account) => account.duplicateOfSourceId === undefined)).toBe(
+      true,
+    );
+  });
+
+  it("shows the remaining card when the shown account's login is removed", async () => {
+    await proveSameOrganization();
+
+    resetMistralVibeIdentityCache();
+    const remaining = await fetchWith({
+      credentials: [storedKey()],
+      results: [successResult()],
+    });
+
+    expect(remaining.accounts?.map((account) => account.sourceId)).toEqual(["credential-row-1"]);
+    expect(remaining.accounts?.[0]?.duplicateOfSourceId).toBeUndefined();
+  });
+
+  it("never hides a card whose account was not proven", async () => {
+    const result = await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        // This key's identity read failed: a failure proves nothing about it.
+        successResult(),
+      ],
+    });
+
+    expect(result.accounts?.every((account) => account.duplicateOfSourceId === undefined)).toBe(
+      true,
+    );
+    expect(cardsFor(result)).toHaveLength(2);
+  });
+
+  it("keeps a proven pair together when the fallback reports another customer", async () => {
+    await proveSameOrganization();
+
+    resetMistralVibeIdentityCache();
+    const mixed = await fetchWith({
+      credentials: [envKey(), storedKey()],
+      results: [
+        successResult({ identity: { organizationId: ORGANIZATION_ID } }),
+        // The console fallback proves a billing customer only - and one the
+        // organization read did not name. The two group keys therefore differ,
+        // yet the account was already proven to be shared.
+        successResult({ identity: { customerId: "3b241101-e2bb-4255-8caf-4136c566a962" } }),
+      ],
+    });
+
+    expect(duplicatesBySource(mixed)).toEqual(
+      new Map([
+        ["vibe-env", undefined],
+        ["credential-row-1", "vibe-env"],
+      ]),
+    );
+  });
+
+  it("stores only opaque card ids in its private state", async () => {
+    await proveSameOrganization();
+
+    const raw = await readFile(
+      path.join(stateHome, "opencode", "opencode-quota-gui", "billing-account-links.json"),
+      "utf8",
+    );
+    const parsed = JSON.parse(raw) as { version: number; links: Record<string, string> };
+    expect(parsed.version).toBe(1);
+    expect(Object.keys(parsed.links)).toHaveLength(1);
+    for (const [duplicate, shown] of Object.entries(parsed.links)) {
+      expect(duplicate).toMatch(/^mistral:[a-f0-9]{64}$/u);
+      expect(shown).toMatch(/^mistral:[a-f0-9]{64}$/u);
+    }
+    // No key, organization id or label reaches the file.
+    expect(raw).not.toContain(ORGANIZATION_ID);
+    expect(raw).not.toContain("key-one");
+    expect(raw).not.toContain("key-two");
+    expect(raw).not.toContain("Mistral Vibe");
+  });
+});
+
+describe("billing account link state", () => {
+  const duplicate = `mistral:${"a".repeat(64)}` as CardId;
+  const shown = `mistral:${"b".repeat(64)}` as CardId;
+
+  function linksPath(): string {
+    return path.join(stateHome, "opencode", "opencode-quota-gui", "billing-account-links.json");
+  }
+
+  it("releases the lock when the update throws", async () => {
+    await expect(
+      updateBillingAccountLinks(() => {
+        throw new Error("compute failed");
+      }, linksPath()),
+    ).rejects.toThrow("compute failed");
+
+    // The lock did not leak: the next update can still persist.
+    await updateBillingAccountLinks(
+      () => ({ links: new Map([[duplicate, shown]]), value: undefined }),
+      linksPath(),
+    );
+    expect([...(await readBillingAccountLinks(linksPath()))]).toEqual([[duplicate, shown]]);
+  });
+
+  it("answers the cycle when the link file cannot be written", async () => {
+    const blocked = path.join(stateHome, "blocked");
+    await writeFile(blocked, "not a directory");
+
+    const value = await updateBillingAccountLinks(
+      () => ({ links: new Map([[duplicate, shown]]), value: "answered" }),
+      path.join(blocked, "billing-account-links.json"),
+    );
+    expect(value).toBe("answered");
   });
 });

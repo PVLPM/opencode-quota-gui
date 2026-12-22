@@ -3,7 +3,6 @@ import { createSnapshotService } from "../src/gui/snapshot-service.js";
 import { createDashboardReadSource } from "../src/gui/sources.js";
 import type { QuotaPercentEntry } from "../src/lib/entries.js";
 import { DEFAULT_CONFIG } from "../src/lib/types.js";
-import { buildSessionHeaderView } from "../src/native/session-header-model.js";
 import { createQuotaQuery } from "../src/ui/quota-query.js";
 
 it("updates the query's Polled time on an unchanged scheduled collection without recollecting", async () => {
@@ -258,17 +257,6 @@ it("serializes Retry behind a poll and updates both account views without the ev
       ["A", 40],
       ["B", 41],
     ]);
-    const snapshot = query.data();
-    if (!snapshot) throw new Error("expected quota snapshot");
-    const header = buildSessionHeaderView({
-      snapshot,
-      hiddenCards: [],
-      hiddenRows: [],
-      preferences: { percentMode: "used", showRunway: false, detailed: false },
-      nowMs: Date.now(),
-    });
-    expect(header.cards).toHaveLength(2);
-
     let releaseOld!: () => void;
     const oldGate = new Promise<void>((resolve) => {
       releaseOld = resolve;
@@ -411,15 +399,6 @@ it("keeps healthy account rings during a failed poll and restores the failed acc
     expect(b?.rows.map((item) => item.percentRemaining)).toEqual([30]);
     expect(b?.stale).toBe(true);
     expect(b?.errors.map((item) => item.label)).toEqual(["B"]);
-    const header = buildSessionHeaderView({
-      snapshot: partial,
-      hiddenCards: [],
-      hiddenRows: [],
-      preferences: { percentMode: "used", showRunway: false, detailed: false },
-      nowMs: Date.now(),
-    });
-    expect(header.cards.map((card) => card.cardId)).toEqual([a?.cardId]);
-    expect(header.cards[0]?.rings).toHaveLength(3);
     await vi.advanceTimersByTimeAsync(60_000);
     const recovered = await snapshots.quota();
     expect(collect).toHaveBeenCalledTimes(3);

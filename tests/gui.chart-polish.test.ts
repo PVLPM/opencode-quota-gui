@@ -1853,7 +1853,6 @@ describe("session chart and tree presentation", () => {
 
   it("keeps product text selectable, with none only on scrub and drag surfaces", () => {
     const product = readFileSync(path.join(repoRoot, "src/ui/styles.css"), "utf8");
-    const native = readFileSync(path.join(repoRoot, "src/native/native.css"), "utf8");
     expect(cssRuleBody(product, ".qg-app")).toContain("user-select: text");
     expect(cssRuleBody(product, ".qg-app")).toContain("-webkit-user-select: text");
     expect(cssRuleBody(product, ".qg-chart__surface")).toContain("user-select: none");
@@ -1861,8 +1860,6 @@ describe("session chart and tree presentation", () => {
     expect(cssRuleBody(product, '.qg-vis-provider[data-dragging="true"]')).toContain(
       "user-select: none",
     );
-    expect(cssRuleBody(native, ".qg-native")).toContain("user-select: text");
-    expect(cssRuleBody(native, ".qg-native")).toContain("-webkit-user-select: text");
   });
 
   it("keeps row navigation unless a drag-selected the row's own text", () => {

@@ -1,0 +1,225 @@
+/**
+ * The one object the window's contributions share.
+ *
+ * It owns the data layer's lifetime and the side effects a view asks for:
+ * revealing the panel, opening the settings dialog and opening a session's
+ * page. Renders receive it and stay pure — nothing in a render reads a service
+ * or starts a read on its own. The one service they reach through it is the
+ * window's zone offset, and only as the fallback for a payload that carries no
+ * offset table of its own.
+ */
+import type { UtcOffsetSpan } from "../../contracts/dashboard.js";
+import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
+import type { GuiData } from "../data/index.js";
+import type { EmbedHost } from "../embed/host.js";
+import { createSurfaceReads, type SurfaceReads } from "./state.js";
+
+/** The panel's id: `Layout.OpenPanel` takes this one as the plugin's own. */
+export const PANEL_ID = "dashboard";
+/** The settings page's id: `Layout.OpenSettings` and the panel both open it. */
+export const SETTINGS_PAGE_ID = "opencode-quota-gui";
+/** The settings dialog's id within the plugin, opened with `Dialog.Open`. */
+export const DASHBOARD_DIALOG_ID = "dashboard";
+
+const ZONE_MISSING =
+  "A dated payload carried no zone offsets, so its dates are drawn in this window's own zone. That server predates the field.";
+
+export interface Surface {
+  readonly reads: SurfaceReads;
+  readonly layout: LayoutService;
+  readonly tabs: TabsService;
+  /** The host's sessions, when it exposes them: `revealPanel` needs one to open. */
+  readonly sessions: SessionsService | undefined;
+  /**
+   * The embedded 1.4.0 dashboard the panel draws.
+   *
+   * Absent on a host with no `Embeds` service or no embed engine, and the panel
+   * then draws its unavailable notice (`./panel.ts`, `renderPanel`). It is the
+   * whole page rather than a part of it: the dashboard's own navigation, ranges
+   * and views live inside it, so the panel hands it the region.
+   */
+  readonly embed: EmbedHost | undefined;
+  /**
+   * The zone a payload's dates are written in.
+   *
+   * A payload's own `utcOffsets` is the host zone across every instant it dates,
+   * which is what v1.4.0 formatted in. A payload from a server older than that
+   * field carries none, so the window's own offset stands in — the one case where
+   * a date follows the window — and the substitution is reported once rather
+   * than silently per frame.
+   */
+  zoneOf(utcOffsets: readonly UtcOffsetSpan[] | undefined): ZoneOffset;
+  /**
+   * The window's own offset from UTC, and no warning.
+   *
+   * It is `System.UtcOffset` — the zone v1.4.0 formatted in — for a caller that
+   * has no payload at all: the composer pill dates the cache observer's own
+   * events, which never carry an offset table, so `zoneOf(undefined)` would
+   * report a missing payload field that was never missing. A view that does draw
+   * a payload keeps `zoneOf(payload.utcOffsets)`.
+   */
+  readonly windowOffset: ZoneOffset;
+  /** Redraws every memo that reads from this surface. */
+  readonly fire: () => void;
+  /**
+   * Runs `listener` on every redraw, and returns its release.
+   *
+   * It exists for a contribution the host re-calls only when asked: a pill's
+   * `show` is re-called by `Contribution.Refresh` (`opencode.d.ts:402-403`), and
+   * the contract promises a plugin's own signal nothing for it — that promise is
+   * made for `ui.titlebarItem` only (`opencode.d.ts:7713`).
+   */
+  onFire(listener: () => void): () => void;
+  /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
+  retry(): void;
+  /**
+   * Opens the dashboard panel, in one session's region or the routed one's.
+   *
+   * The route the panel stands on is not a part of this: it is kept as it is,
+   * whichever caller asked, which is what 1.4.0's `revealDashboardPanel`
+   * deliberately did — "reveals the dashboard tab without resetting the Panel's
+   * internal route" (`74e8fcfd:src/native/panel-open.ts:6-14`).
+   */
+  revealPanel(sessionId?: string): void;
+  /**
+   * Opens the full dashboard in an x-large dialog, at `path` (default
+   * `/quota`).
+   *
+   * It is the settings page's button and the panel's narrow notice: the host
+   * mounts no panel embed in a narrow window (`embeds/poll.rs:69` at v2.6.6),
+   * and a dialog one is mounted at any width (`:62-63`). The dialog draws a
+   * second embedded dashboard of its own, created on the first open and
+   * released when it is dismissed (`../init.ts`).
+   */
+  openDashboardDialog?: (path?: string) => void;
+  /**
+   * Opens a session and reveals the panel in it, on that session's own page —
+   * the composer pill's action (`74e8fcfd:src/native/gui.tsx:163-170`).
+   */
+  openSessionPanel(sessionId: string): void;
+}
+
+/** The page's own session path, as its links write it (`src/ui/routing.ts:176-177`). */
+function sessionPath(sessionId: string): string {
+  return `/session/${encodeURIComponent(sessionId)}`;
+}
+
+/**
+ * The redraw seam: the signal `ctx.CreateSignal()` makes, whose `Fire` adds one
+ * to its version and asks the window to draw again.
+ */
+interface RedrawSignal {
+  Fire(): void;
+}
+
+interface SurfaceOptions {
+  readonly data: GuiData;
+  readonly layout: LayoutService;
+  readonly tabs: TabsService;
+  /** Absent on a host without the service; revealing a panel then has no target. */
+  readonly sessions?: SessionsService;
+  /**
+   * The embedded dashboard, from `../embed/host.js`.
+   *
+   * Absent on a host with no `Embeds` service or no embed engine. The setup
+   * builds it from the same services the window already reads, so a window that
+   * cannot embed loses nothing else.
+   */
+  readonly embed?: EmbedHost;
+  /** The dashboard dialog, when the window provides one. */
+  readonly openDashboardDialog?: (path?: string) => void;
+  /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
+  readonly windowOffset: ZoneOffset;
+  /** The plugin console's warning line, where a payload without a table is named. */
+  readonly warn: (message: string) => void;
+  readonly signal: RedrawSignal;
+}
+
+export function createSurface(options: SurfaceOptions): Surface {
+  const redraws = new Set<() => void>();
+  const fire = () => {
+    try {
+      options.signal.Fire();
+    } catch {
+      // A redraw the window has gone away from is not an error a write or a
+      // read should report, and a throw here would be an unobserved rejection.
+    }
+    for (const listener of [...redraws]) {
+      try {
+        listener();
+      } catch {
+        // One listener that cannot redraw never drops the others.
+      }
+    }
+  };
+  const reads = createSurfaceReads(options.data, fire);
+  /** One report per window: a server that never sends a table is one fact. */
+  let reportedMissingZone = false;
+  const zoneOf: Surface["zoneOf"] = (utcOffsets) => {
+    if (utcOffsets !== undefined && utcOffsets.length > 0) return offsetFromSpans(utcOffsets);
+    if (!reportedMissingZone) {
+      reportedMissingZone = true;
+      try {
+        options.warn(ZONE_MISSING);
+      } catch {
+        // A console that cannot take the line is not a reason to drop a date.
+      }
+    }
+    return options.windowOffset;
+  };
+
+  return {
+    reads,
+    layout: options.layout,
+    tabs: options.tabs,
+    sessions: options.sessions,
+    embed: options.embed,
+    zoneOf,
+    windowOffset: options.windowOffset,
+    fire,
+
+    onFire(listener) {
+      redraws.add(listener);
+      return () => {
+        redraws.delete(listener);
+      };
+    },
+
+    retry() {
+      options.data.retry();
+      reads.quota.restart();
+      reads.settings.restart();
+      fire();
+    },
+
+    revealPanel(sessionId) {
+      // The routed session first, then the first listed one: a command or the
+      // settings page can ask for the panel on the home screen, where nothing is
+      // routed, and 1.4.0 fell back to `list()[0]` there too
+      // (`74e8fcfd:src/native/gui.tsx:114-118`). What `List()` orders by is the
+      // host's business (`opencode.d.ts:9817-9821`), so this is the first it
+      // lists and not "the newest"; the sessions of open tabs never stood in.
+      const sessions = options.sessions;
+      const target = sessionId ?? sessions?.Routed()?.id ?? sessions?.List()[0]?.id;
+      if (target === undefined) return;
+      // The panel is revealed and nothing else: the route it stands on is kept,
+      // as 1.4.0's reveal did for every caller but the cache pill
+      // (`74e8fcfd:src/native/panel-open.ts:6-14`).
+      options.layout.OpenPanel(PANEL_ID, { sessionId: target });
+    },
+
+    ...(options.openDashboardDialog === undefined
+      ? {}
+      : { openDashboardDialog: options.openDashboardDialog }),
+
+    openSessionPanel(sessionId) {
+      // The pill's row names one session, so the panel it reveals opens that
+      // session's page: the tab first, then the panel, then the page is told
+      // where to go (`74e8fcfd:src/native/gui.tsx:163-170`). The path is the
+      // page's own canonical form, so it parses back to the same route.
+      options.tabs.Open({ sessionId, focus: true });
+      options.layout.OpenPanel(PANEL_ID, { sessionId });
+      options.embed?.navigate(sessionPath(sessionId));
+    },
+  };
+}

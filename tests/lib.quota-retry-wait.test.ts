@@ -1,5 +1,5 @@
 import { rm } from "node:fs/promises";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { QuotaProviderResult, QuotaToastEntry } from "../src/lib/entries.js";
 import type { QuotaRetryEvent } from "../src/lib/quota-retry-wait.js";
@@ -10,7 +10,12 @@ import {
   makeQuotaToastTestConfig,
 } from "./helpers/plugin-test-harness.js";
 
-const TEST_RUNTIME_ROOT = "/tmp/opencode-quota-lib-quota-retry-wait-tests";
+// The per-run suffix keeps two overlapping runs off one root, where the first run
+// to finish takes the other's dirs away mid-test.
+const TEST_RUNTIME_ROOT = vi.hoisted(() => {
+  const run = `${process.pid}-${Math.random().toString(36).slice(2, 10)}`;
+  return `/tmp/opencode-quota-lib-quota-retry-wait-tests-${run}`;
+});
 const NOW_MS = Date.parse("2026-01-01T00:00:00.000Z");
 const MINUTE_MS = 60_000;
 const TEST_ACCOUNTING = {
@@ -332,6 +337,10 @@ describe("resolveQuotaResetRetryDelayMs", () => {
 
   afterEach(async () => {
     vi.useRealTimers();
+    await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
+  });
+
+  afterAll(async () => {
     await rm(TEST_RUNTIME_ROOT, { recursive: true, force: true });
   });
 

@@ -2114,7 +2114,7 @@ describe("model and provider detail", () => {
       expect(summaryText(root, "Sessions")).toContain("6");
       expect(summaryText(root, "Cache hit rate")).toContain("33.50%");
       expect(textOf(root)).toContain("Analytics");
-      expect(textOf(root)).toContain("Models");
+      expect(textOf(root)).toContain("Inference");
       expect(textOf(root)).toContain("model-alpha");
       expect(byClass(root, "a", "qg-breakdown__row--child")).toHaveLength(0);
       expect(rowLabels(root)).toEqual([

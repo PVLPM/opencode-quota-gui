@@ -8,8 +8,15 @@
 import type { Rpc } from "@opencode/plugin/rpc";
 import { isAnalyticsGroupQuery } from "./contracts/analytics-entity.js";
 import {
+  type DashboardRpcCacheObserverEvent,
+  isDashboardRpcCacheObserverEvent,
+  isDashboardRpcCacheObserverHistoryOutput,
+  isValidResourceId,
+} from "./contracts/cache-observer.js";
+import {
   type AnalyticsGroupQuery,
   DASHBOARD_CONTRACT_VERSION,
+  DASHBOARD_RPC_ID,
   type DashboardEventTopic,
   type DashboardHealth,
   type JsonValue,
@@ -30,6 +37,9 @@ import {
   isUsageActivitySnapshot,
   isUsageSnapshot,
 } from "./contracts/dto-guards.js";
+import { isEmbedDocumentPayload } from "./contracts/embed-document.js";
+import { type EmbedReadPackedOutput, isEmbedReadPackedOutput } from "./contracts/embed-read.js";
+import { hasControlCharacters, hasExactKeys, hasOnlyKeys } from "./contracts/guards.js";
 import { isRangeKey, type RangeKey } from "./contracts/ranges.js";
 import {
   isUsageImportHarness,
@@ -42,6 +52,21 @@ import {
   type QuotaDialogCommandId,
   type QuotaDialogCommandOutputResult,
 } from "./lib/quota-dialog-command-specs.js";
+
+/**
+ * The cache observation's DTO and guards live in the contract layer, where a
+ * window that cannot load this file's library dependency can still reach them.
+ * Re-exported so this module stays the one place a caller reads the contract.
+ */
+export {
+  type DashboardRpcCacheObserverEvent,
+  type DashboardRpcCacheObserverEventData,
+  type DashboardRpcCacheObserverHistoryInvocation,
+  type DashboardRpcCacheObserverHistoryOutput,
+  isDashboardRpcCacheObserverEvent,
+  isDashboardRpcCacheObserverEventData,
+  isDashboardRpcCacheObserverHistoryOutput,
+} from "./contracts/cache-observer.js";
 
 export const QUOTA_RPC_ID = "opencode-quota-gui";
 
@@ -113,18 +138,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
 function eventSchema<T extends Record<string, unknown>>(
   check: (value: unknown) => string | null,
 ): ObjectEventSchema<T> {
-  return {
-    "~standard": {
-      version: 1,
-      vendor: "opencode-quota-gui",
-      validate: (value) => {
-        const issue = check(value);
-        if (issue) return { issues: [{ message: issue }] };
-        // SAFETY: `check` accepts only object values with this event shape.
-        return { value: value as T };
-      },
-    },
-  };
+  // SAFETY: both schema kinds build the same Standard Schema from the same
+  // `check`; only the TypeScript-only `types` field differs, and the value an
+  // event's check accepts is the object that check validated for T.
+  return schema<T>(check) as ObjectEventSchema<T>;
 }
 
 function checkOutput(value: unknown): string | null {
@@ -136,10 +153,6 @@ function output<T>(isDto: (value: unknown) => value is T): QuotaRpcSchema<T> {
   return schema<T>((value) =>
     isDto(value) ? null : "output does not match the dashboard contract",
   );
-}
-
-function hasOnlyKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  return Object.keys(record).every((key) => keys.includes(key));
 }
 
 function checkOptionalString(input: Record<string, unknown>, field: string): string | null {
@@ -195,7 +208,8 @@ export const QuotaRpc = {
   },
 } satisfies Rpc.PortableDefinition;
 
-export const DASHBOARD_RPC_ID = "opencode-quota-gui.dashboard";
+/** Re-exported from the contract: the definition id is the same for both halves. */
+export { DASHBOARD_RPC_ID };
 
 export type DashboardRpcViewScope = "quota" | "analytics";
 export type DashboardRpcNoInput = Record<string, never>;
@@ -214,105 +228,17 @@ export type DashboardRpcWatchInput = {
   scope: DashboardRpcViewScope;
   /** Optional for older callers; Native uses it to correlate the source cutover snapshot. */
   attemptNonce?: string;
+  /**
+   * Lease the viewer instead of holding the request open.
+   *
+   * The server keeps the scoped viewer for a fixed lease and answers at once;
+   * the caller renews before it ends. Without it the call holds until aborted,
+   * which is what older clients expect.
+   */
+  lease?: true;
 };
 export type DashboardRpcWatchOutput = { active: boolean };
 export type DashboardRpcOpenSettingsOutput = { opened: true };
-export type DashboardRpcCacheObserverEvent =
-  | {
-      type: "session.step.started";
-      created: number;
-      data: {
-        sessionID: string;
-        assistantMessageID: string;
-        /** OpenCode's selected model identity, not the resolved HTTP request route. */
-        model: { providerID: string; id: string; variant?: string };
-        /** Captured before `llm.stream`; event.created is emitted at first output instead. */
-        started?: number;
-        connectionMethod?: "oauth" | "key" | "external";
-      };
-    }
-  | {
-      type: "session.step.ended";
-      created: number;
-      data: {
-        sessionID: string;
-        assistantMessageID: string;
-        tokens: {
-          input?: number;
-          cache?: { read?: number; write?: number };
-        };
-      };
-    }
-  | {
-      /**
-       * One completed Claude Agent invocation in a session whose cache writes were all observed
-       * as 1-hour-only.
-       * Carries no transcript content, path or native id.
-       */
-      type: "session.cache.ttl";
-      created: number;
-      data: { sessionID: string; assistantMessageID: string; ttlMs: 3_600_000 };
-    }
-  | {
-      type: "session.cache.warming";
-      data: {
-        sessionID: string;
-        dispatchMs: number;
-        evidence: "warming-inferred";
-        /** The dispatched route; absent on older route-blind producers. */
-        route?: { providerID: string; id: string; variant?: string };
-      };
-    }
-  | {
-      type: "session.created";
-      data: { sessionID: string; parentID: string };
-    }
-  | {
-      type: "session.forked";
-      data: { sessionID: string; parentID?: string };
-    }
-  | {
-      type: "session.compaction.ended" | "session.deleted";
-      data: { sessionID: string };
-    }
-  | {
-      /**
-       * Authoritative session execution state, projected from the host's own
-       * `session.status`, `session.idle` and `session.execution.*` events.
-       * Carries no message, error or credential content.
-       */
-      type: "session.status";
-      created: number;
-      data: { sessionID: string; state: "busy" | "idle" };
-    }
-  | {
-      /**
-       * Narrow session-identity update, projected from the host's own
-       * `session.renamed`, `session.agent.selected` and `session.model.selected`
-       * events. Only display-identity fields are carried, and only those the
-       * source event contains; `created` is the host timestamp that dates the
-       * change for recency ordering.
-       */
-      type: "session.metadata";
-      created: number;
-      data: {
-        sessionID: string;
-        title?: string;
-        agent?: string;
-        model?: { providerID: string; id: string; variant?: string };
-      };
-    }
-  | {
-      type: "source.status";
-      created: number;
-      data: {
-        state: "unverified" | "observed" | "unavailable" | "stopped";
-        /** Present only on a source snapshot requested by an active watch attempt. */
-        attemptNonce?: string;
-        /** Opaque identity of the setup-owned host-event source that emitted this state. */
-        sourceBinding?: string;
-      };
-    };
 export type DashboardRpcEventData = {
   topic: DashboardEventTopic | "cache.observer";
   at: number;
@@ -334,10 +260,14 @@ export type DashboardRpcErrorDetails = {
   key?: string;
   reason?: string;
 };
-
-const MAX_RESOURCE_ID_LENGTH = 256;
-/** Bounded relayed session titles; display layers truncate further. */
-const SESSION_METADATA_TITLE_MAX_LENGTH = 200;
+/**
+ * One relayed read: an allowlisted method and the input that method declares.
+ *
+ * `method` is checked against the shared allowlist and `input` against the
+ * named method's own schema by the server handler; this schema only fixes the
+ * envelope, so the page cannot send anything else alongside them.
+ */
+export type DashboardRpcEmbedReadInput = { method: string; input?: unknown };
 
 const NO_INPUT = schema<DashboardRpcNoInput>(
   (value) =>
@@ -376,19 +306,6 @@ const DASHBOARD_RPC_ERRORS = {
 export type DashboardRpcErrorCode = keyof typeof DASHBOARD_RPC_ERRORS;
 export type DashboardRpcMethod = (typeof DashboardRpc.methods)[keyof typeof DashboardRpc.methods];
 
-function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(record);
-  return actual.length === keys.length && actual.every((key) => keys.includes(key));
-}
-
-function hasControlCharacters(value: string): boolean {
-  for (const char of value) {
-    const code = char.codePointAt(0) ?? 0;
-    if (code < 0x20 || code === 0x7f) return true;
-  }
-  return false;
-}
-
 /** Bounded single-line text for a user-facing notification event. */
 function isSafeNotificationText(value: unknown, maxLength: number): value is string {
   return (
@@ -405,10 +322,6 @@ const QUOTA_NOTIFICATION_KINDS: readonly DashboardRpcQuotaNotificationKind[] = [
   "reset",
   "provider-error",
 ];
-
-function isValidResourceId(value: string): boolean {
-  return value.length > 0 && value.length <= MAX_RESOURCE_ID_LENGTH && !hasControlCharacters(value);
-}
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((entry) => typeof entry === "string");
@@ -429,6 +342,16 @@ function usageQuerySchema(): QuotaRpcSchema<UsageQuery> {
       : "range must be one of current, 24h, 7d, 30d, lifetime";
   });
 }
+
+/** Every session-scoped read takes exactly one session resource id. */
+const SESSION_ID_INPUT = schema<{ sessionId: string }>((value) => {
+  if (!isObject(value) || !hasExactKeys(value, ["sessionId"])) {
+    return "input must contain only sessionId";
+  }
+  return typeof value.sessionId === "string" && isValidResourceId(value.sessionId)
+    ? null
+    : "sessionId must be a non-empty resource id";
+});
 
 /**
  * The explicit typed dashboard RPC. Methods map to a dashboard data-source or
@@ -506,6 +429,22 @@ export const DashboardRpc = {
       output: output(isDashboardServerFacts),
       errors: DASHBOARD_RPC_ERRORS,
     },
+    /**
+     * The built embed page, for the window half to hand to
+     * `Embeds.CreateAsync` (`opencode.d.ts:11269-11290`).
+     *
+     * Fixed and input-free on purpose: the file is this package's own build
+     * output, never a caller's path, and the answer names the build that wrote
+     * it so a window half from another build refuses it instead of drawing it
+     * (`src/psychoscript/embed/host.ts`). The page never calls it — it is not in
+     * the relay's allowlist — so this is a window-level method like
+     * `diagnostics`.
+     */
+    embedDocument: {
+      input: NO_INPUT,
+      output: output(isEmbedDocumentPayload),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
     quota: {
       input: schema<{ refresh?: boolean }>(
         (value) => {
@@ -574,15 +513,18 @@ export const DashboardRpc = {
       errors: DASHBOARD_RPC_ERRORS,
     },
     session: {
-      input: schema<{ sessionId: string }>((value) => {
-        if (!isObject(value) || !hasExactKeys(value, ["sessionId"])) {
-          return "input must contain only sessionId";
-        }
-        return typeof value.sessionId === "string" && isValidResourceId(value.sessionId)
-          ? null
-          : "sessionId must be a non-empty resource id";
-      }),
+      input: SESSION_ID_INPUT,
       output: output(isSessionSnapshot),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    /**
+     * The one completed cache invocation a window may date an observation with:
+     * at most one, and none when the session has no eligible request since its
+     * last completed compaction. Additive: the 1.4.0 client never calls it.
+     */
+    cacheObserverHistory: {
+      input: SESSION_ID_INPUT,
+      output: output(isDashboardRpcCacheObserverHistoryOutput),
       errors: DASHBOARD_RPC_ERRORS,
     },
     settings: {
@@ -660,11 +602,14 @@ export const DashboardRpc = {
     },
     watch: {
       input: schema<DashboardRpcWatchInput>((value) => {
-        if (!isObject(value) || !hasOnlyKeys(value, ["scope", "attemptNonce"])) {
-          return "input must contain only scope and attemptNonce";
+        if (!isObject(value) || !hasOnlyKeys(value, ["scope", "attemptNonce", "lease"])) {
+          return "input must contain only scope, attemptNonce and lease";
         }
         if (value.scope !== "quota" && value.scope !== "analytics") {
           return "scope must be quota or analytics";
+        }
+        if (value.lease !== undefined && value.lease !== true) {
+          return "lease must be true when given";
         }
         return value.attemptNonce === undefined ||
           (typeof value.attemptNonce === "string" && isValidResourceId(value.attemptNonce))
@@ -673,6 +618,29 @@ export const DashboardRpc = {
       }),
       output: schema<DashboardRpcWatchOutput>((value) =>
         isObject(value) && typeof value.active === "boolean" ? null : "output must report active",
+      ),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    /**
+     * One relayed read, packed for the embed: the inner method's output as
+     * gzip-base64 text.
+     *
+     * The page's relay calls it with an allowlisted method and that method's
+     * own input; the server validates both against the same definitions the
+     * typed methods use. An undefined inner return stays undefined, exactly as
+     * the typed method's answer would be.
+     */
+    embedRead: {
+      input: schema<DashboardRpcEmbedReadInput>((value) => {
+        if (!isObject(value) || !hasOnlyKeys(value, ["method", "input"])) {
+          return "input must contain only method and input";
+        }
+        return typeof value.method === "string" ? null : "method must be a string";
+      }),
+      output: schema<EmbedReadPackedOutput | undefined>((value) =>
+        value === undefined || isEmbedReadPackedOutput(value)
+          ? null
+          : "output must be a packed embed read",
       ),
       errors: DASHBOARD_RPC_ERRORS,
     },
@@ -702,244 +670,4 @@ export function isDashboardRpcQuotaNotificationData(
   }
   if (!isSafeNotificationText(value.title, 200)) return false;
   return value.description === undefined || isSafeNotificationText(value.description, 1024);
-}
-
-/** Strict runtime validation for the narrow, content-free cache observer event DTO. */
-export function isDashboardRpcCacheObserverEvent(
-  value: unknown,
-): value is DashboardRpcCacheObserverEvent {
-  if (!isObject(value) || typeof value.type !== "string") return false;
-
-  if (value.type === "source.status") {
-    return (
-      hasExactKeys(value, ["type", "created", "data"]) &&
-      Number.isFinite(value.created) &&
-      isObject(value.data) &&
-      hasOnlyKeys(value.data, ["state", "attemptNonce", "sourceBinding"]) &&
-      (value.data.state === "unverified" ||
-        value.data.state === "observed" ||
-        value.data.state === "unavailable" ||
-        value.data.state === "stopped") &&
-      (value.data.attemptNonce === undefined ||
-        (typeof value.data.attemptNonce === "string" &&
-          isValidResourceId(value.data.attemptNonce))) &&
-      (value.data.sourceBinding === undefined ||
-        (typeof value.data.sourceBinding === "string" &&
-          isValidResourceId(value.data.sourceBinding)))
-    );
-  }
-
-  if (value.type === "session.step.started") {
-    if (
-      !hasExactKeys(value, ["type", "created", "data"]) ||
-      !Number.isFinite(value.created) ||
-      !isObject(value.data) ||
-      !hasOnlyKeys(value.data, [
-        "sessionID",
-        "assistantMessageID",
-        "model",
-        "started",
-        "connectionMethod",
-      ]) ||
-      (value.data.connectionMethod !== undefined &&
-        value.data.connectionMethod !== "oauth" &&
-        value.data.connectionMethod !== "key" &&
-        value.data.connectionMethod !== "external") ||
-      typeof value.data.sessionID !== "string" ||
-      !isValidResourceId(value.data.sessionID) ||
-      typeof value.data.assistantMessageID !== "string" ||
-      !isValidResourceId(value.data.assistantMessageID) ||
-      !isObject(value.data.model) ||
-      !hasOnlyKeys(value.data.model, ["providerID", "id", "variant"]) ||
-      typeof value.data.model.providerID !== "string" ||
-      !isValidResourceId(value.data.model.providerID) ||
-      typeof value.data.model.id !== "string" ||
-      !isValidResourceId(value.data.model.id) ||
-      (value.data.model.variant !== undefined &&
-        (typeof value.data.model.variant !== "string" ||
-          !isValidResourceId(value.data.model.variant))) ||
-      (value.data.started !== undefined &&
-        (typeof value.data.started !== "number" ||
-          !Number.isFinite(value.data.started) ||
-          value.data.started < 0))
-    ) {
-      return false;
-    }
-    return true;
-  }
-
-  if (value.type === "session.step.ended") {
-    if (!hasExactKeys(value, ["type", "created", "data"]) || !isObject(value.data)) return false;
-    if (
-      !Number.isFinite(value.created) ||
-      !hasExactKeys(value.data, ["sessionID", "assistantMessageID", "tokens"]) ||
-      typeof value.data.sessionID !== "string" ||
-      !isValidResourceId(value.data.sessionID) ||
-      typeof value.data.assistantMessageID !== "string" ||
-      !isValidResourceId(value.data.assistantMessageID) ||
-      !isObject(value.data.tokens) ||
-      !hasOnlyKeys(value.data.tokens, ["input", "cache"])
-    ) {
-      return false;
-    }
-    const tokens = value.data.tokens;
-    if (
-      tokens.input !== undefined &&
-      (!Number.isFinite(tokens.input) || (tokens.input as number) < 0)
-    ) {
-      return false;
-    }
-    if (tokens.cache === undefined) return true;
-    if (!isObject(tokens.cache) || !hasOnlyKeys(tokens.cache, ["read", "write"])) return false;
-    return [tokens.cache.read, tokens.cache.write].every(
-      (count) => count === undefined || (Number.isFinite(count) && (count as number) >= 0),
-    );
-  }
-
-  if (value.type === "session.cache.warming") {
-    if (
-      !hasExactKeys(value, ["type", "data"]) ||
-      !isObject(value.data) ||
-      !hasOnlyKeys(value.data, ["sessionID", "dispatchMs", "evidence", "route"]) ||
-      typeof value.data.sessionID !== "string" ||
-      !isValidResourceId(value.data.sessionID) ||
-      typeof value.data.dispatchMs !== "number" ||
-      !Number.isFinite(value.data.dispatchMs) ||
-      value.data.dispatchMs < 0 ||
-      value.data.evidence !== "warming-inferred"
-    ) {
-      return false;
-    }
-    if (value.data.route === undefined) return true;
-    return (
-      isObject(value.data.route) &&
-      hasOnlyKeys(value.data.route, ["providerID", "id", "variant"]) &&
-      typeof value.data.route.providerID === "string" &&
-      isValidResourceId(value.data.route.providerID) &&
-      typeof value.data.route.id === "string" &&
-      isValidResourceId(value.data.route.id) &&
-      (value.data.route.variant === undefined ||
-        (typeof value.data.route.variant === "string" &&
-          isValidResourceId(value.data.route.variant)))
-    );
-  }
-
-  if (value.type === "session.cache.ttl") {
-    return (
-      hasExactKeys(value, ["type", "created", "data"]) &&
-      Number.isFinite(value.created) &&
-      isObject(value.data) &&
-      hasExactKeys(value.data, ["sessionID", "assistantMessageID", "ttlMs"]) &&
-      typeof value.data.sessionID === "string" &&
-      isValidResourceId(value.data.sessionID) &&
-      typeof value.data.assistantMessageID === "string" &&
-      isValidResourceId(value.data.assistantMessageID) &&
-      value.data.ttlMs === 3_600_000
-    );
-  }
-
-  if (value.type === "session.created") {
-    return (
-      hasExactKeys(value, ["type", "data"]) &&
-      isObject(value.data) &&
-      hasExactKeys(value.data, ["sessionID", "parentID"]) &&
-      typeof value.data.sessionID === "string" &&
-      isValidResourceId(value.data.sessionID) &&
-      typeof value.data.parentID === "string" &&
-      isValidResourceId(value.data.parentID)
-    );
-  }
-
-  if (value.type === "session.forked") {
-    return (
-      hasExactKeys(value, ["type", "data"]) &&
-      isObject(value.data) &&
-      hasOnlyKeys(value.data, ["sessionID", "parentID"]) &&
-      typeof value.data.sessionID === "string" &&
-      isValidResourceId(value.data.sessionID) &&
-      (value.data.parentID === undefined ||
-        (typeof value.data.parentID === "string" && isValidResourceId(value.data.parentID)))
-    );
-  }
-
-  if (value.type === "session.status") {
-    return (
-      hasExactKeys(value, ["type", "created", "data"]) &&
-      Number.isFinite(value.created) &&
-      isObject(value.data) &&
-      hasExactKeys(value.data, ["sessionID", "state"]) &&
-      typeof value.data.sessionID === "string" &&
-      isValidResourceId(value.data.sessionID) &&
-      (value.data.state === "busy" || value.data.state === "idle")
-    );
-  }
-
-  if (value.type === "session.metadata") {
-    if (
-      !hasExactKeys(value, ["type", "created", "data"]) ||
-      !Number.isFinite(value.created) ||
-      !isObject(value.data) ||
-      !hasOnlyKeys(value.data, ["sessionID", "title", "agent", "model"])
-    ) {
-      return false;
-    }
-    if (typeof value.data.sessionID !== "string" || !isValidResourceId(value.data.sessionID)) {
-      return false;
-    }
-    if (
-      value.data.title !== undefined &&
-      !isSafeNotificationText(value.data.title, SESSION_METADATA_TITLE_MAX_LENGTH)
-    ) {
-      return false;
-    }
-    if (
-      value.data.agent !== undefined &&
-      (typeof value.data.agent !== "string" || !isValidResourceId(value.data.agent))
-    ) {
-      return false;
-    }
-    if (value.data.model !== undefined) {
-      const model = value.data.model;
-      if (
-        !isObject(model) ||
-        !hasOnlyKeys(model, ["providerID", "id", "variant"]) ||
-        typeof model.providerID !== "string" ||
-        !isValidResourceId(model.providerID) ||
-        typeof model.id !== "string" ||
-        !isValidResourceId(model.id) ||
-        (model.variant !== undefined &&
-          (typeof model.variant !== "string" || !isValidResourceId(model.variant)))
-      ) {
-        return false;
-      }
-    }
-    return true;
-  }
-
-  if (value.type !== "session.compaction.ended" && value.type !== "session.deleted") return false;
-  return (
-    hasExactKeys(value, ["type", "data"]) &&
-    isObject(value.data) &&
-    hasExactKeys(value.data, ["sessionID"]) &&
-    typeof value.data.sessionID === "string" &&
-    isValidResourceId(value.data.sessionID)
-  );
-}
-
-/** Strict guard for cache observer DTOs wrapped in the existing invalidation event envelope. */
-export function isDashboardRpcCacheObserverEventData(
-  value: unknown,
-): value is DashboardRpcEventData & {
-  topic: "cache.observer";
-  cacheObserverEvent: DashboardRpcCacheObserverEvent;
-} {
-  return (
-    isObject(value) &&
-    hasExactKeys(value, ["topic", "at", "cacheObserverEvent"]) &&
-    value.topic === "cache.observer" &&
-    typeof value.at === "number" &&
-    Number.isFinite(value.at) &&
-    value.at >= 0 &&
-    isDashboardRpcCacheObserverEvent(value.cacheObserverEvent)
-  );
 }

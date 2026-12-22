@@ -223,6 +223,7 @@ describe("build identity generation", () => {
     for (const file of [
       "scripts/clean-dist.mjs",
       "scripts/copy-data.mjs",
+      "scripts/copy-psychoscript-manifest.mjs",
       "node_modules/typescript/bin/tsc",
       "node_modules/vite/bin/vite.js",
     ]) {
@@ -231,6 +232,15 @@ describe("build identity generation", () => {
         `${record}\nwriteFileSync("tree-changed.txt","build output");`,
       );
     }
+    // The embed build's output, which the document step reads after the Vite
+    // build: a page with one stylesheet and one script reference to inline.
+    mkdirSync(join(root, "dist/ui-embed/assets"), { recursive: true });
+    writeFileSync(
+      join(root, "dist/ui-embed/embed.html"),
+      '<!doctype html><html><head><link rel="stylesheet" href="/assets/embed.css"></head><body><div id="root"></div><script type="module" src="/assets/embed.js"></script></body></html>',
+    );
+    writeFileSync(join(root, "dist/ui-embed/assets/embed.css"), "/* css */");
+    writeFileSync(join(root, "dist/ui-embed/assets/embed.js"), "export {};");
     runBuild(root, { ...process.env, OPENCODE_QUOTA_BUILD_SHA: "abcdef0123456789" });
     const steps = readFileSync(join(root, "steps.jsonl"), "utf8")
       .trim()
@@ -241,8 +251,12 @@ describe("build identity generation", () => {
       "tsc",
       "copy-data.mjs",
       "vite.js",
-      // The browser UI and the Desktop GUI are two Vite builds in one artifact.
+      // The browser UI and the Psychoscript GUI are two Vite builds in one
+      // artifact, the panel's embedded copy of the UI is a third, and the
+      // Psychoscript manifest is copied in beside them.
       "vite.js",
+      "vite.js",
+      "copy-psychoscript-manifest.mjs",
     ]);
     for (const step of steps)
       expect(step.identity).toEqual({ version: "1.0.0", build: "abcdef012345" });

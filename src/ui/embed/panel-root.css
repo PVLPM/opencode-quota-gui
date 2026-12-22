@@ -1,0 +1,227 @@
+/*
+ * The embedded panel's root layer: 1.4.0's Desktop panel around the shared page.
+ *
+ * 1.4.0 drew the dashboard in `src/native/panel.tsx` inside a host pane, with
+ * `src/native/native.css` supplying the typography and library tokens the
+ * Desktop document had, the panel's own flex column, and the tab and range
+ * rules that make product chrome written for a browser page fit a side panel.
+ * The embed is that same region: a private Chromium document with no app fonts
+ * or styles of its own, so those rules travel with the page instead.
+ *
+ * Copied verbatim from `src/native/native.css` at 1.4.0 (`74e8fcfd`):
+ * - the `.qg-native` token block (typography and dark semantic tokens),
+ * - every `.qg-panel-root` rule,
+ * - the panel's segmented-control focus ring,
+ * - `.qg-stale-group` and `.qg-stale__retry`.
+ * The `.qg-settings-page` layout rules are not copied: the settings page keeps
+ * the page's own scroll container here.
+ *
+ * Imported only by `embed-main.tsx`; the browser dashboard never loads it.
+ */
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}
+
+.qg-native {
+  color-scheme: dark;
+  /* Desktop shells disable selection around injected regions; product text stays copyable. */
+  user-select: text;
+  -webkit-user-select: text;
+
+  /* Typography the product stylesheet reads from the UI library. */
+  --font-family-sans:
+    "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-size-small: 13px;
+  --font-size-base: 14px;
+  --font-size-large: 16px;
+  --font-weight-medium: 500;
+  --letter-spacing-tight: -0.16px;
+  --line-height-large: 150%;
+
+  /* Dark semantic tokens used by the product palette. */
+  --text-interactive-base: #9dbefe;
+  --border-interactive-active: #034cff;
+  --border-weak-base: #282828;
+  --border-weak-selected: rgba(3, 76, 255, 0.62);
+  --border-weaker-base: #202020;
+  --border-warning-base: #e9d282;
+  --icon-critical-base: #fc533a;
+  --icon-warning-base: #fbb73c;
+  --icon-success-base: #12c905;
+  --surface-critical-weak: #28110c;
+  --surface-warning-weak: #fdfaed;
+  --surface-base-hover: rgba(255, 255, 255, 0.039);
+  --surface-raised-base-hover: rgba(255, 255, 255, 0.078);
+  --shadow-md:
+    0 6px 12px -2px hsl(0 0% 0% / 0.1), 0 4px 8px -2px hsl(0 0% 0% / 0.15),
+    0 1px 2px hsl(0 0% 0% / 0.15);
+}
+
+.qg-native,
+.qg-native *,
+.qg-native *::before,
+.qg-native *::after {
+  box-sizing: border-box;
+}
+
+.qg-native input,
+.qg-native textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* The region fills whatever height the host gives its pane. */
+.qg-panel-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--qg-bg);
+  color: var(--qg-text-secondary);
+  font-size: var(--font-size-base);
+  line-height: var(--line-height-large);
+  font-family: var(--font-family-sans, ui-sans-serif, system-ui, sans-serif);
+}
+
+.qg-panel-root > .qg-app {
+  flex: 1 1 auto;
+  height: auto;
+  min-height: 0;
+}
+
+/* The foreground loader is document-fixed on the web; keep it inside the pane. */
+.qg-panel-root > .qg-app .qg-busy {
+  position: absolute;
+}
+
+/* Product chrome was written for links; the native shell uses buttons. */
+:where(.qg-panel-root) button.qg-topbar__link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  font: inherit;
+}
+
+.qg-panel-root [aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* Like Desktop tabs-v2, full-height tabs own their bottom border. */
+.qg-panel-root .qg-frame > .qg-topbar {
+  padding-block: 0;
+  border-bottom: 0;
+  background-image: linear-gradient(var(--qg-border), var(--qg-border));
+  background-position: bottom;
+  background-size: 100% 1px;
+  background-repeat: no-repeat;
+}
+
+.qg-panel-root .qg-frame > .qg-topbar > .qg-topbar__left {
+  align-self: stretch;
+  align-items: stretch;
+}
+
+.qg-panel-root .qg-frame > .qg-topbar > .qg-topbar__actions {
+  padding-block: 8px;
+}
+
+.qg-panel-root .qg-frame-tab:not(.qg-analytics-tabs) {
+  border-bottom: 1px solid var(--qg-text-secondary);
+}
+
+.qg-panel-root .qg-analytics-tabs a {
+  border-bottom: 1px solid transparent;
+}
+
+.qg-panel-root .qg-analytics-tabs a[aria-current="page"] {
+  border-bottom-color: var(--qg-text-secondary);
+}
+
+.qg-panel-root .qg-frame-tab::after,
+.qg-panel-root .qg-analytics-tabs a[aria-current="page"]::after {
+  display: none;
+}
+
+/* The panel's range control is sized by its labels. A fixed 256px was narrower
+   than the four Analytics labels plus their pending-ring slots, and the x
+   scroller it fell back to clipped "Lifetime" and drew a scrollbar. */
+.qg-panel-root .qg-range[data-slot="segmented-control-v2"] {
+  width: auto;
+  max-width: 100%;
+  overflow: visible;
+}
+
+.qg-panel-root .qg-range [data-slot="segmented-control-v2-item"] {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+/* Usage adds a fifth, longer label; same rule, never clipped or scrolled. The
+   segments keep their content width, so the control is never compressed below
+   them: the graded scale in the product sheet is what makes that sum fit. */
+.qg-panel-root .qg-range.qg-usage-range[data-slot="segmented-control-v2"] {
+  width: auto;
+  flex: 0 0 auto;
+  max-width: 100%;
+  overflow: visible;
+}
+
+/* An x-scroller clips both axes. Keep the selected and focus rings inside it. */
+.qg-panel-root .qg-range [data-slot="segmented-control-v2-item"][data-selected] {
+  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-strong, var(--qg-border-strong));
+}
+
+.qg-panel-root .qg-range [data-slot="segmented-control-v2-item"]:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px var(--border-weak-selected);
+}
+
+.qg-panel-root .qg-frame > .qg-topbar > .qg-topbar__actions {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.qg-native .qg-segmented__item:focus-visible {
+  outline: 2px solid var(--border-weak-selected);
+  outline-offset: 1px;
+}
+
+/* The ready-state stale label keeps a keyboard-reachable retry beside it. */
+.qg-native .qg-stale-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.qg-native .qg-stale__retry {
+  appearance: none;
+  border: 0;
+  border-radius: 4px;
+  min-height: 28px;
+  padding: 4px 6px;
+  background: transparent;
+  color: var(--text-interactive-base);
+  font: inherit;
+  font-size: var(--font-size-small);
+  line-height: var(--line-height-large);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.qg-native .qg-stale__retry:hover {
+  color: var(--qg-text);
+}
+
+.qg-native .qg-stale__retry:focus-visible {
+  outline: 2px solid var(--border-weak-selected);
+  outline-offset: 2px;
+}

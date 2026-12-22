@@ -338,6 +338,21 @@ describe("GUI contract guards", () => {
     const snapshot = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
     expect(isUsageSnapshot(snapshot)).toBe(true);
 
+    // The zone table is additive: absent from a server older than the field, and
+    // validated for order and offset range when present.
+    const table = [
+      { fromMs: NOW - 86_400_000, offsetSeconds: 3600 },
+      { fromMs: NOW + 86_400_000, offsetSeconds: 7200 },
+    ];
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: table })).toBe(true);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: undefined })).toBe(true);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: [] })).toBe(true);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: [table[1], table[0]] })).toBe(false);
+    expect(
+      isUsageSnapshot({ ...snapshot, utcOffsets: [{ fromMs: NOW, offsetSeconds: 3599.5 }] }),
+    ).toBe(false);
+    expect(isUsageSnapshot({ ...snapshot, utcOffsets: [table[0], { ...table[0] }] })).toBe(false);
+
     expect(
       isUsageSnapshot({
         ...snapshot,
@@ -421,6 +436,32 @@ describe("GUI contract guards", () => {
         accounts: [{ ...recorded, incomplete: "no" }],
       }),
     ).toBe(false);
+    // The sync marker is an optional boolean display state and nothing else.
+    expect(
+      isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, syncing: true }] }),
+    ).toBe(true);
+    expect(
+      isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, syncing: "yes" }] }),
+    ).toBe(false);
+    // A window's pool is an optional non-negative integer identity.
+    const activityWindow = recorded.windows[0];
+    if (activityWindow === undefined) throw new Error("the fixture has no window");
+    const withPool = (pool: unknown) => ({
+      ...snapshot,
+      accounts: [
+        {
+          ...recorded,
+          windows: [{ ...activityWindow, pool }, ...recorded.windows.slice(1)],
+        },
+        ...snapshot.accounts.slice(1),
+      ],
+    });
+    expect(isUsageActivitySnapshot(withPool(0))).toBe(true);
+    expect(isUsageActivitySnapshot(withPool(undefined))).toBe(true);
+    for (const bad of [-1, 1.5, "1"]) {
+      expect(isUsageActivitySnapshot(withPool(bad))).toBe(false);
+    }
+    expect(parseUsageActivitySnapshot(withPool(2)).accounts[0]?.windows?.[0]?.pool).toBe(2);
     expect(
       isUsageActivitySnapshot({
         ...snapshot,

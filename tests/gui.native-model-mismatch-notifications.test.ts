@@ -1,12 +1,31 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SettingsSnapshot } from "../src/contracts/dashboard.js";
-import type { NativeCacheObserverModelMismatchTransition } from "../src/native/cache-observer-runtime.js";
 import {
   createModelChangeToastSetting,
   type ModelChangeToastSettingsSource,
   type ModelMismatchNotificationSource,
   startModelMismatchNotificationSubscription,
-} from "../src/native/model-mismatch-notifications.js";
+} from "../src/shared/model-mismatch-notifications.js";
+
+/**
+ * The transition the deleted observer runtime published. The subscription only
+ * reads `id`, `sessionId` and `current.status`; the rest is fixture detail.
+ */
+interface TestModelMismatchTransition {
+  readonly id: string;
+  readonly sessionId: string;
+  readonly atMs: number;
+  readonly previous: {
+    readonly status: "unknown" | "matched" | "mismatched";
+    readonly selectedModel: { readonly providerID: string; readonly id: string };
+    readonly cacheRoute: { readonly providerID: string; readonly id: string };
+  };
+  readonly current: {
+    readonly status: "unknown" | "matched" | "mismatched";
+    readonly selectedModel: { readonly providerID: string; readonly id: string };
+    readonly cacheRoute: { readonly providerID: string; readonly id: string };
+  };
+}
 
 type TestConnectionState = "connecting" | "live" | "reconnecting" | "closed";
 type SettingsSourceWithConnection = ModelChangeToastSettingsSource & {
@@ -22,7 +41,7 @@ function createHost() {
 }
 
 function createSource() {
-  let listener: ((transition: NativeCacheObserverModelMismatchTransition) => void) | undefined;
+  let listener: ((transition: TestModelMismatchTransition) => void) | undefined;
   const source: ModelMismatchNotificationSource = {
     subscribeModelMismatchTransitions: (next) => {
       listener = next;
@@ -33,7 +52,7 @@ function createSource() {
   };
   return {
     source,
-    emit: (transition: NativeCacheObserverModelMismatchTransition) => listener?.(transition),
+    emit: (transition: TestModelMismatchTransition) => listener?.(transition),
   };
 }
 
@@ -102,7 +121,7 @@ function settingsSnapshot(modelChangeToastEnabled: boolean): SettingsSnapshot {
   } as unknown as SettingsSnapshot;
 }
 
-const transition: NativeCacheObserverModelMismatchTransition = {
+const transition: TestModelMismatchTransition = {
   id: "model-mismatch:event-one",
   sessionId: "ses_main",
   atMs: 123,

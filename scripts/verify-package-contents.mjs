@@ -86,6 +86,17 @@ const requiredFiles = new Set([
   "dist/data/modelsdev-temporal.min.json",
   // The dashboard server serves this entry and the assets beside it (spec §5.3, §9).
   "dist/ui/index.html",
+  // The Psychoscript manifest is the `./gui-experimental` target; the host runs
+  // the `init.js` beside it, so both must ship.
+  "dist/gui-psychoscript/plugin.toml",
+  "dist/gui-psychoscript/init.js",
+  // The page the window half hands to `Embeds.CreateAsync`, served over the
+  // plugin's `embedDocument` RPC. It is a runtime file read from the installed
+  // package (`src/gui/embed-document.ts`), not a build-time inline, so leaving
+  // it out of the artifact breaks the panel with nothing in `init.js` missing.
+  "dist/ui-embed/dashboard.html",
+  // The OFL notice for the Inter face inlined into that document.
+  "dist/ui-embed/OFL.txt",
   "dist/provider-logos/UPSTREAM-MIT.txt",
   "dist/provider-logos/NOTICE.md",
 ]);

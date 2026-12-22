@@ -126,6 +126,8 @@ function activityReader(
     complete?: boolean;
     unpricedTokens?: number;
     certifyUntilMs?: number;
+    /** A global sync that can still complete this read is pending or running. */
+    syncing?: boolean;
     /**
      * Answer every recorded step whatever provider ids were asked for, the way
      * the importer's store answers every enabled harness in one pass.
@@ -190,6 +192,7 @@ function activityReader(
             (interval) => interval.endMs <= (options.certifyUntilMs ?? Number.POSITIVE_INFINITY),
           ),
         stale: false,
+        ...(options.syncing === true ? { syncing: true } : {}),
       },
     };
   };
@@ -283,10 +286,14 @@ function accountEntry(snapshot: { accounts: readonly unknown[] }, accountKey: st
         tokens?: CostedTokens;
         stepCount?: number;
         incomplete?: boolean;
+        /** A global sync that can still complete this card is running. */
+        syncing?: boolean;
         /** The numbers come from an earlier read this one could not certify. */
         retainedAtMs?: number;
         windows?: {
           rowId: string;
+          /** Billing pool ordinal: equal ordinals share one allowance. */
+          pool?: number;
           intervals: {
             index: number;
             startMs: number;
@@ -840,6 +847,161 @@ describe("usage activity enrichment: totals", () => {
   });
 });
 
+describe("usage activity enrichment: billing pools", () => {
+  const poolOf = (entry: ReturnType<typeof accountEntry>, rowId: string): number | undefined =>
+    entry?.windows?.find((window) => window.rowId === rowId)?.pool;
+
+  it("puts the windows of one subscription in one pool", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+    });
+    const weekly = series("claude-agent:aaaaaa", "window:week", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: weekly, remaining: 60 },
+    ]);
+    record(db, at(60), [
+      { series: fiveHour, remaining: 70 },
+      { series: weekly, remaining: 55 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "claude-agent",
+        modelId: "claude-sonnet-4-5",
+        tokenCount: 900,
+        costUsd: 9,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    // The five-hour and weekly limits draw on the same subscription allowance.
+    expect(poolOf(entry, fiveHour.rowId)).toBeDefined();
+    expect(poolOf(entry, weekly.rowId)).toBe(poolOf(entry, fiveHour.rowId));
+  });
+
+  it("keeps a model-scoped window in its broader window's pool", async () => {
+    const db = await store();
+    const weekly = series("claude-agent:aaaaaa", "window:week", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const fable = series("claude-agent:aaaaaa", "named:Fable weekly", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "named", name: "Fable weekly" }),
+    });
+    record(db, at(0), [
+      { series: weekly, remaining: 60 },
+      { series: fable, remaining: 80 },
+    ]);
+    record(db, at(60), [
+      { series: weekly, remaining: 55 },
+      { series: fable, remaining: 70 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "claude-agent",
+        modelId: "claude-fable-5",
+        tokenCount: 100,
+        costUsd: 1,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    // Fable weekly is a subset of the weekly allowance, not another pool.
+    expect(poolOf(entry, fable.rowId)).toBe(poolOf(entry, weekly.rowId));
+  });
+
+  it("keeps the Vibe allowance and the Studio budget apart", async () => {
+    const db = await store();
+    const vibe = series("mistral:aaaaaa", "named:Vibe budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    const studio = series("mistral:aaaaaa", "named:API budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "API budget" }),
+    });
+    record(db, at(0), [
+      { series: vibe, remaining: 80 },
+      { series: studio, remaining: 70 },
+    ]);
+    record(db, at(60), [
+      { series: vibe, remaining: 70 },
+      { series: studio, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "mistral",
+        modelId: "mistral-large",
+        tokenCount: 1200,
+        costUsd: 12,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "mistral:aaaaaa");
+    const vibePool = poolOf(entry, vibe.rowId);
+    const studioPool = poolOf(entry, studio.rowId);
+    expect(vibePool).toBeDefined();
+    expect(studioPool).toBeDefined();
+    expect(studioPool).not.toBe(vibePool);
+  });
+
+  it("keeps two model families apart when no window is broader", async () => {
+    const db = await store();
+    const gemini = series("google-agy:aaaaaa", "named:Gemini Models weekly", {
+      providerId: "google-agy",
+      providerLabel: "Antigravity",
+      metricJson: JSON.stringify({ kind: "named", name: "Gemini Models weekly" }),
+    });
+    const claude = series("google-agy:aaaaaa", "named:Claude and GPT models weekly", {
+      providerId: "google-agy",
+      providerLabel: "Antigravity",
+      metricJson: JSON.stringify({ kind: "named", name: "Claude and GPT models weekly" }),
+    });
+    record(db, at(0), [
+      { series: gemini, remaining: 80 },
+      { series: claude, remaining: 70 },
+    ]);
+    record(db, at(60), [
+      { series: gemini, remaining: 70 },
+      { series: claude, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "google-agy",
+        modelId: "gemini-3-pro",
+        tokenCount: 500,
+        costUsd: 5,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "google-agy:aaaaaa");
+    const geminiPool = poolOf(entry, gemini.rowId);
+    const claudePool = poolOf(entry, claude.rowId);
+    expect(geminiPool).toBeDefined();
+    expect(claudePool).toBeDefined();
+    expect(claudePool).not.toBe(geminiPool);
+  });
+});
+
 describe("usage activity enrichment: recorded tokens per model", () => {
   it("lists the interval's models so their tokens add up to its own total", async () => {
     const db = await store();
@@ -1137,6 +1299,110 @@ describe("usage activity enrichment: missing is not zero", () => {
     const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
 
     expect(accountEntry(snapshot, "anthropic:aaaaaa")?.state).toBe("unavailable");
+  });
+
+  it("shows what an uncertified read did record, without calling it a pricing gap", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const steps = [
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 600,
+        costUsd: 0.6,
+      },
+    ];
+
+    const snapshot = await build(db, {
+      activity: activityReader(steps, { complete: false }).read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(600);
+    // A missing source is named as such, never printed as an unpriced total:
+    // every answered token has a price.
+    expect(entry?.incomplete).toBe(false);
+    expect(entry?.unavailableHarnesses).toEqual(["opencode"]);
+    expect(entry?.windows?.[0]?.intervals.every((interval) => !interval.incomplete)).toBe(true);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+
+  it("marks a card busy while a global sync that can still complete it runs", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const steps = [
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 600,
+        costUsd: 0.6,
+      },
+    ];
+
+    const running = await build(db, {
+      activity: activityReader(steps, { complete: false, syncing: true }).read,
+    }).activity({ range: "24h" });
+    expect(accountEntry(running, "anthropic:aaaaaa")?.syncing).toBe(true);
+    expect(isUsageActivitySnapshot(running)).toBe(true);
+
+    // A certified answer is final even if a wider sync is still running.
+    const certified = await build(db, {
+      activity: activityReader(steps, { syncing: true }).read,
+    }).activity({ range: "24h" });
+    expect(accountEntry(certified, "anthropic:aaaaaa")?.syncing).toBeUndefined();
+
+    // A failed sync is not running: the card names the missing source instead.
+    const failed = await build(db, {
+      activity: activityReader(steps, { complete: false }).read,
+    }).activity({ range: "24h" });
+    expect(accountEntry(failed, "anthropic:aaaaaa")?.syncing).toBeUndefined();
+  });
+
+  it("keeps the harness history when the worker read fails", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+    });
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const imported = activityReader(
+      [{ atMs: at(30), providerId: "anthropic", modelId: "claude-opus-5-5", tokenCount: 900 }],
+      { answerEveryProvider: true },
+    );
+
+    const snapshot = await build(db, {
+      activity: async () => {
+        throw new Error("worker gone");
+      },
+      importStatus: async () => [{ harness: "claude-code", enabled: true, status: "ok" }],
+      importedActivity: async (query) => {
+        const result = await imported.read(query);
+        return {
+          ...result,
+          intervals: result.intervals.map((interval) => ({
+            ...interval,
+            entries: interval.entries.map((entry) => ({ ...entry, harness: "claude-code" })),
+          })),
+        };
+      },
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(900);
+    expect(entry?.sources).toEqual(["claude-code"]);
+    // The imported step carried no price at all, so the total is genuinely
+    // incomplete; the missing OpenCode source is named separately.
+    expect(entry?.incomplete).toBe(true);
+    expect(entry?.unavailableHarnesses).toEqual(["opencode"]);
   });
 
   it("reports unavailable when the worker answer is misaligned or rejects", async () => {
@@ -1795,6 +2061,64 @@ describe("usage activity enrichment: the last known snapshot", () => {
     expect(entry?.state).toBe("recorded");
     expect(entry?.tokens?.total).toBe(600);
     expect(entry?.retainedAtMs).toBe(first.generatedAtMs);
+
+    // A partial answer is no better than the certified one it would replace.
+    const third = await build(db, {
+      activity: activityReader([{ ...steps[0]!, tokenCount: 10 }], { complete: false }).read,
+      retention,
+    }).activity({ range: "24h" });
+    expect(accountEntry(third, "anthropic:aaaaaa")?.tokens?.total).toBe(600);
+    expect(accountEntry(third, "anthropic:aaaaaa")?.retainedAtMs).toBe(first.generatedAtMs);
+  });
+
+  /**
+   * A retained card keeps its last known numbers, but "busy" follows the sync,
+   * not the age of the numbers: a finished or failed sync stops the spinner.
+   */
+  it("ties a retained card's sync marker to the running sync, never to the file", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const path = join(root, "activity-syncing.json");
+    const retention = createUsageActivityRetention({ path });
+    const steps = [
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 600,
+        costUsd: 0.6,
+      },
+    ];
+
+    const first = await build(db, { activity: activityReader(steps).read, retention }).activity({
+      range: "24h",
+    });
+
+    // A partial read while the global sync runs: numbers retained, busy.
+    const running = await build(db, {
+      activity: activityReader(steps, { complete: false, syncing: true }).read,
+      retention,
+    }).activity({ range: "24h" });
+    const busy = accountEntry(running, "anthropic:aaaaaa");
+    expect(busy?.retainedAtMs).toBe(first.generatedAtMs);
+    expect(busy?.syncing).toBe(true);
+
+    // The sync failed: the numbers stay last known, the sync marker does not.
+    const failed = await build(db, {
+      activity: activityReader(steps, { complete: false }).read,
+      retention,
+    }).activity({ range: "24h" });
+    const settled = accountEntry(failed, "anthropic:aaaaaa");
+    expect(settled?.retainedAtMs).toBe(first.generatedAtMs);
+    expect(settled?.syncing).toBeUndefined();
+
+    // The marker is a display state: the persisted file never keeps it.
+    const persisted = createUsageActivityRetention({ path }).read("24h");
+    expect(
+      accountEntry(persisted ?? { accounts: [] }, "anthropic:aaaaaa")?.syncing,
+    ).toBeUndefined();
   });
 
   /**
@@ -1827,6 +2151,9 @@ describe("usage activity enrichment: the last known snapshot", () => {
     const retained = createUsageActivityRetention({ path }).read("24h");
     const entry = accountEntry(retained ?? { accounts: [] }, "anthropic:aaaaaa");
     expect(entry?.windows?.[0]?.intervals).toHaveLength(1);
+    // The pool is the window's identity, so the first paint groups as it did live.
+    expect(entry?.windows?.[0]?.pool).toBeDefined();
+    expect(entry?.windows?.[0]?.pool).toBe(live?.windows?.[0]?.pool);
     // The window's own total is what its header prints, so the sum is the one
     // number the retained snapshot has to keep.
     const interval = entry?.windows?.[0]?.intervals[0];
@@ -1865,5 +2192,65 @@ describe("usage activity enrichment: the last known snapshot", () => {
     await writeFile(path, "{ nonsense", "utf8");
     expect(createUsageActivityRetention({ path }).read("24h")).toBeUndefined();
     await retention.write(written);
+  });
+});
+
+describe("usage activity enrichment: current hides windows the live plan no longer reports", () => {
+  it("drops the hidden window's exclusive provider scope from the activity read", async () => {
+    const db = await store();
+    const base = MISTRAL_API_BILLING_CUTOFF_MS;
+    const minute = (value: number): number => base + value * MINUTE;
+    const vibeBudget = series("mistral:aaaaaa", "named:Vibe budget|budget:percent", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    const apiBudget = series("mistral:aaaaaa", "named:API budget|budget:percent", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "API budget" }),
+    });
+    record(db, minute(-120), [
+      { series: vibeBudget, remaining: 80 },
+      { series: apiBudget, remaining: 70 },
+    ]);
+    record(db, minute(120), [
+      { series: vibeBudget, remaining: 70 },
+      { series: apiBudget, remaining: 60 },
+    ]);
+    // The live plan reports only the Studio API budget row: the Vibe row is no
+    // longer available, and only it ever bills the `vibe-agent` route.
+    const live = liveCard(
+      "mistral:aaaaaa",
+      "mistral",
+      [
+        cardRow("mistral:aaaaaa", "named:API budget|budget:percent", {
+          kind: "named",
+          name: "API budget",
+        }),
+      ],
+      { providerLabel: "Mistral" },
+    );
+
+    const reader = activityReader([]);
+    const current = await build(db, {
+      activity: reader.read,
+      now: () => minute(240),
+      latestQuotaCards: () => [live],
+    }).activity({ range: "current" });
+
+    const asked = reader.calls.flatMap((call) => call.providerIds);
+    expect(asked).toContain("mistral");
+    expect(asked).not.toContain("vibe-agent");
+    expect(
+      accountEntry(current, "mistral:aaaaaa")
+        ?.windows?.map((window) => window.rowId)
+        .sort(),
+    ).toEqual([apiBudget.rowId].sort());
+
+    // A longer range keeps the whole history, so the same read asks for both.
+    const wide = activityReader([]);
+    await build(db, { activity: wide.read, now: () => minute(240) }).activity({ range: "24h" });
+    expect(wide.calls.flatMap((call) => call.providerIds)).toContain("vibe-agent");
   });
 });

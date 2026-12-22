@@ -1,10 +1,9 @@
 import { describe, expect, it } from "vitest";
-
+import { isDashboardRpcCacheObserverEvent } from "../src/rpc.js";
 import {
   createCacheObserverIngestor,
   projectOpenCodeCacheObserverEvent,
-} from "../src/lib/cache-observer-ingestion.js";
-import { isDashboardRpcCacheObserverEvent } from "../src/rpc.js";
+} from "../src/shared/cache-observer-ingestion.js";
 
 const SESSION = "ses_claude";
 const STEP = "msg_step";

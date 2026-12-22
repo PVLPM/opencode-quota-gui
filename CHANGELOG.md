@@ -2,6 +2,39 @@
 
 User-facing release notes for OpenCode Quota GUI.
 
+## 1.5.0
+
+### Improved
+
+- **The panel draws 1.4.0's dashboard as an embedded page.** Quota, Usage, Analytics and Inference (called Models in 1.4.0) are the same views and the same cards as 1.4.0, drawn in OpenCode Desktop's own web surface inside the side panel. There is no separate native chart dashboard.
+- **Settings in a dialog.** OpenCode Settings → **Quota & Analytics** has one row with an **Open settings** button, which opens the full settings view in a dialog. The gear in the panel opens the same view.
+- **Session header.** Round tokens with up to three rings and the provider's logo replace the percentage figures. Hovering a token shows the preview card.
+- **A narrow window says so.** A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.
+- **Usage shows what it has while it loads.** A card keeps its recorded numbers on screen with a spinner until the rest is read. If a source cannot be read, the card names it.
+- **Every chart marker explains itself.** Hover a reset or any other marker to see what happened and when. A reading and all events at the same spot share one tooltip, and the keyboard reaches them too.
+- **Usage breakdown by quota.** In **Current**, a card lists models, tokens and cost for each quota window. In the longer ranges, quotas that share one allowance show one list, and separate ones, such as Vibe and Studio, each get their own.
+- **Usage shows only the windows you still have.** In **Current**, a quota window the provider no longer reports is hidden, and it returns as soon as a reading reports it again. The longer ranges keep the full history.
+- **The Models tab is now Inference.** The name is the only change: the same ranking, the same Provider/Model switch and the same detail pages, at the same address.
+- **Reopening is faster.** The Analytics index stays in memory for five minutes after its last use.
+- **Auto-resume providers as logos.** Settings shows the supported providers as a row of logos with the name on hover.
+- **More provider logos.** The bundled models.dev logos are updated, including SubQ.
+
+### Fixed
+
+- **Models, tokens and cost for Claude Agent.** The Usage breakdown no longer disappears when the newest activity is not indexed yet.
+- **False markers in Usage.** A reading without a plan name is no longer drawn as a plan change, and a scheduled reset followed by a higher allowance is drawn as a reset.
+- **The current 5-hour chart covers five hours.** After idle time it no longer starts at the previous reset.
+- **Usage cards follow your card order.** A saved order applies at once, also before the first quota check.
+- **One Mistral card after a restart.** Keys proven to share one billing organization stay on one card when a later check fails or has not run yet. Only opaque card ids are stored for this.
+- **Mistral Vibe pricing.** Vibe activity in OpenCode is priced at Mistral's API rates.
+
+### Compatibility
+
+- **OpenCode Desktop 2.6.4 or newer.** The Psychoscript GUI needs OpenCode Desktop 2.6.4+ (plugin contract 1.22), and the `@opencode/plugin` peer range stays `>=2.6.4 <3`. Users on older Desktops stay on `opencode-quota-gui@1.4.0`.
+- **No data migration.** The settings file, the usage history and the Analytics store are read as they are; nothing is converted or moved.
+- **The browser dashboard stays.** The removal announced in 1.4.0 is withdrawn. It works as in 1.4.0, off by default, as a fallback if the panel gives you trouble: set `dashboard.enabled` to `true` and restart OpenCode.
+- **Enable the plugin once after updating.** OpenCode asks once to enable the plugin again after an update.
+
 ## 1.4.0
 
 ### Added
