@@ -7,12 +7,7 @@ import type {
   UsageWindowSeries,
 } from "../../contracts/usage";
 import type { ChartSize } from "../chart-geometry";
-import {
-  createChartInspection,
-  isPointerFocus,
-  nextInspectionIndex,
-  pointerPlotX,
-} from "../chart-inspection";
+import { createChartInspection, nextInspectionIndex, pointerPlotX } from "../chart-inspection";
 import { createChartLayout, plotInsetStyle } from "../chart-layout";
 import {
   formatClock,
@@ -621,9 +616,7 @@ export function UsageWindowChart(props: {
           style={plotInsetStyle(geometry().plot, size)}
           onPointerMove={pointerAt}
           onPointerLeave={inspection.clearPointer}
-          onFocus={(event) => {
-            if (!isPointerFocus(event)) inspection.inspectFocus(active() ?? 0);
-          }}
+          onFocus={(event) => inspection.inspectFocus(active() ?? 0, event)}
           onBlur={inspection.clearFocus}
           onKeyDown={keyAt}
         />

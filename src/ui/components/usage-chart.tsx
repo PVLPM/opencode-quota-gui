@@ -3,7 +3,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show }
 import type { Bucket, CostedTokens, TokenStack, Usage } from "../../contracts/dashboard";
 import type { UsageBarSegment } from "../chart-geometry";
 import { buildUsageGeometry, cacheHitRate, DEFAULT_USAGE_SIZE } from "../chart-geometry";
-import { createChartInspection, isPointerFocus } from "../chart-inspection";
+import { createChartInspection } from "../chart-inspection";
 import { createChartLayout, plotInsetStyle, slotHitStyle } from "../chart-layout";
 import {
   axisRangeCaption,
@@ -23,7 +23,7 @@ import {
   costContribution,
   type ProjectChartComposition,
 } from "../project-composition";
-import { createChartTooltipLayout } from "../tooltip-layout";
+import { chartTooltipPlacement, createChartTooltipLayout } from "../tooltip-layout";
 import { ChartShell, ChartSummary, type ChartSummaryItem } from "./chart-shell";
 import { EstimateInfo } from "./estimate";
 import { EmptyNotice } from "./states";
@@ -474,7 +474,7 @@ export function UsageChart(props: {
                     }
                   }}
                   onFocus={(event) => {
-                    if (!isPointerFocus(event)) inspection.inspectFocus(index());
+                    inspection.inspectFocus(index(), event);
                     if (props.composition !== undefined) {
                       props.onCompositionFocusChange?.(props.composition.projectId);
                     }
@@ -498,12 +498,7 @@ export function UsageChart(props: {
               <output
                 ref={tooltipLayout.tooltipRef}
                 class="qg-tooltip"
-                style={{
-                  left: `${tooltipLayout.position().left}px`,
-                  top: `${tooltipLayout.position().top}px`,
-                  "max-width": `${tooltipLayout.position().maxWidth}px`,
-                  visibility: tooltipLayout.position().visible ? "visible" : "hidden",
-                }}
+                style={chartTooltipPlacement(tooltipLayout.position())}
               >
                 <p class="qg-tooltip__head">
                   <span>

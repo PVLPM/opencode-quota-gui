@@ -12,7 +12,8 @@ import { type Accessor, createSignal } from "solid-js";
 export interface ChartInspection {
   active: Accessor<number | undefined>;
   inspectPointer: (index: number | undefined) => void;
-  inspectFocus: (index: number | undefined) => void;
+  /** Pass the focus event so that focus from a click is ignored. */
+  inspectFocus: (index: number | undefined, event?: FocusEvent) => void;
   clearPointer: () => void;
   clearFocus: () => void;
 }
@@ -23,7 +24,9 @@ export function createChartInspection(): ChartInspection {
   return {
     active: () => pointerIndex() ?? focusIndex(),
     inspectPointer: setPointerIndex,
-    inspectFocus: setFocusIndex,
+    inspectFocus: (index, event) => {
+      if (event === undefined || !isPointerFocus(event)) setFocusIndex(index);
+    },
     clearPointer: () => setPointerIndex(undefined),
     clearFocus: () => setFocusIndex(undefined),
   };

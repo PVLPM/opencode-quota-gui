@@ -6,7 +6,7 @@ import type {
   AnalyticsSeries,
   CostedTokens,
 } from "../../contracts/dashboard";
-import { createChartInspection, isPointerFocus } from "../chart-inspection";
+import { createChartInspection } from "../chart-inspection";
 import { createChartLayout, plotInsetStyle, slotHitStyle } from "../chart-layout";
 import {
   axisRangeCaption,
@@ -38,7 +38,7 @@ import {
 import { buildModelChartGeometry, DEFAULT_MODEL_USAGE_SIZE } from "../model-chart-geometry";
 import { buildModelCostOverlayGeometry } from "../model-cost-overlay";
 import type { SeriesChildSelection, SeriesParentSelection } from "../series-inspection";
-import { createChartTooltipLayout } from "../tooltip-layout";
+import { chartTooltipPlacement, createChartTooltipLayout } from "../tooltip-layout";
 import { ChartShell } from "./chart-shell";
 import { ProviderLogo } from "./provider-logo";
 import { EmptyNotice, ErrorCard, Skeleton } from "./states";
@@ -607,9 +607,7 @@ export function ModelUsageChart(props: {
                       geometry().slot,
                     )}
                     onPointerEnter={() => inspection.inspectPointer(index())}
-                    onFocus={(event) => {
-                      if (!isPointerFocus(event)) inspection.inspectFocus(index());
-                    }}
+                    onFocus={(event) => inspection.inspectFocus(index(), event)}
                     onBlur={inspection.clearFocus}
                   />
                 )}
@@ -623,12 +621,7 @@ export function ModelUsageChart(props: {
                   <output
                     ref={tooltipLayout.tooltipRef}
                     class="qg-tooltip qg-model-tooltip"
-                    style={{
-                      left: `${tooltipLayout.position().left}px`,
-                      top: `${tooltipLayout.position().top}px`,
-                      "max-width": `${tooltipLayout.position().maxWidth}px`,
-                      visibility: tooltipLayout.position().visible ? "visible" : "hidden",
-                    }}
+                    style={chartTooltipPlacement(tooltipLayout.position())}
                   >
                     <p class="qg-tooltip__head">
                       <span>

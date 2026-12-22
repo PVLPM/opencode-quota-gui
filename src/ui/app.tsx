@@ -135,6 +135,18 @@ export function App(props: {
   const [location, setLocation] = createSignal<Location>(props.location ?? initialLocation());
   const [connection, setConnection] = createSignal<ConnectionState>(props.client.connection());
   const [navTooltip, setNavTooltip] = createSignal<"home" | "analytics" | "settings" | undefined>();
+
+  /** Opens a navigation link's tooltip on hover or focus, and closes it again. */
+  const navTooltipHandlers = (name: NonNullable<ReturnType<typeof navTooltip>>) => ({
+    onFocus: () => setNavTooltip(name),
+    onBlur: () => setNavTooltip(undefined),
+    onPointerEnter: () => setNavTooltip(name),
+    onPointerLeave: () => setNavTooltip(undefined),
+    onClick: () => setNavTooltip(undefined),
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Escape") setNavTooltip(undefined);
+    },
+  });
   const [diagnosticsCopied, setDiagnosticsCopied] = createSignal(false);
   const [health, setHealth] = createSignal<DashboardHealth | undefined>(undefined);
   const [healthError, setHealthError] = createSignal<unknown>();
@@ -546,14 +558,7 @@ export function App(props: {
                 <a
                   class="qg-topbar__link qg-nav-icon"
                   aria-label="Quota"
-                  onFocus={() => setNavTooltip("home")}
-                  onBlur={() => setNavTooltip(undefined)}
-                  onPointerEnter={() => setNavTooltip("home")}
-                  onPointerLeave={() => setNavTooltip(undefined)}
-                  onClick={() => setNavTooltip(undefined)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") setNavTooltip(undefined);
-                  }}
+                  {...navTooltipHandlers("home")}
                   aria-current={route().name === "home" ? "page" : undefined}
                   href={formatPath({ name: "home" }, range())}
                 >
@@ -566,14 +571,7 @@ export function App(props: {
                   aria-label="Analytics"
                   data-section-active={analyticsTab() === undefined ? undefined : "true"}
                   href={formatPath({ name: "analytics" }, range())}
-                  onFocus={() => setNavTooltip("analytics")}
-                  onBlur={() => setNavTooltip(undefined)}
-                  onPointerEnter={() => setNavTooltip("analytics")}
-                  onPointerLeave={() => setNavTooltip(undefined)}
-                  onClick={() => setNavTooltip(undefined)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") setNavTooltip(undefined);
-                  }}
+                  {...navTooltipHandlers("analytics")}
                 >
                   <AnalyticsIcon />
                 </a>
@@ -615,14 +613,7 @@ export function App(props: {
                 <a
                   class="qg-topbar__link"
                   aria-label="Settings"
-                  onFocus={() => setNavTooltip("settings")}
-                  onBlur={() => setNavTooltip(undefined)}
-                  onPointerEnter={() => setNavTooltip("settings")}
-                  onPointerLeave={() => setNavTooltip(undefined)}
-                  onClick={() => setNavTooltip(undefined)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Escape") setNavTooltip(undefined);
-                  }}
+                  {...navTooltipHandlers("settings")}
                   aria-current={route().name === "settings" ? "page" : undefined}
                   href={formatPath({ name: "settings" }, range())}
                 >

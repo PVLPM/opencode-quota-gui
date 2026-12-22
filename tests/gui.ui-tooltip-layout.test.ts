@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { isPointerFocus } from "../src/ui/chart-inspection";
+import { createChartInspection, isPointerFocus } from "../src/ui/chart-inspection";
 import { placeChartTooltip } from "../src/ui/tooltip-layout";
 
 describe("chart tooltip collision bounds", () => {
@@ -178,16 +178,22 @@ describe("chart focus", () => {
       }) as unknown as FocusEvent;
     expect(isPointerFocus(focus(false))).toBe(true);
     expect(isPointerFocus(focus(true))).toBe(false);
+
+    const inspection = createChartInspection();
+    inspection.inspectFocus(2, focus(false));
+    expect(inspection.active()).toBeUndefined();
+    inspection.inspectFocus(2, focus(true));
+    expect(inspection.active()).toBe(2);
   });
 
-  it("asks that question in every chart that opens a tooltip on focus", () => {
+  it("passes the focus event in every chart that opens a tooltip on focus", () => {
     for (const chart of ["usage", "model-usage", "session", "usage-window"]) {
       const source = readFileSync(
         new URL(`../src/ui/components/${chart}-chart.tsx`, import.meta.url),
         "utf8",
       );
       expect(source).toMatch(
-        /onFocus=\{\(event\) => \{\s*if \(!isPointerFocus\(event\)\) inspection\.inspectFocus\(/,
+        /onFocus=\{\(event\) =>\s*(\{\s*)?inspection\.inspectFocus\(.*, event\)/,
       );
     }
   });

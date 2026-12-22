@@ -51,27 +51,36 @@ export function placeChartTooltip(input: {
   };
 }
 
-export function chartTooltipStyle(
-  position: {
-    left: number;
-    top: number;
-    maxWidth: number;
-    visible: boolean;
-  },
-  options: { minWidth?: number } = {},
-): {
+interface TooltipPosition {
+  left: number;
+  top: number;
+  maxWidth: number;
+  visible: boolean;
+}
+
+/** Where a placed tooltip is drawn, and whether it is. */
+export function chartTooltipPlacement(position: TooltipPosition): {
   left: string;
   top: string;
-  "min-width": string;
   "max-width": string;
   visibility: "visible" | "hidden";
 } {
   return {
     left: `${position.left}px`,
     top: `${position.top}px`,
-    "min-width": `min(${options.minWidth ?? 280}px, ${position.maxWidth}px)`,
     "max-width": `${position.maxWidth}px`,
     visibility: position.visible ? "visible" : "hidden",
+  };
+}
+
+/** The placement, with the least width a tooltip keeps while the chart has room. */
+export function chartTooltipStyle(
+  position: TooltipPosition,
+  options: { minWidth?: number } = {},
+): ReturnType<typeof chartTooltipPlacement> & { "min-width": string } {
+  return {
+    ...chartTooltipPlacement(position),
+    "min-width": `min(${options.minWidth ?? 280}px, ${position.maxWidth}px)`,
   };
 }
 

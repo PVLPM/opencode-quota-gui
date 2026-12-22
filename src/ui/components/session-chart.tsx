@@ -9,7 +9,6 @@ import {
 import {
   chartIndexAt,
   createChartInspection,
-  isPointerFocus,
   nextInspectionIndex,
   pointerPlotX,
 } from "../chart-inspection";
@@ -641,9 +640,7 @@ export function SessionChart(props: {
             }}
             onPointerMove={pointerAt}
             onPointerLeave={inspection.clearPointer}
-            onFocus={(event) => {
-              if (!isPointerFocus(event)) inspection.inspectFocus(active() ?? 0);
-            }}
+            onFocus={(event) => inspection.inspectFocus(active() ?? 0, event)}
             onBlur={inspection.clearFocus}
             onKeyDown={keyAt}
           />
