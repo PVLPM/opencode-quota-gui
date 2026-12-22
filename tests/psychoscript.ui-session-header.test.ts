@@ -464,6 +464,10 @@ describe("the session header's tokens", () => {
     expect(ink(harness.draw())).toBe("#f4cf74");
     expect(vi.getTimerCount()).toBe(1);
 
+    // An inactive session view shares the timer and does not take it away.
+    harness.draw({ active: false });
+    expect(vi.getTimerCount()).toBe(1);
+
     vi.advanceTimersByTime(42 * MINUTE_MS);
     expect(harness.redraws()).toBe(1);
     expect(Date.now()).toBe(POLLED_AT_MS + 42 * MINUTE_MS);

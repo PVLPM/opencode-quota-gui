@@ -434,7 +434,9 @@ const MAX_TIMEOUT_MS = 2_147_483_647;
  * It is 1.4.0's reactive effect (`74e8fcfd:src/native/session-header-source.ts:134-146`):
  * the peak dot and its text move with the wall clock, not with the data, so the
  * boundary asks for a redraw and the next render recomputes both. An unchanged
- * boundary keeps the timer already pending.
+ * boundary keeps the timer already pending. Every session view of the window
+ * shares it, so an inactive one arms it too: clearing it there would take it
+ * from the view that is being looked at.
  */
 export function armPeakTimer(surface: Surface, atMs: number | undefined, nowMs: number): void {
   let entry = peakTimers.get(surface);
@@ -499,9 +501,7 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
   const cards = previewCards(snapshot, preferences, hiddenCards, hiddenRows, nowMs);
   armPeakTimer(
     surface,
-    props.active === false
-      ? undefined
-      : nextPeakUpdateAt(snapshot.temporal, preferences.temporalProviderOverrides, nowMs),
+    nextPeakUpdateAt(snapshot.temporal, preferences.temporalProviderOverrides, nowMs),
     nowMs,
   );
   if (tokens.length === 0) return null;
