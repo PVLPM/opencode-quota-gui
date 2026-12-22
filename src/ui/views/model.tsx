@@ -82,7 +82,7 @@ export function ModelDetailView(props: {
             props.range,
           )}
         >
-          Models
+          Inference
         </a>
         <span aria-hidden="true">›</span>
         <span aria-current="page" class="qg-breakable">

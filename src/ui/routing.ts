@@ -7,7 +7,7 @@ import { DEFAULT_RANGE_KEY, isRangeKey, type RangeKey } from "../contracts/range
 import { isUsageRangeKey, type UsageRangeKey } from "../contracts/usage";
 
 /**
- * History routing and range persistence. Analytics, Models, both group details
+ * History routing and range persistence. Analytics, Inference, both group details
  * and Project carry a range query; Session stays deliberately range-free. An
  * explicit URL range wins over the remembered browser range.
  */
@@ -150,12 +150,12 @@ export function parseLocation(pathWithQuery: string, fallbackRange: RangeKey): L
 /** Builds a clean URL, keeping non-range-scoped routes query-free. */
 export function formatPath(route: Route, range: RangeKey): string {
   const suffix = `?range=${range}`;
-  // Provider is the canonical Models default, so only an explicit model
+  // Provider is the canonical Inference default, so only an explicit model
   // grouping needs the parameter. Detail routes keep any explicit origin.
   const modelsGroupSuffix = (group: AnalyticsDimension | undefined): string =>
     group === "model" ? "&group=model" : "";
   // A detail page keeps its explicit origin group, including the model
-  // default, so browser back and the Models breadcrumb return to the same list.
+  // default, so browser back and the Inference breadcrumb return to the same list.
   const detailGroupSuffix = (group: AnalyticsDimension | undefined): string =>
     group === undefined ? "" : `&group=${group}`;
   switch (route.name) {
@@ -215,7 +215,7 @@ export function routeUsesRange(route: Route): boolean {
 }
 
 /**
- * The Models grouping a route navigates back to. A detail URL without an
+ * The Inference grouping a route navigates back to. A detail URL without an
  * explicit `group` falls back to that entity's own listing, so a direct
  * provider link opens the provider grouping and never inherits an unrelated
  * remembered grouping.

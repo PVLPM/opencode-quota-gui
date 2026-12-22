@@ -51,7 +51,7 @@ export function formatApiEquivalentCost(value: number | null, upperBound = false
 }
 
 /**
- * The Models cost display. A total with usage but no priced tokens is
+ * The Inference cost display. A total with usage but no priced tokens is
  * `Unpriced`, not a zero estimate; an empty total carries no currency claim at
  * all. Partial numeric estimates still use the same `≈ $x.xx` form and are
  * qualified separately.

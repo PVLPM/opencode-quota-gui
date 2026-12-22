@@ -62,7 +62,7 @@
   --qg-chart-cost: #b9b9b9;
   --qg-chart-cost-strong: #ffb900;
 
-  /* Models chart rank palette: token hues for ranks 1-4, an independent green
+  /* Inference chart rank palette: token hues for ranks 1-4, an independent green
      for rank 5, and one neutral Other. */
   --qg-rank-1: var(--qg-token-cache-read);
   --qg-rank-2: var(--qg-token-input);
@@ -255,7 +255,7 @@
   background: var(--qg-text-secondary);
 }
 
-/* Peer Analytics / Models and Quota / Usage tabs replace the single frame label. */
+/* Peer Analytics / Inference and Quota / Usage tabs replace the single frame label. */
 .qg-analytics-tabs {
   gap: 20px;
 }

@@ -276,7 +276,7 @@ function panelShell(name: string, width: number, control: string, extra = ""): s
               <nav class="qg-frame-tab qg-analytics-tabs" aria-label="Quota views">
                 <a href="#quota">Quota</a>
                 <a href="#usage" aria-current="page">Usage</a>
-                <a href="#models">Models</a>
+                <a href="#models">Inference</a>
               </nav>
             </div>
             <div class="qg-topbar__actions">${control}</div>

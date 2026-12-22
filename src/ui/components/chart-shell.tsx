@@ -75,7 +75,7 @@ export function ChartShell(props: {
   title: string;
   /** Id for the section's own h2, also used as `aria-labelledby`. */
   headingId?: string;
-  /** Optional right-side controls, such as the Models dimension switch. */
+  /** Optional right-side controls, such as the Inference dimension switch. */
   actions?: JSX.Element;
   summary?: JSX.Element;
   children: JSX.Element;

@@ -190,8 +190,8 @@ export function App(props: {
   const modelsDimension = (): AnalyticsDimension | undefined => {
     return modelsGroupForRoute(route());
   };
-  // Models links elsewhere in the Analytics section return to the last grouping
-  // the user chose, while the URL remains the source of truth on Models itself.
+  // Inference links elsewhere in the Analytics section return to the last grouping
+  // the user chose, while the URL remains the source of truth on Inference itself.
   const [rememberedModelsDimension, setRememberedModelsDimension] =
     createSignal<AnalyticsDimension>("provider");
   createEffect(() => {

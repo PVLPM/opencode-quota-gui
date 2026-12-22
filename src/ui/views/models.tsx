@@ -19,7 +19,7 @@ import { SegmentedControl, SegmentedControlItem } from "../opencode-ui";
 import { createSeriesInspection } from "../series-inspection";
 
 /**
- * Models surface (design spec §2).
+ * Inference surface (design spec §2).
  *
  * The chart is token-volume stacked bars, with Provider | Model opposite the
  * contextual heading. Breakdown sorting is deliberately local to the three
