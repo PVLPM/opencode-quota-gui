@@ -70,8 +70,9 @@ export interface AnalyticsReadServiceOptions {
   /** Base backoff for transport init recovery (default 250 ms). */
   transportRetryBaseMs?: number;
   /**
-   * Keep a warm worker this long after its queue drains (default 5000 ms) so a
-   * quick tab switch does not re-load the persisted index. 0 retires at once.
+   * Keep a warm worker this long after its queue drains (default 300000 ms =
+   * 5 minutes) so repeated use does not re-load the persisted index. 0 retires
+   * at once.
    */
   idleRetireMs?: number;
   /** Test/embedding seam; production default builds the Node/Bun worker bridge. */
@@ -80,7 +81,7 @@ export interface AnalyticsReadServiceOptions {
 
 const DEFAULT_MAX_TRANSPORT_ATTEMPTS = 5;
 const DEFAULT_TRANSPORT_RETRY_BASE_MS = 250;
-const DEFAULT_IDLE_RETIRE_MS = 5_000;
+const DEFAULT_IDLE_RETIRE_MS = 300_000;
 const MAX_TRANSPORT_RETRY_DELAY_MS = 5_000;
 
 function badRequest(): AnalyticsReadError {

@@ -119,6 +119,17 @@ export interface AnalyticsUpkeepNotification {
 }
 
 /**
+ * Unsolicited worker -> host notification: an index sync is running or has
+ * settled. A sync's synchronous SQLite reads block the worker thread, so the
+ * host keeps it alive past the idle grace while active, bounded by the request
+ * budget.
+ */
+export interface AnalyticsSyncingNotification {
+  type: "analytics-syncing";
+  active: boolean;
+}
+
+/**
  * Host-side transport seam. Production uses a Node/Bun worker bridge; tests
  * substitute a loopback transport over the same engine/protocol.
  */

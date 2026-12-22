@@ -1510,6 +1510,109 @@ describe("analytics engine: revision reconciliation", () => {
     expect(home.usage.stepCount).toBe(4);
   });
 
+  const fullIdentityReads = (calls: ReaderCall[]) =>
+    calls.filter(
+      (call) =>
+        call.method === "loadRevisions" &&
+        call.params?.updatedSinceMs === undefined &&
+        call.params?.messageIDs === undefined,
+    );
+
+  it("holds the cursor, without a full scan, for a completion slightly ahead of now", async () => {
+    const db = baseDb();
+    db.changeSignature = "sig-1";
+    const { engine, calls, savedStates, setNow } = harness(db);
+    await engine.home("24h");
+    await flushAsync();
+
+    // The pending row was written before a row that is already complete and
+    // shares its timestamp with another one.
+    db.rows.push(
+      row("ses_root", "msg_ahead", NOW + 50, { input: 50 }),
+      row("ses_root", "msg_twin", NOW - 10, { input: 3 }),
+      row("ses_root", "msg_late", NOW - 5, { input: 4 }),
+    );
+    db.updatedAt.set(rowKey("ses_root", "msg_ahead"), NOW - 10);
+    db.updatedAt.set(rowKey("ses_root", "msg_twin"), NOW - 10);
+    db.updatedAt.set(rowKey("ses_root", "msg_late"), NOW - 5);
+    db.changeSignature = "sig-2";
+    await engine.refresh();
+    await flushAsync();
+    expect(savedStates.at(-1)?.futureCompletionAtMs).toBeUndefined();
+    expect(savedStates.at(-1)?.sourceCursorAtMs).toBe(NOW - 10);
+    expect((await engine.home("24h")).usage.totals.input).toBe(707);
+
+    // The database does not move again: wall time alone makes the row eligible.
+    const before = calls.length;
+    setNow(NOW + 100);
+    await engine.refresh();
+    await flushAsync();
+    expect(fullIdentityReads(calls.slice(before))).toEqual([]);
+    expect((await engine.home("24h")).usage.totals.input).toBe(757);
+    expect(savedStates.at(-1)?.sourceCursorAtMs).toBe(NOW - 5);
+
+    await engine.refresh();
+    expect((await engine.home("24h")).usage.totals.input).toBe(757);
+    await engine.close();
+  });
+
+  it("counts a held row once when it is written again before and after it is eligible", async () => {
+    const db = baseDb();
+    db.changeSignature = "sig-1";
+    const { engine, setNow } = harness(db);
+    await engine.home("24h");
+
+    const pending = row("ses_root", "msg_ahead", NOW + 50, { input: 50 });
+    db.rows.push(pending);
+    db.updatedAt.set(rowKey("ses_root", "msg_ahead"), NOW);
+    db.changeSignature = "sig-2";
+    await engine.refresh();
+
+    pending.tokens.input = 60;
+    db.updatedAt.set(rowKey("ses_root", "msg_ahead"), NOW + 20);
+    db.changeSignature = "sig-3";
+    setNow(NOW + 20);
+    await engine.refresh();
+    expect((await engine.home("24h")).usage.totals.input).toBe(700);
+
+    setNow(NOW + 100);
+    await engine.refresh();
+    expect((await engine.home("24h")).usage.totals.input).toBe(760);
+
+    pending.tokens.input = 70;
+    db.updatedAt.set(rowKey("ses_root", "msg_ahead"), NOW + 90);
+    db.changeSignature = "sig-4";
+    await engine.refresh();
+    expect((await engine.home("24h")).usage.totals.input).toBe(770);
+    expect((await engine.home("24h")).usage.stepCount).toBe(4);
+    await engine.close();
+  });
+
+  it("releases a persisted marker inside the cursor overlap with a delta read", async () => {
+    const db = baseDb();
+    db.changeSignature = "sig-1";
+    const first = harness(db);
+    await first.engine.home("24h");
+    await first.engine.close();
+    const persisted = first.savedStates.at(-1)!;
+    const cursor = persisted.sourceCursorAtMs!;
+
+    db.rows.push(row("ses_root", "msg_ahead", cursor + 51, { input: 50 }));
+    db.updatedAt.set(rowKey("ses_root", "msg_ahead"), cursor + 51);
+    db.changeSignature = "sig-2";
+    const second = harness(db, {
+      now: NOW + HOUR,
+      loadSnapshot: async () => ({ ...cloneState(persisted), futureCompletionAtMs: cursor + 51 }),
+    });
+    await second.engine.home("24h");
+    await flushAsync();
+
+    expect(fullIdentityReads(second.calls)).toEqual([]);
+    expect((await second.engine.home("24h")).usage.totals.input).toBe(750);
+    expect(second.savedStates.at(-1)?.futureCompletionAtMs).toBeUndefined();
+    await second.engine.close();
+  });
+
   it("caps the cursor at wall time for future rows and applies them when eligible", async () => {
     const db = baseDb();
     db.changeSignature = "sig-1";
@@ -4852,6 +4955,8 @@ describe("analytics engine: interval activity", () => {
     // never read: an empty result there is not evidence of no activity.
     await engine.home("24h");
     await flushAsync();
+    // The older history cannot be read, so the index keeps starting too late.
+    db.status = "unreadable";
 
     const result = await engine.activity({
       intervals: [{ startMs: NOW - 2 * DAY, endMs: NOW - 2 * DAY + HOUR }],
@@ -4862,13 +4967,116 @@ describe("analytics engine: interval activity", () => {
     await engine.close();
   });
 
+  // A Usage read's intervals always end "now", past the last sync. Answering
+  // before the sync it schedules left the first provider group of every read
+  // uncertified for good.
+  it("certifies a read that reaches past the last sync by waiting for that sync", async () => {
+    const db = baseDb();
+    const { engine, setNow } = harness(db);
+    await engine.home("24h");
+    await flushAsync();
+    setNow(NOW + 2 * HOUR);
+
+    const result = await engine.activity({
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + 2 * HOUR }],
+      providerIds: ["openai"],
+    });
+
+    expect(result.coverage).toEqual({ complete: true, stale: false });
+    await engine.close();
+  });
+
+  // The first sync after a start reconciles the whole index and can take
+  // minutes: a read must show what it holds instead of waiting for it.
+  it("does not wait for the first sync after a start", async () => {
+    const db = baseDb();
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    await first.engine.close();
+    const persisted = first.savedStates.at(-1);
+    if (!persisted) throw new Error("expected persisted state");
+    const second = harness(db, {
+      now: NOW + 2 * HOUR,
+      loadSnapshot: async () => cloneState(persisted),
+    });
+    const query = {
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + 2 * HOUR }],
+      providerIds: ["openai"],
+    };
+
+    expect((await second.engine.activity(query)).coverage?.complete).toBe(false);
+    await vi.waitFor(async () =>
+      expect((await second.engine.activity(query)).coverage?.complete).toBe(true),
+    );
+    await second.engine.close();
+  });
+
+  const pastLastSync = {
+    intervals: [{ startMs: NOW - HOUR, endMs: NOW + 2 * HOUR }],
+    providerIds: ["openai"],
+  };
+
+  it("does not wait when the next sync is a full repair", async () => {
+    const { engine, setNow } = harness(baseDb(), { fullRepairIntervalMs: HOUR });
+    await engine.home("24h");
+    await flushAsync();
+    setNow(NOW + 2 * HOUR);
+
+    expect((await engine.activity(pastLastSync)).coverage?.complete).toBe(false);
+    await engine.close();
+  });
+
+  it("does not wait for a pending completion beyond the cursor overlap", async () => {
+    const db = baseDb();
+    const { engine, setNow } = harness(db);
+    await engine.home("24h");
+    db.rows.push(row("ses_root", "msg_future", NOW + HOUR, { input: 50 }));
+    db.updatedAt.set(rowKey("ses_root", "msg_future"), NOW + HOUR);
+    await engine.refresh();
+    await flushAsync();
+    setNow(NOW + 2 * HOUR);
+
+    expect((await engine.activity(pastLastSync)).coverage?.complete).toBe(false);
+    await engine.close();
+  });
+
+  it("does not start waiting while closing", async () => {
+    const db = baseDb();
+    const inner = createFakeReader(db, []);
+    let gate = Promise.resolve();
+    const reader: AnalyticsReader = {
+      async withSnapshot(read) {
+        await gate;
+        return inner.withSnapshot(read);
+      },
+    };
+    const { engine, setNow } = harness(db, { reader });
+    await engine.home("24h");
+    await flushAsync();
+    let release = () => {};
+    gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    setNow(NOW + 2 * HOUR);
+    const inFlight = engine.refresh();
+    const closed = engine.close();
+
+    // The sync stays gated, so a read that waits for it never answers.
+    expect((await engine.activity(pastLastSync)).coverage?.complete).toBe(false);
+    release();
+    await Promise.all([inFlight, closed]);
+  });
+
   it("reports incomplete activity coverage when the index ends before the interval", async () => {
     const db = baseDb();
     const { engine, setNow } = harness(db);
     await engine.home("24h");
     await flushAsync();
-    // Two hours later the newest interval reaches past the last indexed sync.
+    // Two hours later the newest interval reaches past the last indexed sync,
+    // and the source cannot be read to extend it.
     setNow(NOW + 2 * HOUR);
+    db.status = "unreadable";
 
     const result = await engine.activity({
       intervals: [{ startMs: NOW + HOUR, endMs: NOW + HOUR + HOUR / 2 }],
@@ -4928,9 +5136,12 @@ describe("analytics engine: interval activity", () => {
 
   it("refreshes at once when a restart finds the presentation newer than the index", async () => {
     const { second, query } = await restartedAfterClose();
+    // The read cannot certify the span yet, but the sync it just started is
+    // running: the partial answer says so instead of looking final.
     expect((await second.engine.activity(query)).coverage).toEqual({
       complete: false,
       stale: false,
+      syncing: true,
     });
     await vi.waitFor(async () =>
       expect((await second.engine.activity(query)).coverage).toEqual({
@@ -4974,16 +5185,13 @@ describe("analytics engine: interval activity", () => {
     };
     await engine.home("24h");
     await flushAsync();
-    // The first read is answered from an index that ends before the interval,
-    // so its attribution cannot be certified.
     setNow(NOW + 2 * HOUR);
-    expect((await engine.activity(query)).coverage).toMatchObject({ complete: false });
     const before = generations.length;
 
-    // The scheduled refresh advances only the extent: no indexed row changes,
-    // yet coverage becomes certified, so the host must be told to re-derive.
-    await vi.waitFor(() => expect(generations.length).toBeGreaterThan(before));
+    // The refresh the read forces advances only the extent: no indexed row
+    // changes, yet coverage becomes certified, so the host must be told.
     expect((await engine.activity(query)).coverage).toEqual({ complete: true, stale: false });
+    expect(generations.length).toBeGreaterThan(before);
     await engine.close();
   });
 });
@@ -5464,5 +5672,460 @@ describe("SQLite analytics store parity with the JSON baseline", () => {
       rmSync(legacyRoot, { recursive: true, force: true });
       rmSync(referenceRoot, { recursive: true, force: true });
     }
+  });
+});
+
+describe("analytics engine: sync notifications", () => {
+  function syncingEngine(
+    db: FakeDb,
+    syncStates: boolean[],
+    observed: Array<boolean | undefined>,
+  ): ReturnType<typeof createAnalyticsEngine> {
+    const calls: ReaderCall[] = [];
+    const baseReader = createFakeReader(db, calls);
+    const reader: AnalyticsReader = {
+      async withSnapshot(read) {
+        observed.push(syncStates.at(-1));
+        return baseReader.withSnapshot(read);
+      },
+    };
+    return createAnalyticsEngine({
+      reader,
+      now: () => NOW,
+      refreshIntervalMs: INTERVAL,
+      snapshotPath: "memory.json",
+      onSyncing: (value) => syncStates.push(value),
+      loadSnapshot: async () => undefined,
+      saveSnapshot: async () => true,
+      loadPresentation: async () => undefined,
+      savePresentation: async () => true,
+    });
+  }
+
+  it("announces a running sync before the first storage read and clears it after", async () => {
+    const syncStates: boolean[] = [];
+    const observed: Array<boolean | undefined> = [];
+    const engine = syncingEngine(baseDb(), syncStates, observed);
+
+    await engine.refresh();
+
+    expect(observed.length).toBeGreaterThan(0);
+    expect(observed.every((value) => value === true)).toBe(true);
+    expect(syncStates).toEqual([true, false]);
+
+    await engine.refresh();
+    expect(syncStates).toEqual([true, false, true, false]);
+    await engine.close();
+  });
+
+  it("clears the sync flag when the storage read fails", async () => {
+    const syncStates: boolean[] = [];
+    const reader: AnalyticsReader = {
+      async withSnapshot() {
+        throw new Error("unreadable");
+      },
+    };
+    const engine = createAnalyticsEngine({
+      reader,
+      now: () => NOW,
+      snapshotPath: "memory.json",
+      onSyncing: (value) => syncStates.push(value),
+      loadSnapshot: async () => undefined,
+      saveSnapshot: async () => true,
+      loadPresentation: async () => undefined,
+      savePresentation: async () => true,
+    });
+
+    await engine.refresh();
+
+    expect(syncStates).toEqual([true, false]);
+    await engine.close();
+  });
+});
+
+describe("analytics engine: activity syncing coverage", () => {
+  /**
+   * A harness whose storage reads can be held open, so a global sync is
+   * observably running while an activity read answers.
+   */
+  function gatedHarness(): Harness & {
+    reads: () => number;
+    hold: () => void;
+    release: () => void;
+  } {
+    const db = baseDb();
+    const inner = createFakeReader(db, []);
+    let reads = 0;
+    let gate: Promise<void> | undefined;
+    let open: (() => void) | undefined;
+    const reader: AnalyticsReader = {
+      async withSnapshot(read) {
+        reads += 1;
+        if (gate !== undefined) await gate;
+        return inner.withSnapshot(read);
+      },
+    };
+    return {
+      ...harness(db, { reader }),
+      reads: () => reads,
+      hold: () => {
+        gate = new Promise<void>((resolve) => {
+          open = resolve;
+        });
+      },
+      release: () => {
+        open?.();
+        open = undefined;
+        gate = undefined;
+      },
+    };
+  }
+
+  it("reports a running global sync as syncing in activity coverage, then clears it", async () => {
+    const gated = gatedHarness();
+    const { engine } = gated;
+    await engine.home("24h");
+    await engine.refresh();
+    const query = {
+      intervals: [{ startMs: NOW - 2 * HOUR, endMs: NOW - HOUR }],
+      providerIds: ["openai"],
+    };
+    const readsBefore = gated.reads();
+    gated.hold();
+    const sync = engine.refresh();
+    await vi.waitFor(() => expect(gated.reads()).toBe(readsBefore + 1));
+
+    // The sync holds its storage read, so the activity answer is served while
+    // it runs: the covered numbers are certified but the sync is still open.
+    const running = await engine.activity(query);
+    expect(running.coverage).toMatchObject({ complete: true, stale: false, syncing: true });
+
+    gated.release();
+    await sync;
+    expect((await engine.activity(query)).coverage).toEqual({ complete: true, stale: false });
+    await engine.close();
+  });
+
+  it("reports the background sync a read starts as syncing in its own answer", async () => {
+    const gated = gatedHarness();
+    gated.hold();
+    const query = {
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW }],
+      providerIds: ["openai"],
+    };
+
+    // Nothing covered the span, so this read schedules the sync itself: the
+    // partial answer it returns must already say the sync is in flight.
+    const answer = await gated.engine.activity(query);
+    expect(answer.coverage).toMatchObject({ complete: false, syncing: true });
+
+    gated.release();
+    await gated.engine.close();
+  });
+
+  it("keeps a scoped failure silent: only a global sync ends a card's wait", async () => {
+    const db = baseDb();
+    const { engine, generations, calls, setNow } = harness(db);
+    await engine.home("24h");
+    await engine.refresh();
+    const reads = () => calls.filter((call) => call.method === "withSnapshot").length;
+    const readsBefore = reads();
+    const generationsBefore = generations.length;
+    db.status = "unreadable";
+    // Past the refresh interval, so the project read is stale and schedules
+    // its own scoped attempt.
+    setNow(NOW + INTERVAL + 1);
+
+    await engine.project("p1", "24h").catch(() => undefined);
+    await vi.waitFor(() => expect(reads()).toBe(readsBefore + 1));
+    expect(generations.length).toBe(generationsBefore);
+    await engine.close();
+  });
+
+  it("notifies the host once when a global sync fails, and retries only when due", async () => {
+    const db = baseDb();
+    const { engine, generations, calls } = harness(db);
+    await engine.home("24h");
+    await engine.refresh();
+    const reads = () => calls.filter((call) => call.method === "withSnapshot").length;
+    const readsBefore = reads();
+    const generationsBefore = generations.length;
+    db.status = "unreadable";
+    const query = {
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + 2 * HOUR }],
+      providerIds: ["openai"],
+    };
+
+    const failed = await engine.activity(query);
+    expect(failed.coverage).toMatchObject({ complete: false, stale: true });
+    expect(failed.coverage?.syncing).toBeUndefined();
+    await vi.waitFor(() => expect(reads()).toBe(readsBefore + 1));
+    await vi.waitFor(() => expect(generations.length).toBe(generationsBefore + 1));
+
+    // The refresh interval and the attempt backoff still bound retries: later
+    // reads inside the interval neither start a sync nor notify again.
+    for (let index = 0; index < 5; index += 1) {
+      expect((await engine.activity(query)).coverage?.syncing).toBeUndefined();
+    }
+    expect(reads()).toBe(readsBefore + 1);
+    expect(generations.length).toBe(generationsBefore + 1);
+    await engine.close();
+  });
+});
+
+describe("analytics engine: due future completion", () => {
+  async function persistedIndex(db: FakeDb): Promise<AnalyticsState> {
+    const first = harness(db);
+    await first.engine.home("24h");
+    await flushAsync();
+    await first.engine.close();
+    const saved = first.savedStates.at(-1);
+    if (!saved) throw new Error("expected a persisted state");
+    return cloneState(saved);
+  }
+
+  function addRow(db: FakeDb, entry: OpenCodeRawAssistantRow, updatedAtMs: number): void {
+    db.rows.push(entry);
+    db.updatedAt.set(rowKey(entry.sessionID, entry.messageID), updatedAtMs);
+  }
+
+  /**
+   * A persisted index whose completion marker is due but whose marker row was
+   * never indexed (it completed while still in the future). `markerRowUpdatedAt`
+   * decides whether the delta's five-minute overlap can return it.
+   */
+  async function markerState(markerRowUpdatedAt: number) {
+    const db = baseDb();
+    const persisted = await persistedIndex(db);
+    const marker = NOW + 30_000;
+    const cursor = NOW - 1_000;
+    addRow(
+      db,
+      row("ses_root", "msg_future", marker, { input: 900 }, { createdAtMs: NOW - 2 * HOUR }),
+      markerRowUpdatedAt,
+    );
+    // A newer write moves the cursor close to the marker.
+    addRow(db, row("ses_root", "msg_wrote", cursor, { input: 5 }), cursor);
+    persisted.sourceCursorAtMs = cursor;
+    persisted.futureCompletionAtMs = marker;
+    persisted.frontierAtMs = cursor;
+    persisted.lastFullRepairAtMs = NOW - HOUR;
+    const calls: ReaderCall[] = [];
+    const second = harness(db, {
+      now: NOW + 60_000,
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => cloneState(persisted),
+    });
+    await second.engine.activity({
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + 2 * HOUR }],
+      providerIds: ["openai"],
+    });
+    await flushAsync();
+    return { second, calls };
+  }
+
+  it("re-projects the identity set when a due marker row is outside the delta overlap", async () => {
+    // time_updated two hours behind the completion: the delta can never see it.
+    const { second } = await markerState(NOW - 2 * HOUR);
+
+    const home = await second.engine.home("24h");
+    expect(home.usage.totals.input).toBe(700 + 900 + 5);
+    await second.engine.close();
+  });
+
+  it("keeps the cheap delta when the marker row is inside the cursor overlap", async () => {
+    const { second, calls } = await markerState(NOW - 2_000);
+
+    const home = await second.engine.home("24h");
+    expect(home.usage.totals.input).toBe(700 + 900 + 5);
+    // No full identity projection: the marker row came back with the delta.
+    expect(
+      calls.some(
+        (call) => call.method === "loadRevisions" && call.params?.updatedSinceMs === undefined,
+      ),
+    ).toBe(false);
+    await second.engine.close();
+  });
+
+  it("releases a genuine engine-created marker through the delta", async () => {
+    const db = baseDb();
+    const persisted = await persistedIndex(db);
+    const marker = NOW + 10 * 60_000;
+    // A completion more than five minutes ahead of now is the only way the
+    // engine itself stores a marker; time_updated sits just before it, as on a
+    // normal row.
+    addRow(
+      db,
+      row("ses_root", "msg_genuine_future", marker, { input: 123 }, { createdAtMs: NOW }),
+      marker - 100,
+    );
+
+    const setting = harness(db, { loadSnapshot: async () => cloneState(persisted) });
+    await setting.engine.home("24h");
+    await setting.engine.refresh();
+    await flushAsync();
+    const marked = setting.savedStates.at(-1);
+    if (!marked) throw new Error("expected a persisted state");
+    expect(marked.futureCompletionAtMs).toBe(marker);
+    await setting.engine.close();
+
+    // A later write moves the cursor to within the marker's overlap.
+    addRow(
+      db,
+      row("ses_root", "msg_genuine_wrote", marker - 60_000, { input: 5 }),
+      marker - 60_000,
+    );
+    const advancing = harness(db, {
+      now: marker - 60_000,
+      loadSnapshot: async () => cloneState(marked),
+    });
+    await advancing.engine.home("24h");
+    await advancing.engine.refresh();
+    await flushAsync();
+    const advanced = advancing.savedStates.at(-1);
+    if (!advanced) throw new Error("expected a persisted state");
+    expect(advanced.futureCompletionAtMs).toBe(marker);
+    await advancing.engine.close();
+
+    const calls: ReaderCall[] = [];
+    const releasing = harness(db, {
+      now: marker + 60_000,
+      reader: createFakeReader(db, calls),
+      loadSnapshot: async () => cloneState(advanced),
+    });
+    await releasing.engine.home("24h");
+    await releasing.engine.refresh();
+    const home = await releasing.engine.home("24h");
+    expect(home.usage.totals.input).toBe(700 + 123 + 5);
+    expect(
+      calls.some(
+        (call) => call.method === "loadRevisions" && call.params?.updatedSinceMs === undefined,
+      ),
+    ).toBe(false);
+    await releasing.engine.close();
+  });
+});
+
+describe("analytics engine: batched sync announcements", () => {
+  it("announces again for each batch so the host can re-arm its cap", async () => {
+    const syncStates: boolean[] = [];
+    const inner = createFakeReader(baseDb(), []);
+    let engine!: ReturnType<typeof createAnalyticsEngine>;
+    let secondQueued = false;
+    const reader: AnalyticsReader = {
+      async withSnapshot(read) {
+        if (!secondQueued) {
+          secondQueued = true;
+          // Queue another batch while this one is in flight.
+          void engine.refresh();
+          await new Promise((resolve) => setTimeout(resolve, 0));
+        }
+        return inner.withSnapshot(read);
+      },
+    };
+    engine = createAnalyticsEngine({
+      reader,
+      now: () => NOW,
+      snapshotPath: "memory.json",
+      onSyncing: (value) => syncStates.push(value),
+      loadSnapshot: async () => undefined,
+      saveSnapshot: async () => true,
+      loadPresentation: async () => undefined,
+      savePresentation: async () => true,
+    });
+
+    await engine.refresh();
+
+    expect(syncStates.filter(Boolean).length).toBeGreaterThanOrEqual(2);
+    expect(syncStates.at(-1)).toBe(false);
+    expect(syncStates.slice(0, -1).every((value) => value === true)).toBe(true);
+    await engine.close();
+  });
+
+  it("backs off the next global attempt after a failure even if a scoped batch succeeds", async () => {
+    const db = baseDb();
+    const { engine, calls, setNow } = harness(db);
+    await engine.home("24h");
+    await flushAsync();
+    setNow(NOW + INTERVAL + 1);
+    db.status = "missing";
+    await engine.refresh();
+    await flushAsync();
+
+    // A scoped read succeeds and must not re-open the global attempt window.
+    db.status = "ok";
+    await engine.project("p1", "24h");
+    await flushAsync();
+    const reads = calls.filter((call) => call.method === "withSnapshot").length;
+
+    await engine.activity({
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + 2 * HOUR }],
+      providerIds: ["openai"],
+    });
+    await flushAsync();
+    expect(calls.filter((call) => call.method === "withSnapshot")).toHaveLength(reads);
+    await engine.close();
+  });
+
+  it("announces before every storage phase inside a batch", async () => {
+    const db = baseDb();
+    const seed = harness(db);
+    await seed.engine.home("24h");
+    await flushAsync();
+    await seed.engine.close();
+    const persisted = cloneState(seed.savedStates.at(-1)!);
+    // A due repair forces both a revision projection and a payload read.
+    persisted.lastFullRepairAtMs = NOW - 8 * 86_400_000;
+
+    const sequence: string[] = [];
+    const inner = createFakeReader(db, []);
+    const reader: AnalyticsReader = {
+      withSnapshot(read) {
+        return inner.withSnapshot((snapshot) =>
+          read(
+            new Proxy(snapshot, {
+              get(target, prop, receiver) {
+                const value = Reflect.get(target, prop, receiver);
+                if (typeof value !== "function") return value;
+                if (prop === "readMessageRevisions") {
+                  return (params?: unknown) => {
+                    sequence.push("revision");
+                    return value.call(target, params);
+                  };
+                }
+                if (prop === "readCompletedAssistantRows") {
+                  return (params?: unknown) => {
+                    sequence.push("payload");
+                    return value.call(target, params);
+                  };
+                }
+                return value.bind(target);
+              },
+            }),
+          ),
+        );
+      },
+    };
+    const engine = createAnalyticsEngine({
+      reader,
+      now: () => NOW + INTERVAL + 1,
+      snapshotPath: "memory.json",
+      onSyncing: (value) => sequence.push(value ? "sync:true" : "sync:false"),
+      loadSnapshot: async () => cloneState(persisted),
+      saveSnapshot: async () => true,
+      loadPresentation: async () => undefined,
+      savePresentation: async () => true,
+    });
+
+    await engine.home("24h");
+    await engine.refresh();
+    await engine.close();
+
+    const reads = sequence.flatMap((entry, index) =>
+      entry === "revision" || entry === "payload" ? [index] : [],
+    );
+    expect(reads.length).toBeGreaterThan(0);
+    for (const index of reads) expect(sequence[index - 1]).toBe("sync:true");
+    expect(sequence.at(-1)).toBe("sync:false");
   });
 });
