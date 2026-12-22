@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { DashboardEvent } from "../src/contracts/dashboard.js";
 import {
   INVALIDATED_EVENT_TYPE,
+  PLUGIN_UPDATED_EVENT_TYPE,
   QUOTA_NOTIFICATION_EVENT_TYPE,
   startDataEvents,
 } from "../src/psychoscript/data/events.js";
@@ -262,6 +263,7 @@ describe("the data event pump", () => {
   it("disconnects every signal and drops a pending drain", () => {
     const invalidated = createSignalHarness<[ServerEvent]>();
     const notifications = createSignalHarness<[ServerEvent]>();
+    const pluginUpdated = createSignalHarness<[ServerEvent]>();
     const connected = createSignalHarness<[boolean]>();
     const tokens = createDataTokens();
     const scheduled: Array<() => void> = [];
@@ -269,8 +271,11 @@ describe("the data event pump", () => {
 
     const pump = startDataEvents({
       source: {
-        OnEvent: (prefix) =>
-          prefix.endsWith("invalidated") ? invalidated.signal : notifications.signal,
+        OnEvent: (prefix) => {
+          if (prefix === QUOTA_NOTIFICATION_EVENT_TYPE) return notifications.signal;
+          if (prefix === PLUGIN_UPDATED_EVENT_TYPE) return pluginUpdated.signal;
+          return invalidated.signal;
+        },
         Connected: connected.signal,
       },
       tokens,
@@ -285,12 +290,14 @@ describe("the data event pump", () => {
     invalidated.emit(serverEvent(INVALIDATED_EVENT_TYPE, { topic: "quota.changed", at: 1 }));
     expect(invalidated.listeners()).toBe(1);
     expect(notifications.listeners()).toBe(1);
+    expect(pluginUpdated.listeners()).toBe(1);
     expect(connected.listeners()).toBe(1);
 
     pump.dispose();
 
     expect(invalidated.listeners()).toBe(0);
     expect(notifications.listeners()).toBe(0);
+    expect(pluginUpdated.listeners()).toBe(0);
     expect(connected.listeners()).toBe(0);
 
     // A drain that runs after disposal does not move a token.
@@ -319,5 +326,36 @@ describe("the data event pump", () => {
     connected.emit(false);
     connected.emit(true);
     expect(seen).toEqual([true, false, true]);
+  });
+
+  it("reports a plugin reload by its exact event type, and no other", () => {
+    const pluginUpdated = createSignalHarness<[ServerEvent]>();
+    let calls = 0;
+    const pump = startDataEvents({
+      source: {
+        OnEvent: (prefix) =>
+          prefix === PLUGIN_UPDATED_EVENT_TYPE
+            ? pluginUpdated.signal
+            : createSignalHarness<[ServerEvent]>().signal,
+        Connected: createSignalHarness<[boolean]>().signal,
+      },
+      tokens: createDataTokens(),
+      defer: () => undefined,
+    });
+    pump.onPluginUpdated(() => {
+      calls += 1;
+    });
+
+    // `OnEvent` matches by prefix, so a longer type under the same prefix is
+    // not the server's plugin event and must not trigger a re-read.
+    pluginUpdated.emit(serverEvent(`${PLUGIN_UPDATED_EVENT_TYPE}.extra`, {}));
+    expect(calls).toBe(0);
+    pluginUpdated.emit(serverEvent(PLUGIN_UPDATED_EVENT_TYPE, {}));
+    expect(calls).toBe(1);
+
+    // The release stops the listener with the rest.
+    pump.dispose();
+    pluginUpdated.emit(serverEvent(PLUGIN_UPDATED_EVENT_TYPE, {}));
+    expect(calls).toBe(1);
   });
 });

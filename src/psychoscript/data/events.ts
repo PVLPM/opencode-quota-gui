@@ -40,6 +40,25 @@ import type { DataTokens } from "./tokens.js";
 export const INVALIDATED_EVENT_TYPE = `rpc.${DASHBOARD_RPC_ID}.invalidated`;
 /** The wire type of one quota notification. */
 export const QUOTA_NOTIFICATION_EVENT_TYPE = `rpc.${DASHBOARD_RPC_ID}.quotaNotification`;
+/**
+ * The server's own plugin-state event, forwarded by the host.
+ *
+ * It is the one signal a plugin reload raises: the server disposes a plugin's
+ * RPC registrations before it loads them again, so reads fail with
+ * `rpc.unavailable` until it is over, and `Server.Connected` does not fire for a
+ * reload (the event connection never dropped). A window that re-reads on it
+ * recovers without the user pressing anything.
+ *
+ * The host does deliver it to the window VM: the server publishes it on its
+ * event bus (`packages/schema/src/plugin.ts:73-76`), the desktop window hands
+ * every ordinary event to the plugin host
+ * (`packages/desktop/apps/desktop/src/session/events/react.rs:298-303`), and
+ * `server_event` queues it for each running half whose `OnEvent` prefix matches
+ * (`packages/desktop/apps/desktop/src/plugin_host/mod.rs:561-613`), which the
+ * poll drains to the VM (`.../plugin_host/runtime/lifecycle/adapter.rs:445-448`
+ * at v2.6.6).
+ */
+export const PLUGIN_UPDATED_EVENT_TYPE = "plugin.updated";
 
 /** The host signals this pump connects to. */
 export interface DataEventSource {
@@ -103,6 +122,12 @@ export interface DataEventPump {
    * transition, and what it re-reads — belongs to `lifecycle`.
    */
   onConnected(listener: (connected: boolean) => void): () => void;
+  /**
+   * Reports each `plugin.updated` event, which is the server saying a plugin
+   * was reloaded: a held read may have failed with `rpc.unavailable` and the
+   * connection never dropped. The listener re-reads; no payload is involved.
+   */
+  onPluginUpdated(listener: () => void): () => void;
   /** Disconnects every signal and drops a pending drain. */
   dispose(): void;
 }
@@ -111,6 +136,7 @@ export interface DataEventPump {
 export function startDataEvents(options: DataEventOptions): DataEventPump {
   const pending = new Map<string, DashboardEvent>();
   const connectedListeners = new Set<(connected: boolean) => void>();
+  const pluginUpdatedListeners = new Set<() => void>();
   let drainScheduled = false;
   let disposed = false;
 
@@ -196,12 +222,30 @@ export function startDataEvents(options: DataEventOptions): DataEventPump {
     }
   }
 
+  function pluginUpdated(event: ServerEvent): void {
+    if (disposed) return;
+    try {
+      // `OnEvent` matches by prefix, so the exact type is asserted here.
+      if (event.type !== PLUGIN_UPDATED_EVENT_TYPE) return;
+      for (const listener of [...pluginUpdatedListeners]) {
+        try {
+          listener();
+        } catch {
+          // One listener never drops the others.
+        }
+      }
+    } catch {
+      // A malformed event never breaks the stream.
+    }
+  }
+
   const connections: Connection[] = [];
   try {
     connections.push(options.source.OnEvent(INVALIDATED_EVENT_TYPE).Connect(invalidation));
     connections.push(
       options.source.OnEvent(QUOTA_NOTIFICATION_EVENT_TYPE).Connect(quotaNotification),
     );
+    connections.push(options.source.OnEvent(PLUGIN_UPDATED_EVENT_TYPE).Connect(pluginUpdated));
     connections.push(options.source.Connected.Connect(connected));
   } catch {
     // The host withdrew while the window was opening; nothing is connected.
@@ -216,11 +260,20 @@ export function startDataEvents(options: DataEventOptions): DataEventPump {
       };
     },
 
+    onPluginUpdated(listener) {
+      if (disposed) return () => undefined;
+      pluginUpdatedListeners.add(listener);
+      return () => {
+        pluginUpdatedListeners.delete(listener);
+      };
+    },
+
     dispose() {
       if (disposed) return;
       disposed = true;
       pending.clear();
       connectedListeners.clear();
+      pluginUpdatedListeners.clear();
       for (const connection of connections) {
         try {
           connection.Disconnect();

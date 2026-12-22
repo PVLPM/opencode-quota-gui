@@ -144,6 +144,14 @@ export interface GuiData {
    */
   onConnected(listener: (connected: boolean) => void): () => void;
   /**
+   * Subscribes to the server's `plugin.updated` events.
+   *
+   * A plugin reload raises no connection edge, so this is the only signal that
+   * says the plugin's RPC may answer again: the embedded dashboard retries on
+   * it, and the data layer re-reads.
+   */
+  onPluginUpdated(listener: () => void): () => void;
+  /**
    * The event connection as the host last reported it, or nothing before the
    * first value: the panel's topbar names the transport in those two states
    * (`74e8fcfd:src/native/panel.tsx:195-196`), and this is the same reading
@@ -187,15 +195,24 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     sessions = undefined;
   }
 
+  // The server list, for one reading only: whether the server the window works
+  // with is ready. It is guarded like `Sessions` because a host may not expose
+  // it, and its absence costs the connection's initial value, never a function.
+  let servers: ServersService | undefined;
+  try {
+    servers = ctx.GetService("Servers");
+  } catch {
+    servers = undefined;
+  }
+
   // The window's active server, from the one service the contract ties it to.
   // `Server` "is the server of the session or draft it shows"
   // (`opencode.d.ts:9855`) and a session's `serverId` is "the key of the server
   // that owns it" (`opencode.d.ts:6049`), so the routed session's key is the
-  // contract's own answer. `Servers` would answer the same question, but its
-  // `Changed` "fires when the list or a server's state changes"
-  // (`opencode.d.ts:9907`) — not when the route moves — and it is behind the
-  // `servers` capability (`opencode.d.ts:316`), which this manifest does not
-  // declare.
+  // contract's own answer. `Servers` is read above for the connection's initial
+  // value, but its `Changed` "fires when the list or a server's state changes"
+  // (`opencode.d.ts:9907`) — not when the route moves — so it is no switch
+  // detector.
   const routedServer: RoutedServerSource | undefined =
     sessions === undefined
       ? undefined
@@ -281,6 +298,31 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
       }
     },
   });
+  /**
+   * The connection as the host stands right now, for the embed's first frame.
+   *
+   * `Server.Connected` cannot be read synchronously, so a window that opens
+   * while it is already true would report nothing until it dropped. The two
+   * readings the contract offers are combined: `Server.IsLive()` says the
+   * window works with a live server rather than an offline fixture, and the
+   * current entry of `Servers.List()` says whether that server is ready. A host
+   * that cannot answer either leaves it to the stream's first edge.
+   */
+  function currentConnection(): boolean | undefined {
+    // Both readings are needed to claim a connection: a live server may still
+    // be starting, and a ready entry says nothing on an offline fixture. A host
+    // that exposes no list keeps the stream's first edge as its only answer.
+    if (servers === undefined) return undefined;
+    try {
+      const live = server.IsLive();
+      const current = servers.List().find((entry) => entry.current);
+      if (current === undefined) return undefined;
+      return live && current.state === "ready";
+    } catch {
+      return undefined;
+    }
+  }
+
   const lifecycle = startDataLifecycle({
     connection: pump,
     tokens,
@@ -296,6 +338,8 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     // the re-read is over.
     onRedraw: () => options.redraw?.(),
     server: routedServer,
+    currentConnection,
+    serverChanged: servers?.Changed,
   });
   // The runtime follows the same connection edges `lifecycle` acts on: one gap
   // per drop, one recovery, and a reconnect that re-seeds its model baselines.
@@ -309,6 +353,14 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     options.redraw?.();
   });
   lifecycle.onReconnect(() => cacheObserver.reconnected());
+  // A plugin reload disposes the plugin's RPC registrations before loading them
+  // again, so reads fail with `rpc.unavailable` while the event connection
+  // stays up: `Server.Connected` reports no edge at all. The server's own
+  // `plugin.updated` is the one signal it raises, and a re-read after it is
+  // what recovers the window without a click.
+  pump.onPluginUpdated(() => {
+    lifecycle.retry();
+  });
 
   // One acquisition for the window: the viewers are window-level state, never
   // acquired per mount or per event.
@@ -335,6 +387,9 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     },
     onConnected(listener) {
       return pump.onConnected(listener);
+    },
+    onPluginUpdated(listener) {
+      return pump.onPluginUpdated(listener);
     },
     retry: () => {
       lifecycle.retry();

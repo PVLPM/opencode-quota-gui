@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { createServerEpoch } from "../src/psychoscript/data/epoch.js";
-import { startDataLifecycle } from "../src/psychoscript/data/lifecycle.js";
+import { type SessionEdge, startDataLifecycle } from "../src/psychoscript/data/lifecycle.js";
 import { createDataTokens, DATA_READ_TOPICS } from "../src/psychoscript/data/tokens.js";
 import { createSignalHarness } from "./helpers/psychoscript-signals.js";
 
@@ -23,7 +23,13 @@ import { createSignalHarness } from "./helpers/psychoscript-signals.js";
  * would be testing a detector the shipped window cannot install.
  */
 
-function createRig(anyFailed: () => boolean = () => false) {
+function createRig(
+  anyFailed: () => boolean = () => false,
+  options: {
+    readonly currentConnection?: () => boolean | undefined;
+    readonly serverChanged?: SessionEdge;
+  } = {},
+) {
   const tokens = createDataTokens();
   const epoch = createServerEpoch();
   const reset = vi.fn();
@@ -46,6 +52,10 @@ function createRig(anyFailed: () => boolean = () => false) {
     viewers: { reacquire, failed },
     epoch,
     onReread,
+    ...(options.currentConnection === undefined
+      ? {}
+      : { currentConnection: options.currentConnection }),
+    ...(options.serverChanged === undefined ? {} : { serverChanged: options.serverChanged }),
   });
 
   return {
@@ -91,6 +101,46 @@ describe("the data lifecycle", () => {
     expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
     expect(rig.reset).not.toHaveBeenCalled();
     expect(rig.reacquire).not.toHaveBeenCalled();
+  });
+
+  it("seeds the connection reading before the stream reports a value", () => {
+    const rig = createRig(() => false, { currentConnection: () => true });
+    const edges = vi.fn();
+    rig.lifecycle.onConnection(edges);
+
+    // The window opens while the server is live: the reading is already true,
+    // so the panel does not draw "Connecting…" for a connection that exists.
+    expect(rig.lifecycle.connected()).toBe(true);
+    // A reading is not an edge: no gap, no re-read, no listener call.
+    expect(edges).not.toHaveBeenCalled();
+    expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
+  });
+
+  it("refreshes the seed on the server list's edge until the stream reports", () => {
+    let current: boolean | undefined = false;
+    const serverChanged = createSignalHarness<[]>();
+    const rig = createRig(() => false, {
+      currentConnection: () => current,
+      serverChanged: serverChanged.signal,
+    });
+    const edges: boolean[] = [];
+    rig.lifecycle.onConnection((connected) => edges.push(connected));
+
+    // The server was still starting when the window opened.
+    expect(rig.lifecycle.connected()).toBe(false);
+    current = true;
+    serverChanged.emit();
+    expect(rig.lifecycle.connected()).toBe(true);
+    // Still a reading: no edge is announced for it.
+    expect(edges).toEqual([]);
+
+    // Once the stream reports, it is the truth: the list cannot overwrite it.
+    rig.connected(false);
+    expect(edges).toEqual([false]);
+    current = true;
+    serverChanged.emit();
+    expect(rig.lifecycle.connected()).toBe(false);
+    expect(edges).toEqual([false]);
   });
 
   it("retries the viewers when a scope failed before the first connection value", () => {

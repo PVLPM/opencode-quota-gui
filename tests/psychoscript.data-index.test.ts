@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SettingsSnapshot } from "../src/contracts/dashboard.js";
 import {
   INVALIDATED_EVENT_TYPE,
+  PLUGIN_UPDATED_EVENT_TYPE,
   QUOTA_NOTIFICATION_EVENT_TYPE,
 } from "../src/psychoscript/data/events.js";
 import { createGuiData } from "../src/psychoscript/data/index.js";
@@ -91,10 +92,16 @@ function stubTaskHost(): TaskHost {
  * detector have to survive.
  */
 function createWindow(
-  options: { readonly settings?: () => SettingsSnapshot; readonly sessions?: SessionSource } = {},
+  options: {
+    readonly settings?: () => SettingsSnapshot;
+    readonly sessions?: SessionSource;
+    readonly servers?: ServersService;
+    readonly live?: boolean;
+  } = {},
 ) {
   const invalidated = createSignalHarness<[ServerEvent]>();
   const quota = createSignalHarness<[ServerEvent]>();
+  const pluginUpdated = createSignalHarness<[ServerEvent]>();
   const connected = createSignalHarness<[boolean]>();
   const focus = createSignalHarness<[boolean]>();
   const toast = { Show: vi.fn(() => ({ Dismiss: () => undefined })) };
@@ -114,12 +121,17 @@ function createWindow(
       }
       return Promise.resolve({ ok: false, status: 0, error: "this test reads nothing" });
     }),
-    OnEvent: (prefix: string) =>
-      prefix === QUOTA_NOTIFICATION_EVENT_TYPE ? quota.signal : invalidated.signal,
+    OnEvent: (prefix: string) => {
+      if (prefix === QUOTA_NOTIFICATION_EVENT_TYPE) return quota.signal;
+      if (prefix === PLUGIN_UPDATED_EVENT_TYPE) return pluginUpdated.signal;
+      return invalidated.signal;
+    },
     Connected: connected.signal,
+    IsLive: () => options.live ?? true,
   };
 
   const sessions = options.sessions;
+  const servers = options.servers;
   // The host's clock: `System.Now` is the cache observer runtime's only clock,
   // and a fixed value keeps an estimate's deadlines out of the test's way.
   const system = { Now: () => 1_700_000_000_000 };
@@ -131,6 +143,7 @@ function createWindow(
       if (name === "Toast") return toast;
       if (name === "Notifications") return notifications;
       if (name === "Sessions" && sessions !== undefined) return sessions;
+      if (name === "Servers" && servers !== undefined) return servers;
       if (name === "System") return system;
       throw new Error(`this window has no ${name} service`);
     },
@@ -140,6 +153,7 @@ function createWindow(
     ctx,
     invalidated,
     quota,
+    pluginUpdated,
     connected,
     focus,
     toast,
@@ -365,11 +379,80 @@ describe("the window's data layer", () => {
     // The holds in flight were replaced, not left polling the server it left.
     expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(4);
 
-    // The route is what was read, and the service behind the `servers`
-    // capability this manifest does not declare was never asked for: a lookup
-    // the host may refuse is not a detector.
+    // The route is what was read. `Servers` is asked once, for the connection's
+    // initial value, and the list's absence there costs only that value; the
+    // switch detection itself is the routed session's, as before.
     expect(window.lookups).toContain("Sessions");
-    expect(window.lookups).not.toContain("Servers");
+    expect(window.lookups.filter((name) => name === "Servers")).toHaveLength(1);
+
+    data.dispose();
+  });
+
+  it("reports the connection it opens on, from the live server and its list entry", () => {
+    stubTaskHost();
+    let state: ServerState = "ready";
+    const changed = createSignalHarness<[]>();
+    const servers = {
+      List: () => [{ key: "local", name: "Local", state, isLocal: true, current: true }],
+      Current: () => "local",
+      Health: () => null,
+      Connect: () => undefined,
+      Endpoint: () => null,
+      Changed: changed.signal,
+    } as unknown as ServersService;
+    const window = createWindow({ servers });
+    const data = createGuiData(window.ctx);
+
+    // The window opens on a ready server: the page is told so at its first
+    // handshake instead of drawing "Connecting…" until something drops.
+    expect(data.connected()).toBe(true);
+
+    state = "starting";
+    changed.emit();
+    expect(data.connected()).toBe(false);
+
+    // The list's signal is the layer's to release with the rest.
+    expect(changed.listeners()).toBe(1);
+    data.dispose();
+    expect(changed.listeners()).toBe(0);
+  });
+
+  it("never reports a connection for an offline fixture", () => {
+    stubTaskHost();
+    const changed = createSignalHarness<[]>();
+    const servers = {
+      List: () => [{ key: "local", name: "Local", state: "ready", isLocal: true, current: true }],
+      Current: () => "local",
+      Health: () => null,
+      Connect: () => undefined,
+      Endpoint: () => null,
+      Changed: changed.signal,
+    } as unknown as ServersService;
+    const window = createWindow({ servers, live: false });
+    const data = createGuiData(window.ctx);
+
+    // `IsLive()` says this window works with an offline fixture: a ready list
+    // entry does not make that a connection.
+    expect(data.connected()).toBe(false);
+
+    data.dispose();
+  });
+
+  it("re-reads every token and tells its listeners when the server reloads a plugin", () => {
+    stubTaskHost();
+    const window = createWindow();
+    const redraw = vi.fn();
+    const data = createGuiData(window.ctx, { redraw });
+    const listener = vi.fn();
+    data.onPluginUpdated(listener);
+
+    // A plugin reload leaves `Server.Connected` alone, so the server's own
+    // event is the only report: the layer re-reads everything on it.
+    window.pluginUpdated.emit(serverEvent(PLUGIN_UPDATED_EVENT_TYPE, {}));
+
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(redraw).toHaveBeenCalledTimes(1);
 
     data.dispose();
   });

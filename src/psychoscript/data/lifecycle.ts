@@ -117,6 +117,24 @@ export interface DataLifecycleOptions {
   readonly onRedraw?: () => void;
   /** The routed session's server; absent on a host that exposes no `Sessions`. */
   readonly server?: RoutedServerSource;
+  /**
+   * The connection as the host stands right now, read once at setup and again on
+   * `serverChanged` until the event stream reports its first value.
+   *
+   * `Server.Connected` is a signal: it cannot be read synchronously, and a
+   * window that opens while it is already true would otherwise hear nothing
+   * until it dropped. The entry derives this from `Server.IsLive()` and the
+   * current `Servers.List()` entry, and answers nothing when the host cannot say.
+   * It is a reading only: it seeds `connected()` and never fires a listener, so
+   * no gap is announced for a drop that never happened.
+   */
+  readonly currentConnection?: () => boolean | undefined;
+  /**
+   * The server list's edge (`Servers.Changed`), for the seed above to be read
+   * again: a server finishing its start is a change no stream event reports.
+   * It is only asked while the stream has not reported a value yet.
+   */
+  readonly serverChanged?: SessionEdge;
 }
 
 export interface DataLifecycle {
@@ -156,12 +174,15 @@ export interface DataLifecycle {
 
 export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle {
   let previous: boolean | undefined;
+  /** Whether the event stream itself has reported a value: after that it is the truth. */
+  let reported = false;
   /** The remembered routed server; `undefined` until a reading has landed. */
   let routedServer: string | undefined;
   /** Recovered drops so far; only a false-to-true edge moves it. */
   let reconnects = 0;
   const connectionListeners = new Set<(connected: boolean) => void>();
   const reconnectListeners = new Set<() => void>();
+  const seedConnections: Connection[] = [];
   let disposed = false;
 
   function reread(): void {
@@ -255,8 +276,39 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
     }
   }
 
+  /**
+   * The connection the host stands in right now, as a reading.
+   *
+   * It fills `connected()` before the stream's first value, and never fires a
+   * listener: the value is a baseline, and a `false` baseline would otherwise
+   * announce a gap that never happened (the cache observer would mark every
+   * watched session as gapped at startup). Once the stream reports, it is the
+   * truth and this is not read again.
+   */
+  function seedConnection(): void {
+    if (disposed || reported) return;
+    let current: boolean | undefined;
+    try {
+      current = options.currentConnection?.();
+    } catch {
+      current = undefined;
+    }
+    if (current === undefined) return;
+    previous = current;
+  }
+
+  seedConnection();
+  if (options.serverChanged !== undefined) {
+    try {
+      seedConnections.push(options.serverChanged.Connect(seedConnection));
+    } catch {
+      // A signal the host withdrew leaves the seed it read.
+    }
+  }
+
   const release = options.connection.onConnected((connected) => {
     if (disposed) return;
+    reported = true;
     const before = previous;
     previous = connected;
     // One notification per edge, for every consumer that follows the connection
@@ -351,6 +403,14 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
         }
       }
       serverConnections.length = 0;
+      for (const connection of seedConnections) {
+        try {
+          connection.Disconnect();
+        } catch {
+          // As above: a withdrawn signal disconnects nothing.
+        }
+      }
+      seedConnections.length = 0;
     },
   };
 }
