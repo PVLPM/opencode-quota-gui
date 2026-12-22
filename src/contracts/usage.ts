@@ -358,6 +358,15 @@ export interface UsageActivityIntervalTotals {
 /** One quota window's interval totals, for the chart tooltip. */
 export interface UsageActivityWindowTotals {
   rowId: RowId;
+  /**
+   * Ordinal of the billing pool this window draws on, within its card. Windows
+   * with the same ordinal share one allowance (a subscription's five-hour and
+   * weekly limits); different ordinals are separate pools (a Vibe allowance
+   * beside a Studio API budget). A model-scoped window that narrows a broader
+   * one joins that broader pool. Absent from payloads recorded before pools
+   * were reported, where every window is treated as its own unknown pool.
+   */
+  pool?: number;
   intervals: UsageActivityIntervalTotals[];
 }
 

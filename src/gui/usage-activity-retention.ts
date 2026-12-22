@@ -114,7 +114,13 @@ function windowTotals(window: UsageActivityWindowTotals): UsageActivityWindowTot
     incomplete,
     ...(unidentified > 0 ? { unidentifiedTokens: unidentified } : {}),
   };
-  return { rowId: window.rowId, intervals: [total] };
+  // The pool is the window's identity, not its numbers: the retained first
+  // paint groups it exactly as the read that wrote it did.
+  return {
+    rowId: window.rowId,
+    ...(window.pool === undefined ? {} : { pool: window.pool }),
+    intervals: [total],
+  };
 }
 
 /** The persisted form of one payload: card totals and one sum per window. */

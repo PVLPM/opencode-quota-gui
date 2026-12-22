@@ -4273,6 +4273,49 @@
   padding-top: 8px;
 }
 
+/* One billing pool (or one window in the live range) of the breakdown: a small
+   heading row with its own totals, then the same model rows the flat list
+   draws. Groups stack; the dashed rule separates two allowances. */
+.qg-usage-breakdown__group {
+  display: grid;
+  gap: 6px;
+}
+
+.qg-usage-breakdown__group + .qg-usage-breakdown__group {
+  padding-top: 8px;
+  border-top: 1px dashed var(--qg-border);
+}
+
+.qg-usage-breakdown__group-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 12px;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.qg-usage-breakdown__group-title {
+  margin: 0;
+  color: var(--qg-text);
+  font-size: var(--font-size-small);
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.qg-usage-breakdown__group-meta {
+  color: var(--qg-text-muted);
+  font-size: var(--font-size-small);
+  font-variant-numeric: tabular-nums;
+}
+
+.qg-usage-breakdown__rows {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
 /* One model row of the provider's merged list: the model's tokens,
    API-equivalent cost and step count, never a nested disclosure and never an
    effort breakdown. */

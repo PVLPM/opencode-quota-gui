@@ -1,5 +1,6 @@
 import type { JSX } from "solid-js";
 import { createMemo, For, Show } from "solid-js";
+import { orderCardsByPreference } from "../../contracts/card-order";
 import type { ProviderCard } from "../../contracts/dashboard";
 import type { UsageActivitySnapshot, UsageSnapshot } from "../../contracts/usage";
 import type { DisplayPreferences } from "../components/quota-card";
@@ -63,6 +64,20 @@ export function UsageView(props: {
   usageRefreshing?: boolean;
 }): JSX.Element {
   const runway = createMemo(() => usageRunwayIndex(props.cards, { stale: props.cardsStale }));
+  /**
+   * Cards follow the same saved order as Quota's, applied here to the received
+   * payload on render: a Settings reorder shows at once, before the next quota
+   * poll (the backend order stays the fallback). Usage accounts key on
+   * `accountKey`, so the shared orderer projects that as the card id.
+   */
+  const orderedAccounts = createMemo(() =>
+    orderCardsByPreference(
+      props.snapshot.accounts,
+      props.preferences.cardOrder,
+      props.preferences.providerOrder,
+      (account) => ({ cardId: account.accountKey, providerId: account.providerId }),
+    ),
+  );
   /** An enrichment payload from another range is not this range's activity. */
   const activity = () =>
     props.activity !== undefined && props.activity.range === props.snapshot.range
@@ -91,7 +106,7 @@ export function UsageView(props: {
         }
       >
         <div class="qg-usage-accounts">
-          <For each={props.snapshot.accounts}>
+          <For each={orderedAccounts()}>
             {(account, index) => (
               <UsageAccountCard
                 account={account}

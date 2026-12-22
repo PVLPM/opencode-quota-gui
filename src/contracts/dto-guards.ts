@@ -976,6 +976,7 @@ function isUsageActivityWindowTotals(value: unknown): value is UsageActivityWind
   return (
     isRecord(value) &&
     isText(value.rowId) &&
+    isOptional(value.pool, (entry) => isIntegerBetween(entry, 0, Number.MAX_SAFE_INTEGER)) &&
     isArrayOf(value.intervals, isUsageActivityIntervalTotals)
   );
 }

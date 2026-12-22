@@ -371,6 +371,8 @@ function mount(
     activityFailed?: boolean;
     activityRefreshing?: boolean;
     usageRefreshing?: boolean;
+    /** Extra display preferences, e.g. a saved card order. */
+    preferences?: Partial<Parameters<typeof UsageView>[0]["preferences"]>;
   } = {},
 ) {
   const target = document.createElement("div");
@@ -379,7 +381,7 @@ function mount(
     () =>
       createComponent(UsageView, {
         snapshot: options.snapshot ?? SNAPSHOT,
-        preferences: { percentMode: mode, detailed: false },
+        preferences: { percentMode: mode, detailed: false, ...options.preferences },
         ...(options.cards === undefined ? {} : { cards: options.cards }),
         ...(options.cardsStale === undefined ? {} : { cardsStale: options.cardsStale }),
         ...(options.activity === "none" ? {} : { activity: options.activity ?? ACTIVITY }),
@@ -421,6 +423,31 @@ describe("Usage view DOM", () => {
     expect(target.textContent).toContain("claude-sonnet-4-5");
 
     dispose();
+  });
+
+  it("applies a saved card order at once, before the first quota poll", () => {
+    const titles = (target: HTMLElement): (string | null)[] =>
+      [...target.querySelectorAll("article.qg-usage-account h2")].map(
+        (heading) => heading.textContent,
+      );
+
+    const plain = mount("remaining");
+    // The backend order is the fallback while nothing is saved.
+    expect(titles(plain.target)).toEqual(["OpenAI", "OpenAI", "Claude Agent"]);
+    plain.dispose();
+
+    const ordered = mount("remaining", {
+      preferences: { cardOrder: ["synthetic-claude-agent"] },
+    });
+    expect(titles(ordered.target)).toEqual(["Claude Agent", "OpenAI", "OpenAI"]);
+    ordered.dispose();
+
+    // The legacy provider order feeds the same shared ordering function.
+    const byProvider = mount("remaining", {
+      preferences: { providerOrder: ["claude-agent"] },
+    });
+    expect(titles(byProvider.target)).toEqual(["Claude Agent", "OpenAI", "OpenAI"]);
+    byProvider.dispose();
   });
 
   it("keeps a compressed run one blue line with one mark per step, and no two touch", () => {
@@ -2674,6 +2701,37 @@ describe("Usage route", () => {
     // Both print the card's own total, so the two numbers are the same one.
     expect(tokensOf(header)).toBe(formatTokenCount(1500));
     expect(tokensOf(breakdown)).toBe(formatTokenCount(1500));
+  });
+
+  /**
+   * In the live range every window has its own chart header, so its breakdown
+   * group prints that header's number from that window's own intervals. The
+   * group and the header share one summation; this pins that they agree on the
+   * rendered page for every window, not only when one window covers the plot.
+   */
+  it("heads each live-range breakdown group with its window's own header total", () => {
+    const snapshot = buildSyntheticUsageSnapshot({ range: "current", nowMs: NOW });
+    const activity = buildSyntheticUsageActivity({ range: "current", nowMs: NOW });
+    const { target, dispose } = mount("remaining", { snapshot, activity });
+    const tokenAtom = (text: string | undefined): string | undefined =>
+      /([\d.,]+[km]?) tokens/.exec(text ?? "")?.[1];
+    let compared = 0;
+    for (const card of target.querySelectorAll("article.qg-usage-account")) {
+      if (card.querySelector("details.qg-usage-breakdown") === null) continue;
+      const windows = [...card.querySelectorAll(".qg-usage-window")];
+      const groups = [...card.querySelectorAll(".qg-usage-breakdown__group")];
+      expect(groups).toHaveLength(windows.length);
+      windows.forEach((window, index) => {
+        const header = window.querySelector(".qg-usage-window__stats")?.textContent ?? undefined;
+        const meta =
+          groups[index]?.querySelector(".qg-usage-breakdown__group-meta")?.textContent ?? undefined;
+        if (header === undefined) return;
+        expect(tokenAtom(meta)).toBe(tokenAtom(header));
+        compared += 1;
+      });
+    }
+    expect(compared).toBeGreaterThan(0);
+    dispose();
   });
 
   it("re-reads only the recorded activity for a new analytics generation", async () => {

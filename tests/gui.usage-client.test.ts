@@ -159,6 +159,33 @@ describe("usage HTTP client", () => {
     ).toThrow(DashboardError);
   });
 
+  it("reads an optional pool ordinal as an integer, never as a label", () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const recorded = payload.accounts[0];
+    if (recorded === undefined) throw new Error("the fixture has no account");
+    const window = recorded.windows[0];
+    if (window === undefined) throw new Error("the fixture has no window");
+    const withPool = (pool: unknown) => ({
+      ...payload,
+      accounts: [
+        { ...recorded, windows: [{ ...window, pool }, ...recorded.windows.slice(1)] },
+        ...payload.accounts.slice(1),
+      ],
+    });
+
+    const parsed = parseUsageActivitySnapshot(withPool(2)).accounts[0];
+    expect(parsed?.state).toBe("recorded");
+    if (parsed?.state !== "recorded") throw new Error("expected a recorded card");
+    expect(parsed.windows[0]?.pool).toBe(2);
+    // Absent stays absent: an old payload is not given a guessed pool.
+    const old = parseUsageActivitySnapshot(withPool(undefined)).accounts[0];
+    if (old?.state !== "recorded") throw new Error("expected a recorded card");
+    expect(old.windows[0]?.pool).toBeUndefined();
+    for (const bad of [-1, 1.5, "1"]) {
+      expect(() => parseUsageActivitySnapshot(withPool(bad))).toThrow(DashboardError);
+    }
+  });
+
   it("parses the identity part a boundary reports, and rejects an unknown one", () => {
     const payload = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
     const account = payload.accounts[0];

@@ -1850,8 +1850,13 @@ function readUsageActivityWindow(
   detail: string,
 ): UsageActivityWindowTotals {
   const entry = readRecord(value, endpoint, detail);
+  const pool =
+    entry.pool === undefined
+      ? undefined
+      : readIntegerInRange(entry.pool, endpoint, `${detail}.pool`, 0, Number.MAX_SAFE_INTEGER);
   return {
     rowId: readRowId(entry.rowId, endpoint, `${detail}.rowId`),
+    ...(pool === undefined ? {} : { pool }),
     intervals: readArray(entry.intervals, endpoint, `${detail}.intervals`).map((interval) =>
       readUsageActivityIntervalTotals(interval, endpoint, `${detail}.intervals[]`),
     ),

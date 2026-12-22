@@ -209,6 +209,12 @@ export interface UsageAttributionScope {
   providerWindows?: readonly UsageAttributionProviderWindow[];
   /** Model-family narrowing; absent = every model is eligible. */
   isEligibleModel?: (modelId: string) => boolean;
+  /**
+   * The fragments behind `isEligibleModel`, in rule order. Absent = every model
+   * is eligible. They are the rule's own content, so two rows can be compared
+   * without reading a display label.
+   */
+  modelFragments?: readonly string[];
 }
 
 const UNKNOWN_ATTRIBUTION_SCOPE: UsageAttributionScope = { known: false, providerIds: [] };
@@ -295,7 +301,10 @@ export function attributionScopeForRow(
     providerIds,
     ...(providerWindows !== undefined ? { providerWindows } : {}),
     ...(fragments !== undefined
-      ? { isEligibleModel: (modelId: string) => modelIncludesAny(modelId, fragments) }
+      ? {
+          isEligibleModel: (modelId: string) => modelIncludesAny(modelId, fragments),
+          modelFragments: fragments,
+        }
       : {}),
   };
 }

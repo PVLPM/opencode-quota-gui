@@ -443,6 +443,25 @@ describe("GUI contract guards", () => {
     expect(
       isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, syncing: "yes" }] }),
     ).toBe(false);
+    // A window's pool is an optional non-negative integer identity.
+    const activityWindow = recorded.windows[0];
+    if (activityWindow === undefined) throw new Error("the fixture has no window");
+    const withPool = (pool: unknown) => ({
+      ...snapshot,
+      accounts: [
+        {
+          ...recorded,
+          windows: [{ ...activityWindow, pool }, ...recorded.windows.slice(1)],
+        },
+        ...snapshot.accounts.slice(1),
+      ],
+    });
+    expect(isUsageActivitySnapshot(withPool(0))).toBe(true);
+    expect(isUsageActivitySnapshot(withPool(undefined))).toBe(true);
+    for (const bad of [-1, 1.5, "1"]) {
+      expect(isUsageActivitySnapshot(withPool(bad))).toBe(false);
+    }
+    expect(parseUsageActivitySnapshot(withPool(2)).accounts[0]?.windows?.[0]?.pool).toBe(2);
     expect(
       isUsageActivitySnapshot({
         ...snapshot,

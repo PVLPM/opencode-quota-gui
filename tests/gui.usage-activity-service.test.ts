@@ -292,6 +292,8 @@ function accountEntry(snapshot: { accounts: readonly unknown[] }, accountKey: st
         retainedAtMs?: number;
         windows?: {
           rowId: string;
+          /** Billing pool ordinal: equal ordinals share one allowance. */
+          pool?: number;
           intervals: {
             index: number;
             startMs: number;
@@ -842,6 +844,161 @@ describe("usage activity enrichment: totals", () => {
       expect(interval.startMs).toBe(chartWindow?.intervals[index]?.startMs);
       expect(interval.endMs).toBe(chartWindow?.intervals[index]?.endMs);
     });
+  });
+});
+
+describe("usage activity enrichment: billing pools", () => {
+  const poolOf = (entry: ReturnType<typeof accountEntry>, rowId: string): number | undefined =>
+    entry?.windows?.find((window) => window.rowId === rowId)?.pool;
+
+  it("puts the windows of one subscription in one pool", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+    });
+    const weekly = series("claude-agent:aaaaaa", "window:week", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: weekly, remaining: 60 },
+    ]);
+    record(db, at(60), [
+      { series: fiveHour, remaining: 70 },
+      { series: weekly, remaining: 55 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "claude-agent",
+        modelId: "claude-sonnet-4-5",
+        tokenCount: 900,
+        costUsd: 9,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    // The five-hour and weekly limits draw on the same subscription allowance.
+    expect(poolOf(entry, fiveHour.rowId)).toBeDefined();
+    expect(poolOf(entry, weekly.rowId)).toBe(poolOf(entry, fiveHour.rowId));
+  });
+
+  it("keeps a model-scoped window in its broader window's pool", async () => {
+    const db = await store();
+    const weekly = series("claude-agent:aaaaaa", "window:week", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "window", window: "week" }),
+    });
+    const fable = series("claude-agent:aaaaaa", "named:Fable weekly", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+      metricJson: JSON.stringify({ kind: "named", name: "Fable weekly" }),
+    });
+    record(db, at(0), [
+      { series: weekly, remaining: 60 },
+      { series: fable, remaining: 80 },
+    ]);
+    record(db, at(60), [
+      { series: weekly, remaining: 55 },
+      { series: fable, remaining: 70 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "claude-agent",
+        modelId: "claude-fable-5",
+        tokenCount: 100,
+        costUsd: 1,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    // Fable weekly is a subset of the weekly allowance, not another pool.
+    expect(poolOf(entry, fable.rowId)).toBe(poolOf(entry, weekly.rowId));
+  });
+
+  it("keeps the Vibe allowance and the Studio budget apart", async () => {
+    const db = await store();
+    const vibe = series("mistral:aaaaaa", "named:Vibe budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    const studio = series("mistral:aaaaaa", "named:API budget", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "API budget" }),
+    });
+    record(db, at(0), [
+      { series: vibe, remaining: 80 },
+      { series: studio, remaining: 70 },
+    ]);
+    record(db, at(60), [
+      { series: vibe, remaining: 70 },
+      { series: studio, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "mistral",
+        modelId: "mistral-large",
+        tokenCount: 1200,
+        costUsd: 12,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "mistral:aaaaaa");
+    const vibePool = poolOf(entry, vibe.rowId);
+    const studioPool = poolOf(entry, studio.rowId);
+    expect(vibePool).toBeDefined();
+    expect(studioPool).toBeDefined();
+    expect(studioPool).not.toBe(vibePool);
+  });
+
+  it("keeps two model families apart when no window is broader", async () => {
+    const db = await store();
+    const gemini = series("google-agy:aaaaaa", "named:Gemini Models weekly", {
+      providerId: "google-agy",
+      providerLabel: "Antigravity",
+      metricJson: JSON.stringify({ kind: "named", name: "Gemini Models weekly" }),
+    });
+    const claude = series("google-agy:aaaaaa", "named:Claude and GPT models weekly", {
+      providerId: "google-agy",
+      providerLabel: "Antigravity",
+      metricJson: JSON.stringify({ kind: "named", name: "Claude and GPT models weekly" }),
+    });
+    record(db, at(0), [
+      { series: gemini, remaining: 80 },
+      { series: claude, remaining: 70 },
+    ]);
+    record(db, at(60), [
+      { series: gemini, remaining: 70 },
+      { series: claude, remaining: 60 },
+    ]);
+    const reader = activityReader([
+      {
+        atMs: at(30),
+        providerId: "google-agy",
+        modelId: "gemini-3-pro",
+        tokenCount: 500,
+        costUsd: 5,
+      },
+    ]);
+
+    const snapshot = await build(db, { activity: reader.read }).activity({ range: "24h" });
+    const entry = accountEntry(snapshot, "google-agy:aaaaaa");
+    const geminiPool = poolOf(entry, gemini.rowId);
+    const claudePool = poolOf(entry, claude.rowId);
+    expect(geminiPool).toBeDefined();
+    expect(claudePool).toBeDefined();
+    expect(claudePool).not.toBe(geminiPool);
   });
 });
 
@@ -1994,6 +2151,9 @@ describe("usage activity enrichment: the last known snapshot", () => {
     const retained = createUsageActivityRetention({ path }).read("24h");
     const entry = accountEntry(retained ?? { accounts: [] }, "anthropic:aaaaaa");
     expect(entry?.windows?.[0]?.intervals).toHaveLength(1);
+    // The pool is the window's identity, so the first paint groups as it did live.
+    expect(entry?.windows?.[0]?.pool).toBeDefined();
+    expect(entry?.windows?.[0]?.pool).toBe(live?.windows?.[0]?.pool);
     // The window's own total is what its header prints, so the sum is the one
     // number the retained snapshot has to keep.
     const interval = entry?.windows?.[0]?.intervals[0];

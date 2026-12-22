@@ -25,7 +25,7 @@ import { plotRect } from "../plot-rect";
 import { quotaSeverity } from "../quota-semantics";
 import { chartTooltipStyle, createChartTooltipLayout } from "../tooltip-layout";
 import { boundaryEventText } from "../usage-boundary-text";
-import { mergeUsageIntervalActivity } from "../usage-chart-activity";
+import { mergeUsageIntervalActivity, recordedWindowTotals } from "../usage-chart-activity";
 import {
   buildUsageStepGeometry,
   type UsageBoundaryMarker,
@@ -225,59 +225,17 @@ export function UsageWindowChart(props: {
    * the window's own elementary intervals, which never overlap. A card-wide
    * total would be wrong here. `undefined` means the enrichment read has not
    * answered for this window at all, which is not the same as a recorded zero.
+   * The summation is shared with the breakdown group, so the header and that
+   * group print the same numbers.
    */
   const recordedTotals = createMemo(() => {
     const window = props.activityWindow;
     if (window === undefined) return undefined;
-    // Only an interval that still describes the plotted one contributes: a
-    // payload whose list shifted since the chart read is not this window's
-    // numbers. The two reads carry their own clock, and a finite range clips
-    // each interval to `[now - duration, now]`, so an interval at the axis edge
-    // legitimately moves by the milliseconds between them: overlapping spans are
-    // the same interval, an interval that does not overlap at all is another
-    // read's. A dropped interval makes the total a lower bound, and dropping all
-    // of them would print no number for a card that recorded plenty.
-    //
-    // A retained payload is a read from before this plot by definition, so its
-    // own intervals are this window's last known totals even where the grid has
-    // moved since: every one of them counts, including the whole window when
-    // none lines up any more.
-    const retained = props.activityRetained === true;
-    let matched = 0;
-    let tokens = 0;
-    let unidentified = 0;
-    let cost = 0;
-    let priced = false;
-    let incomplete = false;
-    let upperBound = false;
-    for (const entry of window.intervals) {
-      const plotted = props.window.intervals[entry.index];
-      if (plotted !== undefined) {
-        if (!retained && (entry.endMs <= plotted.startMs || entry.startMs >= plotted.endMs)) {
-          continue;
-        }
-        matched += 1;
-      }
-      tokens += entry.tokens.total;
-      unidentified += entry.unidentifiedTokens ?? 0;
-      incomplete ||= entry.incomplete;
-      upperBound ||= entry.tokens.upperBound === true;
-      const usd = entry.tokens.apiEquivalentCostUsd;
-      if (typeof usd === "number" && Number.isFinite(usd)) {
-        cost += usd;
-        priced = true;
-      }
-    }
-    // A payload whose intervals match none of the plotted ones describes another
-    // read, not a recorded zero, so it contributes no number at all.
-    if (!retained && window.intervals.length > 0 && matched === 0) return undefined;
-    return {
-      tokens,
-      unidentified,
-      incomplete: incomplete || (!retained && matched < props.window.intervals.length),
-      ...(priced ? { cost } : {}),
-      ...(upperBound ? { upperBound } : {}),
-    };
+    return recordedWindowTotals({
+      activityWindow: window,
+      plottedIntervals: props.window.intervals,
+      retained: props.activityRetained === true,
+    });
   });
   /**
    * The header's right side, one number per entry. Monitored usage comes from

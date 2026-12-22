@@ -828,6 +828,61 @@ const missedOpenCode = (entry: UsageAccountActivityRecorded): boolean =>
   entry.unavailableHarnesses?.includes("opencode") === true;
 
 /**
+ * The billing pool each window row draws on, as one ordinal per row.
+ *
+ * Two rows are one pool when the attribution rules give them the same billing
+ * scope: the same runtime provider ids over the same validity periods. A row
+ * narrowed to a model family is a subset of its provider scope's unnarrowed
+ * row, so it joins that pool when the card reports one (Claude's Fable weekly
+ * beside Weekly); a card that reports only narrowed rows keeps one pool per
+ * family (Antigravity's Gemini rows stay apart from its Claude/GPT rows). The
+ * ordinal is presentation-neutral: the view titles a pool from the card's own
+ * window labels, never from this number.
+ */
+function activityPoolOrdinals(
+  rowIds: readonly RowId[],
+  scopes: ReadonlyMap<RowId, UsageAttributionScope>,
+): Map<RowId, number> {
+  const billingKey = (scope: UsageAttributionScope): string =>
+    scope.providerWindows === undefined
+      ? scope.providerIds.join(",")
+      : scope.providerWindows
+          .map(
+            (window) =>
+              `${window.providerIds.join(",")}@${window.fromMs ?? ""}-${window.untilMs ?? ""}`,
+          )
+          .join("|");
+  const byBilling = new Map<string, { rowId: RowId; model: string }[]>();
+  for (const rowId of rowIds) {
+    const scope = scopes.get(rowId);
+    if (scope === undefined || !scope.known) continue;
+    const key = billingKey(scope);
+    const rows = byBilling.get(key) ?? [];
+    rows.push({ rowId, model: scope.modelFragments?.join("+") ?? "" });
+    byBilling.set(key, rows);
+  }
+  const ordinals = new Map<RowId, number>();
+  let next = 0;
+  for (const rows of byBilling.values()) {
+    // One unnarrowed row makes every narrowed sibling a subset of it; without
+    // one, each model family is a pool of its own.
+    const broad = rows.some((row) => row.model === "");
+    const ordinalByModel = new Map<string, number>();
+    for (const row of rows) {
+      const model = broad ? "" : row.model;
+      let ordinal = ordinalByModel.get(model);
+      if (ordinal === undefined) {
+        ordinal = next;
+        next += 1;
+        ordinalByModel.set(model, ordinal);
+      }
+      ordinals.set(row.rowId, ordinal);
+    }
+  }
+  return ordinals;
+}
+
+/**
  * A card this read could not certify keeps the numbers its last certified read
  * recorded, stamped with the instant they were recorded. Every card therefore
  * renders from one payload at one moment: one provider group failing on its own
@@ -1557,13 +1612,19 @@ export function createUsageSnapshotBuilder(
     // doing, and a failed one is not running at all.
     const syncing = group.syncing === true && group.certified !== true;
     const windows: UsageActivityWindowTotals[] = [];
+    const poolByRow = activityPoolOrdinals(
+      account.windows.map((window) => window.rowId),
+      account.rowScopes,
+    );
     for (const window of account.windows) {
       const scope = account.rowScopes.get(window.rowId);
       // No verified billing link for this row: it carries no recorded-activity
       // rows at all instead of the card's provider-wide totals.
       if (scope === undefined || !scope.known) continue;
+      const pool = poolByRow.get(window.rowId);
       const output: UsageActivityWindowTotals = {
         rowId: window.rowId,
+        ...(pool === undefined ? {} : { pool }),
         intervals: window.intervals.map((interval, index) => {
           // Both sources are read over this card's own segments, so one interval
           // holds OpenCode's steps and the harness's steps of that same span,
