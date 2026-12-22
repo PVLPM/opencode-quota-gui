@@ -99,6 +99,15 @@ describe("the settings page", () => {
     expect(rows[0]).toBe("opencode-quota-gui");
   });
 
+  it("hands the host the list itself, with no scroller or growing box around it", () => {
+    // Inside the page the host scrolls, such a box has no height and hides the row.
+    const page = renderSettingsPage(
+      settingsSurface(() => undefined),
+      VIEW,
+    );
+    expect((page as unknown as FakeNode).kind).toBe("settingsList");
+  });
+
   it("keeps the entry's title, description and full keyword set, as 1.4.0's one entry had", () => {
     expect(settingsEntries[0]).toMatchObject({
       title: "Quota & analytics",

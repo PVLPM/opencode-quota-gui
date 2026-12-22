@@ -28,32 +28,31 @@ export const SETTINGS_ENTRIES: SettingEntry[] = [
   },
 ];
 
-/** The page's row, in the body the host page scrolls. */
-const BODY: UiBoxProps = Object.freeze<UiBoxProps>({ pad: 4, scrollY: true, grow: 1 });
-
+/**
+ * The list is the whole page: the host scrolls and pads it, and a scroller or a
+ * growing box of our own has no height in there, so its row would not show.
+ */
 export function renderSettingsPage(surface: Surface, view: View): UiNode {
   const open = surface.openDashboardDialog;
-  return ui.col(BODY, [
-    ui.settingsList({ key: "page" }, [
-      ui.settingsRow(
-        {
-          id: SETTINGS_PAGE_ID,
-          title: "Quota & analytics",
-          description: "Shared product settings for quota cards, analytics and the web dashboard",
-        },
-        open === undefined
-          ? null
-          : ui.button({
-              key: "open-settings",
-              text: "Open settings",
-              icon: "sliders",
-              variant: "outline",
-              size: "small",
-              onPress: view.Handler(() => {
-                open("/settings");
-              }),
+  return ui.settingsList({ key: "page" }, [
+    ui.settingsRow(
+      {
+        id: SETTINGS_PAGE_ID,
+        title: "Quota & analytics",
+        description: "Shared product settings for quota cards, analytics and the web dashboard",
+      },
+      open === undefined
+        ? null
+        : ui.button({
+            key: "open-settings",
+            text: "Open settings",
+            icon: "sliders",
+            variant: "outline",
+            size: "small",
+            onPress: view.Handler(() => {
+              open("/settings");
             }),
-      ),
-    ]),
+          }),
+    ),
   ]);
 }
