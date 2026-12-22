@@ -15,8 +15,9 @@
  * `74e8fcfd:src/native/session-header-strip.tsx`,
  * `74e8fcfd:src/native/session-header.css`). The rings are one `ui.canvas`
  * because the host has no per-arc progress node, and the preview is one
- * `ui.tooltip` whose open state the plugin owns, so the pointer can cross from
- * a token into the content before it closes.
+ * `ui.tooltip`, opened by the host's own hover: in 2.6.6 `plugin_host/ui/tooltip.rs`
+ * only wires hover (353-381) and the explicit `open` flag (303-325), and a
+ * `disabled` tooltip returns before either (293-301).
  *
  * The strip draws nothing rather than a placeholder while the first read is in
  * flight or after a failed one, and it reports a missing answer as one muted
@@ -30,8 +31,10 @@ import {
   OVERFLOW,
   OVERFLOW_TEXT,
   PREVIEW,
+  PREVIEW_BAR,
+  PREVIEW_BAR_FILL,
+  PREVIEW_BAR_REST,
   PREVIEW_CARD,
-  PREVIEW_FILL,
   PREVIEW_HEAD,
   PREVIEW_LABEL,
   PREVIEW_META,
@@ -40,7 +43,6 @@ import {
   PREVIEW_PROVIDER,
   PREVIEW_RESET,
   PREVIEW_ROW,
-  PREVIEW_TRACK,
   PREVIEW_VALUE,
   previewValueColor,
   STRIP,
@@ -48,12 +50,6 @@ import {
   TITLE,
   TOKEN,
 } from "./design.js";
-import {
-  type PreviewDisclosure,
-  type PreviewPart,
-  previewDisclosure,
-  releasePreviewDisclosures,
-} from "./header-preview.js";
 import {
   type HeaderPeak,
   headerTokens,
@@ -110,6 +106,13 @@ const FAILED: UiBoxProps = Object.freeze<UiBoxProps>({
 
 /** The tooltip's own column, for the one-line surfaces that keep their own. */
 const TOOLTIP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, maxW: 260 });
+
+/**
+ * The row hairline: `#303030` at 60% over the preview's `#232323`, as
+ * `color-mix(in srgb, var(--qg-border) 60%, transparent)` resolved in 1.4.0
+ * (`74e8fcfd:src/native/session-header.css:253-255`).
+ */
+const ROW_RULE_INK = "#2b2b2b";
 
 function preferencesOf(settings: SettingsSnapshot | undefined): DisplayPreferences {
   return displayPreferencesFromValues(settings?.values ?? {});
@@ -190,7 +193,6 @@ function tokenNode(
   view: View,
   token: TokenView,
   sessionId: string | undefined,
-  disclosure: PreviewDisclosure,
 ): UiNode {
   return ui.row(
     TOKEN,
@@ -205,11 +207,8 @@ function tokenNode(
       // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`).
       focusable: true,
       onPress: view.Handler(() => {
-        // The panel takes over from the preview: v1.4.0 closed the disclosure on
-        // the way to `onOpenPanel` (`74e8fcfd:src/native/session-header.tsx:286-289`).
         // The reveal moves no route — 1.4.0's slot handler opened the panel and
         // left its internal route alone (`74e8fcfd:src/native/gui.tsx:200`).
-        disclosure.close();
         surface.revealPanel(sessionId);
       }),
     },
@@ -239,7 +238,6 @@ function overflowNode(
   view: View,
   hiddenCount: number,
   sessionId: string | undefined,
-  disclosure: PreviewDisclosure,
 ): UiNode {
   return ui.box(
     OVERFLOW,
@@ -251,7 +249,6 @@ function overflowNode(
       } in the dashboard`,
       focusable: true,
       onPress: view.Handler(() => {
-        disclosure.close();
         surface.revealPanel(sessionId);
       }),
     },
@@ -262,17 +259,27 @@ function overflowNode(
 /* The preview --------------------------------------------------------------- */
 
 /**
- * One hover report, as the part of the disclosure it belongs to.
+ * The inner width of one preview row, and so of its bar.
  *
- * `event.entered` says which half of the trip this is (`api.md:1973-1974`); anything
- * else counts as the pointer leaving, so a host that drops the flag closes the
- * preview rather than pinning it open.
+ * The host tooltip card pads 8 horizontally (`plugin_host/ui/tooltip.rs:568-575`),
+ * and this column pads 3 more, matching 1.4.0's 1 px border plus 10 px padding:
+ * 380 - 2 * 11 = 358.
  */
-function hoverHandler(view: View, part: PreviewPart, disclosure: PreviewDisclosure): UiHandler {
-  return view.Handler((event: UiEvent) => {
-    if (event.entered === true) disclosure.enter(part);
-    else disclosure.leave(part);
-  });
+export const PREVIEW_BAR_WIDTH = 358;
+
+/**
+ * The bar's two segments, as 1.4.0's flex row drew them
+ * (`74e8fcfd:src/ui/styles.css:1035-1068`): the filled share, a gap clamped to
+ * half of either side (3 px at most), and the neutral remainder.
+ *
+ * Near 0% the gap shrinks with the fill, so a 1% row stays a sliver; at 0 the
+ * fill is nothing and the track is whole. At 100% the gap is 0, the fill is the
+ * whole row and the remainder is not drawn.
+ */
+export function barSegments(percent: number): { gap: number; fill: number } {
+  const position = (clampRingPercent(percent) / 100) * PREVIEW_BAR_WIDTH;
+  const gap = Math.min(3, position / 2, (PREVIEW_BAR_WIDTH - position) / 2);
+  return { gap, fill: Math.max(0, position - gap / 2) };
 }
 
 /** The ink of a peak text: red inside a Peak, amber when one is near. */
@@ -302,16 +309,18 @@ function previewRowNode(row: PreviewRowView): UiNode {
     meta.push(ui.spacer({ key: `gap-${row.rowId}` }));
     meta.push(ui.text(`Resets in ${row.countdown}`, PREVIEW_RESET, { key: `reset-${row.rowId}` }));
   }
+  const segments = barSegments(row.percent);
   return ui.col(PREVIEW_ROW, { key: `row-${row.rowId}` }, [
     ui.row(PREVIEW_META, meta),
-    // The track is the remaining half and the fill the row's own share of it, so
-    // one box reads as the two-part bar v1.4.0 painted.
-    ui.box(PREVIEW_TRACK, { key: `bar-${row.rowId}` }, [
-      ui.box({
-        ...PREVIEW_FILL,
-        w: `${clampRingPercent(row.percent)}%`,
-        fill: severityColor(row.severity),
-      }),
+    ui.row(PREVIEW_BAR, { key: `bar-${row.rowId}`, gap: segments.gap }, [
+      segments.fill > 0
+        ? ui.box({
+            ...PREVIEW_BAR_FILL,
+            w: segments.fill,
+            fill: severityColor(row.severity),
+          })
+        : null,
+      clampRingPercent(row.percent) < 100 ? ui.box(PREVIEW_BAR_REST) : null,
     ]),
   ]);
 }
@@ -338,24 +347,25 @@ function previewCardNode(card: PreviewCardView): UiNode {
       }),
     );
   }
-  return ui.col(PREVIEW_CARD, { key: `card-${card.key}` }, [
-    ui.row(PREVIEW_HEAD, head),
-    ...card.rows.map((row) => previewRowNode(row)),
-  ]);
+  const body: (UiNode | null)[] = [ui.row(PREVIEW_HEAD, head)];
+  card.rows.forEach((row, index) => {
+    // 1.4.0 ruled between two rows of a card
+    // (`74e8fcfd:src/native/session-header.css:253-255`).
+    if (index > 0) body.push(ui.divider({ key: `rule-${row.rowId}`, color: ROW_RULE_INK }));
+    body.push(previewRowNode(row));
+  });
+  return ui.col(PREVIEW_CARD, { key: `card-${card.key}` }, body);
 }
 
 /**
  * The whole preview: every eligible card, in the strip's own order.
  *
- * Its own hover is reported so the pointer can leave the tokens for the content
- * and back without the surface flickering; a host that never reports hover
- * inside the tooltip body simply closes after the delay instead.
+ * The host opens it on hover and dismisses it on Escape or when the pointer
+ * leaves the trigger (`plugin_host/ui/tooltip.rs:353-381`, `:398-416`), and the
+ * card it draws is inert (`:580`), so there is no press inside to keep it open
+ * for: the preview holds no control of its own.
  */
-function previewBody(
-  cards: readonly PreviewCardView[],
-  view: View,
-  disclosure: PreviewDisclosure,
-): UiNode {
+function previewBody(cards: readonly PreviewCardView[]): UiNode {
   const children: (UiNode | null)[] = [];
   cards.forEach((card, index) => {
     // v1.4.0 separated two cards with a hairline
@@ -363,14 +373,7 @@ function previewBody(
     if (index > 0) children.push(ui.divider({ key: `divider-${card.key}`, color: "#303030" }));
     children.push(previewCardNode(card));
   });
-  return ui.col(
-    PREVIEW,
-    {
-      key: "quota-preview",
-      onHover: hoverHandler(view, "preview", disclosure),
-    },
-    children,
-  );
+  return ui.col(PREVIEW, { key: "quota-preview" }, children);
 }
 
 /**
@@ -406,40 +409,6 @@ function failureNode(
 
 /* The Slot ------------------------------------------------------------------ */
 
-/**
- * Which strips the host is still drawing, asked of the host itself.
- *
- * A window draws the header of the session it routes and of every tab it keeps
- * mounted, which is what `Sessions.Routed()` and `Sessions.Open()` answer
- * (`opencode.d.ts:9822-9825`). A window that exposes no sessions service —
- * `surface.sessions` is optional — says nothing, and then no strip is released on
- * a guess. `current` is live by definition: it is the strip this frame is drawing.
- *
- * The assumption is that every header the host draws belongs to a session it
- * routes or keeps open, because those two lists are the only ones the surface
- * publishes. Its consequence is one-sided: a strip drawn for a session neither
- * list names is judged gone, and the preview it opened is released on the next
- * frame. That costs such a strip its own disclosure and never another's.
- */
-function drawnStrips(
-  surface: Surface,
-  current: string,
-): ((stripKey: string) => boolean) | undefined {
-  const sessions = surface.sessions;
-  if (sessions === undefined) return undefined;
-  let drawn: Set<string> | undefined;
-  return (stripKey) => {
-    if (stripKey === current) return true;
-    if (drawn === undefined) {
-      drawn = new Set<string>([current]);
-      for (const session of sessions.Open()) drawn.add(session.id);
-      const routed = sessions.Routed();
-      if (routed) drawn.add(routed.id);
-    }
-    return drawn.has(stripKey);
-  };
-}
-
 export function renderSessionHeader(surface: Surface, view: View, props: SlotProps): UiNode | null {
   const quota = surface.reads.quota;
   const settings = surface.reads.settings;
@@ -448,33 +417,17 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
   quota.ensure();
   settings.ensure();
 
-  // One disclosure per session the host draws a header for, and never one for a
-  // strip it stopped drawing: a slot's render is a slot's whole lifecycle, so
-  // nothing else would ever hear that the strip went away
-  // (`opencode.d.ts:7905-7913`). A strip that came with no session is filed under
-  // the fallback key, which the host's own list never names, so it is left alone
-  // rather than judged against sessions it does not know.
-  const stripKey = props.sessionId ?? "routed";
-  const live = props.sessionId === undefined ? undefined : drawnStrips(surface, props.sessionId);
-  if (live !== undefined) releasePreviewDisclosures(surface, live);
-
-  // The preview's own answer is part of the frame: the host keeps the subtree
-  // its version names, so an open preview has to move that version.
-  const disclosure = previewDisclosure(surface, stripKey, surface.fire);
-
   // The tokens are built once and pressed later, and their handlers close over
   // the session this render was given, so routing another session with the same
   // data has to rebuild them or a token opens the previous session.
   const version = `${quota.version()}|${settings.version()}|${props.sessionId}|${
     props.compact === true ? "compact" : "full"
-  }|${props.active === false ? "idle" : "live"}|${disclosure.version()}`;
+  }|${props.active === false ? "idle" : "live"}`;
 
   return view.Memo("session-header-quota", version, () => {
     const snapshot = quota.data();
     if (snapshot === undefined) {
       const failure = quota.failure();
-      // No answer, no card: whatever a previous frame opened has nothing to say.
-      disclosure.reset();
       return failure === undefined
         ? null
         : failureNode(surface, view, failure.message, props.sessionId);
@@ -499,18 +452,19 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
       hiddenRows,
       snapshot.temporal,
     );
-    if (tokens.length === 0) {
-      disclosure.reset();
-      return null;
-    }
-    // v1.4.0 closed the preview when its timeline went inactive and when the
-    // strip had no card left to list (`session-header-preview.ts:44-56`).
-    if (cards.length === 0 || props.active === false) disclosure.reset();
+    if (tokens.length === 0) return null;
 
     // The compact header is the host saying the title needs the room: three
     // tokens and a count, never a measured width, because the VM cannot measure.
     const visible = props.compact === true ? tokens.slice(0, COMPACT_TOKEN_COUNT) : tokens;
     const hiddenCount = tokens.length - visible.length;
+
+    const frame = ui.frame({ key: "quota-marks-frame", focusGroup: true }, [
+      ui.row(MARKS, { key: MARKS_KEY }, [
+        ...visible.map((token) => tokenNode(surface, view, token, props.sessionId)),
+        ...(hiddenCount > 0 ? [overflowNode(surface, view, hiddenCount, props.sessionId)] : []),
+      ]),
+    ]);
 
     // The strip is an action row, so its members are a named group rather than a
     // list: a screen reader announces the set before the tokens inside it. This
@@ -526,75 +480,17 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
         opacity: props.active === false ? 0.6 : 1,
       },
       [
-        // One tooltip for the tokens, as v1.4.0 had one preview for the strip:
-        // the plugin owns `open` (`api.md:2683`) and `disabled` turns the host's
-        // own hover opening off (`api.md:2684`), because the host closes at once
-        // and cannot wait the 120 ms the pointer needs to reach the content.
-        ui.tooltip(
-          {
-            key: "tip-quota-preview",
-            side: "bottom",
-            align: "start",
-            disabled: true,
-            open: disclosure.open(),
-          },
-          [
-            // Escape is a frame's business: `keys` reaches `onKey` while focus is
-            // on the frame or inside it (`api.md:2193-2194`), which is the one
-            // place this strip can hear it.
-            ui.frame(
-              {
-                key: "quota-marks-frame",
-                // One Tab stop for the whole strip, and the reason the panel
-                // action is reachable at all: `focusGroup` makes the frame that
-                // stop and lets the arrow keys move between the focusable
-                // controls inside it, Space pressing the focused one
-                // (`opencode.d.ts:1308-1311`). The controls are the tokens, as
-                // v1.4.0's were its mark buttons
-                // (`74e8fcfd:src/native/session-header-strip.tsx:70-92`).
-                focusGroup: true,
-                keys: ["Escape"],
-                onKey: view.Handler(() => {
-                  disclosure.close();
-                }),
-              },
-              [
-                ui.row(
-                  MARKS,
-                  {
-                    key: MARKS_KEY,
-                    // No name of its own: the strip's row above already says what
-                    // this set is, and a second group carrying the same words had
-                    // a screen reader announce them twice on the way in. The row
-                    // is no focus stop either — the frame is — so pressing it
-                    // stays a pointer path to the preview.
-                    onHover: hoverHandler(view, "strip", disclosure),
-                    // A press opens the preview: with no focus event to open on,
-                    // this is the pointer's path to the same surface
-                    // (`api.md:1470-1490` lists every event kind; none is focus).
-                    onPress: view.Handler((event: UiEvent) => {
-                      // A press that came from a token is that token's own — it
-                      // opens the panel — so it must not open the preview a
-                      // second time on the way through (`opencode.d.ts:439-441`:
-                      // `key` is the element the event came from).
-                      if (event.key !== undefined && event.key !== MARKS_KEY) return;
-                      disclosure.press();
-                    }),
-                  },
-                  [
-                    ...visible.map((token) =>
-                      tokenNode(surface, view, token, props.sessionId, disclosure),
-                    ),
-                    ...(hiddenCount > 0
-                      ? [overflowNode(surface, view, hiddenCount, props.sessionId, disclosure)]
-                      : []),
-                  ],
-                ),
-              ],
-            ),
-            previewBody(cards, view, disclosure),
-          ],
-        ),
+        // One tooltip for the tokens, as v1.4.0 had one preview for the strip.
+        // No `open` and no `disabled`: the host opens it on hover and ignores a
+        // disabled one entirely (`plugin_host/ui/tooltip.rs:293-301`, `:353-381`),
+        // and a preview with nothing to press needs no forced state. With no
+        // card to list there is no tooltip at all.
+        cards.length === 0
+          ? frame
+          : ui.tooltip({ key: "tip-quota-preview", side: "bottom", align: "start" }, [
+              frame,
+              previewBody(cards),
+            ]),
       ],
     );
   });

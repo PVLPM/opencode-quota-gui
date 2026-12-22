@@ -53,11 +53,15 @@ export const OVERFLOW: UiBoxProps = Object.freeze<UiBoxProps>({
   justify: "center",
   cursor: "pointer",
   hover: "#FFFFFF0F",
+  // The host has no per-child hover colour except through a hover group, so
+  // the chip is one and its count reads `hoverGroupColor` below.
+  hoverGroup: true,
 });
 
 export const OVERFLOW_TEXT: UiTextProps = Object.freeze<UiTextProps>({
   size: 11,
   color: "#c7c7c7",
+  hoverGroupColor: "#f0f0f0",
   tabular: true,
   noWrap: true,
 });
@@ -77,20 +81,22 @@ export function previewValueColor(severity: Severity): Color {
 }
 
 /**
- * The combined preview's column: 1.4.0's 380 px popover card
- * (`74e8fcfd:src/native/session-header.css:159-180`), on the host tooltip it
- * now opens in. The width is 1.4.0's own; a window narrower than that is the
- * host's to clamp, since the VM cannot measure the window.
+ * The combined preview's column.
+ *
+ * The host draws the tooltip card itself (`plugin_host/ui/tooltip.rs:568-584`):
+ * `layer1` fill, radius 6, elevation and 8×6 padding that cannot be turned
+ * off. So this column adds no fill, border or radius of its own, and only the
+ * padding that brings the text to 1.4.0's distance from the visible edge:
+ * 1.4.0's preview had a 1 px border and 10/8 padding
+ * (`74e8fcfd:src/native/session-header.css:159-180`), i.e. 11 horizontally and
+ * 9 vertically, and the host already gives 8 and 6. The 364 width plus the
+ * host's 16 makes 1.4.0's 380 px card.
  */
 export const PREVIEW: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 8,
-  w: 380,
-  maxW: 380,
-  pad: 8,
-  px: 10,
-  radius: 10,
-  fill: "#232323",
-  border: "#454545",
+  w: 364,
+  maxW: 364,
+  pad: 3,
 });
 
 /** One card in that column: its head, then its rows. */
@@ -163,18 +169,25 @@ export const PREVIEW_RESET: UiTextProps = Object.freeze<UiTextProps>({
   noWrap: true,
 });
 
-/** A row's bar: the remaining track, 4 px as 1.4.0 overrode it. */
-export const PREVIEW_TRACK: UiBoxProps = Object.freeze<UiBoxProps>({
+/** A row's bar: 1.4.0's two segments, the filled share then the neutral track. */
+export const PREVIEW_BAR: UiBoxProps = Object.freeze<UiBoxProps>({
   h: 4,
-  radius: 2,
-  fill: "#494949",
   w: "full",
+  align: "center",
 });
 
-/** The fill inside that track: its width is the row's frame, its tone its severity. */
-export const PREVIEW_FILL: UiBoxProps = Object.freeze<UiBoxProps>({
+/** The filled share, in the row's severity ink. */
+export const PREVIEW_BAR_FILL: UiBoxProps = Object.freeze<UiBoxProps>({
   h: "full",
   radius: 2,
+});
+
+/** The remainder, the neutral half 1.4.0 painted `#494949`. */
+export const PREVIEW_BAR_REST: UiBoxProps = Object.freeze<UiBoxProps>({
+  h: "full",
+  radius: 2,
+  fill: "#494949",
+  grow: 1,
 });
 
 /* Panel --------------------------------------------------------------------- */

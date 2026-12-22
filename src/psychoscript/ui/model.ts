@@ -17,6 +17,7 @@ import type {
   ProviderCard,
   QuotaCardRow,
 } from "../../contracts/dashboard.js";
+import { isPrimaryQuotaWindowResultType } from "../../contracts/dashboard.js";
 import { orderRowsByPreference } from "../../contracts/row-order.js";
 import { effectiveHiddenRowIds } from "../../contracts/row-visibility.js";
 import type { TemporalProviderStatus, TemporalStatusSnapshot } from "../../contracts/temporal.js";
@@ -281,9 +282,59 @@ function isRingSlot(value: number): value is PrimaryQuotaWindowSlot {
   return value === 0 || value === 1 || value === 2;
 }
 
+/**
+ * A ring row's displayed percentage, or nothing when the row may not ring.
+ *
+ * The server's reference names an existing allowance row, but a malformed one
+ * could name a spend, balance or auxiliary row: the same result-type guard the
+ * DTO uses is repeated here, as 1.4.0's `isRingPercentRow` did
+ * (`74e8fcfd:src/native/session-header-model.ts:135-146`), so a reference can
+ * never turn a non-window percentage into a ring.
+ */
+function ringPercent(row: QuotaCardRow, preferences: DisplayPreferences): number | undefined {
+  if (row.kind !== "percent" || !isPrimaryQuotaWindowResultType(row.resultType)) return undefined;
+  return rowPercent(row, preferences);
+}
+
 /** The accessible peak copy: the dot has no words of its own. */
 function peakAriaLabel(peak: HeaderPeak): string {
   return peak === "now" ? "Peak now" : "Peak within an hour";
+}
+
+/**
+ * A token's accessible name, in 1.4.0's order
+ * (`74e8fcfd:src/native/session-header-model.ts:203-231`): the provider, its
+ * plan and the account when that adds something, then each ring's figure with
+ * the reader's mode and its severity, then the Peak.
+ */
+function cardAriaLabel(
+  card: ProviderCard,
+  providerLabel: string,
+  rings: readonly RingView[],
+  preferences: DisplayPreferences,
+  peak: HeaderPeak | undefined,
+): string {
+  const identity = [
+    providerLabel,
+    card.planLabel,
+    accountLabelDisambiguates(providerLabel, card.accountLabel) ? card.accountLabel : undefined,
+  ]
+    .filter((value): value is string => value !== undefined && value.trim().length > 0)
+    .join(", ");
+  const ringText =
+    rings.length === 0
+      ? "Quota details in preview"
+      : rings
+          .map((ring) => {
+            const severity =
+              ring.severity === "healthy"
+                ? ""
+                : `, ${ring.severity === "critical" ? "critical" : "warning"}`;
+            return `${ring.label} ${formatPercent(ring.percent)} ${preferences.percentMode}${severity}`;
+          })
+          .join("; ");
+  const peakText = peak === undefined ? "" : peakAriaLabel(peak);
+  return [identity, ringText, peakText].filter(Boolean).join(". ");
 }
 
 /**
@@ -322,7 +373,7 @@ function primaryRings(
     seenSlots.add(reference.slot);
     const row = rows.find((candidate) => candidate.rowId === reference.rowId);
     if (row === undefined) continue;
-    const percent = rowPercent(row, preferences);
+    const percent = ringPercent(row, preferences);
     if (percent === undefined) continue;
     rings.push({
       rowId: row.rowId,
@@ -369,6 +420,10 @@ export function headerTokens(
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
     if (card.stale === true || card.errors.length > 0) continue;
     const rows = visibleRows(card, hiddenRows, preferences);
+    // 1.4.0 gave a token only to a card with a meaningful percentage row
+    // (`74e8fcfd:src/native/session-header-model.ts:500-504`): one that reports
+    // only a balance belongs in the full panel, not in the strip.
+    if (previewPercentRows(card, preferences, hiddenRows).length === 0) continue;
     const details: DetailView[] = rows.map((row) => ({
       rowId: row.rowId,
       label: row.label,
@@ -386,10 +441,6 @@ export function headerTokens(
             preferences.temporalProviderOverrides,
           );
     const providerLabel = displayName(card);
-    const spoken =
-      rings.length > 0
-        ? `${providerLabel}: ${rings.map((ring) => `${ring.label} ${formatPercent(ring.percent)}`).join(", ")}`
-        : `${providerLabel}: ${details[0]?.valueText ?? "open quota"}`;
     const token: TokenView = {
       key: card.cardId,
       providerId: card.providerId,
@@ -397,7 +448,7 @@ export function headerTokens(
       logoKey: logoFor(card.providerId),
       rings,
       details: rings.length > 0 ? rings.map(toDetail) : details,
-      ariaLabel: peak === undefined ? spoken : `${spoken}. ${peakAriaLabel(peak.peak)}`,
+      ariaLabel: cardAriaLabel(card, providerLabel, rings, preferences, peak?.peak),
       severity: worstSeverity(rings.length > 0 ? rings : details),
     };
     if (peak !== undefined) token.peak = peak.peak;
@@ -507,7 +558,12 @@ export function peakState(
 ): PeakState | undefined {
   if (provider === undefined) return undefined;
   if (overrides?.[provider.providerId] === false) return undefined;
-  if (provider.phase === "peak") return { peak: "now" };
+  // Red wins: a phase the server calls peak, or any exact model it reports in
+  // Peak. The second test is what makes a `mixed` provider red, as 1.4.0's
+  // per-model evaluation did (`74e8fcfd:src/native/session-header-model.ts:286-301`).
+  if (provider.phase === "peak" || provider.models.some((model) => model.state === "peak")) {
+    return { peak: "now" };
+  }
   let soonest: number | undefined;
   for (const model of provider.models) {
     const atMs = model.nextChangeAtMs;
