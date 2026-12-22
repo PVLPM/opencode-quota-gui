@@ -116,10 +116,12 @@ describe("bakeMark", () => {
     expect(bakeMark(mark, "google")).toBe(mark);
   });
 
-  it("keeps a mark that carries a bitmap exactly as it is", () => {
-    // The embedded picture keeps its colours whatever the vector ink says.
-    const mark = '<svg><image href="data:image/png;base64,AA"/><path fill="currentColor"/></svg>';
+  it("bakes the ink beside a bitmap and keeps the bitmap itself", () => {
+    // A bitmap can be the mask the ink is painted through (amd-tokenlab).
+    const bitmap = '<image href="data:image/png;base64,AA"/>';
+    const mark = `<svg fill="currentColor"><mask id="m">${bitmap}</mask><rect mask="url(#m)"/></svg>`;
 
-    expect(bakeMark(mark, "atomic-chat")).toBe(mark);
+    expect(bakeMark(mark, "amd-tokenlab")).toBe(mark.replace("currentColor", MARK_INK));
+    expect(bakeMark(`<svg>${bitmap}</svg>`, "atomic-chat")).toBe(`<svg>${bitmap}</svg>`);
   });
 });

@@ -15,8 +15,8 @@ import {
  * most of them drew a folder. An image has no theme ink to inherit, so the
  * build bakes one colour into every mark: `currentColor` becomes
  * {@link MARK_INK}, and the three marks whose art is a single literal ink are
- * recoloured to it as well. A mark that embeds a bitmap keeps its own colours,
- * because no fill can recolour the picture inside it.
+ * recoloured to it as well. An embedded bitmap keeps its own colours, because no
+ * fill can recolour the picture inside it.
  *
  * `scripts/verify-psychoscript-bundle.mjs` checks the built folder against
  * every rule this module states, and `vite.psychoscript.config.mjs` writes it.
@@ -59,12 +59,10 @@ function bakeLiteralInk(text) {
 
 /**
  * One mark's text with its ink baked in, `name` being the file name without the
- * extension. A mark carrying a bitmap (`<image`) is returned exactly as it is:
- * its colours are the picture, and rewriting the vector ink beside it would
- * change nothing the rasteriser shows.
+ * extension. A bitmap (`<image`) keeps its own colours; `currentColor` beside it
+ * is still baked, because amd-tokenlab paints that ink through a bitmap mask.
  */
 export function bakeMark(text, name) {
-  if (text.includes("<image")) return text;
   const inked = text.replace(/currentcolor/giu, MARK_INK);
   return MONOCHROME_MARKS.has(name) ? bakeLiteralInk(inked) : inked;
 }
