@@ -16,7 +16,7 @@
  * the panel, once.
  */
 import Module from "node:module";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   ProviderCard,
   QuotaCardRow,
@@ -39,7 +39,11 @@ const TIMED_OUT: ReadFailure = {
 
 /* The fake view ------------------------------------------------------------- */
 
-/** `View`, minus the drawing: one node per memo key, rebuilt when the version moves. */
+/**
+ * `View`, minus the drawing: one node per memo key, rebuilt when the version
+ * moves. A memo's node is recorded as a `memo` wrapper so a test can tell what
+ * was built inside one.
+ */
 function createFakeView() {
   const memos = new Map<string, { version: unknown; node: unknown }>();
   return {
@@ -48,7 +52,7 @@ function createFakeView() {
     Memo(key: string, version: unknown, build: () => unknown) {
       const previous = memos.get(key);
       if (previous !== undefined && previous.version === version) return previous.node;
-      const node = build();
+      const node = { kind: "memo", args: [key, build()] };
       memos.set(key, { version, node });
       return node;
     },
@@ -223,6 +227,7 @@ let restoreHostLibrary: () => void;
 let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
 let barSegments: typeof import("../src/psychoscript/ui/session-header.js").barSegments;
 let headerTokens: typeof import("../src/psychoscript/ui/model.js").headerTokens;
+let peakText: typeof import("../src/psychoscript/ui/model.js").peakText;
 let previewCards: typeof import("../src/psychoscript/ui/model.js").previewCards;
 let previewPeakText: typeof import("../src/psychoscript/ui/model.js").previewPeakText;
 
@@ -239,13 +244,17 @@ beforeAll(async () => {
     loader._load = load;
   };
   ({ renderSessionHeader, barSegments } = await import("../src/psychoscript/ui/session-header.js"));
-  ({ headerTokens, previewCards, previewPeakText } = await import(
+  ({ headerTokens, peakText, previewCards, previewPeakText } = await import(
     "../src/psychoscript/ui/model.js"
   ));
 });
 
 afterAll(() => {
   restoreHostLibrary();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 /** One surface whose reads answer at once, and whose writes are recorded. */
@@ -433,6 +442,9 @@ describe("the session header's combined preview", () => {
   });
 
   it("draws the plan, the disambiguating account and the payload's own phase", () => {
+    // The strip measures Peak against the current time; pin it to the poll.
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(POLLED_AT_MS));
     const harness = createHarness();
     const texts = textsOf(previewBodyOf(harness.draw()));
 
@@ -441,7 +453,7 @@ describe("the session header's combined preview", () => {
     expect(texts).toContain("work");
     expect(texts.filter((text) => text === "Z.ai")).toHaveLength(1);
     // The temporal half of the same answer: the evaluated phase, and the
-    // transition the payload names, counted from the instant it evaluated.
+    // transition the payload names, counted from now.
     expect(texts).toContain("Peak now");
     expect(texts).toContain("Peak in 42m");
   });
@@ -476,6 +488,7 @@ describe("the session header's combined preview", () => {
         providers: {
           cards: [CLAUDE, ZAI],
         },
+        temporal: QUOTA.temporal,
       },
       {
         percentMode: "used",
@@ -484,7 +497,7 @@ describe("the session header's combined preview", () => {
       },
       [],
       [],
-      QUOTA.temporal,
+      POLLED_AT_MS,
     );
 
     // Anthropic is overridden off, so its card keeps no peak text; Z.ai keeps
@@ -500,23 +513,30 @@ describe("the session header's combined preview", () => {
     // The same cards, one answer fresh and one last-known: v1.4.0 built no
     // preview card over a stale answer at all, so nothing here is dressed as
     // this poll's figures (`74e8fcfd:src/native/session-header-model.ts:539`).
-    expect(previewCards({ providers }, preferences, [], [], QUOTA.temporal)).toHaveLength(2);
-    expect(previewCards({ stale: true, providers }, preferences, [], [], QUOTA.temporal)).toEqual(
-      [],
-    );
+    expect(
+      previewCards({ providers, temporal: QUOTA.temporal }, preferences, [], [], POLLED_AT_MS),
+    ).toHaveLength(2);
+    expect(
+      previewCards(
+        { stale: true, providers, temporal: QUOTA.temporal },
+        preferences,
+        [],
+        [],
+        POLLED_AT_MS,
+      ),
+    ).toEqual([]);
   });
 
-  it("draws nothing at all when a failed refresh keeps the answer", () => {
+  it("keeps the preview when a failed refresh keeps the answer", () => {
     const harness = createHarness({ failure: TIMED_OUT });
+    const tree = harness.draw();
 
-    // A failed read keeps the answer it had and sets the failure beside it
-    // (`src/psychoscript/ui/state.ts`), so nothing in the payload is marked
-    // stale on its own. v1.4.0 built no header card for it at all — no mark and
-    // no preview row — because its `input.stale` was the read's own error
-    // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
-    // `74e8fcfd:src/ui/view-model.ts:186-191`). With no token left the strip has
-    // nothing to draw, so the whole slot is empty rather than a placeholder.
-    expect(harness.draw()).toBeNull();
+    // "A read error alone does not invalidate an otherwise fresh snapshot"
+    // (`74e8fcfd:src/native/session-header-source.ts:104-112`): the cards the
+    // held answer lists are still previewed, and no alert mark replaces them.
+    expect(textsOf(previewBodyOf(tree))).toContain("Claude");
+    expect(textsOf(previewBodyOf(tree))).toContain("5h");
+    expect(JSON.stringify(tree)).not.toContain("quota-failed");
   });
 
   it("hides and orders a row saved under one of its other shapes", () => {
@@ -541,9 +561,9 @@ describe("the session header's combined preview", () => {
 
     // The hide was saved as "window:primary", which this card no longer emits
     // under that id: it still hides the row it owns.
-    const cards = previewCards(snapshot, preferences, [], ["window:primary"]);
+    const cards = previewCards(snapshot, preferences, [], ["window:primary"], POLLED_AT_MS);
     expect(cards[0]?.rows.map((row) => row.rowId)).toEqual(["window:weekly"]);
-    const tokens = headerTokens(snapshot, preferences, [], ["window:primary"]);
+    const tokens = headerTokens(snapshot, preferences, [], ["window:primary"], POLLED_AT_MS);
     expect(tokens.flatMap((token) => token.details.map((detail) => detail.rowId))).toEqual([
       "window:weekly",
     ]);
@@ -554,11 +574,12 @@ describe("the session header's combined preview", () => {
       { ...preferences, rowOrder: { aliased: ["window:seven-day"] } },
       [],
       [],
+      POLLED_AT_MS,
     );
     expect(ordered[0]?.rows.map((row) => row.rowId)).toEqual(["window:weekly", "window:main"]);
   });
 
-  it("reads the peak text off the payload's evaluation, not off a clock", () => {
+  it("reads the peak text at the given instant, never off a poll stamp", () => {
     const at = POLLED_AT_MS;
     const provider = (
       phase: TemporalProviderStatus["phase"],
@@ -571,7 +592,7 @@ describe("the session header's combined preview", () => {
       models: [
         {
           modelId: "glm-4.6",
-          state: "offpeak",
+          state: phase === "peak" ? "peak" : "offpeak",
           intervals: [],
           ...(nextChangeAtMs === undefined ? {} : { nextChangeAtMs, nextState: "peak" as const }),
         },
@@ -592,13 +613,14 @@ describe("the session header's combined preview", () => {
       previewPeakText(provider("offpeak", at + 61 * MINUTE_MS), at, undefined),
     ).toBeUndefined();
     expect(previewPeakText(provider("offpeak"), at, undefined)).toBeUndefined();
-    // A soon target the answer has already passed is a Peak that began inside
-    // the poll it was measured at: v1.4.0 called that Peak now rather than
-    // counting down to a moment in the past
+    // A transition the payload has already passed is not re-derived as a Peak:
+    // only the exact interval could cover it, and this fixture carries none.
+    expect(previewPeakText(provider("offpeak", at), at, undefined)).toBeUndefined();
+    expect(previewPeakText(provider("mixed", at - MINUTE_MS), at, undefined)).toBeUndefined();
+    // The text, though, reads a soon state whose target has passed as Peak now:
+    // the answer can predate the transition by up to one poll interval
     // (`74e8fcfd:src/native/session-header-model.ts:573-588`).
-    expect(previewPeakText(provider("offpeak", at), at, undefined)).toBe("Peak now");
-    expect(previewPeakText(provider("offpeak", at - MINUTE_MS), at, undefined)).toBe("Peak now");
-    expect(previewPeakText(provider("mixed", at - MINUTE_MS), at, undefined)).toBe("Peak now");
+    expect(peakText({ peak: "soon", atMs: at - 1 }, at)).toBe("Peak now");
     expect(previewPeakText(provider("mixed"), at, undefined)).toBeUndefined();
     // An unresolved phase says nothing rather than guessing a price band, and a
     // provider the settings file switches off says nothing at all.
@@ -625,6 +647,19 @@ describe("the session header preview's surface", () => {
     expect(tooltip.align).toBe("start");
     // The trigger is the marks: one surface for the whole strip.
     expect(marksRow(harness.draw())).toBeDefined();
+  });
+
+  it("builds no tooltip inside a view.Memo", () => {
+    const tree = createHarness().draw();
+
+    // The host opens a tooltip by rebuilding it: a memo replays its cached node
+    // for the same version, so a tooltip built inside one can never open. That
+    // was live in the rig (the preview never opened), which is why the strip
+    // renders without a memo at all.
+    const under = nodesOf(tree, "memo").flatMap((memo) => nodesOf(memo, "tooltip"));
+    expect(under).toEqual([]);
+    // The strip does build one; it is just not under a memo.
+    expect(nodesOf(tree, "tooltip").length).toBeGreaterThan(0);
   });
 
   it("draws no tooltip when there is no card to preview", () => {

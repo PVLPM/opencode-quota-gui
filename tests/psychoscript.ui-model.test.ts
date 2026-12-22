@@ -7,7 +7,7 @@
  * reports, so a percentage is never promoted to a plan window on its own, and a
  * card without one still says what it is instead of drawing an empty ring.
  *
- * Everything below is input → output: no host, no DOM, no time.
+ * Everything below is input → output: no host, no DOM, one explicit clock.
  */
 import { describe, expect, it } from "vitest";
 import type {
@@ -17,22 +17,15 @@ import type {
 } from "../src/contracts/dashboard.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
 import type { TemporalProviderStatus, TemporalStatusSnapshot } from "../src/contracts/temporal.js";
-import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
-import { headerTokens } from "../src/psychoscript/ui/model.js";
+import { headerTokens, nextPeakUpdateAt } from "../src/psychoscript/ui/model.js";
 import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
-
-/** One failed read, as the RPC seam reports it. */
-const TIMED_OUT: ReadFailure = {
-  kind: "timeout",
-  status: 0,
-  message: "The server did not answer in time.",
-};
 
 /** The used share, so a row's own `percentUsed` is the figure asserted here. */
 const PREFERENCES: DisplayPreferences = { percentMode: "used", detailed: true };
 
 const POLLED_AT_MS = 1_700_000_000_000;
 const MINUTE_MS = 60_000;
+const NOW = POLLED_AT_MS;
 
 /** A percent row as a provider emits one: both directions packed. */
 function percentRow(rowId: string, label: string, used: number): QuotaCardRow {
@@ -138,6 +131,7 @@ describe("the session header's marks", () => {
       PREFERENCES,
       [],
       [],
+      NOW,
     );
 
     const [ringed, unmapped, dangling] = tokens;
@@ -198,40 +192,43 @@ describe("the session header's marks", () => {
 
     // A stale answer draws no marks at all: v1.4.0 built no header card from
     // last-known values (`74e8fcfd:src/native/session-header-model.ts:534-539`).
-    expect(headerTokens({ stale: true, providers: { cards } }, PREFERENCES, [], [])).toEqual([]);
+    expect(headerTokens({ stale: true, providers: { cards } }, PREFERENCES, [], [], NOW)).toEqual(
+      [],
+    );
 
     // One card's own staleness or failure drops that card and nothing else
     // (`74e8fcfd:src/native/session-header-model.ts:554`), so the strip never
     // rings a figure the panel calls stale or failed.
     expect(
-      headerTokens({ providers: { cards } }, PREFERENCES, [], []).map((token) => token.key),
+      headerTokens({ providers: { cards } }, PREFERENCES, [], [], NOW).map((token) => token.key),
     ).toEqual(["github-copilot"]);
   });
 
-  it("draws no mark from an answer a failed refresh left behind", () => {
+  it("keeps the marks when only a read error is left behind", () => {
+    // 1.4.0's stale flag was the payload's own staleness, connection and
+    // reconnect epoch - never a failed re-read on its own: "A read error alone
+    // does not invalidate an otherwise fresh snapshot"
+    // (`74e8fcfd:src/native/session-header-source.ts:104-112`). A held answer
+    // that is not stale therefore keeps every mark, which is why the read's
+    // error is not an input here at all.
     const kept = card({
       cardId: "github-copilot",
       providerLabel: "GitHub Copilot",
       rows: [percentRow("monthly", "Monthly", 20)],
     });
-    const snapshot = { providers: { cards: [kept] } };
+    expect(
+      headerTokens({ providers: { cards: [kept] } }, PREFERENCES, [], [], NOW).map(
+        (token) => token.key,
+      ),
+    ).toEqual(["github-copilot"]);
 
-    // A failed read keeps the answer it had and sets the failure, so nothing in
-    // the snapshot is marked stale on its own (`src/psychoscript/ui/state.ts`).
-    // v1.4.0 dropped every header card for it anyway: its `input.stale` was the
-    // read's own error, not the payload's flag
-    // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
-    // `74e8fcfd:src/ui/view-model.ts:186-191`).
-    expect(headerTokens(snapshot, PREFERENCES, [], [], TIMED_OUT)).toEqual([]);
-
-    // The same answer with the read intact draws its mark, so the case above is
-    // the failure's doing and not the snapshot's shape.
-    expect(headerTokens(snapshot, PREFERENCES, [], []).map((token) => token.key)).toEqual([
-      "github-copilot",
-    ]);
+    // The snapshot's own flag is still the one rule that hides them.
+    expect(
+      headerTokens({ stale: true, providers: { cards: [kept] } }, PREFERENCES, [], [], NOW),
+    ).toEqual([]);
   });
 
-  it("keeps each ring on the server's slot when a middle window is missing", () => {
+  it("packs the surviving rings outward when a middle window is missing", () => {
     const tokens = headerTokens(
       {
         providers: {
@@ -250,15 +247,16 @@ describe("the session header's marks", () => {
       PREFERENCES,
       [],
       [],
+      NOW,
     );
 
-    // The track is the data's slot, never the ring's position in the array:
-    // the missing middle leaves its track empty. v1.4.0's model re-packed the
-    // survivors outward (`74e8fcfd:src/native/session-header-model.ts:190-200`);
-    // the repository's ring contract keeps the server's slot instead.
+    // Visibility applies before packing: the missing middle holds no track, so
+    // the inner ring is packed onto the middle one, as 1.4.0 did
+    // (`74e8fcfd:src/native/session-header-model.ts:190-200`; its tests
+    // `tests/gui.native-session-header.test.ts:377`, `:403`).
     expect(tokens[0]?.rings.map((ring) => [ring.rowId, ring.slot])).toEqual([
       ["outer", 0],
-      ["inner", 2],
+      ["inner", 1],
     ]);
   });
 
@@ -274,7 +272,7 @@ describe("the session header's marks", () => {
 
     // Red inside a Peak, amber for one within the hour, and nothing for a
     // provider that is merely off-peak.
-    expect(headerTokens(snapshot, PREFERENCES, [], []).map((token) => token.peak)).toEqual([
+    expect(headerTokens(snapshot, PREFERENCES, [], [], NOW).map((token) => token.peak)).toEqual([
       "now",
       "soon",
       undefined,
@@ -286,6 +284,7 @@ describe("the session header's marks", () => {
       { ...PREFERENCES, temporalProviderOverrides: { zai: false } },
       [],
       [],
+      NOW,
     );
     expect(switchedOff.map((token) => token.peak)).toEqual(["now", undefined, undefined]);
   });
@@ -322,8 +321,24 @@ describe("the session header's marks", () => {
       PREFERENCES,
       [],
       [],
+      NOW,
     );
     expect(tokens[0]?.peak).toBe("now");
+  });
+
+  it("waits for the boundary that can change a peak dot", () => {
+    // A Peak starting in 90 minutes: the soon window opens an hour before it,
+    // so that threshold is the first boundary.
+    const ahead: TemporalStatusSnapshot = {
+      ...TEMPORAL,
+      providers: [temporalProvider("zai", "offpeak", NOW + 90 * MINUTE_MS)],
+    };
+    expect(nextPeakUpdateAt(ahead, undefined, NOW)).toBe(NOW + 30 * MINUTE_MS);
+    // Once inside the hour, the start itself is the next change.
+    expect(nextPeakUpdateAt(ahead, undefined, NOW + 40 * MINUTE_MS)).toBe(NOW + 90 * MINUTE_MS);
+    // A provider switched off asks for nothing.
+    expect(nextPeakUpdateAt(ahead, { zai: false }, NOW)).toBeUndefined();
+    expect(nextPeakUpdateAt(undefined, undefined, NOW)).toBeUndefined();
   });
 
   it("never rings a row that is not a primary window percentage", () => {
@@ -348,6 +363,7 @@ describe("the session header's marks", () => {
       PREFERENCES,
       [],
       [],
+      NOW,
     );
     expect(tokens[0]?.rings).toEqual([]);
   });
@@ -365,7 +381,7 @@ describe("the session header's marks", () => {
     });
 
     expect(
-      headerTokens({ providers: { cards: [shown, hidden] } }, PREFERENCES, ["openai"], []).map(
+      headerTokens({ providers: { cards: [shown, hidden] } }, PREFERENCES, ["openai"], [], NOW).map(
         (token) => token.key,
       ),
     ).toEqual(["github-copilot"]);

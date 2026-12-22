@@ -33,8 +33,11 @@ import {
   rowPercent,
   rowValueText,
 } from "../../ui/quota-semantics.js";
-import { formatTemporalCountdown } from "../../ui/temporal-format.js";
-import type { ReadFailure } from "../data/rpc.js";
+import {
+  formatTemporalCountdown,
+  temporalModelNextChange,
+  temporalModelStateAt,
+} from "../../ui/temporal-format.js";
 import type { Severity } from "./design.js";
 import { clampRingPercent } from "./percent.js";
 
@@ -282,6 +285,9 @@ function isRingSlot(value: number): value is PrimaryQuotaWindowSlot {
   return value === 0 || value === 1 || value === 2;
 }
 
+/** Ring tracks in paint order, so a packed position is never a cast. */
+const SLOT_BY_POSITION = [0, 1, 2] as const satisfies readonly PrimaryQuotaWindowSlot[];
+
 /**
  * A ring row's displayed percentage, or nothing when the row may not ring.
  *
@@ -338,16 +344,18 @@ function cardAriaLabel(
 }
 
 /**
- * A card's rings, on the tracks the server packed.
+ * A card's rings, packed outermost inward over the rows that survive
+ * visibility.
  *
  * Membership comes only from the server's references: each names an existing
- * allowance row and its packed `slot` (0 outer, 1 middle, 2 inner), and the
- * client never decides from a label, an ordinal or current utilization that a
- * percentage is a plan window. References are read in slot order, and a
- * reference the user hid, one naming a row this card no longer reports, and a
- * malformed one (out-of-range slot, repeated row or slot) holds no track: the
- * surviving rings keep the server's own slots rather than being re-packed by
- * array order.
+ * allowance row, and the client never decides from a label, an ordinal or
+ * current utilization that a percentage is a plan window. References are read
+ * in server-slot order; a reference the user hid, one naming a row this card no
+ * longer reports, and a malformed one (out-of-range slot, repeated row or slot)
+ * holds no track. What survives is then packed from the outermost track inward
+ * with none empty between, as v1.4.0 packed it
+ * (`74e8fcfd:src/native/session-header-model.ts:190-200`): hiding the outer
+ * window moves the rest outward instead of leaving a hole.
  */
 function primaryRings(
   card: ProviderCard,
@@ -375,9 +383,11 @@ function primaryRings(
     if (row === undefined) continue;
     const percent = ringPercent(row, preferences);
     if (percent === undefined) continue;
+    const slot = SLOT_BY_POSITION[rings.length];
+    if (slot === undefined) break;
     rings.push({
       rowId: row.rowId,
-      slot: reference.slot,
+      slot,
       label: row.label,
       percent,
       severity: quotaSeverity(quotaUsedPercent(row)),
@@ -401,20 +411,19 @@ function primaryRings(
  * (`74e8fcfd:src/native/session-header-model.ts:534-539`, `:554`): a stale
  * answer draws no mark at all — last-known values are never dressed as this
  * poll's figures — and neither does a card whose own answer is stale or failing.
- * A read whose last attempt failed draws none either, even though it keeps the
- * answer it had (`./state.ts`): v1.4.0's stale flag was that failure
- * (`74e8fcfd:src/ui/view-model.ts:186-191`), not a flag inside the payload, so
- * the figures survive a failed refresh in the settings list alone. That list
- * still shows all of them, with their staleness and their errors.
+ * A read error alone is not staleness: 1.4.0 kept an otherwise fresh snapshot
+ * when a re-read failed (`74e8fcfd:src/native/session-header-source.ts:104-112`,
+ * "A read error alone does not invalidate an otherwise fresh snapshot"), so the
+ * error is not an input here at all.
  */
 export function headerTokens(
   snapshot: QuotaCardsSource,
   preferences: DisplayPreferences,
   hiddenCards: readonly string[],
   hiddenRows: readonly string[],
-  failure?: ReadFailure,
+  nowMs: number,
 ): TokenView[] {
-  if (failure !== undefined || snapshot.stale === true) return [];
+  if (snapshot.stale === true) return [];
   const temporal = snapshot.temporal;
   const tokens: TokenView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
@@ -437,7 +446,7 @@ export function headerTokens(
         ? undefined
         : peakState(
             temporalProvider(temporal, card.providerId),
-            temporal.generatedAtMs,
+            nowMs,
             preferences.temporalProviderOverrides,
           );
     const providerLabel = displayName(card);
@@ -535,70 +544,98 @@ export interface PeakState {
 }
 
 /**
- * The peak state beside a card's name, from the same temporal answer the strip's
- * chips read — never from a clock this module re-evaluates.
+ * The peak state beside a card's name, measured against the current time.
  *
- * v1.4.0 derived this itself: a Peak when any relevant model was in Peak, and a
- * soon Peak when the earliest transition into one was within the hour
- * (`74e8fcfd:src/native/session-header-model.ts:286-301`, `574-588`), with no
- * off-peak commentary. The window's VM has no schedule evaluator and the payload
- * already carries the server's own evaluation of the pinned schedule, so the two
- * facts are read instead of re-derived: the phase the server evaluated at
- * `generatedAtMs` says Peak now, and the transitions it names supply the
- * countdown, measured from that same instant rather than from whenever this
- * frame was drawn. A transition the answer has already passed is a Peak that has
- * begun, so it says Peak now too rather than counting down to a moment in the
- * past. A provider the settings file switches off has no state at all, exactly
- * as v1.4.0 dropped its peak on the same switch.
+ * v1.4.0 derived this itself from the schedule: a Peak when any relevant model
+ * was in Peak at that instant, and a soon Peak when the earliest transition into
+ * one was within the hour (`74e8fcfd:src/native/session-header-model.ts:286-301`,
+ * `574-588`), with no off-peak commentary. The payload's exact windows are
+ * evaluated at `nowMs` through the shared helpers, and the server's own next
+ * transition fills in beyond them, so a Peak that began or ended after the poll
+ * still reads right; the hour is measured from `nowMs`, never from the poll.
+ * A provider the settings file switches off has no state at all, exactly as
+ * v1.4.0 dropped its peak on the same switch.
  */
 export function peakState(
   provider: TemporalProviderStatus | undefined,
-  generatedAtMs: number,
+  nowMs: number,
   overrides: Readonly<Record<string, boolean>> | undefined,
 ): PeakState | undefined {
   if (provider === undefined) return undefined;
   if (overrides?.[provider.providerId] === false) return undefined;
-  // Red wins: a phase the server calls peak, or any exact model it reports in
-  // Peak. The second test is what makes a `mixed` provider red, as 1.4.0's
-  // per-model evaluation did (`74e8fcfd:src/native/session-header-model.ts:286-301`).
-  if (provider.phase === "peak" || provider.models.some((model) => model.state === "peak")) {
-    return { peak: "now" };
-  }
   let soonest: number | undefined;
+  let peakNow = false;
   for (const model of provider.models) {
-    const atMs = model.nextChangeAtMs;
-    if (model.nextState !== "peak" || atMs === undefined) continue;
-    const delta = atMs - generatedAtMs;
-    // The answer can predate the transition it names by up to one poll interval;
-    // once the stored target has passed, calling it Peak now is truer than
-    // printing nothing, which is what v1.4.0 did
-    // (`74e8fcfd:src/native/session-header-model.ts:573-588`).
+    if (temporalModelStateAt(model, nowMs).state === "peak") peakNow = true;
+    const next = temporalModelNextChange(model, nowMs);
+    if (next === undefined || next.phase !== "peak") continue;
+    const delta = next.atMs - nowMs;
+    // A transition the answer has already passed is a Peak that has begun:
+    // calling it Peak now is truer than counting down to a moment in the past.
     if (delta <= 0) return { peak: "now" };
     if (delta > PEAK_SOON_WINDOW_MS) continue;
-    if (soonest === undefined || atMs < soonest) soonest = atMs;
+    if (soonest === undefined || next.atMs < soonest) soonest = next.atMs;
   }
+  // Red wins: any model in Peak makes the dot red even if another is soon.
+  if (peakNow) return { peak: "now" };
   return soonest === undefined ? undefined : { peak: "soon", atMs: soonest };
 }
 
 /** The words a peak state gets: none at all off-peak. */
-export function peakText(state: PeakState | undefined, generatedAtMs: number): string | undefined {
+export function peakText(state: PeakState | undefined, nowMs: number): string | undefined {
   if (state === undefined) return undefined;
-  if (state.peak === "now" || state.atMs === undefined) return "Peak now";
-  return `Peak in ${formatTemporalCountdown(generatedAtMs, state.atMs)}`;
+  // A target the answer has already passed is a Peak that began inside the
+  // poll it was measured at: Peak now is truer than counting down to the past
+  // (`74e8fcfd:src/native/session-header-model.ts:573-588`).
+  if (state.peak === "now" || state.atMs === undefined || state.atMs <= nowMs) return "Peak now";
+  return `Peak in ${formatTemporalCountdown(nowMs, state.atMs)}`;
 }
 
 /**
- * The peak text of one provider, from the payload's own evaluation.
+ * The first instant after `nowMs` at which a peak dot or text could change:
+ * a model's next transition, or an hour before one that starts a Peak.
+ *
+ * It is what the strip's one timer waits for: at that instant the state
+ * recomputed from the same answer differs, so one redraw is enough, and the
+ * redraw re-arms for the boundary after it.
+ */
+export function nextPeakUpdateAt(
+  status: TemporalStatusSnapshot | undefined,
+  overrides: Readonly<Record<string, boolean>> | undefined,
+  nowMs: number,
+): number | undefined {
+  if (status === undefined) return undefined;
+  let earliest: number | undefined;
+  const consider = (atMs: number | undefined) => {
+    if (atMs === undefined || atMs <= nowMs) return;
+    if (earliest === undefined || atMs < earliest) earliest = atMs;
+  };
+  for (const provider of status.providers) {
+    if (overrides?.[provider.providerId] === false) continue;
+    for (const model of provider.models) {
+      const next = temporalModelNextChange(model, nowMs);
+      if (next === undefined) continue;
+      // The state itself changes here, and one hour earlier the soon window
+      // opens if the destination is a Peak.
+      consider(next.atMs);
+      if (next.phase === "peak") consider(next.atMs - PEAK_SOON_WINDOW_MS);
+    }
+  }
+  return earliest;
+}
+
+/**
+ * The peak text of one provider, measured at `nowMs`.
  *
  * Kept as the provider-in, text-out form the preview tests pin; `headerTokens`
  * reads the same `peakState` for the mark's dot.
  */
 export function previewPeakText(
   provider: TemporalProviderStatus | undefined,
-  generatedAtMs: number,
+  nowMs: number,
   overrides: Readonly<Record<string, boolean>> | undefined,
 ): string | undefined {
-  return peakText(peakState(provider, generatedAtMs, overrides), generatedAtMs);
+  return peakText(peakState(provider, nowMs, overrides), nowMs);
 }
 
 /**
@@ -649,9 +686,10 @@ export function previewCards(
   preferences: DisplayPreferences,
   hiddenCards: readonly string[],
   hiddenRows: readonly string[],
-  temporal?: TemporalStatusSnapshot,
+  nowMs: number,
 ): PreviewCardView[] {
   if (snapshot.stale === true) return [];
+  const temporal = snapshot.temporal;
   const cards: PreviewCardView[] = [];
   for (const card of visibleCards(snapshot.providers.cards, hiddenCards, preferences)) {
     if (card.stale === true || card.errors.length > 0) continue;
@@ -682,10 +720,10 @@ export function previewCards(
         ? undefined
         : peakState(
             temporalProvider(temporal, card.providerId),
-            temporal.generatedAtMs,
+            nowMs,
             preferences.temporalProviderOverrides,
           );
-    const text = peakText(peak, temporal?.generatedAtMs ?? 0);
+    const text = peakText(peak, nowMs);
     if (text !== undefined) view.peakText = text;
     if (peak !== undefined) view.peak = peak.peak;
     cards.push(view);

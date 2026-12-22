@@ -18,7 +18,7 @@ import type { CacheObserverRuntime } from "../../shared/cache-observer-runtime.j
 import type { EmbedHost } from "../embed/host.js";
 import { CACHE_PILL_ID, CACHE_PILL_ORDER, createCachePill } from "./cache-pill.js";
 import { renderEmbedBody, renderPanel } from "./panel.js";
-import { renderSessionHeader } from "./session-header.js";
+import { releasePeakTimer, renderSessionHeader } from "./session-header.js";
 import { renderSettingsPage, SETTINGS_ENTRIES } from "./settings-page.js";
 import { DASHBOARD_DIALOG_ID, PANEL_ID, SETTINGS_PAGE_ID, type Surface } from "./surface.js";
 
@@ -99,6 +99,9 @@ export function registerContributions(
   });
   ctx.Disposing.Connect(() => {
     cache.dispose();
+    // The strip's one peak timer outlives a frame, so it is released with the
+    // window rather than left to fire into a redraw nobody reads.
+    releasePeakTimer(surface);
   });
 
   // 1. The session header strip, at the end of the header the host documents.

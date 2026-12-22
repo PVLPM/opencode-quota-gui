@@ -12,18 +12,27 @@
  * Everything here is input → output: no host, no DOM, no clock.
  */
 import Module from "node:module";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type {
   PrimaryQuotaWindowRef,
   ProviderCard,
   QuotaCardRow,
 } from "../src/contracts/dashboard.js";
 import type { TemporalStatusSnapshot } from "../src/contracts/temporal.js";
+import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
 import type { Surface } from "../src/psychoscript/ui/surface.js";
 import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 const HOST_LIBRARY = "@opencode/ui";
 const POLLED_AT_MS = 1_700_000_000_000;
+const MINUTE_MS = 60_000;
+
+/** One failed read, as the RPC seam reports it. */
+const TIMED_OUT: ReadFailure = {
+  kind: "timeout",
+  status: 0,
+  message: "The server did not answer in time.",
+};
 
 /** The host's `@opencode/ui`, with the two members the fixture does not model. */
 const hostLibrary = {
@@ -37,6 +46,7 @@ let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js
 let ringSweep: typeof import("../src/psychoscript/ui/session-header.js").ringSweep;
 let barSegments: typeof import("../src/psychoscript/ui/session-header.js").barSegments;
 let PREVIEW_BAR_WIDTH: typeof import("../src/psychoscript/ui/session-header.js").PREVIEW_BAR_WIDTH;
+let releasePeakTimer: typeof import("../src/psychoscript/ui/session-header.js").releasePeakTimer;
 
 beforeAll(async () => {
   const loader = Module as unknown as {
@@ -50,13 +60,16 @@ beforeAll(async () => {
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ renderSessionHeader, ringSweep, barSegments, PREVIEW_BAR_WIDTH } = await import(
-    "../src/psychoscript/ui/session-header.js"
-  ));
+  ({ renderSessionHeader, ringSweep, barSegments, PREVIEW_BAR_WIDTH, releasePeakTimer } =
+    await import("../src/psychoscript/ui/session-header.js"));
 });
 
 afterAll(() => {
   restoreHostLibrary();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 /* Fixtures ------------------------------------------------------------------ */
@@ -123,32 +136,44 @@ function createFakeView() {
   };
 }
 
-function createHarness(cards: ProviderCard[], fields: { temporal?: TemporalStatusSnapshot } = {}) {
+function createHarness(
+  cards: ProviderCard[],
+  fields: {
+    temporal?: TemporalStatusSnapshot;
+    /** False makes the settings read answer nothing, as a failed first read does. */
+    settings?: boolean;
+    /** The quota read's last attempt failed while the answer it had is kept. */
+    failure?: ReadFailure;
+  } = {},
+) {
   const snapshot = {
     providers: { cards },
     ...(fields.temporal ? { temporal: fields.temporal } : {}),
   };
+  let redraws = 0;
   const reads = {
     quota: {
       ensure: () => undefined,
       data: () => snapshot,
-      failure: () => undefined,
+      failure: () => fields.failure,
       version: () => "quota-1",
     },
     settings: {
       ensure: () => undefined,
       data: () =>
-        ({
-          revision: "rev-1",
-          pathLabel: "/workspace/settings.json",
-          values: {},
-          sources: {},
-          writable: [],
-          dashboard: { port: 0, url: "http://127.0.0.1:0/" },
-          visibility: { hiddenCards: [], hiddenRows: [] },
-          import: { available: false, issues: [] },
-          issues: [],
-        }) as never,
+        fields.settings === false
+          ? undefined
+          : ({
+              revision: "rev-1",
+              pathLabel: "/workspace/settings.json",
+              values: {},
+              sources: {},
+              writable: [],
+              dashboard: { port: 0, url: "http://127.0.0.1:0/" },
+              visibility: { hiddenCards: [], hiddenRows: [] },
+              import: { available: false, issues: [] },
+              issues: [],
+            } as never),
       failure: () => undefined,
       version: () => "settings-1",
     },
@@ -157,12 +182,16 @@ function createHarness(cards: ProviderCard[], fields: { temporal?: TemporalStatu
     reads,
     sessions: { Routed: () => ({ id: "ses_1" }), Open: () => [{ id: "ses_1" }] },
     zoneOf: () => () => 0,
-    fire: () => undefined,
+    fire: () => {
+      redraws += 1;
+    },
     revealPanel: () => undefined,
   } as unknown as Surface;
   const view = createFakeView();
   return {
-    draw(props: { compact?: boolean } = {}) {
+    surface,
+    redraws: () => redraws,
+    draw(props: { compact?: boolean; active?: boolean } = {}) {
       return renderSessionHeader(surface, view, { sessionId: "ses_1", ...props } as never);
     },
   };
@@ -266,6 +295,8 @@ describe("the session header's tokens", () => {
   });
 
   it("dots a token only for a Peak now or within the hour", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(POLLED_AT_MS));
     const temporal: TemporalStatusSnapshot = {
       generatedAtMs: POLLED_AT_MS,
       snapshot: { revision: "pinned-1", generatedAtMs: POLLED_AT_MS },
@@ -326,6 +357,13 @@ describe("the session header's tokens", () => {
     const compact = createHarness(cards).draw({ compact: true });
     expect(nodesOf(compact, "canvas")).toHaveLength(3);
     expect(textsOf(compact)).toContain("+2");
+
+    // The count turns light on hover: the chip is a hover group and the text
+    // reads its colour, which is the only per-child hover the host offers.
+    const chip = nodesOf(compact, "box").find((node) => propsOf(node).key === "quota-overflow");
+    expect(propsOf(chip as FakeNode).hoverGroup).toBe(true);
+    const count = nodesOf(compact, "text").find((node) => node.args[0] === "+2");
+    expect(count?.args[1]).toMatchObject({ hoverGroupColor: "#f0f0f0" });
   });
 
   it("draws no token for a stale or failing card", () => {
@@ -357,5 +395,117 @@ describe("the session header's tokens", () => {
     const almost = barSegments(99);
     expect(almost.gap).toBeCloseTo(position / 2);
     expect(almost.fill).toBeCloseTo(PREVIEW_BAR_WIDTH - position - position / 4);
+  });
+
+  it("draws nothing until the settings answer arrives", () => {
+    // 1.4.0's view was empty until settings and preferences were read
+    // (`74e8fcfd:src/native/session-header-source.ts:92-96`): with the defaults
+    // the wrong percent mode and cards the reader hid would flash.
+    expect(createHarness([ringCard("anthropic", 20)], { settings: false }).draw()).toBeNull();
+  });
+
+  it("keeps a held answer's tokens when a re-read fails", () => {
+    const harness = createHarness([ringCard("anthropic", 20), ringCard("zai", 30)], {
+      failure: TIMED_OUT,
+    });
+    const tree = harness.draw();
+
+    // "A read error alone does not invalidate an otherwise fresh snapshot"
+    // (`74e8fcfd:src/native/session-header-source.ts:104-112`): both tokens
+    // stay, and no alert mark replaces them.
+    expect(nodesOf(tree, "canvas")).toHaveLength(2);
+    expect(tree).not.toBeNull();
+    expect(JSON.stringify(tree)).not.toContain("quota-failed");
+  });
+
+  it("waits for the next Peak boundary, redraws once, and re-arms", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(POLLED_AT_MS));
+    const temporal: TemporalStatusSnapshot = {
+      generatedAtMs: POLLED_AT_MS,
+      snapshot: { revision: "pinned-1", generatedAtMs: POLLED_AT_MS },
+      providers: [
+        {
+          providerId: "zai",
+          providerLabel: "Z.ai",
+          discovered: true,
+          phase: "offpeak",
+          models: [
+            {
+              modelId: "glm-4.6",
+              state: "offpeak",
+              intervals: [
+                {
+                  startMs: POLLED_AT_MS + 42 * MINUTE_MS,
+                  endMs: POLLED_AT_MS + 102 * MINUTE_MS,
+                  phase: "peak",
+                },
+                {
+                  startMs: POLLED_AT_MS + 102 * MINUTE_MS,
+                  endMs: POLLED_AT_MS + 200 * MINUTE_MS,
+                  phase: "offpeak",
+                },
+              ],
+              nextChangeAtMs: POLLED_AT_MS + 42 * MINUTE_MS,
+              nextState: "peak",
+            },
+          ],
+          holidays: [],
+        },
+      ],
+    };
+    const harness = createHarness([ringCard("zai", 20)], { temporal });
+    const ink = (tree: unknown) => {
+      const dot = nodesOf(tree, "box").find((node) => propsOf(node).radius === 3);
+      return dot === undefined ? undefined : propsOf(dot).fill;
+    };
+
+    // Within the hour: amber, and one timer for the start.
+    expect(ink(harness.draw())).toBe("#f4cf74");
+    expect(vi.getTimerCount()).toBe(1);
+
+    vi.advanceTimersByTime(42 * MINUTE_MS);
+    expect(harness.redraws()).toBe(1);
+    expect(Date.now()).toBe(POLLED_AT_MS + 42 * MINUTE_MS);
+
+    // No new data, but the clock passed the boundary: the redraw reads
+    // `Date.now()` again and the interval now covers it, so the dot is red.
+    expect(ink(harness.draw())).toBe("#f17471");
+    // And the one timer now waits for the Peak's end.
+    expect(vi.getTimerCount()).toBe(1);
+  });
+
+  it("releases its timer with the window", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(POLLED_AT_MS));
+    const harness = createHarness([ringCard("zai", 20)], {
+      temporal: {
+        generatedAtMs: POLLED_AT_MS,
+        snapshot: { revision: "pinned-1", generatedAtMs: POLLED_AT_MS },
+        providers: [
+          {
+            providerId: "zai",
+            providerLabel: "Z.ai",
+            discovered: true,
+            phase: "offpeak",
+            models: [
+              {
+                modelId: "glm-4.6",
+                state: "offpeak",
+                intervals: [],
+                nextChangeAtMs: POLLED_AT_MS + 42 * MINUTE_MS,
+                nextState: "peak",
+              },
+            ],
+            holidays: [],
+          },
+        ],
+      },
+    });
+    harness.draw();
+    expect(vi.getTimerCount()).toBe(1);
+
+    releasePeakTimer(harness.surface);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });

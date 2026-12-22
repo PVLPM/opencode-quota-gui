@@ -53,6 +53,7 @@ import {
 import {
   type HeaderPeak,
   headerTokens,
+  nextPeakUpdateAt,
   type PreviewCardView,
   type PreviewRowView,
   previewCards,
@@ -409,6 +410,59 @@ function failureNode(
 
 /* The Slot ------------------------------------------------------------------ */
 
+/**
+ * One pending peak timer per surface, and the instant it waits for.
+ *
+ * The state lives outside a render because a render cannot hold any: the
+ * contract's `View` offers no timer, and a slot's render is its whole lifecycle
+ * (`opencode.d.ts:7905-7913`). Releasing it is the window's disposal, wired in
+ * `./contributions.ts`.
+ */
+interface PeakTimer {
+  atMs?: number;
+  handle?: ReturnType<typeof setTimeout>;
+}
+
+const peakTimers = new WeakMap<Surface, PeakTimer>();
+
+/** The host timeout is one-shot and bounded to a signed 32-bit millisecond count. */
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+/**
+ * Arms the one timer for the next Peak boundary, or clears it when none is known.
+ *
+ * It is 1.4.0's reactive effect (`74e8fcfd:src/native/session-header-source.ts:134-146`):
+ * the peak dot and its text move with the wall clock, not with the data, so the
+ * boundary asks for a redraw and the next render recomputes both. An unchanged
+ * boundary keeps the timer already pending.
+ */
+export function armPeakTimer(surface: Surface, atMs: number | undefined, nowMs: number): void {
+  let entry = peakTimers.get(surface);
+  if (entry === undefined) {
+    entry = {};
+    peakTimers.set(surface, entry);
+  }
+  if (entry.atMs === atMs) return;
+  if (entry.handle !== undefined) clearTimeout(entry.handle);
+  entry.handle = undefined;
+  entry.atMs = atMs;
+  if (atMs === undefined) return;
+  const delayMs = Math.min(Math.max(0, atMs - nowMs), MAX_TIMEOUT_MS);
+  entry.handle = setTimeout(() => {
+    entry.handle = undefined;
+    entry.atMs = undefined;
+    surface.fire();
+  }, delayMs);
+}
+
+/** Releases the pending timer: the window's half is going away. */
+export function releasePeakTimer(surface: Surface): void {
+  const entry = peakTimers.get(surface);
+  if (entry === undefined) return;
+  if (entry.handle !== undefined) clearTimeout(entry.handle);
+  peakTimers.delete(surface);
+}
+
 export function renderSessionHeader(surface: Surface, view: View, props: SlotProps): UiNode | null {
   const quota = surface.reads.quota;
   const settings = surface.reads.settings;
@@ -417,81 +471,80 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
   quota.ensure();
   settings.ensure();
 
-  // The tokens are built once and pressed later, and their handlers close over
-  // the session this render was given, so routing another session with the same
-  // data has to rebuild them or a token opens the previous session.
-  const version = `${quota.version()}|${settings.version()}|${props.sessionId}|${
-    props.compact === true ? "compact" : "full"
-  }|${props.active === false ? "idle" : "live"}`;
+  // 1.4.0's view was empty until the settings answer arrived
+  // (`74e8fcfd:src/native/session-header-source.ts:92-96`): drawing with the
+  // defaults would flash the wrong percent mode and bring back cards the reader
+  // hid, and a failed settings read would leave them there.
+  const settingsSnapshot = settings.data();
+  if (settingsSnapshot === undefined) return null;
 
-  return view.Memo("session-header-quota", version, () => {
-    const snapshot = quota.data();
-    if (snapshot === undefined) {
-      const failure = quota.failure();
-      return failure === undefined
-        ? null
-        : failureNode(surface, view, failure.message, props.sessionId);
-    }
-    const preferences = preferencesOf(settings.data());
-    const hiddenCards = settings.data()?.visibility.hiddenCards ?? [];
-    const hiddenRows = settings.data()?.visibility.hiddenRows ?? [];
-    // A refresh that did not land keeps the answer it had and sets the failure
-    // beside it (`./state.ts`), and v1.4.0 called that answer stale for it:
-    // `input.stale` was the read's own error
-    // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
-    // `74e8fcfd:src/ui/view-model.ts:186-191`). No token is drawn for it.
+  const snapshot = quota.data();
+  if (snapshot === undefined) {
     const failure = quota.failure();
-    const tokens = headerTokens(snapshot, preferences, hiddenCards, hiddenRows, failure);
-    // The same read built no preview card either (`:534-539`, `:551`), and the
-    // preview decides that from the answer's own staleness, which is the one
-    // field a failed read has no way to set on a snapshot it kept.
-    const cards = previewCards(
-      failure === undefined ? snapshot : { ...snapshot, stale: true },
-      preferences,
-      hiddenCards,
-      hiddenRows,
-      snapshot.temporal,
-    );
-    if (tokens.length === 0) return null;
+    return failure === undefined
+      ? null
+      : failureNode(surface, view, failure.message, props.sessionId);
+  }
 
-    // The compact header is the host saying the title needs the room: three
-    // tokens and a count, never a measured width, because the VM cannot measure.
-    const visible = props.compact === true ? tokens.slice(0, COMPACT_TOKEN_COUNT) : tokens;
-    const hiddenCount = tokens.length - visible.length;
+  // The peak state moves with the clock between polls, so it is measured now,
+  // and one timer waits for the next boundary that could change it. A held
+  // answer after a failed re-read is still a good answer: 1.4.0's only
+  // invalidation was the snapshot's own staleness
+  // (`74e8fcfd:src/native/session-header-source.ts:104-112`).
+  const nowMs = Date.now();
+  const preferences = preferencesOf(settingsSnapshot);
+  const hiddenCards = settingsSnapshot.visibility.hiddenCards;
+  const hiddenRows = settingsSnapshot.visibility.hiddenRows;
+  const tokens = headerTokens(snapshot, preferences, hiddenCards, hiddenRows, nowMs);
+  const cards = previewCards(snapshot, preferences, hiddenCards, hiddenRows, nowMs);
+  armPeakTimer(
+    surface,
+    props.active === false
+      ? undefined
+      : nextPeakUpdateAt(snapshot.temporal, preferences.temporalProviderOverrides, nowMs),
+    nowMs,
+  );
+  if (tokens.length === 0) return null;
 
-    const frame = ui.frame({ key: "quota-marks-frame", focusGroup: true }, [
-      ui.row(MARKS, { key: MARKS_KEY }, [
-        ...visible.map((token) => tokenNode(surface, view, token, props.sessionId)),
-        ...(hiddenCount > 0 ? [overflowNode(surface, view, hiddenCount, props.sessionId)] : []),
-      ]),
-    ]);
+  // The compact header is the host saying the title needs the room: three
+  // tokens and a count, never a measured width, because the VM cannot measure.
+  const visible = props.compact === true ? tokens.slice(0, COMPACT_TOKEN_COUNT) : tokens;
+  const hiddenCount = tokens.length - visible.length;
 
-    // The strip is an action row, so its members are a named group rather than a
-    // list: a screen reader announces the set before the tokens inside it. This
-    // is the strip's one name — v1.4.0 labelled its strip root once and nothing
-    // inside it (`74e8fcfd:src/native/session-header-strip.tsx:44-46`).
-    const marksLabel = `quota usage, ${tokens.length} ${
-      tokens.length === 1 ? "provider" : "providers"
-    }`;
-    return ui.row(
-      STRIP,
-      {
-        label: marksLabel,
-        opacity: props.active === false ? 0.6 : 1,
-      },
-      [
-        // One tooltip for the tokens, as v1.4.0 had one preview for the strip.
-        // No `open` and no `disabled`: the host opens it on hover and ignores a
-        // disabled one entirely (`plugin_host/ui/tooltip.rs:293-301`, `:353-381`),
-        // and a preview with nothing to press needs no forced state. With no
-        // card to list there is no tooltip at all.
-        cards.length === 0
-          ? frame
-          : ui.tooltip({ key: "tip-quota-preview", side: "bottom", align: "start" }, [
-              frame,
-              previewBody(cards),
-            ]),
-      ],
-    );
-  });
+  const frame = ui.frame({ key: "quota-marks-frame", focusGroup: true }, [
+    ui.row(MARKS, { key: MARKS_KEY }, [
+      ...visible.map((token) => tokenNode(surface, view, token, props.sessionId)),
+      ...(hiddenCount > 0 ? [overflowNode(surface, view, hiddenCount, props.sessionId)] : []),
+    ]),
+  ]);
+
+  // The strip is an action row, so its members are a named group rather than a
+  // list: a screen reader announces the set before the tokens inside it. This
+  // is the strip's one name — v1.4.0 labelled its strip root once and nothing
+  // inside it (`74e8fcfd:src/native/session-header-strip.tsx:44-46`).
+  const marksLabel = `quota usage, ${tokens.length} ${
+    tokens.length === 1 ? "provider" : "providers"
+  }`;
+  return ui.row(
+    STRIP,
+    {
+      label: marksLabel,
+      opacity: props.active === false ? 0.6 : 1,
+    },
+    [
+      // One tooltip for the tokens, as v1.4.0 had one preview for the strip.
+      // No `open` and no `disabled`: the host opens it on hover and ignores a
+      // disabled one entirely (`plugin_host/ui/tooltip.rs:293-301`, `:353-381`),
+      // and a preview with nothing to press needs no forced state. With no
+      // card to list there is no tooltip at all. It is never built inside a
+      // `view.Memo`: the host opens the tooltip by rebuilding it, and a memo
+      // would replay the closed node for the same version.
+      cards.length === 0
+        ? frame
+        : ui.tooltip({ key: "tip-quota-preview", side: "bottom", align: "start" }, [
+            frame,
+            previewBody(cards),
+          ]),
+    ],
+  );
 }
