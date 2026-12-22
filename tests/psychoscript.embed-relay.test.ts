@@ -618,5 +618,33 @@ describe("the embedded dashboard's relay", () => {
 
       expect(held.pending).toHaveLength(2);
     });
+
+    it("keeps one embed's queued read when the other embed is lost", async () => {
+      const held = heldRequest(3);
+      const sink = relayed();
+      const panel = createEmbedRelay({ request: held.request, post: sink.post });
+      panel.receive(request("h1", "usage", {}));
+      panel.receive(request("h2", "home", {}));
+      panel.receive(request("h3", "groups", {}));
+      expect(held.pending).toHaveLength(2);
+
+      // The dialog's embed closes: its relay is told by a refused answer.
+      await new Promise<void>((lost) => {
+        const dialog = createEmbedRelay({
+          request: fakeRequest(output({})).request,
+          post: () => false,
+          abort: lost,
+        });
+        dialog.receive(request("l1", "health", {}));
+      });
+
+      held.pending[0]?.(output({}));
+      await sink.take();
+      await held.started;
+      for (const index of [1, 2]) {
+        held.pending[index]?.(output({}));
+        await sink.take();
+      }
+    });
   });
 });

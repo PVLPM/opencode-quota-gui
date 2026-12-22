@@ -172,11 +172,6 @@ function releaseHeavy(): void {
   drainHeavy();
 }
 
-/** Resolves every waiting heavy read as dropped: the transport is gone. */
-function dropHeavy(): void {
-  for (const wait of heavyQueue.splice(0)) wait.start(false);
-}
-
 export interface EmbedRelayOptions {
   /** The host call the native layer makes too: `Server.RpcAsync` narrowed. */
   readonly request: DashboardRpcRequest;
@@ -275,8 +270,6 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
   function abortOnce(): void {
     if (aborted) return;
     aborted = true;
-    // Queued reads can never be sent now: their pages are gone with it.
-    dropHeavy();
     try {
       options.abort?.();
     } catch {
