@@ -7,9 +7,21 @@ User-facing release notes for OpenCode Quota GUI.
 ### Improved
 
 - **The panel draws 1.4.0's dashboard as an embedded page.** Quota, Usage, Analytics and Models are the same views and the same cards as 1.4.0, drawn in OpenCode Desktop's own web surface inside the side panel. There is no separate native chart dashboard.
-- **Settings in a dialog.** OpenCode Settings → **Quota & analytics** has one row with an **Open settings** button, which opens the full settings view in a dialog. The gear in the panel opens the same view.
+- **Settings in a dialog.** OpenCode Settings → **Quota & Analytics** has one row with an **Open settings** button, which opens the full settings view in a dialog. The gear in the panel opens the same view.
 - **Session header.** Round tokens with up to three rings and the provider's logo replace the percentage figures. Hovering a token shows the preview card.
 - **A narrow window says so.** A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.
+- **Usage shows what it has while it loads.** A card keeps its recorded numbers on screen with a spinner until the rest is read. If a source cannot be read, the card names it.
+- **Every chart marker explains itself.** Hover a reset or any other marker to see what happened and when. A reading and all events at the same spot share one tooltip, and the keyboard reaches them too.
+- **Reopening is faster.** The Analytics index stays in memory for five minutes after its last use.
+- **Auto-resume providers as logos.** Settings shows the supported providers as a row of logos with the name on hover.
+- **More provider logos.** The bundled models.dev logos are updated, including SubQ.
+
+### Fixed
+
+- **Models, tokens and cost for Claude Agent.** The Usage breakdown no longer disappears when the newest activity is not indexed yet.
+- **False markers in Usage.** A reading without a plan name is no longer drawn as a plan change, and a scheduled reset followed by a higher allowance is drawn as a reset.
+- **One Mistral card after a restart.** Keys proven to share one billing organization stay on one card when a later check fails or has not run yet. Only opaque card ids are stored for this.
+- **Mistral Vibe pricing.** Vibe activity in OpenCode is priced at Mistral's API rates.
 
 ### Compatibility
 
