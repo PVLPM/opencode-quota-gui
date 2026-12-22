@@ -246,21 +246,24 @@ describe("native-first public documentation", () => {
     expect(compatibility).toContain("no dependency or conflict guard");
   });
 
-  it("shows only screenshots of the GUI this tree ships, and every one it names exists", () => {
-    // The page shows no screenshot of the Electron GUI: the assets are kept for
-    // the 1.x branch, but nothing on this page may point at a GUI this tree does
-    // not ship until fresh Psychoscript captures replace them.
-    expect(readme).not.toContain('src="images/opencode-quota-gui_quota.png"');
-    expect(readme).not.toContain("-1.1.0.png");
-    // The screenshots of the deleted Electron GUI — its charts, its session
-    // series, and the header popover — are gone from the page with it. A page
-    // that still showed them would be the claim the docs test forbids.
-    for (const image of ["quota", "usage", "session", "providers", "analytics", "slot"]) {
-      expect(readme).not.toContain(`src="images/opencode-quota-gui_${image}.png"`);
+  it("shows a screenshot of every view, and every image it names exists", () => {
+    // 1.5.0 draws the 1.4.0 pages, so their screenshots describe this release.
+    for (const image of [
+      "quota",
+      "usage",
+      "session",
+      "providers",
+      "analytics",
+      "slot",
+      "composer_pill",
+    ]) {
+      expect(readme).toContain(`images/opencode-quota-gui_${image}.png"`);
     }
-    expect(readme).not.toContain("combined quota preview popup open");
+    expect(readme).not.toContain("-1.1.0.png");
     // Every local image the page points at is a file, not a dead path.
-    for (const [, file] of readme.matchAll(/src="(images\/[^"]+)"/gu)) {
+    for (const [, file] of readme.matchAll(
+      /src="(?:https:\/\/raw\.githubusercontent\.com\/PVLPM\/opencode-quota-gui\/main\/)?(images\/[^"]+)"/gu,
+    )) {
       expect(existsSync(new URL(`../${file}`, import.meta.url))).toBe(true);
     }
   });
