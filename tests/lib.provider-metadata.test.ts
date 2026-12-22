@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_RESUME_SUPPORTED_PROVIDER_LABELS } from "../src/contracts/provider-auto-resume.js";
+import { AUTO_RESUME_SUPPORTED_PROVIDERS } from "../src/contracts/provider-auto-resume.js";
 import { normalizeEnabledProviders } from "../src/lib/config.js";
 import {
   getQuotaProviderDisplayLabel,
@@ -620,8 +620,12 @@ describe("provider-metadata", () => {
     expect(getQuotaProviderDisplayLabel("something-else")).toBe("something-else");
   });
 
-  it("keeps the browser-safe auto-resume label list aligned with registration metadata", () => {
-    expect([...AUTO_RESUME_SUPPORTED_PROVIDER_LABELS]).toEqual([
+  it("keeps the browser-safe auto-resume provider list aligned with registration metadata", () => {
+    const supported = QUOTA_PROVIDER_SHAPES.filter((shape) => shape.autoResume !== undefined);
+    expect(AUTO_RESUME_SUPPORTED_PROVIDERS.map((provider) => provider.id)).toEqual(
+      supported.map((shape) => shape.id),
+    );
+    expect(AUTO_RESUME_SUPPORTED_PROVIDERS.map((provider) => provider.label)).toEqual([
       ...getSupportedAutoResumeProviderLabels(),
     ]);
   });

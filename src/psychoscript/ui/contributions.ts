@@ -126,7 +126,7 @@ export function registerContributions(
   // 3. The settings page, with the entry ids its rows carry.
   ctx.AddSettingsPage({
     id: SETTINGS_PAGE_ID,
-    title: "Quota & analytics",
+    title: "Quota & Analytics",
     description: "Quota cards, analytics and the web dashboard read one settings file",
     icon: "sliders",
     entries: SETTINGS_ENTRIES,
@@ -157,22 +157,6 @@ export function registerContributions(
     keywords: "dashboard quota analytics models providers limits usage panel",
     section: "navigation",
     group: "Navigation",
-    run: () => {
-      surface.revealPanel();
-    },
-  });
-
-  // 6. The session's panel menu: the same action, in the session's own region.
-  // 1.4.0's row ran `openDashboardPanel(ctx)` with no session — the routed one,
-  // else the first listed one — and navigated nowhere
-  // (`74e8fcfd:src/native/gui.tsx:240-246`). The session the host hands the row
-  // is not what it opens on.
-  ctx.AddMenuItem({
-    menu: "session.panel",
-    id: COMMAND_ID,
-    title: "Quota & Usage",
-    description: "Quota, usage and provider limits",
-    icon: "sliders",
     run: () => {
       surface.revealPanel();
     },

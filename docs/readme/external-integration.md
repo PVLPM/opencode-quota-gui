@@ -6,7 +6,7 @@ This release is dashboard-only. There is no supported API, file format, metrics 
 
 ## Supported integration surface
 
-- **Native Desktop:** open **Quota & Usage** in OpenCode Desktop 2.6.4 and newer (plugin contract 1.22; the panel ships in 1.5.0), or use its session-header quota strip. Settings is one row in OpenCode Settings, under **Quota & analytics**, with an **Open settings** button.
+- **Native Desktop:** open **Quota & Usage** in OpenCode Desktop 2.6.4 and newer (plugin contract 1.22; the panel ships in 1.5.0), or use its session-header quota strip. Settings is one row in OpenCode Settings, under **Quota & Analytics**, with an **Open settings** button.
 - **The browser dashboard:** enable the optional web transport first (see [Configuration: Web dashboard](../readme/configuration.md#web-dashboard)), then open <http://localhost:4144/quota> on the same machine.
 - **OpenCode:** configure the `opencode-quota-gui` entry in the plural `plugins` list. OpenCode loads the server plugin, starts the dashboard, and manages provider logins. See [Manual install](manual-install.md).
 - **Companion provider plugins:** Cursor, Google AGY, and Gemini CLI integrations require their own community plugins, listed before the quota entry. See [Providers](providers.md).
@@ -23,10 +23,10 @@ No supported export file, JSON command, CLI report, slash command, tool, or exte
 
 Telemetry is off by default. When the canonical `~/.config/opencode/opencode-quota-gui/config.jsonc` contains `"telemetry": { "enabled": true }`, the plugin publishes two OpenTelemetry observable gauges from the GUI quota reads it already performs:
 
-| Metric | Unit | Meaning |
-| --- | --- | --- |
-| `opencode.quota.consumed` | `1` | Normalized quota consumed, where 1 is 100% consumed. |
-| `opencode.quota.cache.age` | `s` | Age of the cached normalized quota observation. |
+| Metric                     | Unit | Meaning                                              |
+| -------------------------- | ---- | ---------------------------------------------------- |
+| `opencode.quota.consumed`  | `1`  | Normalized quota consumed, where 1 is 100% consumed. |
+| `opencode.quota.cache.age` | `s`  | Age of the cached normalized quota observation.      |
 
 ```jsonc
 {

@@ -20,6 +20,7 @@ import type {
 import { DASHBOARD_CONTRACT_VERSION } from "../src/contracts/dashboard";
 import { buildRowKey, composeRowId } from "../src/contracts/identity";
 import { OPENAI_CREDITS_INFO, OPENAI_RESETS_INFO } from "../src/contracts/openai-quota";
+import { AUTO_RESUME_SUPPORTED_PROVIDERS } from "../src/contracts/provider-auto-resume";
 import { planRangeBuckets, type RangeKey } from "../src/contracts/ranges";
 import {
   getSupportedAutoResumeProviderLabels,
@@ -2862,11 +2863,11 @@ describe("settings page", () => {
     return field;
   };
 
-  it("lists only supported auto-resume providers and how it works", () => {
+  it("keeps only the auto-resume sentence in the help, naming no provider", () => {
     const help = fieldFor("autoResumeOnQuotaRecovery").help ?? "";
     expect(help).toBe(AUTO_RESUME_ON_QUOTA_RECOVERY_HELP);
     for (const label of getSupportedAutoResumeProviderLabels()) {
-      expect(help).toContain(label);
+      expect(help).not.toContain(label);
     }
     for (const label of getUnsupportedAutoResumeProviderLabels()) {
       expect(help).not.toContain(label);
@@ -2875,6 +2876,32 @@ describe("settings page", () => {
     expect(help).toContain("waits for the same account's window to reset");
     expect(help).toContain("2 minutes");
     expect(help).toContain("one continue");
+  });
+
+  it("draws the supported providers as named marks under the auto-resume help", async () => {
+    const base = settingsSnapshot();
+    const snapshot = settingsSnapshot({
+      values: { ...base.values, autoResumeOnQuotaRecovery: false },
+      writable: [...base.writable, "autoResumeOnQuotaRecovery"],
+    });
+    const html = await renderView("/views/settings.tsx", "SettingsView", {
+      snapshot,
+      client: {},
+      toaster: { toasts: () => [], push: () => {}, dismiss: () => {} },
+      catalog: { cards: [] },
+    });
+    const page = text(html);
+
+    expect(page).toContain(AUTO_RESUME_ON_QUOTA_RECOVERY_HELP);
+    // One mark per provider, and every provider's name is there for a reader:
+    // the tooltip's trigger carries it, while the SVG mark itself is hidden.
+    expect(html).toContain('class="qg-provider-logos"');
+    expect(html.match(/data-provider-logo="/g) ?? []).toHaveLength(
+      AUTO_RESUME_SUPPORTED_PROVIDERS.length,
+    );
+    for (const provider of AUTO_RESUME_SUPPORTED_PROVIDERS) {
+      expect(page).toContain(provider.label);
+    }
   });
 
   it("exposes exactly the GUI keys from the contract, with the port read-only", () => {

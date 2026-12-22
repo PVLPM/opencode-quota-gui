@@ -13,7 +13,7 @@ Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI ad
 
 ## OpenCode Desktop
 
-The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Models. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
+The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Models. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & Analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
 
 1.5.0 requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). Users on older Desktops stay on `opencode-quota-gui@1.4.0`. The range this package declares is `>=2.6.4 <3` for `@opencode/plugin`.
 
@@ -56,7 +56,7 @@ That adds this entry to your OpenCode configuration, keeping the other plugins t
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-quota-gui"],
+  "plugins": ["opencode-quota-gui"]
 }
 ```
 
@@ -81,14 +81,14 @@ Requirements: OpenCode `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`. The GUI is 
 
 ## Psychoscript panel
 
-In OpenCode Desktop 2.6.4+, **Quota & Usage** opens 1.4.0's dashboard as an embedded page in the side panel. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & analytics** row with an **Open settings** button that opens the same view. The session header carries the quota strip: round tokens with up to three rings and the provider's logo, and no percentages, placed beside OpenCode's own context indicator. Hovering a token shows the preview; selecting one opens the panel for that session. A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.
+In OpenCode Desktop 2.6.4+, **Quota & Usage** opens 1.4.0's dashboard as an embedded page in the side panel. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & Analytics** row with an **Open settings** button that opens the same view. The session header carries the quota strip: round tokens with up to three rings and the provider's logo, and no percentages, placed beside OpenCode's own context indicator. Hovering a token shows the preview; selecting one opens the panel for that session. A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.
 
 - **Quota:** cards for discovered provider accounts, ordered and grouped by provider. Each card shows the provider mark, plan and account or workspace labels, the rows the integration supports, a compact percentage bar for percentage rows, reset countdowns, and card-local errors. OpenAI cards can include banked resets and credits. Multiple logins for one provider get their own cards, and the active login is marked `(active)`. For providers with time-based pricing, the header shows live peak and off-peak status; open a status for its schedule, next change, and holiday exceptions.
 - **Usage:** the second tab, with its own range selector and 1.4.0's cards: one per account, with the provider's mark, plan and account labels, one step chart per quota window showing that window's stored readings, its latest observed balance and its monitored usage, the recorded tokens and API-equivalent cost over the range, and an expandable model breakdown. A single legend below the cards explains the dots, the runway projection and the reset marks; while a newer read is on its way the card marks its latest balance and recorded figures busy. A history read that did not land leaves the last answer on screen under the topbar's `Data may be stale` mark, while a recorded-activity read that fails shows `Recorded activity unavailable` on a card with no recorded figures yet; a card that already has them keeps them too, still with that sentence.
 - **Analytics:** the range's stacked token chart with its cache hit rate, legend and per-bucket tooltip, then its projects ordered by activity or tokens. A project's row and a bucket of the chart share one selection, so pointing at either shows that project's share of the stack. Below them, the grouped breakdown by provider or model, a project's roots, and finally one session; every level ends with the activity the range recorded, per account.
 - **Models:** the ranking by provider or by model, with token and API-equivalent cost figures. Use the Provider/Model switch and sort by cost or tokens; a row opens the other dimension's children.
 - **Session:** the opened session and its descendants: own tokens, steps, cache share and the subtree's totals, then the session tree with each session's agent, model, tokens and steps.
-- **Settings:** the gear in the panel, or OpenCode Settings → **Quota & analytics** → **Open settings**, opens the full settings view in a dialog: display, provider, request, temporal pricing, visibility, and card-order controls, plus the web dashboard switch, the canonical settings file, any reported configuration issues, and build information.
+- **Settings:** the gear in the panel, or OpenCode Settings → **Quota & Analytics** → **Open settings**, opens the full settings view in a dialog: display, provider, request, temporal pricing, visibility, and card-order controls, plus the web dashboard switch, the canonical settings file, any reported configuration issues, and build information.
 
 The panel follows you between sessions: switching sessions reuses the same shared quota and analytics state instead of starting over, and header quota indicators stay in place across OpenCode Desktop's normal dashboard watch rotations.
 
@@ -148,44 +148,44 @@ Most providers work automatically once you log in through OpenCode. A **Needs se
 <details open>
 <summary><strong>Personal</strong></summary>
 
-| Provider           | Auth/setup                                                     | Data from          | Reports            |
-| ------------------ | -------------------------------------------------------------- | ------------------ | ------------------ |
-| Anthropic          | [API key](docs/readme/providers.md#anthropic)                  | Observed headers   | Rate limits        |
-| Claude Agent       | [Needs setup](docs/readme/providers.md#claude-agent)           | Local CLI/OAuth    | Quota              |
-| Chutes AI          | Automatic                                                      | Remote API         | Quota              |
-| Cursor             | [Needs setup](docs/readme/providers.md#cursor)                 | Local estimate     | Budget and spend   |
-| GitHub Copilot     | Automatic                                                      | Remote API         | Budget and usage   |
-| Google AGY         | [Needs setup](docs/readme/providers.md#google-agy-quick-setup) | Remote API         | Quota              |
-| Kilo Gateway       | Automatic                                                      | Remote API         | Quota and balance  |
-| NanoGPT            | Automatic                                                      | Remote API         | Quota and balance  |
-| Ollama Cloud       | Automatic                                                      | Remote API         | Quota and balance  |
-| OpenAI             | Automatic                                                      | Remote API         | Quota              |
-| OpenCode Go        | Automatic                                                      | Remote API         | Quota              |
-| OpenCode Zen       | Automatic                                                      | Remote API         | Budget and balance |
-| OpenRouter         | Automatic                                                      | Remote API         | Key limit + spend  |
-| Synthetic          | Automatic                                                      | Remote API         | Quota              |
-| xAI SuperGrok      | Automatic                                                      | Remote API         | Quota              |
+| Provider       | Auth/setup                                                     | Data from        | Reports            |
+| -------------- | -------------------------------------------------------------- | ---------------- | ------------------ |
+| Anthropic      | [API key](docs/readme/providers.md#anthropic)                  | Observed headers | Rate limits        |
+| Claude Agent   | [Needs setup](docs/readme/providers.md#claude-agent)           | Local CLI/OAuth  | Quota              |
+| Chutes AI      | Automatic                                                      | Remote API       | Quota              |
+| Cursor         | [Needs setup](docs/readme/providers.md#cursor)                 | Local estimate   | Budget and spend   |
+| GitHub Copilot | Automatic                                                      | Remote API       | Budget and usage   |
+| Google AGY     | [Needs setup](docs/readme/providers.md#google-agy-quick-setup) | Remote API       | Quota              |
+| Kilo Gateway   | Automatic                                                      | Remote API       | Quota and balance  |
+| NanoGPT        | Automatic                                                      | Remote API       | Quota and balance  |
+| Ollama Cloud   | Automatic                                                      | Remote API       | Quota and balance  |
+| OpenAI         | Automatic                                                      | Remote API       | Quota              |
+| OpenCode Go    | Automatic                                                      | Remote API       | Quota              |
+| OpenCode Zen   | Automatic                                                      | Remote API       | Budget and balance |
+| OpenRouter     | Automatic                                                      | Remote API       | Key limit + spend  |
+| Synthetic      | Automatic                                                      | Remote API       | Quota              |
+| xAI SuperGrok  | Automatic                                                      | Remote API       | Quota              |
 
 </details>
 
 <details>
 <summary><strong>Business / Enterprise</strong></summary>
 
-| Provider                | Auth/setup                                                     | Data from          | Reports            |
-| ----------------------- | -------------------------------------------------------------- | ------------------ | ------------------ |
-| Anthropic               | [API key](docs/readme/providers.md#anthropic)                  | Observed headers   | Rate limits        |
-| Claude Agent            | [Needs setup](docs/readme/providers.md#claude-agent)           | Local CLI/OAuth    | Quota              |
-| Chutes AI               | Automatic                                                      | Remote API         | Quota              |
-| Cursor                  | [Needs setup](docs/readme/providers.md#cursor)                 | Local estimate     | Budget and spend   |
-| Gemini CLI              | [Needs setup](docs/readme/providers.md#gemini-cli)             | Remote API         | Quota              |
-| GitHub Copilot          | [Needs setup](docs/readme/providers.md#github-copilot)         | Remote API         | Budget and usage   |
-| Google AGY              | [Needs setup](docs/readme/providers.md#google-agy-quick-setup) | Remote API         | Quota              |
-| NanoGPT                 | Automatic                                                      | Remote API         | Quota and balance  |
-| OpenAI                  | Automatic                                                      | Remote API         | Quota              |
-| OpenCode Zen            | Automatic                                                      | Remote API         | Budget and balance |
-| OpenRouter              | Automatic                                                      | Remote API         | Key limit + spend  |
-| Synthetic               | Automatic                                                      | Remote API         | Quota              |
-| xAI SuperGrok           | Automatic                                                      | Remote API         | Quota              |
+| Provider       | Auth/setup                                                     | Data from        | Reports            |
+| -------------- | -------------------------------------------------------------- | ---------------- | ------------------ |
+| Anthropic      | [API key](docs/readme/providers.md#anthropic)                  | Observed headers | Rate limits        |
+| Claude Agent   | [Needs setup](docs/readme/providers.md#claude-agent)           | Local CLI/OAuth  | Quota              |
+| Chutes AI      | Automatic                                                      | Remote API       | Quota              |
+| Cursor         | [Needs setup](docs/readme/providers.md#cursor)                 | Local estimate   | Budget and spend   |
+| Gemini CLI     | [Needs setup](docs/readme/providers.md#gemini-cli)             | Remote API       | Quota              |
+| GitHub Copilot | [Needs setup](docs/readme/providers.md#github-copilot)         | Remote API       | Budget and usage   |
+| Google AGY     | [Needs setup](docs/readme/providers.md#google-agy-quick-setup) | Remote API       | Quota              |
+| NanoGPT        | Automatic                                                      | Remote API       | Quota and balance  |
+| OpenAI         | Automatic                                                      | Remote API       | Quota              |
+| OpenCode Zen   | Automatic                                                      | Remote API       | Budget and balance |
+| OpenRouter     | Automatic                                                      | Remote API       | Key limit + spend  |
+| Synthetic      | Automatic                                                      | Remote API       | Quota              |
+| xAI SuperGrok  | Automatic                                                      | Remote API       | Quota              |
 
 Gemini CLI works only with Gemini Code Assist Standard or Enterprise (organization) accounts. Personal Google users should use Google AGY.
 
@@ -196,31 +196,31 @@ Gemini CLI works only with Gemini Code Assist Standard or Enterprise (organizati
 <details open>
 <summary><strong>Personal</strong></summary>
 
-| Provider                      | Auth/setup                                                                   | Data from      | Reports            |
-| ----------------------------- | ---------------------------------------------------------------------------- | -------------- | ------------------ |
-| Alibaba Coding Plan           | [Needs setup](docs/readme/providers.md#alibaba-coding-plan)                   | Official CLI   | Quota              |
-| Alibaba Personal Token Plan   | [Needs setup](docs/readme/providers.md#alibaba-personal-token-plan)          | Official CLI   | Quota              |
-| DeepSeek                      | Automatic                                                                    | Remote API     | Balance and status |
-| Kimi Code                     | Automatic                                                                    | Remote API     | Quota              |
-| Kimi Code (CN)                | Automatic                                                                    | Remote API     | Quota              |
-| MiniMax Token Plan            | Automatic                                                                    | Remote API     | Quota              |
-| MiniMax Token Plan (CN)       | Automatic                                                                    | Remote API     | Quota              |
-| Xiaomi MiMo                   | [Needs setup](docs/readme/providers.md#xiaomi-mimo)                          | Dashboard API  | Quota and balance  |
-| Z.ai Coding Plan              | Automatic                                                                    | Remote API     | Quota              |
-| Zhipu Coding Plan             | Automatic                                                                    | Remote API     | Quota              |
+| Provider                    | Auth/setup                                                          | Data from     | Reports            |
+| --------------------------- | ------------------------------------------------------------------- | ------------- | ------------------ |
+| Alibaba Coding Plan         | [Needs setup](docs/readme/providers.md#alibaba-coding-plan)         | Official CLI  | Quota              |
+| Alibaba Personal Token Plan | [Needs setup](docs/readme/providers.md#alibaba-personal-token-plan) | Official CLI  | Quota              |
+| DeepSeek                    | Automatic                                                           | Remote API    | Balance and status |
+| Kimi Code                   | Automatic                                                           | Remote API    | Quota              |
+| Kimi Code (CN)              | Automatic                                                           | Remote API    | Quota              |
+| MiniMax Token Plan          | Automatic                                                           | Remote API    | Quota              |
+| MiniMax Token Plan (CN)     | Automatic                                                           | Remote API    | Quota              |
+| Xiaomi MiMo                 | [Needs setup](docs/readme/providers.md#xiaomi-mimo)                 | Dashboard API | Quota and balance  |
+| Z.ai Coding Plan            | Automatic                                                           | Remote API    | Quota              |
+| Zhipu Coding Plan           | Automatic                                                           | Remote API    | Quota              |
 
 </details>
 
 <details>
 <summary><strong>Business / Team</strong></summary>
 
-| Provider                 | Auth/setup | Data from  | Reports |
-| ------------------------ | ---------- | ---------- | ------- |
-| Kimi Code                | Automatic  | Remote API | Quota   |
-| Kimi Code (CN)           | Automatic  | Remote API | Quota   |
-| MiniMax Token Plan       | Automatic  | Remote API | Quota   |
-| MiniMax Token Plan (CN)  | Automatic  | Remote API | Quota   |
-| Zhipu Coding Plan        | Automatic  | Remote API | Quota   |
+| Provider                | Auth/setup | Data from  | Reports |
+| ----------------------- | ---------- | ---------- | ------- |
+| Kimi Code               | Automatic  | Remote API | Quota   |
+| Kimi Code (CN)          | Automatic  | Remote API | Quota   |
+| MiniMax Token Plan      | Automatic  | Remote API | Quota   |
+| MiniMax Token Plan (CN) | Automatic  | Remote API | Quota   |
+| Zhipu Coding Plan       | Automatic  | Remote API | Quota   |
 
 These show only your own member API key's usage, not the whole organization's.
 

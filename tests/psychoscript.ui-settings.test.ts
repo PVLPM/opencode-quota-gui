@@ -1,5 +1,5 @@
 /**
- * The Settings › Quota & analytics page, rendered without a DOM.
+ * The Settings › Quota & Analytics page, rendered without a DOM.
  *
  * One row, as 1.4.0 had one search entry: the entry's id has to be the id the
  * row carries, because settings search scrolls to the `ui.settingsRow` whose id
@@ -110,7 +110,7 @@ describe("the settings page", () => {
 
   it("keeps the entry's title, description and full keyword set, as 1.4.0's one entry had", () => {
     expect(settingsEntries[0]).toMatchObject({
-      title: "Quota & analytics",
+      title: "Quota & Analytics",
       description: "Shared product settings for quota cards, analytics and the web dashboard",
       keywords:
         "quota providers analytics visibility order temporal pricing web dashboard enabled port",

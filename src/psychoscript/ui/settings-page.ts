@@ -1,5 +1,5 @@
 /**
- * Settings › Quota & analytics.
+ * Settings › Quota & Analytics.
  *
  * One row, as 1.4.0 had one search entry: the page itself, with a button that
  * opens the full settings view. That view is the embedded 1.4.0 dashboard at
@@ -21,7 +21,7 @@ const ui: UiLibrary = require("@opencode/ui");
 export const SETTINGS_ENTRIES: SettingEntry[] = [
   {
     id: SETTINGS_PAGE_ID,
-    title: "Quota & analytics",
+    title: "Quota & Analytics",
     description: "Shared product settings for quota cards, analytics and the web dashboard",
     keywords:
       "quota providers analytics visibility order temporal pricing web dashboard enabled port",
@@ -38,7 +38,7 @@ export function renderSettingsPage(surface: Surface, view: View): UiNode {
     ui.settingsRow(
       {
         id: SETTINGS_PAGE_ID,
-        title: "Quota & analytics",
+        title: "Quota & Analytics",
         description: "Shared product settings for quota cards, analytics and the web dashboard",
       },
       open === undefined

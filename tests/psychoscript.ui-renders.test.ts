@@ -387,6 +387,8 @@ function createContributionHost() {
   const disposals: (() => void)[] = [];
   /** The `session.panel` rows, as the host would run them. */
   const menuItems: { menu: string; id: string; run: (target?: string) => void }[] = [];
+  /** The panels registered, with the launcher the host derives its + menu from. */
+  const panels: { id: string; title: string; description?: string; launcher?: boolean }[] = [];
   const handle = (kind: string) => ({
     Withdraw: () => undefined,
     Refresh: () => refreshes.push(kind),
@@ -410,7 +412,10 @@ function createContributionHost() {
       return handle("pill");
     },
     AddSlot: () => handle("slot"),
-    AddPanel: () => handle("panel"),
+    AddPanel(spec: (typeof panels)[number]) {
+      panels.push(spec);
+      return handle("panel");
+    },
     AddSettingsPage: () => handle("settings-page"),
     AddDialog: () => handle("dialog"),
     AddCommand: () => handle("command"),
@@ -419,7 +424,7 @@ function createContributionHost() {
       return handle("menu-item");
     },
   };
-  return { ctx, pills, refreshes, disposals, menuItems };
+  return { ctx, pills, refreshes, disposals, menuItems, panels };
 }
 
 describe("the composer pill", () => {
@@ -534,5 +539,28 @@ describe("the composer pill", () => {
     // (`src/psychoscript/ui/surface.ts:355-363`).
     expect(harness.openedTabs()).toEqual([{ sessionId: "ses_other", focus: true }]);
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
+  });
+});
+
+/* The window's contributions ------------------------------------------------ */
+
+describe("the window's contributions", () => {
+  it("offers the panel once, through its own launcher, with no duplicate menu row", () => {
+    const harness = createHarness();
+    const host = createContributionHost();
+    registerContributions(
+      host.ctx as never,
+      harness.surface,
+      createCacheObserverStub(),
+      createDashboardDialogStub(),
+    );
+
+    // `PanelSpec.launcher` defaults to true, which is the session panel's
+    // + menu entry (`opencode.d.ts` PanelSpec.launcher: "Offered in the + menu
+    // and the New tab view"). An `AddMenuItem` on `session.panel` drew the same
+    // row a second time.
+    expect(host.panels.map((panel) => panel.title)).toEqual(["Quota & Usage"]);
+    expect(host.panels[0]?.launcher).not.toBe(false);
+    expect(host.menuItems).toEqual([]);
   });
 });

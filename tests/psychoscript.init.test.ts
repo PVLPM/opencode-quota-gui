@@ -390,9 +390,10 @@ describe("the Psychoscript window entry", () => {
 
     window.setup();
 
-    // The seven placements, each registered once, over the one surface the
+    // The six placements, each registered once, over the one surface the
     // entry owns: the strip, the panel, the settings page, the settings dialog,
-    // the command, its panel-menu row and the composer pill.
+    // the command and the composer pill. The panel's launcher is the session
+    // panel's own + menu row, so no menu item duplicates it.
     expect(window.registrations).toEqual([
       "pill",
       "slot",
@@ -400,7 +401,6 @@ describe("the Psychoscript window entry", () => {
       "settings-page",
       "dialog",
       "command",
-      "menu-item",
     ]);
     // The data layer's own connections, opened by the setup and not before.
     expect(window.invalidated.listeners()).toBe(1);
