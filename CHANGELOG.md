@@ -13,6 +13,8 @@ User-facing release notes for OpenCode Quota GUI.
 - **Usage shows what it has while it loads.** A card keeps its recorded numbers on screen with a spinner until the rest is read. If a source cannot be read, the card names it.
 - **Every chart marker explains itself.** Hover a reset or any other marker to see what happened and when. A reading and all events at the same spot share one tooltip, and the keyboard reaches them too.
 - **Usage breakdown by quota.** In **Current**, a card lists models, tokens and cost for each quota window. In the longer ranges, quotas that share one allowance show one list, and separate ones, such as Vibe and Studio, each get their own.
+- **Usage shows only the windows you still have.** In **Current**, a quota window the provider no longer reports is hidden, and it returns as soon as a reading reports it again. The longer ranges keep the full history.
+- **The Models tab is now Inference.** The name is the only change: the same ranking, the same Provider/Model switch and the same detail pages, at the same address.
 - **Reopening is faster.** The Analytics index stays in memory for five minutes after its last use.
 - **Auto-resume providers as logos.** Settings shows the supported providers as a row of logos with the name on hover.
 - **More provider logos.** The bundled models.dev logos are updated, including SubQ.

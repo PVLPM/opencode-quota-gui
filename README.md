@@ -13,21 +13,21 @@ Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI ad
 
 ## OpenCode Desktop
 
-The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Models. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & Analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
+The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Inference. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & Analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
 
 1.5.0 requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). Users on older Desktops stay on `opencode-quota-gui@1.4.0`. The range this package declares is `>=2.6.4 <3` for `@opencode/plugin`.
 
-The panel and the browser dashboard draw the same views from one shared answer, so a frame that is already reading never starts a second request: the quota cards, the Usage tab's account cards and their per-window plots, the Analytics and Models rankings, and the drilldown that walks a project down to one session.
+The panel and the browser dashboard draw the same views from one shared answer, so a frame that is already reading never starts a second request: the quota cards, the Usage tab's account cards and their per-window plots, the Analytics and Inference rankings, and the drilldown that walks a project down to one session.
 
 ## What you get
 
-The panel is the surface this GUI is built around: Quota, Usage, Analytics and Models, all in OpenCode Desktop, with the full settings view one click away. A header strip and a composer pill put the same answers beside the session you are working in.
+The panel is the surface this GUI is built around: Quota, Usage, Analytics and Inference, all in OpenCode Desktop, with the full settings view one click away. A header strip and a composer pill put the same answers beside the session you are working in.
 
 **Fallback:** the browser dashboard is still included, off by default. If the panel gives you trouble, [turn it on](docs/readme/configuration.md#web-dashboard).
 
 ## Features
 
-- **Panel:** Quota, Usage, Analytics and Models live in OpenCode Desktop, with project, session, provider, and model drilldowns in the same side panel. The gear opens the full settings view in a dialog.
+- **Panel:** Quota, Usage, Analytics and Inference live in OpenCode Desktop, with project, session, provider, and model drilldowns in the same side panel. The gear opens the full settings view in a dialog.
 - **Header quota strip:** one round token per provider, with up to three rings and the provider's logo in the middle, and no percentage figures. Hovering shows the preview card with the provider's rows and next resets. Selecting a token opens the panel for that session, and a read that failed draws a single warning mark that says why.
 - **Native notifications:** low quota, exhausted quota, quota reset, and provider or API failures. A focused window shows an in-app toast; a background window asks OpenCode to notify you. Set the low-quota threshold and duplicate cooldown in Settings.
 - **Quota by provider account:** provider logos with plan, account, or workspace labels, and one card per signed-in account, seat, API key, or workspace. Multiple logins for one provider each get their own card. Cards show the quota and rate-limit windows, reset countdowns, and balance, spend, budget, or status rows the integration supports. OpenAI cards can add banked resets and credits; Claude Agent cards can show read-only saved resets; Cursor can estimate from local history; Alibaba Coding Plan reads quota from the Bailian CLI. The active login is marked `(active)`.
@@ -36,10 +36,10 @@ The panel is the surface this GUI is built around: Quota, Usage, Analytics and M
 - **Usage history import (opt-in):** **Claude Code** and **Codex** local transcripts can add their recorded tokens to Usage totals, with OpenCode's own records as the baseline. Both switches are off by default, a turn is not counted twice, and each harness's imported history can be deleted on its own from Settings.
 - **Peak and off-peak pricing:** for providers whose published rules define time-of-day pricing, the Quota header shows **Peak**, **Off-peak**, or **Mixed** with the next change, a per-model schedule in your local time, and holiday exceptions. Model detail pages split each provider route's historical tokens and API-equivalent cost into Peak and Off-peak rows.
 - **Analytics:** token usage over `24h`, `7d`, `30d`, or `lifetime`: a stacked token chart with its cache hit rate, the projects ordered by activity or tokens, and the same steps grouped by provider or by model with their token and API-equivalent cost figures. Open a project for its root sessions, then a session for its own tree.
-- **Models:** a ranking of tokens and API-equivalent cost grouped by provider or model. Use the Provider/Model switch, sort by cost or tokens, and open a row for the other dimension's own figures.
-- **Drilldowns:** Analytics → project → session, and Models → provider or model, with working back navigation.
+- **Inference:** a ranking of tokens and API-equivalent cost grouped by provider or model. Use the Provider/Model switch, sort by cost or tokens, and open a row for the other dimension's own figures.
+- **Drilldowns:** Analytics → project → session, and Inference → provider or model, with working back navigation.
 - **Session detail:** own tokens, steps, cache share and the subtree's totals, then the session tree with each session's agent, model, tokens and steps.
-- **API-equivalent estimates:** list-price estimates for recorded tokens, using the peak or off-peak rate that applied when each step completed, shown beside token totals in Analytics, Models, projects, providers, and models. They are estimates, not subscription spend.
+- **API-equivalent estimates:** list-price estimates for recorded tokens, using the peak or off-peak rate that applied when each step completed, shown beside token totals in Analytics, Inference, projects, providers, and models. They are estimates, not subscription spend.
 - **Customization:** used or remaining percentages, label style, row detail, provider selection, refresh interval, request timeout, card order, per-card or per-row visibility, and which providers show peak and off-peak status. Custom quota providers and pricing fallbacks live in the canonical config.
 - **Local-first operation:** no cloud account and no hosted sync; the plugin reads OpenCode data on this machine. The optional browser dashboard binds only to `127.0.0.1`. Reset-aware retry can hold a request until the provider's used-up quota window resets; turn it off with `waitForQuotaReset: false`. Opt-in auto-resume can instead send one `continue` after a quota-limited session's window resets.
 
@@ -86,7 +86,7 @@ In OpenCode Desktop 2.6.4+, **Quota & Usage** opens 1.4.0's dashboard as an embe
 - **Quota:** cards for discovered provider accounts, ordered and grouped by provider. Each card shows the provider mark, plan and account or workspace labels, the rows the integration supports, a compact percentage bar for percentage rows, reset countdowns, and card-local errors. OpenAI cards can include banked resets and credits. Multiple logins for one provider get their own cards, and the active login is marked `(active)`. For providers with time-based pricing, the header shows live peak and off-peak status; open a status for its schedule, next change, and holiday exceptions.
 - **Usage:** the second tab, with its own range selector and 1.4.0's cards: one per account, with the provider's mark, plan and account labels, one step chart per quota window showing that window's stored readings, its latest observed balance and its monitored usage, the recorded tokens and API-equivalent cost over the range, and an expandable model breakdown. A single legend below the cards explains the dots, the runway projection and the reset marks; while a newer read is on its way the card marks its latest balance and recorded figures busy. A history read that did not land leaves the last answer on screen under the topbar's `Data may be stale` mark, while a recorded-activity read that fails shows `Recorded activity unavailable` on a card with no recorded figures yet; a card that already has them keeps them too, still with that sentence.
 - **Analytics:** the range's stacked token chart with its cache hit rate, legend and per-bucket tooltip, then its projects ordered by activity or tokens. A project's row and a bucket of the chart share one selection, so pointing at either shows that project's share of the stack. Below them, the grouped breakdown by provider or model, a project's roots, and finally one session; every level ends with the activity the range recorded, per account.
-- **Models:** the ranking by provider or by model, with token and API-equivalent cost figures. Use the Provider/Model switch and sort by cost or tokens; a row opens the other dimension's children.
+- **Inference:** the ranking by provider or by model, with token and API-equivalent cost figures. Use the Provider/Model switch and sort by cost or tokens; a row opens the other dimension's children.
 - **Session:** the opened session and its descendants: own tokens, steps, cache share and the subtree's totals, then the session tree with each session's agent, model, tokens and steps.
 - **Settings:** the gear in the panel, or OpenCode Settings → **Quota & Analytics** → **Open settings**, opens the full settings view in a dialog: display, provider, request, temporal pricing, visibility, and card-order controls, plus the web dashboard switch, the canonical settings file, any reported configuration issues, and build information.
 
@@ -106,7 +106,7 @@ What it draws is 1.4.0's account cards, one per account: the provider's mark, pl
 
 A model without a cache-read price has its prompt-cache hits charged at the input price, so that cost can only be too high: it prints `≤ $3.92` and the figure beside it names the model that lacks the price. A total that leaves unpriced tokens out prints `≥` instead, because the excluded tokens are the larger unknown.
 
-**Imported history** is off by default. Turning on **Claude Code** or **Codex** under Settings → **Usage history import** adds the tokens recorded in that harness's local transcripts to Usage totals only; Quota, Analytics, and Models keep reading OpenCode's own records. OpenCode stays the baseline: a harness's activity is added to the card that bills it, so Claude Code lands in the Claude Agent card and Codex in the OpenAI card, or keeps its own section when no card of that provider exists. A Claude Code invocation OpenCode already recorded is skipped, so one turn is counted once. Only timestamps, models, effort and token counts are read (Codex also contributes its quota readings); prompts, responses, and paths are not stored. Each harness's import can be deleted on its own from Settings.
+**Imported history** is off by default. Turning on **Claude Code** or **Codex** under Settings → **Usage history import** adds the tokens recorded in that harness's local transcripts to Usage totals only; Quota, Analytics, and Inference keep reading OpenCode's own records. OpenCode stays the baseline: a harness's activity is added to the card that bills it, so Claude Code lands in the Claude Agent card and Codex in the OpenAI card, or keeps its own section when no card of that provider exists. A Claude Code invocation OpenCode already recorded is skipped, so one turn is counted once. Only timestamps, models, effort and token counts are read (Codex also contributes its quota readings); prompts, responses, and paths are not stored. Each harness's import can be deleted on its own from Settings.
 
 ## Optional browser dashboard
 
@@ -117,7 +117,7 @@ The browser view exposes the same product areas:
 - **Quota:** provider account cards with the same rows, labels, reset countdowns, and peak and off-peak status as the Native panel.
 - **Usage:** the same account cards and per-window charts, behind the Quota and Usage tabs, with the same range selector.
 - **Analytics:** total tokens and API-equivalent estimate for the selected range, a stacked token chart with cache hit rate, and projects ordered by activity or tokens.
-- **Models:** token usage and API-equivalent cost grouped by provider or model, with detail pages for each.
+- **Inference:** token usage and API-equivalent cost grouped by provider or model, with detail pages for each.
 - **Session:** the opened session and its descendants, with per-step context and cumulative token charts, own-session and whole-tree totals, compaction markers, and a session-tree table.
 - **Settings:** the same shared settings form and canonical settings file information.
 

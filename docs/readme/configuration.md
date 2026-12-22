@@ -38,7 +38,7 @@ Saving Settings writes to the canonical file atomically. If the file changed els
 
 ### Usage history import
 
-`usageImport.claudeCode` and `usageImport.codex` are both off by default. A switch turned on adds the tokens recorded in that harness's local transcript files on this computer to the [Usage view](../../README.md#usage-view) only; Quota, Analytics, and Models keep reading OpenCode's own records. The importer reads timestamps, models, effort and token counts (Codex also contributes its quota readings); prompts, responses and paths are not stored, and nothing is uploaded.
+`usageImport.claudeCode` and `usageImport.codex` are both off by default. A switch turned on adds the tokens recorded in that harness's local transcript files on this computer to the [Usage view](../../README.md#usage-view) only; Quota, Analytics, and Inference keep reading OpenCode's own records. The importer reads timestamps, models, effort and token counts (Codex also contributes its quota readings); prompts, responses and paths are not stored, and nothing is uploaded.
 
 ```jsonc
 {
