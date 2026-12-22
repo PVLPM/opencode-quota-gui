@@ -78,6 +78,8 @@ function requiredPackageFiles(): string[] {
     // The page the window half reads over the `embedDocument` RPC and hands to
     // `Embeds.CreateAsync`; without it the panel falls back to the native body.
     "dist/ui-embed/dashboard.html",
+    // The OFL notice for the Inter face inlined into that document.
+    "dist/ui-embed/OFL.txt",
   ]);
   for (const id of Object.keys(providerLogoManifest.logos)) {
     paths.add(`dist/ui/assets/providers/${id}.svg`);
@@ -396,6 +398,25 @@ describe("v4 release gates", () => {
     expect(missing.status).toBe(1);
     expect(missing.stderr).toContain("npm package is missing required release output");
     expect(missing.stderr).toContain(omitted);
+  });
+
+  it("rejects a package that omits the embedded dashboard font licence", async () => {
+    const omitted = "dist/ui-embed/OFL.txt";
+    const manifestPath = path.join(tempDir, "missing-ui-embed-ofl.json");
+    await writeFile(
+      manifestPath,
+      JSON.stringify({
+        files: requiredPackageFiles()
+          .filter((entry) => entry !== omitted)
+          .map((entry) => ({ path: entry })),
+      }),
+      "utf8",
+    );
+
+    const result = run(packageScript, [manifestPath]);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("npm package is missing required release output");
+    expect(result.stderr).toContain(omitted);
   });
 
   it("rejects a package that omits the local OpenCode Go mark and its attribution files", async () => {
