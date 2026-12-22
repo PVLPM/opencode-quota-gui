@@ -215,6 +215,16 @@ const SETTINGS: SettingsSnapshot = {
 
 const HOST_LIBRARY = "@opencode/ui";
 
+/**
+ * The fixture's `@opencode/ui`, plus the members only the header draws with:
+ * the canvas that carries the rings and the image that carries a mark.
+ */
+const hostLibrary = {
+  ...hostUi,
+  canvas: (...args: unknown[]) => ({ kind: "canvas", args }),
+  image: (...args: unknown[]) => ({ kind: "image", args }),
+};
+
 let restoreHostLibrary: () => void;
 let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
 let headerTokens: typeof import("../src/psychoscript/ui/model.js").headerTokens;
@@ -227,7 +237,7 @@ beforeAll(async () => {
   };
   const load = loader._load;
   loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
-    if (request === HOST_LIBRARY) return hostUi;
+    if (request === HOST_LIBRARY) return hostLibrary;
     return load.call(this, request, parent, isMain);
   };
   restoreHostLibrary = () => {
@@ -471,11 +481,11 @@ describe("the session header's combined preview", () => {
       .map((node) => propsOf(node).w)
       .filter((w): w is string => typeof w === "string" && w.endsWith("%"));
     expect(widths).toEqual(["80%", "25%", "90%", "95%"]);
-    // The tone is the shared severity band, never a literal colour: one row of
-    // 75% used is the warning band and the rest are healthy.
+    // The tone is 1.4.0's own bar ink: one row of 75% used is the warning band
+    // and the rest are healthy.
     const fills = bars.map((node) => propsOf(node).fill);
-    expect(fills).toContain("status-warning");
-    expect(fills).toContain("status-success");
+    expect(fills).toContain("#f4d585");
+    expect(fills).toContain("#72d78c");
   });
 
   it("honours the visibility override the settings file carries", () => {
@@ -514,24 +524,17 @@ describe("the session header's combined preview", () => {
     );
   });
 
-  it("hides the marks and the preview when a failed refresh keeps the answer", () => {
+  it("draws nothing at all when a failed refresh keeps the answer", () => {
     const harness = createHarness({ failure: TIMED_OUT });
-    const tree = harness.draw();
 
     // A failed read keeps the answer it had and sets the failure beside it
     // (`src/psychoscript/ui/state.ts`), so nothing in the payload is marked
     // stale on its own. v1.4.0 built no header card for it at all — no mark and
     // no preview row — because its `input.stale` was the read's own error
     // (`74e8fcfd:src/native/session-header-model.ts:534-539`,
-    // `74e8fcfd:src/ui/view-model.ts:186-191`).
-    expect(marksOf(tree)).toEqual([]);
-    expect(textsOf(previewBodyOf(tree))).not.toContain("Claude");
-    expect(textsOf(previewBodyOf(tree))).not.toContain("5h");
-
-    // The strip still draws: the peak/off-peak chips are the same answer's other
-    // half and carry no figure the failed read cast doubt on.
-    expect(tree).not.toBeNull();
-    expect(propsOf(previewTooltip(tree)).open).toBe(false);
+    // `74e8fcfd:src/ui/view-model.ts:186-191`). With no token left the strip has
+    // nothing to draw, so the whole slot is empty rather than a placeholder.
+    expect(harness.draw()).toBeNull();
   });
 
   it("hides and orders a row saved under one of its other shapes", () => {
@@ -724,7 +727,9 @@ describe("the session header preview's disclosure", () => {
     const mark = keyed(tree, "row", CLAUDE.cardId);
     expect(propsOf(mark).focusable).toBe(true);
     expect(propsOf(mark).role).toBe("button");
-    expect(propsOf(mark).label).toBe("Claude: 5h 80%, Weekly 25%");
+    // The rings, then the one Peak fact the dot stands for: it has no words of
+    // its own, so the mark's name is where a reader hears it.
+    expect(propsOf(mark).label).toBe("Claude: 5h 80%, Weekly 25%. Peak now");
 
     // The row the controls live in is no stop and no name of its own: the
     // strip's own name is above it, so the set is announced once.
@@ -739,7 +744,6 @@ describe("the session header preview's disclosure", () => {
   });
 
   it("names the strip once, as 1.4.0's one group did", () => {
-    vi.useFakeTimers();
     const harness = createHarness();
     const tree = harness.draw();
 
@@ -748,15 +752,17 @@ describe("the session header preview's disclosure", () => {
     // said the set once. A group inside a row that already carried the same
     // words said "quota usage, N providers" a second time, on the way in.
     expect(rowsNamed(tree, "quota usage").map((node) => propsOf(node).label)).toEqual([
-      "quota usage, 3 providers; peak and off-peak pricing, 2 providers",
+      "quota usage, 3 providers",
     ]);
 
-    // The one name belongs to the row that holds both halves of the strip, and
-    // the marks keep their own names under it — the set is announced before the
-    // controls inside it, never instead of them.
+    // The one name belongs to the row that holds the strip, and the marks keep
+    // their own names under it — the set is announced before the controls
+    // inside it, never instead of them.
     const marks = marksOf(tree);
     expect(marks).toHaveLength(3);
-    expect(marks.map((node) => propsOf(node).label)).toContain("Claude: 5h 80%, Weekly 25%");
+    expect(marks.map((node) => propsOf(node).label)).toContain(
+      "Claude: 5h 80%, Weekly 25%. Peak now",
+    );
 
     // Still the stops inside the frame that carries Escape, so one Tab reaches
     // them and the keyboard can close what it opened.
@@ -817,15 +823,13 @@ describe("the session header preview's disclosure", () => {
     expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
   });
 
-  it("draws nothing to preview for a strip with no eligible card", () => {
-    vi.useFakeTimers();
+  it("draws nothing at all for a strip with no eligible card", () => {
     const harness = createHarness({
       quota: { providers: { ...QUOTA.providers, cards: [BROKEN] } },
     });
-    hover(marksRow(harness.draw()), true);
 
-    // The failing card is not in the preview, and the surface it would have
-    // opened for is never reported open.
-    expect(propsOf(previewTooltip(harness.draw())).open).toBe(false);
+    // The failing card is neither a token nor a preview card, so the strip has
+    // nothing left to draw: an empty slot, not a surface waiting to open.
+    expect(harness.draw()).toBeNull();
   });
 });

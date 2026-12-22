@@ -16,6 +16,7 @@ import type {
   QuotaCardRow,
 } from "../src/contracts/dashboard.js";
 import type { CardId, RowId } from "../src/contracts/identity.js";
+import type { TemporalProviderStatus, TemporalStatusSnapshot } from "../src/contracts/temporal.js";
 import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
 import { headerTokens } from "../src/psychoscript/ui/model.js";
 import type { DisplayPreferences } from "../src/ui/quota-semantics.js";
@@ -29,6 +30,9 @@ const TIMED_OUT: ReadFailure = {
 
 /** The used share, so a row's own `percentUsed` is the figure asserted here. */
 const PREFERENCES: DisplayPreferences = { percentMode: "used", detailed: true };
+
+const POLLED_AT_MS = 1_700_000_000_000;
+const MINUTE_MS = 60_000;
 
 /** A percent row as a provider emits one: both directions packed. */
 function percentRow(rowId: string, label: string, used: number): QuotaCardRow {
@@ -67,6 +71,39 @@ function card(spec: {
 function ref(rowId: string, slot: PrimaryQuotaWindowRef["slot"]): PrimaryQuotaWindowRef {
   return { rowId: rowId as RowId, slot };
 }
+
+/** One provider's temporal status, as the server evaluated it. */
+function temporalProvider(
+  providerId: string,
+  phase: TemporalProviderStatus["phase"],
+  nextChangeAtMs?: number,
+): TemporalProviderStatus {
+  return {
+    providerId,
+    providerLabel: providerId,
+    discovered: true,
+    phase,
+    models: [
+      {
+        modelId: `${providerId}-model`,
+        state: phase === "peak" ? "peak" : "offpeak",
+        intervals: [],
+        ...(nextChangeAtMs === undefined ? {} : { nextChangeAtMs, nextState: "peak" as const }),
+      },
+    ],
+    holidays: [],
+  };
+}
+
+const TEMPORAL: TemporalStatusSnapshot = {
+  generatedAtMs: POLLED_AT_MS,
+  snapshot: { revision: "pinned-1", generatedAtMs: POLLED_AT_MS },
+  providers: [
+    temporalProvider("anthropic", "peak"),
+    temporalProvider("zai", "offpeak", POLLED_AT_MS + 42 * MINUTE_MS),
+    temporalProvider("openai", "offpeak"),
+  ],
+};
 
 describe("the session header's marks", () => {
   it("rings only the rows the server referenced, and names the rest", () => {
@@ -189,5 +226,83 @@ describe("the session header's marks", () => {
     expect(headerTokens(snapshot, PREFERENCES, [], []).map((token) => token.key)).toEqual([
       "github-copilot",
     ]);
+  });
+
+  it("keeps each ring on the server's slot when a middle window is missing", () => {
+    const tokens = headerTokens(
+      {
+        providers: {
+          cards: [
+            card({
+              cardId: "github-copilot",
+              providerLabel: "GitHub Copilot",
+              rows: [percentRow("outer", "5h", 20), percentRow("inner", "Weekly", 40)],
+              // The server's tracks, given out of array order: slot 2 is the
+              // inner ring and slot 0 the outer one.
+              primaryQuotaWindows: [ref("inner", 2), ref("outer", 0)],
+            }),
+          ],
+        },
+      },
+      PREFERENCES,
+      [],
+      [],
+    );
+
+    // The track is the data's slot, never the ring's position in the array:
+    // the missing middle leaves its track empty. v1.4.0's model re-packed the
+    // survivors outward (`74e8fcfd:src/native/session-header-model.ts:190-200`);
+    // the repository's ring contract keeps the server's slot instead.
+    expect(tokens[0]?.rings.map((ring) => [ring.rowId, ring.slot])).toEqual([
+      ["outer", 0],
+      ["inner", 2],
+    ]);
+  });
+
+  it("carries the peak state the temporal answer evaluated", () => {
+    const cards = ["anthropic", "zai", "openai"].map((providerId) =>
+      card({
+        cardId: providerId,
+        providerLabel: providerId,
+        rows: [percentRow("window", "5h", 10)],
+      }),
+    );
+    const snapshot = { providers: { cards }, temporal: TEMPORAL };
+
+    // Red inside a Peak, amber for one within the hour, and nothing for a
+    // provider that is merely off-peak.
+    expect(headerTokens(snapshot, PREFERENCES, [], []).map((token) => token.peak)).toEqual([
+      "now",
+      "soon",
+      undefined,
+    ]);
+
+    // The settings switch removes the state, as v1.4.0 dropped its peak on it.
+    const switchedOff = headerTokens(
+      snapshot,
+      { ...PREFERENCES, temporalProviderOverrides: { zai: false } },
+      [],
+      [],
+    );
+    expect(switchedOff.map((token) => token.peak)).toEqual(["now", undefined, undefined]);
+  });
+
+  it("leaves a hidden card out of the strip", () => {
+    const shown = card({
+      cardId: "github-copilot",
+      providerLabel: "GitHub Copilot",
+      rows: [percentRow("monthly", "Monthly", 20)],
+    });
+    const hidden = card({
+      cardId: "openai",
+      providerLabel: "OpenAI",
+      rows: [percentRow("daily", "Daily", 30)],
+    });
+
+    expect(
+      headerTokens({ providers: { cards: [shown, hidden] } }, PREFERENCES, ["openai"], []).map(
+        (token) => token.key,
+      ),
+    ).toEqual(["github-copilot"]);
   });
 });

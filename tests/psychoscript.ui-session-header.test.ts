@@ -1,0 +1,336 @@
+/**
+ * The session header's token strip, rendered without a DOM.
+ *
+ * A Psychoscript render is a tree of host nodes, so 1.4.0's round tokens are
+ * testable as data: the fake `@opencode/ui` records what the render asked the
+ * host to draw, and the render is the real module. What is pinned here is the
+ * look the plan restored: each ring is one canvas arc whose sweep is its row's
+ * percentage from 12 o'clock, the mark sits in the middle of the rings, a peak
+ * dot appears only for a Peak the temporal answer proves, and a compact header
+ * keeps three tokens and counts the rest.
+ *
+ * Everything here is input → output: no host, no DOM, no clock.
+ */
+import Module from "node:module";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import type {
+  PrimaryQuotaWindowRef,
+  ProviderCard,
+  QuotaCardRow,
+} from "../src/contracts/dashboard.js";
+import type { TemporalStatusSnapshot } from "../src/contracts/temporal.js";
+import type { Surface } from "../src/psychoscript/ui/surface.js";
+import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
+
+const HOST_LIBRARY = "@opencode/ui";
+const POLLED_AT_MS = 1_700_000_000_000;
+
+/** The host's `@opencode/ui`, with the two members the fixture does not model. */
+const hostLibrary = {
+  ...hostUi,
+  canvas: (...args: unknown[]) => ({ kind: "canvas", args }),
+  image: (...args: unknown[]) => ({ kind: "image", args }),
+};
+
+let restoreHostLibrary: () => void;
+let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
+let ringSweep: typeof import("../src/psychoscript/ui/session-header.js").ringSweep;
+
+beforeAll(async () => {
+  const loader = Module as unknown as {
+    _load(request: string, parent: unknown, isMain: boolean): unknown;
+  };
+  const load = loader._load;
+  loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
+    if (request === HOST_LIBRARY) return hostLibrary;
+    return load.call(this, request, parent, isMain);
+  };
+  restoreHostLibrary = () => {
+    loader._load = load;
+  };
+  ({ renderSessionHeader, ringSweep } = await import("../src/psychoscript/ui/session-header.js"));
+});
+
+afterAll(() => {
+  restoreHostLibrary();
+});
+
+/* Fixtures ------------------------------------------------------------------ */
+
+let rowSeq = 0;
+
+function percentRow(label: string, used: number): QuotaCardRow {
+  rowSeq += 1;
+  return {
+    rowId: `row-${rowSeq}`,
+    label,
+    kind: "percent",
+    resultType: "rate_limit",
+    percentUsed: used,
+    percentRemaining: 100 - used,
+  };
+}
+
+function card(
+  fields: Partial<ProviderCard> & { cardId: string; rows: QuotaCardRow[] },
+): ProviderCard {
+  return {
+    providerId: fields.cardId,
+    providerLabel: fields.cardId,
+    labelSource: "provider",
+    errors: [],
+    ...fields,
+  } as ProviderCard;
+}
+
+function ref(rowId: string, slot: PrimaryQuotaWindowRef["slot"]): PrimaryQuotaWindowRef {
+  return { rowId, slot };
+}
+
+/** One card with one ring at `used` percent, so its remaining share is known. */
+function ringCard(id: string, used: number): ProviderCard {
+  const row = percentRow("5h", used);
+  return card({
+    cardId: id,
+    providerLabel: id,
+    rows: [row],
+    primaryQuotaWindows: [ref(row.rowId, 0)],
+  });
+}
+
+/* The harness --------------------------------------------------------------- */
+
+/** `View`, minus the drawing: one node per memo key, rebuilt when the version moves. */
+function createFakeView() {
+  const memos = new Map<string, { version: unknown; node: unknown }>();
+  return {
+    dark: false,
+    reducedMotion: false,
+    Memo(key: string, version: unknown, build: () => unknown) {
+      const previous = memos.get(key);
+      if (previous !== undefined && previous.version === version) return previous.node;
+      const node = build();
+      memos.set(key, { version, node });
+      return node;
+    },
+    Handler(callback: unknown) {
+      return callback;
+    },
+  };
+}
+
+function createHarness(cards: ProviderCard[], fields: { temporal?: TemporalStatusSnapshot } = {}) {
+  const snapshot = {
+    providers: { cards },
+    ...(fields.temporal ? { temporal: fields.temporal } : {}),
+  };
+  const reads = {
+    quota: {
+      ensure: () => undefined,
+      data: () => snapshot,
+      failure: () => undefined,
+      version: () => "quota-1",
+    },
+    settings: {
+      ensure: () => undefined,
+      data: () =>
+        ({
+          revision: "rev-1",
+          pathLabel: "/workspace/settings.json",
+          values: {},
+          sources: {},
+          writable: [],
+          dashboard: { port: 0, url: "http://127.0.0.1:0/" },
+          visibility: { hiddenCards: [], hiddenRows: [] },
+          import: { available: false, issues: [] },
+          issues: [],
+        }) as never,
+      failure: () => undefined,
+      version: () => "settings-1",
+    },
+  };
+  const surface = {
+    reads,
+    sessions: { Routed: () => ({ id: "ses_1" }), Open: () => [{ id: "ses_1" }] },
+    zoneOf: () => () => 0,
+    fire: () => undefined,
+    revealPanel: () => undefined,
+  } as unknown as Surface;
+  const view = createFakeView();
+  return {
+    draw(props: { compact?: boolean } = {}) {
+      return renderSessionHeader(surface, view, { sessionId: "ses_1", ...props } as never);
+    },
+  };
+}
+
+/* The rendered tree --------------------------------------------------------- */
+
+interface FakeNode {
+  readonly kind: string;
+  readonly args: readonly unknown[];
+}
+
+function isNode(value: unknown): value is FakeNode {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { kind?: unknown }).kind === "string" &&
+    Array.isArray((value as { args?: unknown }).args)
+  );
+}
+
+/** Every node of one kind, in draw order. */
+function nodesOf(node: unknown, kind: string, found: FakeNode[] = []): FakeNode[] {
+  if (Array.isArray(node)) {
+    for (const child of node) nodesOf(child, kind, found);
+    return found;
+  }
+  if (!isNode(node)) return found;
+  if (node.kind === kind) found.push(node);
+  for (const arg of node.args) nodesOf(arg, kind, found);
+  return found;
+}
+
+/** The props a node was built with, merged from its object arguments. */
+function propsOf(node: FakeNode): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  for (const arg of node.args) {
+    if (typeof arg !== "object" || arg === null || Array.isArray(arg) || isNode(arg)) continue;
+    Object.assign(merged, arg);
+  }
+  return merged;
+}
+
+/** Every `ui.text` string in a tree, in draw order. */
+function textsOf(node: unknown, found: string[] = []): string[] {
+  if (Array.isArray(node)) {
+    for (const child of node) textsOf(child, found);
+    return found;
+  }
+  if (!isNode(node)) return found;
+  if (node.kind === "text" && typeof node.args[0] === "string") found.push(node.args[0]);
+  for (const arg of node.args) textsOf(arg, found);
+  return found;
+}
+
+/** The shapes one token's canvas was given. */
+function shapesOf(tree: unknown): Record<string, unknown>[] {
+  const canvas = nodesOf(tree, "canvas")[0];
+  if (canvas === undefined) throw new Error("the strip drew no canvas");
+  const props = propsOf(canvas);
+  return (props.shapes ?? []) as Record<string, unknown>[];
+}
+
+/* The token ----------------------------------------------------------------- */
+
+describe("the session header's tokens", () => {
+  it("sweeps each arc by its row's percentage, from 12 o'clock", () => {
+    // The geometry is v1.4.0's `pathLength="100"` dasharray on a circle rotated
+    // -90°: a share of the whole turn, clockwise from the top.
+    expect(ringSweep(0)).toBe(0);
+    expect(ringSweep(50)).toBeCloseTo(Math.PI);
+    expect(ringSweep(100)).toBeCloseTo(Math.PI * 2);
+    // A provider can report outside the range; the arc still stays a ring.
+    expect(ringSweep(-10)).toBe(0);
+    expect(ringSweep(140)).toBeCloseTo(Math.PI * 2);
+
+    // Remaining mode with 40% used draws a 60% arc, after the track circle.
+    const shapes = shapesOf(createHarness([ringCard("anthropic", 40)]).draw());
+    expect(shapes.map((shape) => shape.kind)).toEqual(["circle", "arc"]);
+    const [track, arc] = shapes;
+    expect(track?.stroke).toBe("#49494999");
+    expect(track?.strokeWidth).toBe(2);
+    expect(arc?.startAngle).toBeCloseTo(-Math.PI / 2);
+    const sweep = (arc?.endAngle as number) - (arc?.startAngle as number);
+    expect(sweep).toBeCloseTo(ringSweep(60));
+    expect(arc?.cap).toBe("butt");
+  });
+
+  it("draws the mark at the centre, smaller inside rings", () => {
+    const ringed = nodesOf(createHarness([ringCard("anthropic", 40)]).draw(), "image");
+    expect(propsOf(ringed[0] as FakeNode).w).toBe(10);
+    expect(propsOf(ringed[0] as FakeNode).h).toBe(10);
+
+    const bare = nodesOf(
+      createHarness([
+        card({ cardId: "mistral", providerLabel: "Mistral", rows: [percentRow("Quota", 5)] }),
+      ]).draw(),
+      "image",
+    );
+    expect(propsOf(bare[0] as FakeNode).w).toBe(13);
+  });
+
+  it("dots a token only for a Peak now or within the hour", () => {
+    const temporal: TemporalStatusSnapshot = {
+      generatedAtMs: POLLED_AT_MS,
+      snapshot: { revision: "pinned-1", generatedAtMs: POLLED_AT_MS },
+      providers: [
+        {
+          providerId: "anthropic",
+          providerLabel: "Anthropic",
+          discovered: true,
+          phase: "peak",
+          models: [{ modelId: "claude-opus", state: "peak", intervals: [] }],
+          holidays: [],
+        },
+        {
+          providerId: "zai",
+          providerLabel: "Z.ai",
+          discovered: true,
+          phase: "offpeak",
+          models: [
+            {
+              modelId: "glm-4.6",
+              state: "offpeak",
+              intervals: [],
+              nextChangeAtMs: POLLED_AT_MS + 42 * 60_000,
+              nextState: "peak",
+            },
+          ],
+          holidays: [],
+        },
+      ],
+    };
+    const cards = [ringCard("anthropic", 20), ringCard("zai", 20), ringCard("openai", 20)];
+    const tree = createHarness(cards, { temporal }).draw();
+    const fills = nodesOf(tree, "box")
+      .map((node) => propsOf(node).fill)
+      .filter((fill): fill is string => typeof fill === "string");
+
+    // Red inside a Peak, amber when one starts within the hour, and no dot at
+    // all for a provider the answer does not classify.
+    expect(fills).toContain("#f17471");
+    expect(fills).toContain("#f4cf74");
+    expect(fills.filter((fill) => fill === "#f17471" || fill === "#f4cf74")).toHaveLength(2);
+    expect(nodesOf(tree, "box").filter((node) => propsOf(node).radius === 3)).toHaveLength(2);
+  });
+
+  it("keeps three tokens and counts the rest only when compact", () => {
+    const cards = [
+      ringCard("a", 10),
+      ringCard("b", 20),
+      ringCard("c", 30),
+      ringCard("d", 40),
+      ringCard("e", 50),
+    ];
+
+    const full = createHarness(cards).draw();
+    expect(nodesOf(full, "canvas")).toHaveLength(5);
+    expect(textsOf(full)).not.toContain("+2");
+
+    const compact = createHarness(cards).draw({ compact: true });
+    expect(nodesOf(compact, "canvas")).toHaveLength(3);
+    expect(textsOf(compact)).toContain("+2");
+  });
+
+  it("draws no token for a stale or failing card", () => {
+    const fresh = ringCard("anthropic", 20);
+    const stale = { ...ringCard("google", 30), stale: true as const };
+    const failing = {
+      ...ringCard("openai", 40),
+      errors: [{ label: "Quota", message: "The plan read timed out." }],
+    };
+    expect(nodesOf(createHarness([fresh, stale, failing]).draw(), "canvas")).toHaveLength(1);
+  });
+});
