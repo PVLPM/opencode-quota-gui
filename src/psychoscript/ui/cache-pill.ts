@@ -201,7 +201,7 @@ const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({
 /** The child rows' column, above the divider. */
 const CHILDREN: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4 });
 /** One row: its dot, then its body. */
-const ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "start", minW: 0 });
+const ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "center", minW: 0 });
 /**
  * The press target: the identity and the figures, as v1.4.0's
  * `<button class="qg-cache-identity">` held both (`…:957-1026`). The dot is
@@ -838,7 +838,7 @@ export function createCachePill(
         ]),
       ],
     );
-    return ui.row(ROW, { key: `row-${sessionId}`, align: "start" }, [
+    return ui.row(ROW, { key: `row-${sessionId}` }, [
       // A child row carries the busy slot v1.4.0 reserved for its ring
       // (`…:928-932`); the selected session never shows one.
       child
