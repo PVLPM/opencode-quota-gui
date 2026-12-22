@@ -88,6 +88,7 @@ import {
   type UsageBoundaryKind,
   type UsageBreakdownRow,
   type UsageCoverage,
+  type UsageIdentityChange,
   type UsageImportedActivity,
   type UsageInterval,
   type UsageLink,
@@ -701,6 +702,10 @@ const USAGE_BOUNDARY_KINDS = [
   "identity-change",
   "uncertain",
 ] as const satisfies readonly UsageBoundaryKind[];
+const USAGE_IDENTITY_CHANGES = [
+  "plan",
+  "capacity",
+] as const satisfies readonly UsageIdentityChange[];
 const USAGE_UNATTRIBUTED_REASONS = [
   "no-activity",
   "ambiguous-account",
@@ -747,7 +752,8 @@ function isUsageLink(value: unknown): value is UsageLink {
   return (
     value.kind === "boundary" &&
     isOneOf(value.boundary, USAGE_BOUNDARY_KINDS) &&
-    isOptional(value.atMs, isFiniteNumber)
+    isOptional(value.atMs, isFiniteNumber) &&
+    isOptional(value.change, (entry) => isOneOf(entry, USAGE_IDENTITY_CHANGES))
   );
 }
 
@@ -987,8 +993,11 @@ function isUsageAccountActivity(value: unknown): value is UsageAccountActivity {
       isIntegerBetween(value.stepCount, 0, Number.MAX_SAFE_INTEGER) &&
       isBoolean(value.incomplete) &&
       isOptional(value.models, (entries) => isArrayOf(entries, isUsageActivityModelTotals)) &&
-      isOptional(value.unavailableHarnesses, (entry) => isOneOf(entry, USAGE_IMPORT_HARNESSES)) &&
+      isOptional(value.unavailableHarnesses, (entries) =>
+        isArrayOf(entries, (entry) => isOneOf(entry, USAGE_ACTIVITY_SOURCE_IDS)),
+      ) &&
       isOptional(value.retainedAtMs, isFiniteNumber) &&
+      isOptional(value.syncing, isBoolean) &&
       isArrayOf(value.windows, isUsageActivityWindowTotals)
     );
   }

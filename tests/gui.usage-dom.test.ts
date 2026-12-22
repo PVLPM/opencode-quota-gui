@@ -1586,6 +1586,27 @@ describe("Usage recorded activity (D13)", () => {
       .filter((text) => text.includes("tokens"));
   }
 
+  /** The Claude Agent card: the fixture's one mixed-source recorded card. */
+  function agentCard(target: HTMLElement): HTMLElement | undefined {
+    return [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")].find((node) =>
+      node.textContent?.includes("Claude Agent"),
+    );
+  }
+
+  /** The fixture's activity payload with the Claude Agent card changed. */
+  function withAgentCard(changed: Record<string, unknown>) {
+    const agent = ACTIVITY.accounts.find((account) => account.providerId === "claude-agent");
+    if (agent === undefined || agent.state !== "recorded") {
+      throw new Error("the usage fixture has no recorded Claude Agent account");
+    }
+    return {
+      ...ACTIVITY,
+      accounts: ACTIVITY.accounts.map((account) =>
+        account.accountKey === agent.accountKey ? { ...account, ...changed } : account,
+      ),
+    };
+  }
+
   /**
    * A persisted snapshot is a read from before this page existed, so its
    * intervals no longer line up with the plot on screen. It still describes the
@@ -1627,32 +1648,51 @@ describe("Usage recorded activity (D13)", () => {
   });
 
   /**
-   * A card whose own read could not certify is not an empty card: it keeps the
-   * numbers recorded a moment ago, says it is busy, and names what failed.
+   * A card whose own read could not certify keeps its last known numbers and
+   * names the failure; the busy marker follows the sync, not the age of the
+   * numbers, so a finished or failed sync stops it.
    */
-  it("keeps a failed part's last known numbers, marked busy and named", () => {
-    const agent = ACTIVITY.accounts.find((account) => account.providerId === "claude-agent");
-    if (agent === undefined || agent.state !== "recorded") {
-      throw new Error("the usage fixture has no recorded Claude Agent account");
-    }
-    const retained = {
-      ...ACTIVITY,
-      accounts: ACTIVITY.accounts.map((account) =>
-        account.accountKey === agent.accountKey && account.state === "recorded"
-          ? { ...account, retainedAtMs: NOW - HOUR_MS }
-          : account,
-      ),
-    };
-    const { target, dispose } = mount("remaining", { activity: retained });
+  it("keeps a failed part's last known numbers, named, and busy only while syncing", () => {
+    const settled = mount("remaining", {
+      activity: withAgentCard({ retainedAtMs: NOW - HOUR_MS }),
+    });
+    const settledCard = agentCard(settled.target);
+    expect(settledCard).toBeDefined();
+    expect(headersWithTokens(settledCard as HTMLElement).length).toBeGreaterThan(0);
+    expect(settledCard?.querySelectorAll(".qg-inline-busy")).toHaveLength(0);
+    expect(settledCard?.textContent).toContain("Recorded activity unavailable");
+    settled.dispose();
 
-    const card = [...target.querySelectorAll<HTMLElement>("article.qg-usage-account")].find(
-      (node) => node.textContent?.includes("Claude Agent"),
-    );
-    expect(card).toBeDefined();
-    expect(headersWithTokens(card as HTMLElement).length).toBeGreaterThan(0);
-    expect(card?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
-    expect(card?.textContent).toContain("Recorded activity unavailable");
-    dispose();
+    const running = mount("remaining", {
+      activity: withAgentCard({ retainedAtMs: NOW - HOUR_MS, syncing: true }),
+    });
+    const runningCard = agentCard(running.target);
+    expect(runningCard?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
+    expect(runningCard?.textContent).toContain("Recorded activity unavailable");
+    running.dispose();
+  });
+
+  /**
+   * A partial card whose sync still runs is loading, not broken: it shows the
+   * numbers it has with the busy spinner, and names the source only once the
+   * sync has failed.
+   */
+  it("marks a partial card busy while its sync runs instead of calling the source unreadable", () => {
+    const running = mount("remaining", {
+      activity: withAgentCard({ unavailableHarnesses: ["opencode"], syncing: true }),
+    });
+    const runningCard = agentCard(running.target);
+    expect(runningCard?.querySelectorAll(".qg-inline-busy").length).toBeGreaterThan(0);
+    expect(runningCard?.textContent).not.toContain("OpenCode history could not be read");
+    running.dispose();
+
+    const failed = mount("remaining", {
+      activity: withAgentCard({ unavailableHarnesses: ["opencode"] }),
+    });
+    const failedCard = agentCard(failed.target);
+    expect(failedCard?.querySelectorAll(".qg-inline-busy")).toHaveLength(0);
+    expect(failedCard?.textContent).toContain("OpenCode history could not be read");
+    failed.dispose();
   });
 
   /** A card with no numbers at all says so instead of standing empty. */
@@ -2004,7 +2044,7 @@ describe("Usage recorded activity (D13)", () => {
                   stepCount: 3,
                 },
               ],
-              unavailableHarnesses: ["claude-code" as const],
+              unavailableHarnesses: ["opencode" as const, "claude-code" as const],
               windows: entry.state === "recorded" ? entry.windows : [],
             },
       ),
@@ -2018,7 +2058,10 @@ describe("Usage recorded activity (D13)", () => {
     const notes = [
       ...(card?.querySelectorAll<HTMLElement>(".qg-usage-account__sources p") ?? []),
     ].map((note) => note.textContent);
-    expect(notes).toEqual(["Claude Code history could not be read"]);
+    expect(notes).toEqual([
+      "OpenCode history could not be read",
+      "Claude Code history could not be read",
+    ]);
     // The card keeps the numbers that did answer, never a zero.
     const summary = card?.querySelector("details.qg-usage-breakdown summary")?.textContent ?? "";
     expect(summary).toContain("3 steps");
@@ -2720,6 +2763,20 @@ describe("Usage header layout contract", () => {
     expect(stats).not.toContain("nowrap");
     expect(stats).toContain("min-width: 0");
     expect(cssRuleBody(PRODUCT_STYLES, ".qg-usage-window__stat")).toContain("white-space: nowrap");
+  });
+
+  it("draws the latest-balance chip without the row divider or hover surface", () => {
+    // The chip borrows `.qg-row` for its severity colours, so the row's own
+    // divider and hover fill have to be reset on it alone.
+    expect(cssRuleBody(PRODUCT_STYLES, ".qg-usage-window__badge")).toContain(
+      "border-top-color: transparent",
+    );
+    const hover = /\.qg-usage-window__badge:hover[^{]*\{([^}]*)\}/s.exec(PRODUCT_STYLES)?.[1] ?? "";
+    expect(hover).toContain("background: none");
+    // Same specificity as `.qg-row:hover`, so the reset has to come after it.
+    expect(PRODUCT_STYLES.indexOf(".qg-usage-window__badge:hover")).toBeGreaterThan(
+      PRODUCT_STYLES.indexOf(".qg-row:hover"),
+    );
   });
 
   it("lets the status rail move under the navigation instead of past the pane edge", () => {

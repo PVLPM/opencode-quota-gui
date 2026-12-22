@@ -45,6 +45,10 @@
  *   Labels and array order never decide it.
  * - Every credential of a group keeps its own account, card id and history; the
  *   only effect is a presentation marker on the cards that are not shown.
+ * - A proven relation is remembered as an opaque link between the two card
+ *   hashes, so it survives a restart and a cycle whose identity or budget read
+ *   failed. It ends only when both credentials answer with different
+ *   organizations, or when one of them is no longer in the credential set.
  * - Keys of one organization can each see a different budget: a Vibe key the
  *   Vibe budget and a Studio key only the Studio API budget. The shown card
  *   therefore carries each budget kind it does not report itself from the
@@ -145,6 +149,13 @@ export interface MistralBillingConsolidation {
   duplicates: Map<string, string>;
   /** `shownSourceId -> budget kinds it lacks, with the sibling that reports each`. */
   complements: Map<string, MistralBillingComplements>;
+  /**
+   * The relation proven for this credential set, `duplicate identity key ->
+   * shown identity key`, for the caller to remember for the next cycle.
+   * Identity keys are already opaque key hashes: no organization id, customer
+   * id or label is ever part of it.
+   */
+  links: Map<string, string>;
 }
 
 /**
@@ -216,34 +227,116 @@ export function mistralBillingResolvedGroupKey(
 }
 
 /**
- * Which card each billing group shows, which cards stand behind it, and which
- * budget kinds the shown card takes from a sibling.
+ * Which card each billing group shows, which cards stand behind it, which
+ * budget kinds the shown card takes from a sibling, and the links to remember.
+ *
+ * `knownLinks` are relations proven in an earlier cycle (`duplicate identity key
+ * -> shown identity key`). They stand in only where this cycle cannot speak: a
+ * credential whose identity read failed, or whose budget read failed, still
+ * belongs to the account it was proven to share. A link ends as soon as both of
+ * its credentials answer with organizations that differ - never from a plan, a
+ * balance or a label - and the caller drops links whose credential is gone.
  */
 export function mistralBillingConsolidation(
   candidates: readonly MistralBillingCandidate[],
+  knownLinks: ReadonlyMap<string, string> = new Map(),
 ): MistralBillingConsolidation {
   // Resolve every association before assigning any credential, so neither the
   // input order nor a lone later candidate can decide a conflict.
   const proven = provenCustomerOrganizations(candidates);
-  const groups = new Map<string, MistralBillingCandidate[]>();
+  const groupKeyByIdentity = new Map<string, string>();
   for (const candidate of candidates) {
     if (!candidate.result.success) continue;
     const key = mistralBillingResolvedGroupKey(candidate.result.identity, proven);
-    if (!key) continue;
-    const group = groups.get(key);
-    if (group === undefined) groups.set(key, [candidate]);
-    else group.push(candidate);
+    if (key) groupKeyByIdentity.set(candidate.credential.identityKey, key);
+  }
+
+  const byIdentity = new Map(
+    candidates.map((candidate) => [candidate.credential.identityKey, candidate] as const),
+  );
+
+  // Union-find over identity keys: a resolved group and a remembered link are
+  // both statements that two credentials are one account.
+  const parent = new Map<string, string>();
+  for (const identity of byIdentity.keys()) parent.set(identity, identity);
+  const find = (identity: string): string => {
+    const current = parent.get(identity);
+    if (current === undefined || current === identity) return identity;
+    const root = find(current);
+    parent.set(identity, root);
+    return root;
+  };
+  const union = (left: string, right: string): void => {
+    const leftRoot = find(left);
+    const rightRoot = find(right);
+    if (leftRoot !== rightRoot) parent.set(leftRoot, rightRoot);
+  };
+
+  const identitiesByGroup = new Map<string, string[]>();
+  for (const [identity, key] of groupKeyByIdentity) {
+    const members = identitiesByGroup.get(key);
+    if (members === undefined) identitiesByGroup.set(key, [identity]);
+    else members.push(identity);
+  }
+  for (const members of identitiesByGroup.values()) {
+    const [head, ...rest] = members;
+    if (head === undefined) continue;
+    for (const member of rest) union(head, member);
+  }
+
+  // The one organization each component is known to be, so a remembered link
+  // can never chain two known organizations together.
+  const organizationOfRoot = new Map<string, string>();
+  for (const [identity, key] of groupKeyByIdentity) {
+    if (!key.startsWith("org:")) continue;
+    const root = find(identity);
+    if (organizationOfRoot.get(root) === undefined) organizationOfRoot.set(root, key);
+  }
+
+  const orderedLinks = [...knownLinks].sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  );
+  for (const [duplicate, shown] of orderedLinks) {
+    if (duplicate === shown || !byIdentity.has(duplicate) || !byIdentity.has(shown)) continue;
+    const duplicateRoot = find(duplicate);
+    const shownRoot = find(shown);
+    if (duplicateRoot === shownRoot) continue;
+    const duplicateOrganization = organizationOfRoot.get(duplicateRoot);
+    const shownOrganization = organizationOfRoot.get(shownRoot);
+    // Both answered this cycle and each proved its own organization: the
+    // remembered relation is over. A customer-only answer proves no
+    // organization, so it never ends a link.
+    if (
+      duplicateOrganization !== undefined &&
+      shownOrganization !== undefined &&
+      duplicateOrganization !== shownOrganization
+    ) {
+      continue;
+    }
+    union(duplicate, shown);
+    const organization = duplicateOrganization ?? shownOrganization;
+    if (organization !== undefined) organizationOfRoot.set(find(duplicate), organization);
+  }
+
+  const components = new Map<string, MistralBillingCandidate[]>();
+  for (const candidate of candidates) {
+    const root = find(candidate.credential.identityKey);
+    const members = components.get(root);
+    if (members === undefined) components.set(root, [candidate]);
+    else members.push(candidate);
   }
 
   const duplicates = new Map<string, string>();
   const complements = new Map<string, MistralBillingComplements>();
-  for (const group of groups.values()) {
-    if (group.length < 2) continue;
-    const ordered = [...group].sort(compareCandidates);
+  const links = new Map<string, string>();
+  for (const component of components.values()) {
+    if (component.length < 2) continue;
+    const ordered = [...component].sort(compareCandidates);
     const [shown, ...siblings] = ordered;
     if (shown === undefined) continue;
-    for (const candidate of siblings) {
-      duplicates.set(candidate.credential.sourceId, shown.credential.sourceId);
+    for (const sibling of siblings) {
+      duplicates.set(sibling.credential.sourceId, shown.credential.sourceId);
+      links.set(sibling.credential.identityKey, shown.credential.identityKey);
     }
     if (!shown.result.success) continue;
     const vibeBudget = shown.result.vibeBudget
@@ -257,5 +350,5 @@ export function mistralBillingConsolidation(
       });
     }
   }
-  return { duplicates, complements };
+  return { duplicates, complements, links };
 }

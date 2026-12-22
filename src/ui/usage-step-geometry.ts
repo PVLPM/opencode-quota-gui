@@ -1,4 +1,10 @@
-import type { UsageBoundaryKind, UsageInterval, UsageLink, UsagePoint } from "../contracts/usage";
+import type {
+  UsageBoundaryKind,
+  UsageIdentityChange,
+  UsageInterval,
+  UsageLink,
+  UsagePoint,
+} from "../contracts/usage";
 import type { PlotRect } from "./chart-geometry";
 import { toMonotoneLinePath } from "./monotone-line-path";
 import type { UsageTimeStepGrid } from "./usage-step-grid";
@@ -78,6 +84,16 @@ export interface UsageBoundaryMarker {
   boundary: UsageBoundaryKind;
   /** True when the provider supplied no exact time ("reset between observations"). */
   between: boolean;
+  /** The identity part that changed, when an identity-change reported one. */
+  change?: UsageIdentityChange;
+  /** Bounds of the gap the event sits in, when it has no exact time. */
+  fromMs?: number;
+  toMs?: number;
+  /** Balances on either side of the boundary, when readings bound it. */
+  previousRemainingPercent?: number;
+  nextRemainingPercent?: number;
+  /** The inspection step this event belongs to; set before the geometry returns. */
+  stepIndex?: number;
 }
 
 /**
@@ -167,6 +183,11 @@ export interface UsageStepGeometry {
   yForPercent: (remainingPercent: number) => number;
   /** Nearest inspectable step for a plot-local x, measured at each step's mark. */
   stepAtX: (x: number) => number | undefined;
+  /**
+   * The step owning the nearest boundary event within `tolerance` plot units,
+   * so a pointer can land on a marker's line even between two step marks.
+   */
+  markerStepAtX: (x: number, tolerance: number) => number | undefined;
 }
 
 function clamp(value: number, minimum: number, maximum: number): number {
@@ -246,6 +267,18 @@ export function sparseKnots(
   }
   kept.push(knots[lastIndex] as { x: number; y: number });
   return kept;
+}
+
+/** The first item at or after `x` in a list sorted by x; its length when none is. */
+function firstIndexAtX(items: readonly { x: number }[], x: number): number {
+  let low = 0;
+  let high = items.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if ((items[middle] as { x: number }).x < x) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 export function buildUsageStepGeometry(input: {
@@ -374,6 +407,10 @@ export function buildUsageStepGeometry(input: {
       ...(link.atMs === undefined ? {} : { atMs: link.atMs }),
       boundary: link.boundary,
       between: link.atMs === undefined,
+      ...(link.change === undefined ? {} : { change: link.change }),
+      ...(link.atMs === undefined ? { fromMs: point.endMs, toMs: next.startMs } : {}),
+      previousRemainingPercent: point.remainingPercent,
+      nextRemainingPercent: next.remainingPercent,
     });
   }
   closeRun();
@@ -583,19 +620,60 @@ export function buildUsageStepGeometry(input: {
    * Pointer inspection follows the step's mark, not its geometric centre:
    * hovering the newest dot selects the step that closes there, and the
    * crosshair can therefore sit exactly on the dot.
+   *
+   * Anchors are sorted once by x (then by step) and searched by bisection, so
+   * an inspection costs O(log steps) even on a Current axis of 31,700
+   * readings. A distance tie keeps the earliest step, exactly what the former
+   * linear scan did.
    */
+  const anchorByX = timeSteps
+    .map((step, index) => ({ x: xAt(step.anchorMs), index }))
+    .sort((left, right) => left.x - right.x || left.index - right.index);
   const stepAtX = (x: number): number | undefined => {
-    if (timeSteps.length === 0) return undefined;
-    let best = 0;
-    let bestDistance = Number.POSITIVE_INFINITY;
-    timeSteps.forEach((step, stepIndex) => {
-      const distance = Math.abs(x - xAt(step.anchorMs));
-      if (distance < bestDistance) {
-        best = stepIndex;
-        bestDistance = distance;
+    const at = firstIndexAtX(anchorByX, x);
+    const before = anchorByX[at - 1];
+    let best = anchorByX[at];
+    if (before !== undefined) {
+      const left = anchorByX[firstIndexAtX(anchorByX, before.x)] ?? before;
+      const closer = best === undefined ? -1 : Math.abs(left.x - x) - Math.abs(best.x - x);
+      if (best === undefined || closer < 0 || (closer === 0 && left.index < best.index)) {
+        best = left;
       }
-    });
-    return best;
+    }
+    return best?.index;
+  };
+
+  // Every event belongs to the step a pointer at its x inspects, so a marker is
+  // never hovered into a step whose tooltip does not name it, and events that
+  // share a spot share one tooltip.
+  for (const marker of markers) {
+    marker.stepIndex = stepAtX(marker.x);
+  }
+  // Nearest event by x, so the pointer can snap onto a boundary line: a hit
+  // area of its own instead of one only as wide as the step spacing.
+  const markersByX = [...markers]
+    .filter((marker) => marker.stepIndex !== undefined)
+    .sort((left, right) => left.x - right.x);
+  const markerStepAtX = (x: number, tolerance: number): number | undefined => {
+    const at = firstIndexAtX(markersByX, x);
+    const before = markersByX[at - 1];
+    let best = markersByX[at];
+    if (
+      before !== undefined &&
+      (best === undefined || Math.abs(before.x - x) <= Math.abs(best.x - x))
+    ) {
+      best = before;
+    }
+    if (best === undefined) return undefined;
+    const markerDistance = Math.abs(best.x - x);
+    if (markerDistance > tolerance) return undefined;
+    // A reading mark nearer than the boundary line keeps the pointer: the event
+    // is still reachable on its own line, and the dot stays reachable on its own.
+    const step = stepAtX(x);
+    const anchor = step === undefined ? undefined : timeSteps[step]?.anchorMs;
+    const stepDistance =
+      anchor === undefined ? Number.POSITIVE_INFINITY : Math.abs(xAt(anchor) - x);
+    return markerDistance <= stepDistance ? best.stepIndex : undefined;
   };
 
   const latest =
@@ -635,5 +713,6 @@ export function buildUsageStepGeometry(input: {
     xForMs: xAt,
     yForPercent,
     stepAtX,
+    markerStepAtX,
   };
 }

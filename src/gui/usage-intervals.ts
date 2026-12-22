@@ -26,6 +26,7 @@ import type { AccountingMetric } from "../contracts/dashboard.js";
 import type { RowId } from "../contracts/identity.js";
 import type {
   UsageBoundaryKind,
+  UsageIdentityChange,
   UsageInterval,
   UsageLink,
   UsageMeasurementKind,
@@ -35,6 +36,7 @@ import type {
   UsageSource,
   UsageWindowSeries,
 } from "../contracts/usage.js";
+import { splitPlanKey } from "../lib/quota-identity.js";
 import type { UsageStoredRun } from "../lib/usage-store.js";
 
 /** Store rows may already carry the recorder's precision column. */
@@ -174,10 +176,29 @@ function provenReset(
   return { atMs: previous.resetAtMs };
 }
 
+/**
+ * Points whose plan differs from the last one the same observer reported. A
+ * missing plan segment means "not observed": it neither changes nor clears the
+ * carried plan. Takes every sorted point, so plans seen before a range count.
+ */
+function planChanges(points: readonly UsageSamplePoint[]): ReadonlySet<UsageSamplePoint> {
+  const lastPlan = new Map<UsageSource | undefined, string>();
+  const changed = new Set<UsageSamplePoint>();
+  for (const point of points) {
+    const { plan } = splitPlanKey(point.unitKey);
+    if (plan === undefined) continue;
+    const last = lastPlan.get(point.source);
+    if (last !== undefined && last !== plan) changed.add(point);
+    lastPlan.set(point.source, plan);
+  }
+  return changed;
+}
+
 function boundaryBetween(
   previous: UsageSamplePoint,
   current: UsageSamplePoint,
-): { kind: UsageBoundaryKind; atMs?: number } | undefined {
+  changedPlans: ReadonlySet<UsageSamplePoint>,
+): { kind: UsageBoundaryKind; atMs?: number; change?: UsageIdentityChange } | undefined {
   const reset = provenReset(previous, current);
   if (reset !== undefined) {
     return { kind: "reset", ...(reset.atMs !== undefined ? { atMs: reset.atMs } : {}) };
@@ -185,8 +206,13 @@ function boundaryBetween(
   // A capacity key names the capacity one observer recorded, and two observers
   // hash different inputs for the same plan. Only the same observer's keys are
   // comparable, so a combined window never reports their difference as a change.
-  if (previous.source === current.source && previous.unitKey !== current.unitKey) {
-    return { kind: "identity-change" };
+  const planChanged = changedPlans.has(current);
+  if (
+    planChanged ||
+    (previous.source === current.source &&
+      splitPlanKey(previous.unitKey).rest !== splitPlanKey(current.unitKey).rest)
+  ) {
+    return { kind: "identity-change", change: planChanged ? "plan" : "capacity" };
   }
   // The earlier epoch's known boundary is already in the past, but the later
   // observation carries no reset evidence at all: whether it still belongs to
@@ -199,6 +225,13 @@ function boundaryBetween(
     previous.lastAtMs <= previous.resetAtMs &&
     current.firstAtMs >= previous.resetAtMs
   ) {
+    // The announced boundary passed and the allowance rose: that is the reset
+    // itself, seen one poll late. An estimated boundary keeps no exact time.
+    if (current.remainingPercent > previous.remainingPercent) {
+      return previous.resetPrecision === "estimated"
+        ? { kind: "reset" }
+        : { kind: "reset", atMs: previous.resetAtMs };
+    }
     return { kind: "uncertain" };
   }
   if (current.remainingPercent > previous.remainingPercent) {
@@ -214,6 +247,7 @@ function linkBetween(
   current: UsageSamplePoint,
   conflicts: readonly UsageConflictPoint[],
   accountContinuity: UsageSeriesInput["accountContinuity"],
+  changedPlans: ReadonlySet<UsageSamplePoint>,
 ): UsageLink {
   const conflict = conflicts.find(
     (item) => item.atMs >= previous.firstAtMs && item.atMs <= current.firstAtMs,
@@ -221,12 +255,13 @@ function linkBetween(
   if (conflict !== undefined) {
     return { kind: "boundary", boundary: "uncertain", atMs: conflict.atMs };
   }
-  const boundary = boundaryBetween(previous, current);
+  const boundary = boundaryBetween(previous, current, changedPlans);
   if (boundary !== undefined) {
     return {
       kind: "boundary",
       boundary: boundary.kind,
       ...(boundary.atMs !== undefined ? { atMs: boundary.atMs } : {}),
+      ...(boundary.change !== undefined ? { change: boundary.change } : {}),
     };
   }
   // Without a confirmed account, equal readings claim nothing, but a drop
@@ -253,6 +288,7 @@ interface UsageEpochStart {
 function epochStarts(
   points: readonly UsageSamplePoint[],
   conflicts: readonly UsageConflictPoint[],
+  changedPlans: ReadonlySet<UsageSamplePoint>,
 ): UsageEpochStart[] {
   const starts: UsageEpochStart[] = [{ index: 0 }];
   for (let index = 1; index < points.length; index += 1) {
@@ -262,7 +298,7 @@ function epochStarts(
       starts.push({ index });
       continue;
     }
-    const boundary = boundaryBetween(previous, point);
+    const boundary = boundaryBetween(previous, point, changedPlans);
     if (boundary === undefined) continue;
     starts.push(
       boundary.kind === "reset" && boundary.atMs !== undefined
@@ -277,6 +313,7 @@ function includedIndexes(
   points: readonly UsageSamplePoint[],
   input: UsageAxisInput,
   conflicts: readonly UsageConflictPoint[],
+  changedPlans: ReadonlySet<UsageSamplePoint>,
 ): { indexes: number[]; axis: { startMs: number; endMs: number } } {
   if (points.length === 0) {
     const startMs = input.span?.startMs ?? input.nowMs;
@@ -285,7 +322,7 @@ function includedIndexes(
   }
 
   if (input.range === "current") {
-    const starts = epochStarts(points, conflicts);
+    const starts = epochStarts(points, conflicts, changedPlans);
     const latestEpoch = starts[starts.length - 1] ?? { index: 0 };
     const latestStart = latestEpoch.index;
     const first = points[latestStart] as UsageSamplePoint;
@@ -450,7 +487,8 @@ export function buildUsageWindowSeries(
 ): UsageWindowSeries {
   const sorted = sortPoints(input.points);
   const conflicts = [...(input.conflicts ?? [])].sort((left, right) => left.atMs - right.atMs);
-  const { indexes, axis } = includedIndexes(sorted, axisInput, conflicts);
+  const changedPlans = planChanges(sorted);
+  const { indexes, axis } = includedIndexes(sorted, axisInput, conflicts, changedPlans);
   const included = indexes.map((index) => sorted[index] as UsageSamplePoint);
 
   const conflictsAt = included.map(
@@ -474,6 +512,7 @@ export function buildUsageWindowSeries(
         included[position] as UsageSamplePoint,
         conflicts,
         input.accountContinuity,
+        changedPlans,
       ),
     );
   }

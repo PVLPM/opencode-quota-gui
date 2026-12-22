@@ -14,7 +14,10 @@
  * the others keep their own card, rows, id and history but are marked with
  * `duplicateOfSourceId` so every list hides them. A credential with no proven
  * identity stays its own account; two credentials are never merged on matching
- * balances, plans or reset times.
+ * balances, plans or reset times. A proven relation is remembered as an opaque
+ * link between card hashes (`billing-account-links.ts`), so it survives a
+ * restart and a cycle that could not prove it again; only the platform's
+ * identities can end it.
  */
 
 import {
@@ -23,6 +26,7 @@ import {
   MISTRAL_VIBE_BUDGET_LABEL,
   MISTRAL_VIBE_BUDGET_METRIC_NAME,
 } from "../contracts/mistral-vibe-quota.js";
+import { updateBillingAccountLinks } from "../lib/billing-account-links.js";
 import type {
   AccountingMetadata,
   AccountingPercentageBasis,
@@ -44,12 +48,14 @@ import {
 } from "../lib/mistral-vibe.js";
 import {
   hasMistralVibeCredential,
+  MISTRAL_VIBE_PROVIDER_ID,
   type MistralVibeCredential,
   type MistralVibeCredentialSource,
   resolveMistralVibeCredentials,
 } from "../lib/mistral-vibe-auth.js";
 import { isCanonicalProviderAvailable } from "../lib/provider-availability.js";
 import { modelProviderMatchesRuntimeId } from "../lib/provider-model-matching.js";
+import { buildCardId } from "../lib/quota-identity.js";
 import { accountingDecimalFromNumber } from "./accounting-decimal.js";
 import {
   attemptedResult,
@@ -246,7 +252,8 @@ function credentialSourceStatusDetails(params: {
  * set or when the platform rejects the key, and replaced when a fresh read
  * reports another identity. A failed or empty read is never remembered, so it
  * is asked again next cycle. Process memory only: an id is never persisted or
- * reported.
+ * reported. The grouping itself is remembered separately, as an opaque link
+ * between card hashes (`billing-account-links.ts`), never as an id.
  */
 const confirmedIdentities = new Map<string, MistralVibeAccountIdentity>();
 
@@ -292,6 +299,9 @@ export const mistralVibeProvider: QuotaProvider = {
     }
 
     if (resolution.credentials.length === 0) {
+      // No key is left: a remembered presentation relation would name accounts
+      // that no longer exist.
+      await updateBillingAccountLinks(() => ({ links: new Map(), value: undefined }));
       return withStatusDetails(
         notAttemptedResult(),
         credentialSourceStatusDetails({ credentials: resolution.credentials }),
@@ -325,7 +335,36 @@ export const mistralVibeProvider: QuotaProvider = {
         };
       }),
     );
-    const { duplicates, complements } = mistralBillingConsolidation(results);
+    const identityKeyByCardId = new Map(
+      resolution.credentials.map(
+        (credential) =>
+          [
+            buildCardId(MISTRAL_VIBE_PROVIDER_ID, credential.identityKey),
+            credential.identityKey,
+          ] as const,
+      ),
+    );
+    // The file stores only the relation between card hashes; a link is read
+    // back into the identity keys this credential set still has, and every
+    // other one is dropped (its account is gone).
+    const { duplicates, complements } = await updateBillingAccountLinks((stored) => {
+      const knownLinks = new Map<string, string>();
+      for (const [duplicateCardId, shownCardId] of stored) {
+        const duplicate = identityKeyByCardId.get(duplicateCardId);
+        const shown = identityKeyByCardId.get(shownCardId);
+        if (duplicate !== undefined && shown !== undefined) knownLinks.set(duplicate, shown);
+      }
+      const consolidation = mistralBillingConsolidation(results, knownLinks);
+      return {
+        value: consolidation,
+        links: new Map(
+          [...consolidation.links].map(([duplicate, shown]) => [
+            buildCardId(MISTRAL_VIBE_PROVIDER_ID, duplicate),
+            buildCardId(MISTRAL_VIBE_PROVIDER_ID, shown),
+          ]),
+        ),
+      };
+    });
 
     const entries: QuotaToastEntry[] = [];
     const errors: QuotaProviderResult["errors"] = [];

@@ -126,6 +126,8 @@ function activityReader(
     complete?: boolean;
     unpricedTokens?: number;
     certifyUntilMs?: number;
+    /** A global sync that can still complete this read is pending or running. */
+    syncing?: boolean;
     /**
      * Answer every recorded step whatever provider ids were asked for, the way
      * the importer's store answers every enabled harness in one pass.
@@ -190,6 +192,7 @@ function activityReader(
             (interval) => interval.endMs <= (options.certifyUntilMs ?? Number.POSITIVE_INFINITY),
           ),
         stale: false,
+        ...(options.syncing === true ? { syncing: true } : {}),
       },
     };
   };
@@ -283,6 +286,8 @@ function accountEntry(snapshot: { accounts: readonly unknown[] }, accountKey: st
         tokens?: CostedTokens;
         stepCount?: number;
         incomplete?: boolean;
+        /** A global sync that can still complete this card is running. */
+        syncing?: boolean;
         /** The numbers come from an earlier read this one could not certify. */
         retainedAtMs?: number;
         windows?: {
@@ -1139,6 +1144,110 @@ describe("usage activity enrichment: missing is not zero", () => {
     expect(accountEntry(snapshot, "anthropic:aaaaaa")?.state).toBe("unavailable");
   });
 
+  it("shows what an uncertified read did record, without calling it a pricing gap", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const steps = [
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 600,
+        costUsd: 0.6,
+      },
+    ];
+
+    const snapshot = await build(db, {
+      activity: activityReader(steps, { complete: false }).read,
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "anthropic:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(600);
+    // A missing source is named as such, never printed as an unpriced total:
+    // every answered token has a price.
+    expect(entry?.incomplete).toBe(false);
+    expect(entry?.unavailableHarnesses).toEqual(["opencode"]);
+    expect(entry?.windows?.[0]?.intervals.every((interval) => !interval.incomplete)).toBe(true);
+    expect(isUsageActivitySnapshot(snapshot)).toBe(true);
+  });
+
+  it("marks a card busy while a global sync that can still complete it runs", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const steps = [
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 600,
+        costUsd: 0.6,
+      },
+    ];
+
+    const running = await build(db, {
+      activity: activityReader(steps, { complete: false, syncing: true }).read,
+    }).activity({ range: "24h" });
+    expect(accountEntry(running, "anthropic:aaaaaa")?.syncing).toBe(true);
+    expect(isUsageActivitySnapshot(running)).toBe(true);
+
+    // A certified answer is final even if a wider sync is still running.
+    const certified = await build(db, {
+      activity: activityReader(steps, { syncing: true }).read,
+    }).activity({ range: "24h" });
+    expect(accountEntry(certified, "anthropic:aaaaaa")?.syncing).toBeUndefined();
+
+    // A failed sync is not running: the card names the missing source instead.
+    const failed = await build(db, {
+      activity: activityReader(steps, { complete: false }).read,
+    }).activity({ range: "24h" });
+    expect(accountEntry(failed, "anthropic:aaaaaa")?.syncing).toBeUndefined();
+  });
+
+  it("keeps the harness history when the worker read fails", async () => {
+    const db = await store();
+    const fiveHour = series("claude-agent:aaaaaa", "window:five_hour|quota:percent", {
+      providerId: "claude-agent",
+      providerLabel: "Claude Agent",
+    });
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const imported = activityReader(
+      [{ atMs: at(30), providerId: "anthropic", modelId: "claude-opus-5-5", tokenCount: 900 }],
+      { answerEveryProvider: true },
+    );
+
+    const snapshot = await build(db, {
+      activity: async () => {
+        throw new Error("worker gone");
+      },
+      importStatus: async () => [{ harness: "claude-code", enabled: true, status: "ok" }],
+      importedActivity: async (query) => {
+        const result = await imported.read(query);
+        return {
+          ...result,
+          intervals: result.intervals.map((interval) => ({
+            ...interval,
+            entries: interval.entries.map((entry) => ({ ...entry, harness: "claude-code" })),
+          })),
+        };
+      },
+    }).activity({ range: "24h" });
+
+    const entry = accountEntry(snapshot, "claude-agent:aaaaaa");
+    expect(entry?.state).toBe("recorded");
+    expect(entry?.tokens?.total).toBe(900);
+    expect(entry?.sources).toEqual(["claude-code"]);
+    // The imported step carried no price at all, so the total is genuinely
+    // incomplete; the missing OpenCode source is named separately.
+    expect(entry?.incomplete).toBe(true);
+    expect(entry?.unavailableHarnesses).toEqual(["opencode"]);
+  });
+
   it("reports unavailable when the worker answer is misaligned or rejects", async () => {
     const db = await store();
     const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
@@ -1795,6 +1904,64 @@ describe("usage activity enrichment: the last known snapshot", () => {
     expect(entry?.state).toBe("recorded");
     expect(entry?.tokens?.total).toBe(600);
     expect(entry?.retainedAtMs).toBe(first.generatedAtMs);
+
+    // A partial answer is no better than the certified one it would replace.
+    const third = await build(db, {
+      activity: activityReader([{ ...steps[0]!, tokenCount: 10 }], { complete: false }).read,
+      retention,
+    }).activity({ range: "24h" });
+    expect(accountEntry(third, "anthropic:aaaaaa")?.tokens?.total).toBe(600);
+    expect(accountEntry(third, "anthropic:aaaaaa")?.retainedAtMs).toBe(first.generatedAtMs);
+  });
+
+  /**
+   * A retained card keeps its last known numbers, but "busy" follows the sync,
+   * not the age of the numbers: a finished or failed sync stops the spinner.
+   */
+  it("ties a retained card's sync marker to the running sync, never to the file", async () => {
+    const db = await store();
+    const fiveHour = series("anthropic:aaaaaa", "window:five_hour|quota:percent");
+    record(db, at(0), [{ series: fiveHour, remaining: 80 }]);
+    record(db, at(60), [{ series: fiveHour, remaining: 70 }]);
+    const path = join(root, "activity-syncing.json");
+    const retention = createUsageActivityRetention({ path });
+    const steps = [
+      {
+        atMs: at(30),
+        providerId: "anthropic",
+        modelId: "claude-sonnet",
+        tokenCount: 600,
+        costUsd: 0.6,
+      },
+    ];
+
+    const first = await build(db, { activity: activityReader(steps).read, retention }).activity({
+      range: "24h",
+    });
+
+    // A partial read while the global sync runs: numbers retained, busy.
+    const running = await build(db, {
+      activity: activityReader(steps, { complete: false, syncing: true }).read,
+      retention,
+    }).activity({ range: "24h" });
+    const busy = accountEntry(running, "anthropic:aaaaaa");
+    expect(busy?.retainedAtMs).toBe(first.generatedAtMs);
+    expect(busy?.syncing).toBe(true);
+
+    // The sync failed: the numbers stay last known, the sync marker does not.
+    const failed = await build(db, {
+      activity: activityReader(steps, { complete: false }).read,
+      retention,
+    }).activity({ range: "24h" });
+    const settled = accountEntry(failed, "anthropic:aaaaaa");
+    expect(settled?.retainedAtMs).toBe(first.generatedAtMs);
+    expect(settled?.syncing).toBeUndefined();
+
+    // The marker is a display state: the persisted file never keeps it.
+    const persisted = createUsageActivityRetention({ path }).read("24h");
+    expect(
+      accountEntry(persisted ?? { accounts: [] }, "anthropic:aaaaaa")?.syncing,
+    ).toBeUndefined();
   });
 
   /**

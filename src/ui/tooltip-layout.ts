@@ -9,9 +9,10 @@ export interface TooltipRect {
 
 /**
  * Places the custom tooltip over the plot, on the half opposite the active
- * bucket. Vertically it belongs to the chart: always centred on the plot,
- * whatever the active point and wherever the page is scrolled. A tooltip taller
- * than its plot is drawn whole.
+ * bucket. Vertically it belongs to the chart: centred on the plot by default,
+ * whatever the active point; a caller may pin it to the top instead, and that
+ * pin never leaves the visible area of the scroller. A tooltip taller than its
+ * plot is drawn whole.
  */
 export function placeChartTooltip(input: {
   chart: TooltipRect;
@@ -20,6 +21,11 @@ export function placeChartTooltip(input: {
   anchor: number;
   /** Optional clearance from the active mark; defaults to a small gap. */
   gap?: number;
+  /**
+   * Vertical placement: centred on the plot (default), or pinned to its top so
+   * content that grows with the inspected detail never moves the tooltip.
+   */
+  vertical?: "center" | "top";
 }) {
   const { chart, bounds, tooltip } = input;
   const inset = 8;
@@ -39,7 +45,15 @@ export function placeChartTooltip(input: {
     clipLeft + inset,
     Math.max(clipLeft + inset, clipRight - inset - width),
   );
-  const top = (chart.height - height) / 2;
+  // The top pin stays inside the visible part of the scroller: never above it,
+  // and shifted up just enough when the box would pass its bottom.
+  const visibleTop = Math.max(0, clipTop - chart.top);
+  const visibleBottom = Math.min(chart.height, clipBottom - chart.top);
+  const pinnedTop = Math.min(
+    Math.max(inset, visibleTop),
+    Math.max(visibleTop, visibleBottom - height),
+  );
+  const top = input.vertical === "top" ? pinnedTop : (chart.height - height) / 2;
   // Visibility still requires the chart itself in view, not merely the scroller.
   const chartVisibleVertically =
     Math.min(chart.top + chart.height, clipBottom) > Math.max(chart.top, clipTop);
@@ -84,7 +98,11 @@ export function chartTooltipStyle(
   };
 }
 
-export function createChartTooltipLayout(anchor: () => number, gap?: () => number) {
+export function createChartTooltipLayout(
+  anchor: () => number,
+  gap?: () => number,
+  options: { vertical?: "center" | "top" } = {},
+) {
   const [position, setPosition] = createSignal({
     left: 0,
     top: 0,
@@ -118,6 +136,7 @@ export function createChartTooltipLayout(anchor: () => number, gap?: () => numbe
         tooltip: { width: tooltip.offsetWidth, height: tooltip.offsetHeight },
         anchor: anchor(),
         gap: gap?.(),
+        ...(options.vertical === undefined ? {} : { vertical: options.vertical }),
       }),
     );
   }

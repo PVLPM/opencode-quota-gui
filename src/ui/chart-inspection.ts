@@ -49,6 +49,12 @@ export interface ChartIndexInput {
   count: number;
 }
 
+/** The inspection surface's box, or `undefined` before layout. */
+function surfaceRect(event: PointerEvent): DOMRect | undefined {
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect();
+  return rect !== undefined && rect.width > 0 ? rect : undefined;
+}
+
 /**
  * The plot-local x for a pointer event over the inspection surface, or
  * `undefined` before layout. Shared so every chart maps the pointer the same
@@ -58,11 +64,23 @@ export function pointerPlotX(
   event: PointerEvent,
   plot: { left: number; width: number },
 ): number | undefined {
-  const surface = event.currentTarget as HTMLElement | null;
-  if (!surface) return undefined;
-  const rect = surface.getBoundingClientRect();
-  if (!(rect.width > 0)) return undefined;
+  const rect = surfaceRect(event);
+  if (rect === undefined) return undefined;
   return plot.left + ((event.clientX - rect.left) / rect.width) * plot.width;
+}
+
+/**
+ * How many plot units one CSS pixel spans over the inspection surface, or
+ * `undefined` before layout. A hit area stated in pixels converts through this,
+ * so it stays the same physical size however the plot is scaled.
+ */
+export function pointerPlotUnitsPerPixel(
+  event: PointerEvent,
+  plot: { width: number },
+): number | undefined {
+  const rect = surfaceRect(event);
+  if (rect === undefined) return undefined;
+  return plot.width / rect.width;
 }
 
 /** Arrow/Home/End step navigation shared by the keyboard-inspectable charts. */

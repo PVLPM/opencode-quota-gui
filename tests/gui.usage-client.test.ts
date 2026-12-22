@@ -139,6 +139,68 @@ describe("usage HTTP client", () => {
     ).toThrow(DashboardError);
   });
 
+  it("reads an optional sync marker as a boolean, never as text", () => {
+    const payload = buildSyntheticUsageActivity({ range: "7d", nowMs: NOW });
+    const recorded = payload.accounts[0]!;
+
+    const parsed = parseUsageActivitySnapshot({
+      ...payload,
+      accounts: [{ ...recorded, syncing: true }, ...payload.accounts.slice(1)],
+    }).accounts[0];
+    expect(parsed?.state).toBe("recorded");
+    if (parsed?.state !== "recorded") throw new Error("expected a recorded card");
+    expect(parsed.syncing).toBe(true);
+
+    expect(() =>
+      parseUsageActivitySnapshot({
+        ...payload,
+        accounts: [{ ...recorded, syncing: "yes" }, ...payload.accounts.slice(1)],
+      }),
+    ).toThrow(DashboardError);
+  });
+
+  it("parses the identity part a boundary reports, and rejects an unknown one", () => {
+    const payload = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
+    const account = payload.accounts[0];
+    const window = account.windows[0];
+    const links = window.points
+      .slice(1)
+      .map((_point, index) =>
+        index === 0
+          ? { kind: "boundary", boundary: "identity-change", change: "plan" }
+          : { kind: "observed" },
+      );
+
+    const parsed = parseUsageSnapshot({
+      ...payload,
+      accounts: [{ ...account, windows: [{ ...window, links }] }],
+    });
+    expect(parsed.accounts[0]?.windows[0]?.links[0]).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "plan",
+    });
+
+    expect(() =>
+      parseUsageSnapshot({
+        ...payload,
+        accounts: [
+          {
+            ...account,
+            windows: [
+              {
+                ...window,
+                links: links.map((link, index) =>
+                  index === 0 ? { ...link, change: "colour" } : link,
+                ),
+              },
+            ],
+          },
+        ],
+      }),
+    ).toThrow(DashboardError);
+  });
+
   it("accepts a chart payload that does not carry imported activity", () => {
     const payload = buildSyntheticUsageSnapshot({ range: "7d", nowMs: NOW });
     const { importedActivity: _dropped, ...chartOnly } = payload as Record<string, unknown>;

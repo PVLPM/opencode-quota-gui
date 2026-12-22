@@ -42,8 +42,10 @@ function usageSourceNotes(activity: UsageAccountActivityRecorded): string[] {
     const list = names.length === 1 ? last : `${names.slice(0, -1).join(", ")} and ${last}`;
     notes.push(`Includes ${list} history`);
   }
-  for (const harness of activity.unavailableHarnesses ?? []) {
-    notes.push(`${harnessLabel(harness)} history could not be read`);
+  for (const source of activity.unavailableHarnesses ?? []) {
+    // A source the running sync can still complete is not unreadable.
+    if (source === "opencode" && activity.syncing === true) continue;
+    notes.push(`${activitySourceLabel(source)} history could not be read`);
   }
   return notes;
 }
@@ -89,7 +91,7 @@ export function UsageAccountCard(props: {
   const titleId = () => `qg-usage-account-${props.index}`;
   const activityState = (): UsageActivityCardState =>
     usageActivityCardState(props.activity, props.activityFailed);
-  /** Window totals only exist for a certified read; both reads derive the rows. */
+  /** Window totals come from any recorded read; an uncertified one is marked incomplete. */
   const windowActivity = (rowId: string) => {
     const activity = props.activity;
     if (activity === undefined || activity.state !== "recorded") return undefined;
@@ -121,6 +123,11 @@ export function UsageAccountCard(props: {
    */
   const retained = (): boolean =>
     props.activityStale === true || recorded()?.retainedAtMs !== undefined;
+  /**
+   * A global sync that can still complete this card is running right now. A
+   * failed enrichment read is never busy: the sync it reported is gone.
+   */
+  const syncing = (): boolean => props.activityFailed !== true && recorded()?.syncing === true;
   /**
    * The provenance note exists only when the merged picture needs it: a harness
    * contributed, one that bills this card could not be read, or the readings
@@ -199,6 +206,7 @@ export function UsageAccountCard(props: {
                 weekSource={weekSource()}
                 activityRefreshing={props.activityRefreshing === true}
                 activityRetained={retained()}
+                activitySyncing={syncing()}
                 percentRefreshing={props.usageRefreshing === true}
               />
             )}
@@ -216,7 +224,10 @@ export function UsageAccountCard(props: {
                 {formatTokenCount(activity().tokens.total + (activity().unidentifiedTokens ?? 0))}{" "}
                 tokens · <CostValue tokens={activity().tokens} /> API-equivalent
                 <Show when={activity().incomplete}>
-                  <span title="Some tokens are unpriced or have no model identity"> · partial</span>
+                  <span title="Some tokens are missing, unpriced or have no model identity">
+                    {" "}
+                    · partial
+                  </span>
                 </Show>
               </span>
             </summary>

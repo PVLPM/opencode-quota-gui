@@ -436,6 +436,13 @@ describe("GUI contract guards", () => {
         accounts: [{ ...recorded, incomplete: "no" }],
       }),
     ).toBe(false);
+    // The sync marker is an optional boolean display state and nothing else.
+    expect(
+      isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, syncing: true }] }),
+    ).toBe(true);
+    expect(
+      isUsageActivitySnapshot({ ...snapshot, accounts: [{ ...recorded, syncing: "yes" }] }),
+    ).toBe(false);
     expect(
       isUsageActivitySnapshot({
         ...snapshot,

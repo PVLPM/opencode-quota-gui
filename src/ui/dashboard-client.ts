@@ -267,6 +267,9 @@ const USAGE_BOUNDARY_KINDS = [
   "identity-change",
   "uncertain",
 ] as const satisfies readonly (UsageLink & { kind: "boundary" })["boundary"][];
+const USAGE_IDENTITY_CHANGES = ["plan", "capacity"] as const satisfies readonly NonNullable<
+  (UsageLink & { kind: "boundary" })["change"]
+>[];
 const USAGE_UNATTRIBUTED_REASONS = [
   "no-activity",
   "ambiguous-account",
@@ -1277,6 +1280,13 @@ function readUsageLink(value: JsonValue, endpoint: string, detail: string): Usag
   };
   const atMs = readOptionalNumber(link.atMs, endpoint, `${detail}.atMs`);
   if (atMs !== undefined) parsed.atMs = atMs;
+  const change = readOptionalEnum(
+    link.change,
+    USAGE_IDENTITY_CHANGES,
+    endpoint,
+    `${detail}.change`,
+  );
+  if (change !== undefined) parsed.change = change;
   return parsed;
 }
 
@@ -1888,8 +1898,11 @@ function readUsageAccountActivity(
       endpoint,
       `${detail}.unavailableHarnesses`,
     ).map((harness) =>
-      readEnum(harness, USAGE_IMPORT_HARNESSES, endpoint, `${detail}.unavailableHarnesses[]`),
+      readEnum(harness, USAGE_ACTIVITY_SOURCE_IDS, endpoint, `${detail}.unavailableHarnesses[]`),
     );
+  }
+  if (entry.syncing !== undefined) {
+    parsed.syncing = readBoolean(entry.syncing, endpoint, `${detail}.syncing`);
   }
   return parsed;
 }

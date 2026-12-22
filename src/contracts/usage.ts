@@ -93,17 +93,30 @@ export interface UsagePoint {
 export type UsageBoundaryKind = "reset" | "replenished" | "identity-change" | "uncertain";
 
 /**
+ * The part of a window's identity an `identity-change` boundary changed.
+ * - `plan`: the plan reported for the window changed.
+ * - `capacity`: the window's limit or unit changed.
+ */
+export type UsageIdentityChange = "plan" | "capacity";
+
+/**
  * Relation of `points[i]` to `points[i + 1]` (same length as `points - 1`).
  * - `observed`: continuously monitored; draw a solid step.
  * - `unobserved`: comparable endpoints but monitoring was interrupted; draw a
  *   dashed neutral connector. The trajectory in between is unknown.
  * - `boundary`: incomparable endpoints; draw disconnected segments and a
- *   marker. `atMs` is present only when the provider evidence fixes the time.
+ *   marker. `atMs` is present only when the provider evidence fixes the time,
+ *   and `change` only on an `identity-change` whose part is known.
  */
 export type UsageLink =
   | { kind: "observed" }
   | { kind: "unobserved" }
-  | { kind: "boundary"; boundary: UsageBoundaryKind; atMs?: number };
+  | {
+      kind: "boundary";
+      boundary: UsageBoundaryKind;
+      atMs?: number;
+      change?: UsageIdentityChange;
+    };
 
 /** Why some or all of an interval's observed burn is not attributed. */
 export type UsageUnattributedReason =
@@ -383,11 +396,12 @@ export interface UsageAccountActivityRecorded {
    */
   models?: UsageActivityModelTotals[];
   /**
-   * An enabled harness that bills this card whose imported read failed or did
-   * not align. The total then counts only the sources that answered, and this
-   * field lets the card say so instead of falling silent.
+   * A source that bills this card but was not fully read: an enabled harness
+   * whose imported read failed or did not align, or `opencode` when the local
+   * index did not certify the card's span. The total then counts only what
+   * answered, and this field lets the card say so instead of falling silent.
    */
-  unavailableHarnesses?: UsageImportHarness[];
+  unavailableHarnesses?: UsageActivitySource[];
   /**
    * The numbers are the last known ones, recorded at this instant by an earlier
    * read: this read could not certify this card (its worker answer failed, or
@@ -396,6 +410,13 @@ export interface UsageAccountActivityRecorded {
    * certifies the card replaces them.
    */
   retainedAtMs?: number;
+  /**
+   * A global index sync that can still complete this card is pending or
+   * running: the numbers are what answered so far, and the card marks them
+   * busy instead of naming the missing source unreadable. Absent once the sync
+   * settled, whether it completed or failed.
+   */
+  syncing?: boolean;
   windows: UsageActivityWindowTotals[];
 }
 

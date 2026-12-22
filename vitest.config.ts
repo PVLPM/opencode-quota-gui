@@ -6,6 +6,7 @@ const DOM_TESTS = [
   "tests/gui.embed-app-mount.test.ts",
   "tests/gui.embed-transport.test.ts",
   "tests/gui.runway-web-dom.test.ts",
+  "tests/gui.usage-boundary-inspection.test.ts",
   "tests/gui.usage-dom.test.ts",
   "tests/gui.usage-tabs.test.ts",
   "tests/gui.model-alias-tooltip-dom.test.ts",

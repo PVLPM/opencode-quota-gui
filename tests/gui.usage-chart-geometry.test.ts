@@ -113,7 +113,17 @@ describe("usage chart geometry", () => {
     expect(joined.match(/ C /g)).toHaveLength(3);
     // The gap is still reported for inspection, never shaded or banded.
     expect(geometry.gapBands).toEqual([{ startMs: 200, endMs: 300 }]);
-    expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "reset", between: false }]);
+    expect(geometry.markers).toEqual([
+      {
+        x: 50,
+        atMs: 500,
+        boundary: "reset",
+        between: false,
+        previousRemainingPercent: 70,
+        nextRemainingPercent: 40,
+        stepIndex: 0,
+      },
+    ]);
     // A boundary starts a new path instead of drawing across the jump.
     expect(geometry.linePaths[1]).toBe("M 60.00 60.00 C 66.67 60.00 73.33 60.00 80.00 60.00");
     // One step holds all three readings, so its closing reading carries the
@@ -495,7 +505,15 @@ describe("usage chart geometry", () => {
 
     // The marker keeps the provider's own instant, unsnapped to any step.
     expect(geometry.markers).toEqual([
-      { x: geometry.xForMs(resetAtMs), atMs: resetAtMs, boundary: "reset", between: false },
+      {
+        x: geometry.xForMs(resetAtMs),
+        atMs: resetAtMs,
+        boundary: "reset",
+        between: false,
+        previousRemainingPercent: 80,
+        nextRemainingPercent: 100,
+        stepIndex: 1,
+      },
     ]);
     // The break is named by the session it followed and by the one it opened,
     // because the idle stretch between the two belongs to no step: the first
@@ -602,7 +620,9 @@ describe("usage chart geometry", () => {
 
     // Series-level conflicts mark the point even though the zero-duration
     // interval carries no `conflictAtMs` of its own.
-    expect(geometry.markers).toEqual([{ x: 50, atMs: 500, boundary: "uncertain", between: false }]);
+    expect(geometry.markers).toEqual([
+      { x: 50, atMs: 500, boundary: "uncertain", between: false, stepIndex: 0 },
+    ]);
     expect(geometry.timeSteps).toHaveLength(1);
     expect(geometry.timeSteps[0]?.kind).toBe("boundary");
     expect(geometry.timeSteps[0]?.boundary).toBe("uncertain");
@@ -655,6 +675,141 @@ describe("usage chart geometry", () => {
         expect(cubicX).toBeLessThanOrEqual((x as number) + 0.01);
       }
       previous = { x: x as number, y: y as number };
+    }
+  });
+});
+
+describe("usage chart boundary events", () => {
+  const start = Date.UTC(2026, 11, 1);
+  const at = (ms: number): number => start + ms;
+  const geometry = () =>
+    buildUsageStepGeometry({
+      axis: { startMs: at(0), endMs: at(7 * DAY_MS) },
+      plot: CHART_PLOT,
+      mode: "remaining",
+      timeZone: UTC,
+      points: [
+        point(at(10 * MINUTE_MS), at(20 * MINUTE_MS), 90),
+        point(at(30 * MINUTE_MS), at(40 * MINUTE_MS), 95),
+        point(at(50 * MINUTE_MS), at(60 * MINUTE_MS), 70),
+      ],
+      links: [
+        { kind: "boundary", boundary: "replenished" },
+        { kind: "boundary", boundary: "identity-change", change: "plan" },
+      ],
+      intervals: [],
+      grid: {
+        kind: "session",
+        lengthMs: 5 * HOUR_MS,
+        spans: [{ startMs: at(0), endMs: at(5 * HOUR_MS) }],
+      },
+    });
+
+  it("keeps each event's own evidence and groups events that share a step", () => {
+    const chart = geometry();
+    // Both events fall in the one session step, so one hover names both.
+    expect(chart.markers.map((marker) => marker.stepIndex)).toEqual([0, 0]);
+    expect(chart.markers[0]).toMatchObject({
+      boundary: "replenished",
+      between: true,
+      fromMs: at(20 * MINUTE_MS),
+      toMs: at(30 * MINUTE_MS),
+      previousRemainingPercent: 90,
+      nextRemainingPercent: 95,
+    });
+    expect(chart.markers[1]).toMatchObject({
+      boundary: "identity-change",
+      change: "plan",
+    });
+  });
+
+  it("snaps a pointer onto a boundary line from either side", () => {
+    const chart = geometry();
+    const markerX = (chart.markers[0] as { x: number }).x;
+    expect(chart.markerStepAtX(markerX, 1)).toBe(0);
+    expect(chart.markerStepAtX(markerX - 1, 8)).toBe(0);
+    expect(chart.markerStepAtX(markerX + 1, 8)).toBe(0);
+    // The reading mark is nearer past that: the dot wins, and outside the hit
+    // area the ordinary step mapping takes over.
+    const anchorX = chart.xForMs(at(60 * MINUTE_MS));
+    expect(chart.markerStepAtX(anchorX, 8)).toBeUndefined();
+    expect(chart.markerStepAtX(markerX + 40, 8)).toBeUndefined();
+  });
+});
+
+describe("usage chart inspection lookup", () => {
+  /** The former linear scan, kept as the reference the bisection must match. */
+  function linear(
+    geometry: ReturnType<typeof buildUsageStepGeometry>,
+    x: number,
+  ): number | undefined {
+    if (geometry.timeSteps.length === 0) return undefined;
+    let best = 0;
+    let bestDistance = Number.POSITIVE_INFINITY;
+    geometry.timeSteps.forEach((step, index) => {
+      const distance = Math.abs(x - geometry.xForMs(step.anchorMs));
+      if (distance < bestDistance) {
+        best = index;
+        bestDistance = distance;
+      }
+    });
+    return best;
+  }
+
+  it("matches the linear scan on varied axes, including ties and duplicate anchors", () => {
+    const at = (minutes: number): number => FIVE_HOURS_START + minutes * MINUTE_MS;
+    const geometries = [
+      // Dense reading grid with 40 marks.
+      buildUsageStepGeometry({
+        axis: FIVE_HOURS_AXIS,
+        plot: CHART_PLOT,
+        mode: "remaining",
+        timeZone: UTC,
+        points: Array.from({ length: 40 }, (_, index) =>
+          point(at(index * 2), at(index * 2), 90 - index),
+        ),
+        links: Array.from({ length: 39 }, () => ({ kind: "observed" as const })),
+        intervals: [],
+      }),
+      // Two steps share one anchor instant: the tie must keep the first.
+      buildUsageStepGeometry({
+        axis: FIVE_HOURS_AXIS,
+        plot: CHART_PLOT,
+        mode: "remaining",
+        timeZone: UTC,
+        points: [
+          point(at(0), at(100), 80),
+          point(at(50), at(100), 70),
+          point(at(200), at(200), 60),
+        ],
+        links: [{ kind: "observed" }, { kind: "observed" }],
+        intervals: [],
+      }),
+      // A single reading.
+      buildUsageStepGeometry({
+        axis: FIVE_HOURS_AXIS,
+        plot: CHART_PLOT,
+        mode: "remaining",
+        timeZone: UTC,
+        points: [point(at(30), at(30), 50)],
+        links: [],
+        intervals: [],
+      }),
+    ];
+    for (const geometry of geometries) {
+      const anchors = geometry.timeSteps.map((step) => geometry.xForMs(step.anchorMs));
+      const probes = [
+        ...anchors,
+        ...anchors.map((x) => x + 0.25),
+        ...anchors.map((x) => x - 0.25),
+        ...anchors.slice(0, -1).map((x, index) => (x + (anchors[index + 1] as number)) / 2),
+        ...anchors.slice(0, -1).map((x, index) => (x + (anchors[index + 1] as number)) / 2 + 0.1),
+        0,
+        7,
+        13.37,
+        CHART_PLOT.right,
+      ];
+      for (const x of probes) expect(geometry.stepAtX(x)).toBe(linear(geometry, x));
     }
   });
 });

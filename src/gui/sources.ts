@@ -36,9 +36,11 @@ import { isTransientProviderFailureCategory } from "../contracts/provider-failur
 import type { RangeKey } from "../contracts/ranges.js";
 import type { UsageActivitySnapshot, UsageQuery, UsageSnapshot } from "../contracts/usage.js";
 import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage-activity.js";
+import { readBillingAccountLinks } from "../lib/billing-account-links.js";
 import { createLoadConfigMeta, loadConfig } from "../lib/config.js";
 import type { QuotaProvider, QuotaProviderContext, QuotaToastEntry } from "../lib/entries.js";
 import { rawAssistantRowHasTokenUsage } from "../lib/opencode-storage.js";
+import { PLAN_KEY_PREFIX } from "../lib/quota-identity.js";
 import {
   collectQuotaDashboardProviderResults,
   type QuotaStatusLiveProbe,
@@ -420,7 +422,7 @@ function rowMeasurementEvidence(
     if (card.planLabel === undefined) continue;
     planKeyByCard.set(
       card.cardId,
-      `plan:${hashQuotaCardIdentity(card.providerId, card.planLabel)}`,
+      `${PLAN_KEY_PREFIX}${hashQuotaCardIdentity(card.providerId, card.planLabel)}`,
     );
   }
 
@@ -965,6 +967,9 @@ export function createDashboardReadSource(
     now,
     timeZone,
     latestQuotaCards: () => lastQuotaSnapshot?.providers.cards,
+    // A proven billing-account relation outlives a restart and a failed read,
+    // so Usage names one account even before the first quota cycle.
+    presentationLinks: async () => readBillingAccountLinks(),
   });
 
   async function usage(input: UsageQuery): Promise<UsageSnapshot> {

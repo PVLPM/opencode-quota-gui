@@ -18,7 +18,8 @@ function UsageLegend(): JSX.Element {
       <p>
         Dots mark each step's latest reading — one per five-hour session, week or month on a long
         window — the tooltip names a monitoring gap, amber dashes project runway, green marks a
-        reset.
+        reset, and a neutral mark is a break in the series: a changed identity, a replenished
+        allowance or an uncertain boundary.
       </p>
     </footer>
   );

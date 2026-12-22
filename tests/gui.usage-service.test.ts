@@ -130,7 +130,12 @@ function card(
 function record(
   db: UsageStore,
   atMs: number,
-  items: readonly { series: UsageSeriesMetadata; remaining: number; resetAtMs?: number }[],
+  items: readonly {
+    series: UsageSeriesMetadata;
+    remaining: number;
+    resetAtMs?: number;
+    capacityKey?: string;
+  }[],
   interruptions: UsageCycleInterruption[] = [],
 ): void {
   const cards = new Map(
@@ -144,6 +149,7 @@ function record(
     remainingPercent: item.remaining,
     measuredAtMs: atMs,
     ...(item.resetAtMs !== undefined ? { resetAtMs: item.resetAtMs } : {}),
+    ...(item.capacityKey !== undefined ? { capacityKey: item.capacityKey } : {}),
   }));
   db.recordCycle({
     collectorRunId: `run-${runSequence}`,
@@ -1295,5 +1301,81 @@ describe("usage snapshot: labels", () => {
       planLabel: "Live Plan",
     });
     expect(live.accounts[0]?.windows[0]?.label).toBe("5h live");
+  });
+});
+
+describe("usage snapshot: a plan last observed before a finite range", () => {
+  const A = "limit:100:requests|plan:a";
+  const B = "limit:100:requests|plan:b";
+  const NONE = "limit:100:requests";
+  /** A day and four hours after the first reading: 24h starts at `at(240)`. */
+  const now = at(24 * 60 + 240);
+  const poll = series("openai:aaaaaa", "window:five_hour|quota:percent", {
+    providerId: "openai",
+    providerLabel: "OpenAI",
+  });
+
+  async function window24h(db: UsageStore) {
+    const snapshot = await build(db, { now: () => now }).usage({ range: "24h" });
+    return snapshot.accounts[0]?.windows[0];
+  }
+
+  it.each([
+    ["on the run before the range", [[0, 90, A]]],
+    [
+      "further back than the run before the range",
+      [
+        [0, 95, A],
+        [10, 90, NONE],
+      ],
+    ],
+  ] as const)("marks the change when the old plan is %s", async (_name, earlier) => {
+    const db = await store();
+    for (const [minute, remaining, capacityKey] of earlier) {
+      record(db, at(minute), [{ series: poll, remaining, capacityKey }]);
+    }
+    record(db, at(300), [{ series: poll, remaining: 80, capacityKey: NONE }]);
+    record(db, at(310), [{ series: poll, remaining: 50, capacityKey: B }]);
+
+    const window = await window24h(db);
+
+    expect(window?.links).toEqual([
+      { kind: "boundary", boundary: "identity-change", change: "plan" },
+    ]);
+    expect(window?.points.map((point) => point.remainingPercent)).toEqual([80, 50]);
+    expect(window?.axis).toEqual({ startMs: at(240), endMs: now });
+    expect(window?.totals.observedBurnPercentPoints).toBe(0);
+  });
+
+  it("does the same on a merged window without comparing the run before the range", async () => {
+    const db = await store();
+    const imported = series("codex-import:bbbbbb", "window:five_hour|quota:percent", {
+      providerId: "codex-import",
+      providerLabel: "OpenAI Codex (imported)",
+      source: "codex-import",
+    });
+    record(db, at(0), [{ series: poll, remaining: 90, capacityKey: A }]);
+    record(db, at(20), [{ series: poll, remaining: 90, capacityKey: A }]);
+    // One imported run spanning the range start and disagreeing with the poll
+    // run that ended before it.
+    record(db, at(10), [{ series: imported, remaining: 85 }]);
+    record(db, at(250), [{ series: imported, remaining: 85 }]);
+    record(db, at(300), [{ series: poll, remaining: 80, capacityKey: NONE }]);
+    record(db, at(310), [{ series: poll, remaining: 50, capacityKey: B }]);
+
+    const window = await window24h(db);
+
+    expect(window?.points.map((point) => [point.source, point.remainingPercent])).toEqual([
+      ["codex-import", 85],
+      ["opencode-poll", 80],
+      ["opencode-poll", 50],
+    ]);
+    expect(window?.links.at(-1)).toEqual({
+      kind: "boundary",
+      boundary: "identity-change",
+      change: "plan",
+    });
+    expect(window?.conflicts).toBeUndefined();
+    expect(window?.totals.observedBurnPercentPoints).toBe(5);
   });
 });

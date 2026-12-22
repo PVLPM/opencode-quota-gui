@@ -122,8 +122,12 @@ function summarize(snapshot: UsageActivitySnapshot): UsageActivitySnapshot {
   return {
     ...snapshot,
     accounts: snapshot.accounts.map((entry): UsageAccountActivity => {
-      if (entry.state !== "recorded" || entry.windows.length === 0) return entry;
-      return { ...entry, windows: entry.windows.map(windowTotals) };
+      if (entry.state !== "recorded") return entry;
+      // A running sync is a display state of this answer: the file keeps the
+      // numbers, never the busy marker.
+      const { syncing: _syncing, ...known } = entry;
+      if (known.windows.length === 0) return known;
+      return { ...known, windows: known.windows.map(windowTotals) };
     }),
   };
 }

@@ -2837,6 +2837,26 @@
   overflow-wrap: anywhere;
 }
 
+/* The auto-resume help's provider marks: one wrapped line under the sentence. */
+.qg-provider-logos {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  margin-top: 2px;
+}
+
+.qg-provider-logos__item {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 4px;
+}
+
+.qg-provider-logos__item:focus-visible {
+  outline: 1px solid var(--qg-accent-border);
+  outline-offset: 2px;
+}
+
 .qg-field__error {
   min-width: 0;
   color: var(--qg-danger);
@@ -3969,6 +3989,14 @@
   display: inline-flex;
   gap: 3px;
   padding: 0;
+  /* It is a chip, not a row: no divider above it (the footprint stays) ... */
+  border-top-color: transparent;
+}
+
+/* ... and no hover surface. Same specificity as `.qg-row:hover`, declared later. */
+.qg-usage-window__badge:hover,
+.qg-usage-window__badge:focus-within {
+  background: none;
 }
 
 /* The right side of the header, one atom per number. An atom is never broken,
@@ -4156,6 +4184,44 @@
   margin: 2px 0 0;
   color: var(--qg-text-muted);
   font-size: 10px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Boundary events at the inspected spot: one compact block each, the kind and
+   its time on one line and the evidence under it. They stack instead of
+   replacing each other, so several events never hide behind one tooltip. */
+.qg-usage-tooltip__events {
+  display: grid;
+  gap: 3px;
+  margin-top: 4px;
+}
+
+.qg-usage-tooltip__event {
+  display: grid;
+  gap: 1px;
+  padding-top: 3px;
+  border-top: 1px solid var(--qg-border);
+}
+
+.qg-usage-tooltip__event-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 2px 12px;
+}
+
+.qg-usage-tooltip__event-title {
+  color: var(--qg-text);
+  font-weight: var(--font-weight-medium);
+}
+
+/* The tooltip is narrow on a phone and clips its overflow: the time wraps
+   instead of being cut at 244 px and below. */
+.qg-usage-tooltip__event-time {
+  color: var(--qg-text-muted);
+  font-variant-numeric: tabular-nums;
   white-space: normal;
   overflow-wrap: anywhere;
 }
