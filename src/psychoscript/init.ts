@@ -23,14 +23,14 @@
  * that speaks another bridge protocol each draw their own notice instead.
  *
  * The embeds are kept as a list, because a window can show more than one: the
- * panel's, and the settings dialog's later. What the data layer reports is
- * fanned out to every one of them, so a second host never has to duplicate the
- * subscriptions.
+ * panel's, and the settings dialog's. What the data layer reports is fanned out
+ * to every one of them, so a second host never has to duplicate the
+ * subscriptions; a dismissed dialog leaves the list with its host released.
  */
 import { createGuiData } from "./data/index.js";
 import { createEmbedHost, type EmbedHost, embedReports } from "./embed/host.js";
 import { registerContributions } from "./ui/contributions.js";
-import { createSurface, type Surface } from "./ui/surface.js";
+import { createSurface, DASHBOARD_DIALOG_ID, type Surface } from "./ui/surface.js";
 
 const plugin: PluginLibrary = require("@opencode/plugin");
 
@@ -68,29 +68,60 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   const log = ctx.GetService("Console");
 
   // Every embedded dashboard this window shows; the panel has one, and the
-  // settings dialog adds its own later. It is not created here beyond the
-  // panel's: `id()` starts an embed on the first frame that asks, so a window
-  // whose panel never opens never builds a web surface.
+  // settings dialog adds its own on first open. The list is what the data
+  // layer's reports fan out over, so a host is added before it can be drawn
+  // and removed the moment it is released.
   const embeds: EmbedHost[] = [];
   const embedService = absent(() => ctx.GetService("Embeds"));
-  if (embedService !== undefined) {
-    embeds.push(
-      createEmbedHost({
-        embeds: embedService,
-        request: (rpcId, method, input, options) =>
-          ctx.GetService("Server").RpcAsync(rpcId, method, input, options),
-        connectedNow: () => data.connected(),
-        copy: (text) => {
-          system.CopyText(text);
-        },
-        warn: (message) => {
-          log.Warn(message);
-        },
-        // Late-bound for the same reason the data layer's redraw is: the host
-        // is created before the surface it asks for frames from.
-        fire: () => surface?.fire(),
-      }),
-    );
+
+  /** One embedded dashboard over the window's services, or nothing without an engine. */
+  function createDashboardEmbed(): EmbedHost | undefined {
+    if (embedService === undefined) return undefined;
+    return createEmbedHost({
+      embeds: embedService,
+      request: (rpcId, method, input, options) =>
+        ctx.GetService("Server").RpcAsync(rpcId, method, input, options),
+      connectedNow: () => data.connected(),
+      copy: (text) => {
+        system.CopyText(text);
+      },
+      warn: (message) => {
+        log.Warn(message);
+      },
+      // Late-bound for the same reason the data layer's redraw is: the host
+      // is created before the surface it asks for frames from.
+      fire: () => surface?.fire(),
+    });
+  }
+
+  const panelEmbed = createDashboardEmbed();
+  if (panelEmbed !== undefined) embeds.push(panelEmbed);
+
+  /**
+   * The settings dialog's own dashboard, created on its first open.
+   *
+   * A second embed rather than the panel's: the host mounts each surface's own
+   * embed, and the dialog is not the panel's region. It joins the fan-out list
+   * while it lives and leaves it on dismiss, so no report reaches a released
+   * host and a second open starts from a fresh page.
+   */
+  let dialogEmbed: EmbedHost | undefined;
+
+  function dashboardDialogEmbed(): EmbedHost | undefined {
+    if (dialogEmbed !== undefined) return dialogEmbed;
+    dialogEmbed = createDashboardEmbed();
+    if (dialogEmbed !== undefined) embeds.push(dialogEmbed);
+    return dialogEmbed;
+  }
+
+  /** Releases the dialog's host: its embed closes and nothing reports to it after. */
+  function closeDashboardDialog(): void {
+    const host = dialogEmbed;
+    if (host === undefined) return;
+    dialogEmbed = undefined;
+    const at = embeds.indexOf(host);
+    if (at !== -1) embeds.splice(at, 1);
+    host.dispose();
   }
 
   surface = createSurface({
@@ -106,7 +137,14 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
       log.Warn(message);
     },
     signal,
-    embed: embeds[0],
+    embed: panelEmbed,
+    // The dialog draws its own embed; this only navigates it and opens it. The
+    // default route is the panel's home, which is where the narrow notice sends
+    // a reader who asked for the dashboard.
+    openDashboardDialog: (path = "/quota") => {
+      dashboardDialogEmbed()?.navigate(path);
+      ctx.GetService("Dialog").Open(DASHBOARD_DIALOG_ID);
+    },
   });
 
   // The page is not drawn by the window's tokens: it reads through the bridge, so
@@ -124,7 +162,10 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
   // The cache observer is the layer's own runtime, so the contributions take it
   // as an argument: no host service answers the same question, and the pill
   // that draws it must read the one runtime the events were delivered to.
-  registerContributions(ctx, surface, data.cacheObserver.runtime);
+  registerContributions(ctx, surface, data.cacheObserver.runtime, {
+    embed: () => dashboardDialogEmbed(),
+    close: () => closeDashboardDialog(),
+  });
 
   // The window's half is going away; the event stream, the held viewers and the
   // notification policy stop with it rather than outliving the interface.

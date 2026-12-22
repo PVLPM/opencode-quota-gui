@@ -1,7 +1,7 @@
 /**
- * The dashboard panel: the embedded 1.4.0 dashboard in the session side region.
+ * The embedded 1.4.0 dashboard, as the panel and the settings dialog draw it.
  *
- * The page carries its own navigation, ranges and views, so the panel hands it
+ * The page carries its own navigation, ranges and views, so a surface hands it
  * the whole region and draws nothing beside it. The embed's lifecycle is
  * `../embed/host.ts`; this module only asks it for an id and draws what it has.
  *
@@ -11,7 +11,8 @@
  * narrow for the host to mount a panel embed says so and offers the dialog
  * instead (when the settings dialog exists).
  */
-import { MESSAGE, NOTE, PANEL_BODY, TITLE } from "./design.js";
+import type { EmbedHost } from "../embed/host.js";
+import { EMBED_FRAME, MESSAGE, NOTE, PANEL_BODY, TITLE } from "./design.js";
 import type { Surface } from "./surface.js";
 
 const ui: UiLibrary = require("@opencode/ui");
@@ -30,6 +31,12 @@ interface NoticeAction {
   readonly run: UiHandler;
 }
 
+/** The page itself: the region, with no frame of its own around it. */
+function page(node: UiNode): UiNode {
+  return ui.col(EMBED_FRAME, { key: EMBED_PANEL }, [node]);
+}
+
+/** The loader and the notices: the padded body, so their words are not on the edge. */
 function frame(node: UiNode): UiNode {
   return ui.col(PANEL_BODY, { key: EMBED_PANEL }, [node]);
 }
@@ -38,7 +45,7 @@ function loader(): UiNode {
   return frame(ui.loader({ key: "embed", role: "status", label: "Opening the dashboard…" }));
 }
 
-/** The panel's whole body when the page cannot be drawn: title, sentence, button. */
+/** The whole body when the page cannot be drawn: title, sentence, button. */
 function notice(title: string, sentence: string, action: NoticeAction | undefined): UiNode {
   return frame(
     ui.col(MESSAGE, [
@@ -60,31 +67,19 @@ function notice(title: string, sentence: string, action: NoticeAction | undefine
 }
 
 /**
- * The embedded 1.4.0 dashboard, or what stands in for it.
+ * The embedded dashboard's body, as the panel and the settings dialog draw it.
  *
- * `id()` starts the host's attempt when the panel is drawn and none runs, so
- * this render is also the one that lets a closed or failed page come back.
+ * `label` names the page to a screen reader: the panel and the dialog are two
+ * surfaces over the same page. A narrow window is the panel's own problem and
+ * not this function's: the host mounts a dialog embed at any window width
+ * (`embeds/poll.rs:62-63` at v2.6.6), so the dialog never draws that notice.
  */
-export function renderPanel(surface: Surface, view: View, _props: PanelProps): UiNode {
-  if (surface.layout.Narrow()) {
-    // The host never mounts a panel embed in a narrow window
-    // (`embeds/poll.rs:69` at v2.6.6), so the notice is the only honest body.
-    const open = surface.openDashboardDialog;
-    return notice(
-      "Dashboard needs more room",
-      "Open it in a dialog, or widen the window.",
-      open === undefined
-        ? undefined
-        : {
-            label: "Open dashboard",
-            run: view.Handler(() => {
-              open();
-            }),
-          },
-    );
-  }
-
-  const embed = surface.embed;
+export function renderEmbedBody(
+  surface: Surface,
+  view: View,
+  embed: EmbedHost | undefined,
+  label: string,
+): UiNode {
   if (embed === undefined) {
     return notice("Dashboard unavailable", "OpenCode's browser engine is not available here.", {
       label: "Retry",
@@ -96,10 +91,10 @@ export function renderPanel(surface: Surface, view: View, _props: PanelProps): U
 
   const id = embed.id();
   if (id !== undefined) {
-    return frame(
+    return page(
       ui.embed({
         embed: id,
-        label: "Quota & Usage dashboard",
+        label,
         grow: 1,
         w: "full",
         h: "full",
@@ -135,4 +130,32 @@ export function renderPanel(surface: Surface, view: View, _props: PanelProps): U
     );
   }
   return notice("Dashboard could not be loaded", "The plugin's server did not answer.", retry);
+}
+
+/**
+ * The dashboard panel, or what stands in for it.
+ *
+ * `id()` starts the host's attempt when the panel is drawn and none runs, so
+ * this render is also the one that lets a closed or failed page come back.
+ */
+export function renderPanel(surface: Surface, view: View, _props: PanelProps): UiNode {
+  if (surface.layout.Narrow()) {
+    // The host never mounts a panel embed in a narrow window
+    // (`embeds/poll.rs:69` at v2.6.6), so the notice is the only honest body.
+    const open = surface.openDashboardDialog;
+    return notice(
+      "Dashboard needs more room",
+      "Open it in a dialog, or widen the window.",
+      open === undefined
+        ? undefined
+        : {
+            label: "Open dashboard",
+            run: view.Handler(() => {
+              open();
+            }),
+          },
+    );
+  }
+
+  return renderEmbedBody(surface, view, surface.embed, "Quota & Usage dashboard");
 }

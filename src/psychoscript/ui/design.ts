@@ -192,31 +192,24 @@ export const PREVIEW_BAR_REST: UiBoxProps = Object.freeze<UiBoxProps>({
 
 /* Panel --------------------------------------------------------------------- */
 
-/** The panel body: it scrolls, and it is the one scrolling column in the pane. */
+/**
+ * The frame around the embedded page: no padding, gap or scroll.
+ *
+ * The page is a whole document with its own layout, so a padded frame around it
+ * is a visible gutter and a second padding. 1.4.0's panel drew it edge to edge,
+ * and the frame only has to give it the region.
+ */
+export const EMBED_FRAME: UiBoxProps = Object.freeze<UiBoxProps>({
+  grow: 1,
+  minW: 0,
+  minH: 0,
+});
+
+/** The padded body the panel's loader and notices draw in. */
 export const PANEL_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 10,
   pad: 10,
   grow: 1,
-  scrollY: true,
-});
-
-/** A titled section inside a settings page. */
-export const SECTION: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 6,
-});
-
-/** A section stack: the page's own rhythm between two blocks. */
-export const STACK: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 12,
-});
-
-/** One row line: a settings control, or the file's own summary. */
-export const LINE: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 8,
-  align: "center",
-  pad: 4,
-  radius: 5,
-  minH: 26,
 });
 
 /** A message the page shows instead of a blank body. */

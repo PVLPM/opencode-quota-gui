@@ -1,16 +1,15 @@
 /**
- * The composer pill and the settings page, rendered without a DOM.
+ * The composer pill, rendered without a DOM.
  *
  * A Psychoscript render is a tree of host nodes, so a render is testable with a
  * fake `@opencode/ui` standing in for the host: the modules take that library
  * once, through a bare `require`, which this file provides before importing
  * them. Nothing here mounts, measures or times anything.
  *
- * The regressions pinned. The settings page's search reveals a row: the host
- * scrolls to the `ui.settingsRow` whose id equals the entry's, so an entry no
- * row carries lands on nothing, and no other surface draws those ids. And the
- * pill asks the host to call it again when the surface redraws: without
- * `Contribution.Refresh` the capsule keeps what it first drew.
+ * The regression pinned: the pill asks the host to call it again when the
+ * surface redraws: without `Contribution.Refresh` the capsule keeps what it
+ * first drew. The settings page's own render lives in
+ * `psychoscript.ui-settings.test.ts`.
  */
 import Module from "node:module";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -145,10 +144,7 @@ function installHostLibrary(): () => void {
 }
 
 let restoreHostLibrary: () => void;
-let renderPanel: typeof import("../src/psychoscript/ui/panel.js").renderPanel;
 let registerContributions: typeof import("../src/psychoscript/ui/contributions.js").registerContributions;
-let renderSettingsPage: typeof import("../src/psychoscript/ui/settings-page.js").renderSettingsPage;
-let settingsEntries: typeof import("../src/psychoscript/ui/settings-page.js").SETTINGS_ENTRIES;
 
 beforeAll(async () => {
   // The window's build literal, as the Psychoscript Vite build substitutes it.
@@ -156,11 +152,7 @@ beforeAll(async () => {
   vi.stubGlobal("__OPENCODE_QUOTA_BUILD_IDENTITY__", { version: "1.5.0", build: "a1b2c3d4e5f6" });
   // The renderers take the host library once, at module scope.
   restoreHostLibrary = installHostLibrary();
-  ({ renderPanel } = await import("../src/psychoscript/ui/panel.js"));
   ({ registerContributions } = await import("../src/psychoscript/ui/contributions.js"));
-  ({ renderSettingsPage, SETTINGS_ENTRIES: settingsEntries } = await import(
-    "../src/psychoscript/ui/settings-page.js"
-  ));
 });
 
 afterAll(() => {
@@ -304,18 +296,6 @@ function isNode(value: unknown): value is FakeNode {
   );
 }
 
-/** Every node of one kind in a tree, in draw order. */
-function nodesOf(node: unknown, kind: string, found: FakeNode[] = []): FakeNode[] {
-  if (Array.isArray(node)) {
-    for (const child of node) nodesOf(child, kind, found);
-    return found;
-  }
-  if (!isNode(node)) return found;
-  if (node.kind === kind) found.push(node);
-  for (const arg of node.args) nodesOf(arg, kind, found);
-  return found;
-}
-
 /** Every pressable node of a tree, with the props it would fire. */
 function pressablesOf(node: unknown, found: FakeNode[] = []): FakeNode[] {
   if (Array.isArray(node)) {
@@ -335,16 +315,6 @@ function pressablesOf(node: unknown, found: FakeNode[] = []): FakeNode[] {
   for (const arg of node.args) pressablesOf(arg, found);
   return found;
 }
-
-/** The props an `ui.embed` was drawn with. */
-const PANEL_PROPS = {
-  sessionId: "ses_1",
-  directory: "/workspace",
-  active: true,
-  placement: "side",
-  width: 520,
-  height: 720,
-};
 
 /* The composer pill --------------------------------------------------------- */
 
@@ -395,6 +365,13 @@ function observedCall(now: number, ratio: number): CacheObserverClassification {
   };
 }
 
+/** The settings dialog's host, as the window entry hands it to the contributions. */
+function createDashboardDialogStub(): Parameters<
+  typeof import("../src/psychoscript/ui/contributions.js").registerContributions
+>[3] {
+  return { embed: () => undefined, close: () => undefined };
+}
+
 /**
  * The window a contribution registers on.
  *
@@ -438,6 +415,7 @@ function createContributionHost() {
     AddSlot: () => handle("slot"),
     AddPanel: () => handle("panel"),
     AddSettingsPage: () => handle("settings-page"),
+    AddDialog: () => handle("dialog"),
     AddCommand: () => handle("command"),
     AddMenuItem(spec: (typeof menuItems)[number]) {
       menuItems.push(spec);
@@ -453,7 +431,12 @@ describe("the composer pill", () => {
   it("draws v1.4.0's unknown state before any observation, never a placeholder number", async () => {
     const harness = createHarness();
     const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
+    registerContributions(
+      host.ctx as never,
+      harness.surface,
+      createCacheObserverStub(),
+      createDashboardDialogStub(),
+    );
 
     // Nothing has answered: the one history read is in flight, as v1.4.0 showed
     // it, and the pill is drawn the whole time (it has no hidden state).
@@ -478,6 +461,7 @@ describe("the composer pill", () => {
       host.ctx as never,
       harness.surface,
       createCacheObserverStub({ observed: observedCall(now, 0.987) }),
+      createDashboardDialogStub(),
     );
 
     expect(host.pills[0].show(pillProps())).toEqual({
@@ -504,6 +488,7 @@ describe("the composer pill", () => {
           cacheRoute: { providerID: "anthropic", id: "claude-sonnet" },
         },
       }),
+      createDashboardDialogStub(),
     );
 
     expect(host.pills[0].show(pillProps())).toMatchObject({
@@ -515,7 +500,12 @@ describe("the composer pill", () => {
   it("asks the host to call it again when the surface redraws", async () => {
     const harness = createHarness();
     const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
+    registerContributions(
+      host.ctx as never,
+      harness.surface,
+      createCacheObserverStub(),
+      createDashboardDialogStub(),
+    );
     expect(host.refreshes).toEqual([]);
 
     // A settle asks for a frame, and the redraw is the one signal the pill can
@@ -529,7 +519,12 @@ describe("the composer pill", () => {
   it("opens the session a popover row is pressed on, in the panel", () => {
     const harness = createHarness();
     const host = createContributionHost();
-    registerContributions(host.ctx as never, harness.surface, createCacheObserverStub());
+    registerContributions(
+      host.ctx as never,
+      harness.surface,
+      createCacheObserverStub(),
+      createDashboardDialogStub(),
+    );
 
     const menu = host.pills[0].renderMenu?.(harness.view, pillProps("ses_other"));
     const row = pressablesOf(menu).find(
@@ -542,85 +537,5 @@ describe("the composer pill", () => {
     // (`src/psychoscript/ui/surface.ts:355-363`).
     expect(harness.openedTabs()).toEqual([{ sessionId: "ses_other", focus: true }]);
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
-  });
-});
-
-/* Settings search ----------------------------------------------------------- */
-
-describe("the settings page's search entries", () => {
-  /** Renders the page twice: once to ask for the reads, once with the answers. */
-  async function render(harness: ReturnType<typeof createHarness>) {
-    renderSettingsPage(harness.surface, harness.view);
-    await harness.settleReads();
-    renderSettingsPage(harness.surface, harness.view);
-    return new Set(hostUi.recordedSettingsRowIds());
-  }
-
-  function expectEveryEntryRevealed(rendered: Set<string>) {
-    for (const entry of settingsEntries) {
-      expect(rendered, `settings search entry "${entry.title}" (${entry.id})`).toContain(entry.id);
-    }
-  }
-
-  it("gives every entry an id some settingsRow carries", async () => {
-    expectEveryEntryRevealed(await render(createHarness()));
-  });
-
-  it("still carries the visibility entry when no provider card is listed", async () => {
-    const harness = createHarness({
-      quota: {
-        providers: { cards: [], enabledProviders: "auto", polledAtMs: POLLED_AT_MS },
-      },
-    });
-    expectEveryEntryRevealed(await render(harness));
-  });
-
-  it("draws none of those rows itself, so the page owns every id", async () => {
-    // Visibility and display lived on the settings page and nowhere else in
-    // 1.4.0 (`74e8fcfd:src/ui/views/settings.tsx:361-410`); the panel draws the
-    // embedded dashboard now, and none of its rows carries a settings id.
-    const harness = createHarness();
-    renderPanel(harness.surface, harness.view, PANEL_PROPS);
-    await harness.settleReads();
-    expect(hostUi.recordedSettingsRowIds()).toEqual([]);
-
-    // The page draws every entry's row, and no row is drawn twice.
-    const rendered = new Set<string>();
-    renderSettingsPage(harness.surface, harness.view);
-    await harness.settleReads();
-    renderSettingsPage(harness.surface, harness.view);
-    for (const id of hostUi.recordedSettingsRowIds()) {
-      expect(rendered.has(id), `row ${id} drawn twice`).toBe(false);
-      rendered.add(id);
-    }
-    expectEveryEntryRevealed(rendered);
-  });
-
-  it("says why the provider list is empty, failed and empty being different facts", async () => {
-    /** Every `ui.settingsRow` description in a tree: what a row tells a reader. */
-    const rowDescriptions = (tree: unknown): string[] =>
-      nodesOf(tree, "settingsRow").map(
-        (row) => (row.args[0] as { description?: string }).description ?? "",
-      );
-
-    const failed = createHarness({ failing: ["quota"] });
-    renderSettingsPage(failed.surface, failed.view);
-    await failed.settleReads();
-    // The quota read never answered: the list cannot know which cards exist.
-    expect(rowDescriptions(renderSettingsPage(failed.surface, failed.view))).toContain(
-      "The quota read failed, so no provider card can be listed.",
-    );
-
-    const empty = createHarness({
-      quota: {
-        providers: { cards: [], enabledProviders: "auto", polledAtMs: POLLED_AT_MS },
-      },
-    });
-    renderSettingsPage(empty.surface, empty.view);
-    await empty.settleReads();
-    const descriptions = rowDescriptions(renderSettingsPage(empty.surface, empty.view));
-    // A provider list that really is empty says so, and does not blame the read.
-    expect(descriptions).toContain("No provider card to show or hide yet.");
-    expect(descriptions).not.toContain("The quota read failed, so no provider card can be listed.");
   });
 });

@@ -1,5 +1,5 @@
 /**
- * The seven contributions, registered in one place.
+ * The window's contributions, registered in one place.
  *
  * Their placements are the ones the dashboard has always had, so a window
  * upgraded from the old bundle finds the strip where it was, the panel on the
@@ -10,23 +10,40 @@
  *
  * The cache observer is an argument rather than a service: it is the window's
  * own runtime (`GuiData.cacheObserver`), created by the setup that creates the
- * surface, and no host service answers the same question.
+ * surface, and no host service answers the same question. The settings dialog's
+ * embedded dashboard is one too: the window entry owns its lifetime, because it
+ * is the list every data-layer report is fanned out over (`../init.ts`).
  */
 import type { CacheObserverRuntime } from "../../shared/cache-observer-runtime.js";
+import type { EmbedHost } from "../embed/host.js";
 import { CACHE_PILL_ID, CACHE_PILL_ORDER, createCachePill } from "./cache-pill.js";
-import { renderPanel } from "./panel.js";
+import { renderEmbedBody, renderPanel } from "./panel.js";
 import { renderSessionHeader } from "./session-header.js";
 import { renderSettingsPage, SETTINGS_ENTRIES } from "./settings-page.js";
-import { PANEL_ID, SETTINGS_PAGE_ID, type Surface } from "./surface.js";
+import { DASHBOARD_DIALOG_ID, PANEL_ID, SETTINGS_PAGE_ID, type Surface } from "./surface.js";
 
 /** The palette category both the command and its menu row live under. */
 const COMMAND_ID = "open-dashboard";
 const SLOT_ID = "session-quota";
 
+/**
+ * The settings dialog's embedded dashboard, owned by the window entry.
+ *
+ * The entry keeps the host list every report is fanned out over, so the dialog
+ * asks it for the host instead of holding one of its own.
+ */
+export interface DashboardDialog {
+  /** The dialog's host, created on first open; absent without an `Embeds` service. */
+  embed(): EmbedHost | undefined;
+  /** Releases the host when the dialog is dismissed. */
+  close(): void;
+}
+
 export function registerContributions(
   ctx: WindowContext,
   surface: Surface,
   cacheObserver: CacheObserverRuntime,
+  dashboardDialog: DashboardDialog,
 ): void {
   // 6. The composer pill: v1.4.0's cache observation, read from the window's own
   // runtime (`src/psychoscript/ui/cache-pill.ts`). Its rows open sessions, so
@@ -108,7 +125,23 @@ export function registerContributions(
     render: (view) => renderSettingsPage(surface, view),
   });
 
-  // 4. The palette command and its keybind-free row in Settings › Shortcuts.
+  // 4. The settings dialog: 1.4.0's full settings view as an embed, the row's
+  // button and the panel's narrow notice open it. A dialog embed is mounted at
+  // any window width (`embeds/poll.rs:62-63` at v2.6.6), so unlike the panel it
+  // draws no narrow notice. Its host is the window entry's, created on the
+  // first open and released here on a dismiss.
+  ctx.AddDialog({
+    id: DASHBOARD_DIALOG_ID,
+    title: "Quota & Usage",
+    size: "x-large",
+    render: (view) =>
+      renderEmbedBody(surface, view, dashboardDialog.embed(), "Quota & Usage settings"),
+    onDismiss: () => {
+      dashboardDialog.close();
+    },
+  });
+
+  // 5. The palette command and its keybind-free row in Settings › Shortcuts.
   ctx.AddCommand({
     id: COMMAND_ID,
     title: "Open dashboard panel",
@@ -121,7 +154,7 @@ export function registerContributions(
     },
   });
 
-  // 5. The session's panel menu: the same action, in the session's own region.
+  // 6. The session's panel menu: the same action, in the session's own region.
   // 1.4.0's row ran `openDashboardPanel(ctx)` with no session — the routed one,
   // else the first listed one — and navigated nowhere
   // (`74e8fcfd:src/native/gui.tsx:240-246`). The session the host hands the row

@@ -1,18 +1,13 @@
 /**
- * The window's view state and its reads.
+ * The window's reads.
  *
- * Two rules shape this module. Reads are invalidation-driven, never polled: a
- * read starts when the topics it covers moved since the last one, its coverage
- * keeps everything a frame asked for (so a frame can never make the next one ask
- * again), and a settle asks the window to draw again instead of a timer asking
- * the server again. And the state a view keeps — the outcome of the last write,
- * and the revision that carries it to a memo — lives here, in the setup closure
- * that outlives every mount, so closing and reopening the panel shows the same
- * view instead of a fresh one.
+ * Reads are invalidation-driven, never polled: a read starts when the topics it
+ * covers moved since the last one, its coverage keeps everything a frame asked
+ * for (so a frame can never make the next one ask again), and a settle asks the
+ * window to draw again instead of a timer asking the server again.
  */
 import type {
   DashboardHealth,
-  JsonValue,
   QuotaSnapshot,
   SettingsSnapshot,
 } from "../../contracts/dashboard.js";
@@ -304,31 +299,6 @@ function createTopicRead<Result>(options: TopicReadOptions<Result>): TopicRead<R
   };
 }
 
-/** The outcome of the last settings or visibility write. */
-interface WriteState {
-  status: "idle" | "saving" | "failed";
-  message?: string;
-}
-
-/** Everything a view keeps between two mounts, for the window's lifetime. */
-export interface ViewState {
-  write: WriteState;
-  /**
-   * Bumped by every change to this state. A memo rebuilds only when its version
-   * string changes, and a read's version says nothing about a write failing
-   * twice with a different message, so this is the one part of a version that
-   * covers what the view itself changed.
-   */
-  revision: number;
-}
-
-export function createViewState(): ViewState {
-  return {
-    write: { status: "idle" },
-    revision: 0,
-  };
-}
-
 /** The window's reads, one per unit a view draws. */
 export interface SurfaceReads {
   /** The server's health answer: the build/contract diagnostic the page reports. */
@@ -384,6 +354,3 @@ export function createSurfaceReads(data: GuiData, fire: () => void): SurfaceRead
     }),
   };
 }
-
-/** One settings patch, as the RPC takes it. */
-export type SettingsPatch = Record<string, JsonValue>;

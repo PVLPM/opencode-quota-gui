@@ -1,10 +1,10 @@
 /**
  * The one object the window's contributions share.
  *
- * It owns the data layer's lifetime, the view state that outlives a mount, and
- * the side effects a view asks for: a settings write and revealing the panel.
- * Renders receive it and stay pure — nothing in a render reads a service or
- * starts a read on its own. The one service they reach through it is the
+ * It owns the data layer's lifetime and the side effects a view asks for:
+ * revealing the panel, opening the settings dialog and opening a session's
+ * page. Renders receive it and stay pure — nothing in a render reads a service
+ * or starts a read on its own. The one service they reach through it is the
  * window's zone offset, and only as the fallback for a payload that carries no
  * offset table of its own.
  */
@@ -12,20 +12,15 @@ import type { UtcOffsetSpan } from "../../contracts/dashboard.js";
 import { offsetFromSpans, type ZoneOffset } from "../../shared/date-format.js";
 import type { GuiData } from "../data/index.js";
 import type { EmbedHost } from "../embed/host.js";
-import {
-  createSurfaceReads,
-  createViewState,
-  type SettingsPatch,
-  type SurfaceReads,
-  type ViewState,
-} from "./state.js";
+import { createSurfaceReads, type SurfaceReads } from "./state.js";
 
 /** The panel's id: `Layout.OpenPanel` takes this one as the plugin's own. */
 export const PANEL_ID = "dashboard";
 /** The settings page's id: `Layout.OpenSettings` and the panel both open it. */
 export const SETTINGS_PAGE_ID = "opencode-quota-gui";
+/** The settings dialog's id within the plugin, opened with `Dialog.Open`. */
+export const DASHBOARD_DIALOG_ID = "dashboard";
 
-const WRITE_FAILED = "The settings file did not accept the change.";
 const ZONE_MISSING =
   "A dated payload carried no zone offsets, so its dates are drawn in this window's own zone. That server predates the field.";
 
@@ -47,7 +42,6 @@ const SYSTEM_CLOCK: SurfaceClock = {
 
 export interface Surface {
   readonly reads: SurfaceReads;
-  readonly state: ViewState;
   readonly layout: LayoutService;
   readonly tabs: TabsService;
   /** The host's sessions, when it exposes them: `revealPanel` needs one to open. */
@@ -109,9 +103,6 @@ export interface Surface {
   now(): number;
   /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
   retry(): void;
-  /** Writes one settings patch and remembers the outcome. */
-  patch(values: SettingsPatch): void;
-  hideCard(cardId: string, hidden: boolean): void;
   /**
    * Opens the dashboard panel, in one session's region or the routed one's.
    *
@@ -124,11 +115,14 @@ export interface Surface {
   /** Opens the settings page. */
   openSettings(): void;
   /**
-   * Opens the full dashboard in a large dialog, at `path` when given.
+   * Opens the full dashboard in an x-large dialog, at `path` (default
+   * `/quota`).
    *
-   * It is T7's surface: the settings page and the panel's narrow notice both
-   * ask for it, and until it is provided the notice hides its button rather
-   * than offering one that does nothing.
+   * It is the settings page's button and the panel's narrow notice: the host
+   * mounts no panel embed in a narrow window (`embeds/poll.rs:69` at v2.6.6),
+   * and a dialog one is mounted at any width (`:62-63`). The dialog draws a
+   * second embedded dashboard of its own, created on the first open and
+   * released when it is dismissed (`../init.ts`).
    */
   openDashboardDialog?: (path?: string) => void;
   /**
@@ -165,12 +159,7 @@ interface SurfaceOptions {
    * cannot embed loses nothing else.
    */
   readonly embed?: EmbedHost;
-  /**
-   * The dashboard dialog, once the window provides one (T7).
-   *
-   * The panel's narrow notice opens it; while it is absent the notice draws no
-   * button, so nothing offers an action that does not exist.
-   */
+  /** The dashboard dialog, when the window provides one. */
   readonly openDashboardDialog?: (path?: string) => void;
   /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
   readonly windowOffset: ZoneOffset;
@@ -186,7 +175,6 @@ interface SurfaceOptions {
 }
 
 export function createSurface(options: SurfaceOptions): Surface {
-  const state = createViewState();
   const clock = options.clock ?? SYSTEM_CLOCK;
   const redraws = new Set<() => void>();
   const fire = () => {
@@ -204,15 +192,6 @@ export function createSurface(options: SurfaceOptions): Surface {
       }
     }
   };
-  /**
-   * Every change this surface makes to its own state: the revision the memos
-   * version on moves with it, so a second write failing with a new reason
-   * reaches the subtree that draws it.
-   */
-  const touch = () => {
-    state.revision += 1;
-    fire();
-  };
   const reads = createSurfaceReads(options.data, fire);
   /** One report per window: a server that never sends a table is one fact. */
   let reportedMissingZone = false;
@@ -229,43 +208,8 @@ export function createSurface(options: SurfaceOptions): Surface {
     return options.windowOffset;
   };
 
-  function settle(promise: Promise<{ readonly ok: boolean }>, onDone: (ok: boolean) => void): void {
-    state.write = { status: "saving" };
-    touch();
-    void promise.then(
-      (outcome) => {
-        // A settle that may arrive after the window's half is gone runs no
-        // risk of a throw becoming an unobserved rejection.
-        try {
-          onDone(outcome.ok === true);
-          touch();
-        } catch {
-          // The write's outcome is already the state's; a redraw is extra.
-        }
-      },
-      () => {
-        try {
-          onDone(false);
-          touch();
-        } catch {
-          // As above: a failed write is recorded before the redraw.
-        }
-      },
-    );
-  }
-
-  /** A write's outcome, and the re-read it makes necessary. */
-  function finish(ok: boolean, message?: string): void {
-    state.write = ok ? { status: "idle" } : { status: "failed", message: message ?? WRITE_FAILED };
-    // The server raises `settings.changed` on a successful write, which moves
-    // the tokens; a restart keeps the window right even if that event is lost.
-    reads.settings.restart();
-    reads.quota.restart();
-  }
-
-  const surface: Surface = {
+  return {
     reads,
-    state,
     layout: options.layout,
     tabs: options.tabs,
     sessions: options.sessions,
@@ -296,36 +240,7 @@ export function createSurface(options: SurfaceOptions): Surface {
       reads.health.refresh();
       reads.quota.restart();
       reads.settings.restart();
-      state.write = { status: "idle" };
-      touch();
-    },
-
-    patch(values) {
-      const settings = reads.settings.data();
-      if (settings === undefined) {
-        state.write = { status: "failed", message: "Settings are not loaded yet." };
-        touch();
-        return;
-      }
-      settle(
-        options.data.reads.read("saveSettings", {
-          patch: values,
-          expectedRevision: settings.revision,
-        }),
-        (ok) => {
-          finish(ok);
-        },
-      );
-    },
-
-    hideCard(cardId, hidden) {
-      const settings = reads.settings.data();
-      if (settings === undefined) return;
-      const current = settings.visibility.hiddenCards;
-      const next = hidden
-        ? [...current.filter((id) => id !== cardId), cardId]
-        : current.filter((id) => id !== cardId);
-      writeVisibility({ hiddenCards: next });
+      fire();
     },
 
     revealPanel(sessionId) {
@@ -362,22 +277,4 @@ export function createSurface(options: SurfaceOptions): Surface {
       options.embed?.navigate(sessionPath(sessionId));
     },
   };
-
-  /** The visibility write both hide paths share; the row list it is not changing travels with it. */
-  function writeVisibility(next: { hiddenCards: string[] }): void {
-    const settings = reads.settings.data();
-    if (settings === undefined) return;
-    settle(
-      options.data.reads.read("saveVisibility", {
-        hiddenCards: next.hiddenCards,
-        hiddenRows: settings.visibility.hiddenRows,
-        expectedRevision: settings.revision,
-      }),
-      (ok) => {
-        finish(ok);
-      },
-    );
-  }
-
-  return surface;
 }

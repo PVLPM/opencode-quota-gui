@@ -1,5 +1,7 @@
 import Module from "node:module";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
+import { EMBED_PROTOCOL_META_NAME } from "../src/contracts/embed-document.js";
 import {
   INVALIDATED_EVENT_TYPE,
   PLUGIN_UPDATED_EVENT_TYPE,
@@ -135,6 +137,60 @@ function createWindow() {
   const registrations: string[] = [];
   const reads: string[] = [];
 
+  // The embedded dashboards this window creates: an immediate id per create, a
+  // close the test can see, and every post the fan-out makes to them.
+  const embeds = {
+    created: [] as unknown[],
+    closed: [] as string[],
+    posted: [] as { id: string; payload: unknown }[],
+  };
+  let embedCount = 0;
+  const embedsChanged = createSignalHarness<[string]>();
+  const embedsService = {
+    Available: () => true,
+    CreateAsync: (options: unknown) => {
+      embeds.created.push(options);
+      embedCount += 1;
+      return Promise.resolve(`embed-${embedCount}`);
+    },
+    PostMessage: (id: string, payload: unknown) => {
+      embeds.posted.push({ id, payload });
+      return true;
+    },
+    Close: (id: string) => {
+      embeds.closed.push(id);
+    },
+    State: () => ({
+      status: "ready",
+      url: "",
+      title: "",
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+    }),
+    Message: { Connect: () => ({ Connected: true, Disconnect: () => undefined }) },
+    Changed: embedsChanged.signal,
+  };
+
+  // The plugin's modal dialogs: the opens the window asked for, and the specs it
+  // registered, so a test can draw what the host would.
+  const dialogOpens: string[] = [];
+  const dialogs: Array<{
+    render: (view: unknown, props: unknown) => unknown;
+    onDismiss?: () => void;
+  }> = [];
+  const dialogService = {
+    Open: (id: string) => {
+      dialogOpens.push(id);
+    },
+    Close: () => undefined,
+    IsOpen: (id: string) => dialogOpens[dialogOpens.length - 1] === id,
+    AnyOpen: () => dialogOpens.length > 0,
+  };
+
+  const panels: Array<{ render: (view: unknown, props: unknown) => unknown }> = [];
+  const settingsPages: Array<{ render: (view: unknown, props: unknown) => unknown }> = [];
+
   let fired = 0;
   const signal = {
     Connect: () => ({ Connected: false, Disconnect: () => undefined }),
@@ -152,11 +208,25 @@ function createWindow() {
 
   const server = {
     // A held viewer answers only when its request ends, so this one stays
-    // pending until the window disposes of it. Every other read answers a
-    // failure, which is a settled window: nothing new is drawn by them.
+    // pending until the window disposes of it. The embedded dashboard's
+    // document is the one read that answers: a page of this bridge protocol.
+    // Every other read answers a failure, which is a settled window: nothing
+    // new is drawn by them.
     RpcAsync: vi.fn((_rpcId: string, method: string) => {
       reads.push(method);
       if (method === "watch") return new Promise(() => undefined);
+      if (method === "embedDocument") {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: {
+            output: {
+              document: `<meta name="${EMBED_PROTOCOL_META_NAME}" content="${EMBED_BRIDGE_PROTOCOL}">`,
+              identity: { version: "1.5.0", build: "test" },
+            },
+          },
+        });
+      }
       return Promise.resolve({ ok: false, status: 0, error: "this test reads nothing" });
     }),
     OnEvent: (prefix: string) => {
@@ -184,9 +254,15 @@ function createWindow() {
       if (name === "Sessions") return sessions;
       if (name === "Toast") return toast;
       if (name === "Notifications") return notifications;
-      if (name === "Layout") return { OpenPanel: vi.fn(), OpenSettings: vi.fn() };
+      // The panel is drawn in a full-width window: the host mounts no panel
+      // embed in a narrow one (`embeds/poll.rs:69`).
+      if (name === "Layout") {
+        return { Narrow: () => false, OpenPanel: vi.fn(), OpenSettings: vi.fn() };
+      }
       if (name === "Tabs") return { Open: vi.fn() };
-      if (name === "System") return { UtcOffset: () => 3600 };
+      if (name === "Embeds") return embedsService;
+      if (name === "Dialog") return dialogService;
+      if (name === "System") return { UtcOffset: () => 3600, CopyText: vi.fn() };
       if (name === "Console") return { Warn: vi.fn() };
       // The pill's reduced-motion preference, which it reads from the app rather
       // than from a `View` (`opencode.d.ts:10191-10194`, `opencode.d.ts:11034-11035`).
@@ -202,12 +278,19 @@ function createWindow() {
       registrations.push("slot");
       return withdraw;
     },
-    AddPanel: () => {
+    AddPanel: (spec: (typeof panels)[number]) => {
+      panels.push(spec);
       registrations.push("panel");
       return withdraw;
     },
-    AddSettingsPage: () => {
+    AddSettingsPage: (spec: (typeof settingsPages)[number]) => {
+      settingsPages.push(spec);
       registrations.push("settings-page");
+      return withdraw;
+    },
+    AddDialog: (spec: (typeof dialogs)[number]) => {
+      dialogs.push(spec);
+      registrations.push("dialog");
       return withdraw;
     },
     AddCommand: () => {
@@ -236,6 +319,11 @@ function createWindow() {
     reads,
     signal,
     pill,
+    embeds,
+    dialogs,
+    dialogOpens,
+    panels,
+    settingsPages,
     setup(): void {
       const setup = setups[0];
       if (setup === undefined) throw new Error("the entry registered no window setup");
@@ -248,6 +336,34 @@ function quotaEvent(id: string) {
   return serverEvent(QUOTA_NOTIFICATION_EVENT_TYPE, { id, kind: "low", title: `Quota ${id}` });
 }
 
+/** The first button in a rendered tree, with the props it would fire. */
+function firstButton(node: unknown): { text?: string; onPress?: () => void } | undefined {
+  if (Array.isArray(node)) {
+    for (const child of node) {
+      const found = firstButton(child);
+      if (found !== undefined) return found;
+    }
+    return undefined;
+  }
+  if (typeof node !== "object" || node === null) return undefined;
+  const candidate = node as { kind?: unknown; args?: readonly unknown[] };
+  if (!Array.isArray(candidate.args)) return undefined;
+  if (candidate.kind === "button") {
+    return candidate.args[0] as { text?: string; onPress?: () => void };
+  }
+  for (const arg of candidate.args) {
+    const found = firstButton(arg);
+    if (found !== undefined) return found;
+  }
+  return undefined;
+}
+
+/** A `View` with no drawing: handlers stay the callbacks they wrap. */
+const RENDER_VIEW = {
+  Handler: (callback: unknown) => callback,
+  Memo: (_key: string, _version: unknown, build: () => unknown) => build(),
+};
+
 describe("the Psychoscript window entry", () => {
   it("registers the window's contributions over the surface it created", () => {
     stubTaskHost();
@@ -255,14 +371,15 @@ describe("the Psychoscript window entry", () => {
 
     window.setup();
 
-    // The six placements, each registered once, over the one surface the entry
-    // owns: the strip, the panel, the settings page, the command, its panel-menu
-    // row and the composer pill.
+    // The seven placements, each registered once, over the one surface the
+    // entry owns: the strip, the panel, the settings page, the settings dialog,
+    // the command, its panel-menu row and the composer pill.
     expect(window.registrations).toEqual([
       "pill",
       "slot",
       "panel",
       "settings-page",
+      "dialog",
       "command",
       "menu-item",
     ]);
@@ -352,5 +469,81 @@ describe("the Psychoscript window entry", () => {
 
     // The host may report the teardown more than once.
     window.disposing.emit();
+  });
+
+  it("opens, dismisses and reopens the settings dialog with a fresh embed each time", async () => {
+    vi.useFakeTimers();
+    try {
+      stubTaskHost();
+      const window = createWindow();
+      window.setup();
+
+      const pressOpenSettings = () => {
+        const tree = window.settingsPages[0].render(RENDER_VIEW, {});
+        const button = firstButton(tree);
+        if (button === undefined) throw new Error("the settings row drew no button");
+        button.onPress?.();
+      };
+
+      pressOpenSettings();
+      expect(window.dialogOpens).toEqual(["dashboard"]);
+      window.dialogs[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.embeds.created).toHaveLength(1);
+
+      window.dialogs[0].onDismiss?.();
+      expect(window.embeds.closed).toEqual(["embed-1"]);
+
+      // The next open is a new host over a new embed, not the released one.
+      pressOpenSettings();
+      window.dialogs[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.embeds.created).toHaveLength(2);
+
+      window.dialogs[0].onDismiss?.();
+      expect(window.embeds.closed).toEqual(["embed-1", "embed-2"]);
+
+      // A dismissed dialog's host is off the list: a report reaches nothing it
+      // draws, and the panel's host without an embed has nothing to post to.
+      const posted = window.embeds.posted.length;
+      window.invalidated.emit(
+        serverEvent(INVALIDATED_EVENT_TYPE, { topic: "quota.changed", at: 3 }),
+      );
+      expect(window.embeds.posted).toHaveLength(posted);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("reaches both embedded dashboards with one invalidation while both are open", async () => {
+    vi.useFakeTimers();
+    try {
+      stubTaskHost();
+      const window = createWindow();
+      window.setup();
+
+      // The panel draws first; its embed is the window's first.
+      window.panels[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+
+      // The settings dialog opens from the page's row and draws a second one.
+      const tree = window.settingsPages[0].render(RENDER_VIEW, {});
+      firstButton(tree)?.onPress?.();
+      window.dialogs[0].render(RENDER_VIEW, {});
+      await vi.advanceTimersByTimeAsync(0);
+      expect(window.embeds.created).toHaveLength(2);
+
+      window.invalidated.emit(
+        serverEvent(INVALIDATED_EVENT_TYPE, { topic: "quota.changed", at: 7 }),
+      );
+
+      const reached = window.embeds.posted.map((message) => message.id);
+      expect(new Set(reached)).toEqual(new Set(["embed-1", "embed-2"]));
+      for (const message of window.embeds.posted) {
+        expect((message.payload as { kind?: string }).kind).toBe("event");
+      }
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

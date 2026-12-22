@@ -214,6 +214,23 @@ describe("the dashboard panel", () => {
     expect(texts).toContain("Dashboard unavailable");
   });
 
+  it("draws the page with no padding around it, and a notice with the body's", () => {
+    const { host } = fakeHost({ state: "ready", id: "embed-1" });
+    const page = nodesOf(renderPanel(panelSurface({ embed: host }), VIEW, PANEL_PROPS), "col")[0];
+    const pageFrame = page.args[0] as { pad?: number; gap?: number; scrollY?: boolean };
+    // The page has its own layout: a padded, gapped or scrolling frame around
+    // it is a visible gutter and a second padding.
+    expect(pageFrame.pad).toBeUndefined();
+    expect(pageFrame.gap).toBeUndefined();
+    expect(pageFrame.scrollY).toBeUndefined();
+
+    const { host: failed } = fakeHost({ state: "failed", failure: "server" });
+    const noticeTree = renderPanel(panelSurface({ embed: failed }), VIEW, PANEL_PROPS);
+    const noticeFrame = nodesOf(noticeTree, "col")[0].args[0] as { pad?: number };
+    // The notice is text, so it keeps the body's padding.
+    expect(noticeFrame.pad).toBe(10);
+  });
+
   it("draws the narrow notice without a button when no dialog exists", () => {
     const { host } = fakeHost({ state: "ready", id: "embed-1" });
     const tree = renderPanel(panelSurface({ embed: host, narrow: true }), VIEW, PANEL_PROPS);
