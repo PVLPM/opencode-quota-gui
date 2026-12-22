@@ -4,6 +4,7 @@
  */
 import { describe, expect, it } from "vitest";
 
+import type { AccountingMetric } from "../src/contracts/dashboard.js";
 import type { RowId } from "../src/contracts/identity.js";
 import {
   buildUsageWindowSeries,
@@ -544,6 +545,43 @@ describe("usage intervals: current window coverage", () => {
     expect(window.coverage.firstObservedAtMs).toBe(at(180));
     expect(window.intervals.every((interval) => interval.startMs >= at(180))).toBe(true);
     expect(window.coverage.observedMs).toBe(60 * SECOND);
+  });
+
+  it("leaves the idle time before a first-use window out of its axis", () => {
+    const hour = 3_600;
+    const points = [
+      point({ firstAtMs: at(0), remainingPercent: 66, resetAtMs: at(hour) }),
+      point({ firstAtMs: at(6.1 * hour), remainingPercent: 95, resetAtMs: at(11 * hour) }),
+    ];
+    const axis = (metric: AccountingMetric) =>
+      buildUsageWindowSeries(
+        { ...series(points), metric },
+        { range: "current", nowMs: at(7 * hour) },
+      ).axis;
+
+    // The next window opened five hours before its own reset, not at the last one.
+    expect(axis({ kind: "window", window: "five_hour" })).toEqual({
+      startMs: at(6 * hour),
+      endMs: at(11 * hour),
+    });
+    // A window that reset right on schedule still starts at that reset.
+    expect(axis({ kind: "window", window: "week" }).startMs).toBe(at(hour));
+    // A row with no fixed length keeps the proven reset as its start.
+    expect(axis({ kind: "window", window: "month" }).startMs).toBe(at(hour));
+  });
+
+  it("never starts a window after its own first reading", () => {
+    const hour = 3_600;
+    const window = buildUsageWindowSeries(
+      series([
+        point({ firstAtMs: at(0), remainingPercent: 66, resetAtMs: at(hour) }),
+        // The provider moved the next reset, so reset minus length is too late.
+        point({ firstAtMs: at(2 * hour), remainingPercent: 95, resetAtMs: at(8 * hour) }),
+      ]),
+      { range: "current", nowMs: at(4 * hour) },
+    );
+    expect(window.axis.startMs).toBe(at(2 * hour));
+    expect(window.points.map((item) => item.startMs)).toEqual([at(2 * hour)]);
   });
 
   it("keeps the first observed point as the start when the window start is unknown", () => {

@@ -13,7 +13,8 @@
  * hash different inputs for the same plan, so their keys never prove a change.
  *
  * Axis choice: `current` starts at the latest epoch's known start — a proven
- * exact provider reset, otherwise the first point of that epoch — and ends at
+ * exact provider reset, or the typed window's own length before its next reset
+ * when that is later, otherwise the first point of that epoch — and ends at
  * `now`, extended to the latest known reset time when that is still in the
  * future (so the chart shows the whole window). The part of the window before
  * the first observation stays axis space: no point and no interval is invented
@@ -22,7 +23,7 @@
  * dropped. A caller deriving `current` passes enough history to contain the
  * latest epoch *and* the run that opened it.
  */
-import type { AccountingMetric } from "../contracts/dashboard.js";
+import type { AccountingMetric, AccountingWindow } from "../contracts/dashboard.js";
 import type { RowId } from "../contracts/identity.js";
 import type {
   UsageBoundaryKind,
@@ -309,11 +310,40 @@ function epochStarts(
   return starts;
 }
 
+/** Windows whose length is fixed by their name; a month or a year has none. */
+const WINDOW_LENGTH_MS: Partial<Record<AccountingWindow, number>> = {
+  five_hour: 5 * 60 * 60 * 1000,
+  week: 7 * 24 * 60 * 60 * 1000,
+};
+
+/**
+ * When a proven exact reset opened the latest epoch, the window began there or
+ * later: a provider that opens a window on first use leaves idle time after the
+ * reset, which belongs to no window. The next exact reset minus the window's
+ * length is then the start.
+ */
+function windowStartMs(
+  previousResetAtMs: number,
+  last: UsageSamplePoint,
+  metric: AccountingMetric | undefined,
+): number {
+  const lengthMs = metric?.kind === "window" ? WINDOW_LENGTH_MS[metric.window] : undefined;
+  if (
+    lengthMs === undefined ||
+    last.resetAtMs === undefined ||
+    last.resetPrecision === "estimated"
+  ) {
+    return previousResetAtMs;
+  }
+  return Math.max(previousResetAtMs, last.resetAtMs - lengthMs);
+}
+
 function includedIndexes(
   points: readonly UsageSamplePoint[],
   input: UsageAxisInput,
   conflicts: readonly UsageConflictPoint[],
   changedPlans: ReadonlySet<UsageSamplePoint>,
+  metric: AccountingMetric | undefined,
 ): { indexes: number[]; axis: { startMs: number; endMs: number } } {
   if (points.length === 0) {
     const startMs = input.span?.startMs ?? input.nowMs;
@@ -348,8 +378,8 @@ function includedIndexes(
     // one (estimated reset, replenishment, identity change, conflict) the start
     // stays unknown and the first observation remains the start.
     const startMs =
-      latestEpoch.resetAtMs !== undefined && latestEpoch.resetAtMs < first.firstAtMs
-        ? latestEpoch.resetAtMs
+      latestEpoch.resetAtMs !== undefined
+        ? Math.min(windowStartMs(latestEpoch.resetAtMs, last, metric), first.firstAtMs)
         : first.firstAtMs;
     return {
       indexes,
@@ -488,7 +518,13 @@ export function buildUsageWindowSeries(
   const sorted = sortPoints(input.points);
   const conflicts = [...(input.conflicts ?? [])].sort((left, right) => left.atMs - right.atMs);
   const changedPlans = planChanges(sorted);
-  const { indexes, axis } = includedIndexes(sorted, axisInput, conflicts, changedPlans);
+  const { indexes, axis } = includedIndexes(
+    sorted,
+    axisInput,
+    conflicts,
+    changedPlans,
+    input.metric,
+  );
   const included = indexes.map((index) => sorted[index] as UsageSamplePoint);
 
   const conflictsAt = included.map(
