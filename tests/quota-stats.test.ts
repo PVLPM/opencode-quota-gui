@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/lib/opencode-storage.js", () => {
@@ -284,8 +288,20 @@ describe("canonicalModelIdentity", () => {
 });
 
 describe("shared priceTokenBuckets primitive", () => {
-  beforeEach(() => {
+  const tempRoots: string[] = [];
+
+  beforeEach(async () => {
+    const root = await mkdtemp(join(tmpdir(), "opencode-quota-claude-alias-"));
+    tempRoots.push(root);
+    vi.stubEnv("XDG_CACHE_HOME", join(root, "cache"));
     vi.clearAllMocks();
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    for (const root of tempRoots.splice(0)) {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   const tokens = { input: 2, output: 3, reasoning: 4, cache_read: 5, cache_write: 6 };

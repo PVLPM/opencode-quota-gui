@@ -1,12 +1,16 @@
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   CURSOR_OFFICIAL_MODEL_ALIASES,
   lookupCursorLocalCost,
   resolveCursorModel,
 } from "../src/lib/cursor-pricing.js";
 import {
+  __resetPricingSnapshotForTests,
   listModelsForProvider,
   listProviders,
   lookupCost,
@@ -33,6 +37,22 @@ const CURSOR_UPSTREAM_INTENTIONALLY_UNKNOWN_MODELS = new Set<string>([
   "glm-5.3-flash",
   "muse-spark-1.3",
 ]);
+
+const TEMP_ROOTS: string[] = [];
+
+beforeEach(async () => {
+  const root = await mkdtemp(join(tmpdir(), "opencode-quota-resolver-coverage-"));
+  TEMP_ROOTS.push(root);
+  vi.stubEnv("XDG_CACHE_HOME", join(root, "cache"));
+});
+
+afterEach(async () => {
+  __resetPricingSnapshotForTests();
+  vi.unstubAllEnvs();
+  for (const root of TEMP_ROOTS.splice(0)) {
+    await rm(root, { recursive: true, force: true });
+  }
+});
 
 function getCursorUpstreamPricedModelIds(): string[] {
   const source = readFileSync(CURSOR_UPSTREAM_PRICING_PATH, "utf8");
