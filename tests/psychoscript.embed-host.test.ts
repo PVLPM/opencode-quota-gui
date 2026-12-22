@@ -161,6 +161,8 @@ function host(
     readonly connected?: () => boolean | undefined;
     readonly request?: DashboardRpcRequest;
     readonly initialPath?: string;
+    readonly setTimer?: (run: () => void, delayMs: number) => unknown;
+    readonly clearTimer?: (handle: unknown) => void;
   } = {},
 ) {
   const embeds = fakeEmbeds({ available: options.available, create: options.create });
@@ -185,6 +187,8 @@ function host(
       copies.push(text);
     },
     ...(options.initialPath === undefined ? {} : { initialPath: options.initialPath }),
+    ...(options.setTimer === undefined ? {} : { setTimer: options.setTimer }),
+    ...(options.clearTimer === undefined ? {} : { clearTimer: options.clearTimer }),
   });
   return { embeds, instance, warns, copies, calls };
 }
@@ -659,6 +663,87 @@ describe("the embedded dashboard's host", () => {
     drawn(instance);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(embeds.created).toHaveLength(2);
+    expect(instance.id()).toBe("embed-2");
+  });
+
+  it("spends one backoff when a released page answers late", async () => {
+    const relayAnswer = deferred<ServerResponse>();
+    const delays: number[] = [];
+    const { embeds, instance } = host({
+      request: (_rpcId, method) =>
+        method === "embedDocument" ? Promise.resolve(documentAnswer()) : relayAnswer.promise,
+      setTimer: (run, delayMs) => {
+        delays.push(delayMs);
+        return setTimeout(run, delayMs);
+      },
+      clearTimer: (handle) => clearTimeout(handle as number),
+    });
+
+    instance.id();
+    await settle();
+    embeds.send("embed-1", READY);
+    embeds.send("embed-1", {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "request",
+      id: "r1",
+      method: "health",
+      input: {},
+    });
+
+    // The page closes while its read is still in flight: one wait is spent.
+    embeds.status("closed");
+    embeds.changed("embed-1");
+    expect(instance.state()).toBe("waiting");
+    // The create deadline is the other timer on this clock; the backoff is what
+    // is counted.
+    const backoffs = () => delays.filter((delay) => delay !== 30_000);
+    expect(backoffs()).toEqual([1_000]);
+
+    // The released page's answer arrives during the wait. It belongs to a page
+    // that is gone: it must not charge a second wait (which would overwrite
+    // the running handle) nor end the attempt.
+    relayAnswer.resolve({ ok: true, status: 200, json: { output: {} }, text: "" });
+    await settle();
+    expect(backoffs()).toEqual([1_000]);
+
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(embeds.created).toHaveLength(2);
+  });
+
+  it("posts nothing from a released page into the one that replaced it", async () => {
+    const relayAnswer = deferred<ServerResponse>();
+    const { embeds, instance } = host({
+      request: (_rpcId, method) =>
+        method === "embedDocument" ? Promise.resolve(documentAnswer()) : relayAnswer.promise,
+    });
+
+    instance.id();
+    await settle();
+    embeds.send("embed-1", READY);
+    embeds.send("embed-1", {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "request",
+      id: "r1",
+      method: "health",
+      input: {},
+    });
+
+    embeds.status("closed");
+    embeds.changed("embed-1");
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(instance.id()).toBe("embed-2");
+    embeds.send("embed-2", READY);
+    const posted = embeds.posted.length;
+
+    relayAnswer.resolve({ ok: true, status: 200, json: { output: {} }, text: "" });
+    await settle();
+
+    // Page 2 never sees page 1's answer: the id it carries is page 1's, and a
+    // collision with page 2's own ids would hand it the wrong data.
+    expect(embeds.posted).toHaveLength(posted);
+    expect(instance.state()).toBe("ready");
     expect(instance.id()).toBe("embed-2");
   });
 

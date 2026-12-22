@@ -423,6 +423,10 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     relay = createEmbedRelay({
       request: options.request,
       post: (message) => {
+        // This relay belongs to `id`. A page that replaced it must never
+        // receive its answers (their request ids are the old page's), and an
+        // old answer is not the new page's proof that it works.
+        if (embedId !== id) return false;
         const accepted = post(message);
         // The first answer the page accepted is what proves this embed works:
         // only then is the retry budget spent, never on a page that merely
@@ -437,7 +441,12 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       // per-message cap, so a refusal is a closed embed rather than an
       // oversized payload (`embeds/service.rs:120-141` at v2.6.4). A page
       // waiting for an answer it can never be given should not be drawn.
-      abort: () => lost(),
+      abort: () => {
+        // A released page's abort is not a new failure: its close already
+        // charged the budget, and charging it again would overwrite the wait
+        // that is running and kill a newer attempt's generation.
+        if (embedId === id) lost();
+      },
     });
     try {
       messages = options.embeds.Message.Connect((from, payload) => {
