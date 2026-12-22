@@ -15,7 +15,7 @@ User-facing release notes for OpenCode Quota GUI.
 
 - **OpenCode Desktop 2.6.4 or newer.** The Psychoscript GUI needs OpenCode Desktop 2.6.4+ (plugin contract 1.22), and the `@opencode/plugin` peer range stays `>=2.6.4 <3`. Users on older Desktops stay on `opencode-quota-gui@1.4.0`.
 - **No data migration.** The settings file, the usage history and the Analytics store are read as they are; nothing is converted or moved.
-- **The browser dashboard is deprecated.** It still ships in 1.5.0 and is removed in a later release.
+- **The browser dashboard stays.** The removal announced in 1.4.0 is withdrawn. It works as in 1.4.0, off by default, as a fallback if the panel gives you trouble: set `dashboard.enabled` to `true` and restart OpenCode.
 - **Enable the plugin once after updating.** OpenCode asks once to enable the plugin again after an update.
 
 ## 1.4.0

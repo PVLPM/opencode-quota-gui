@@ -16,7 +16,7 @@ Use a full OpenCode process restart when changing package versions. A cross-vers
 
 ## Web dashboard after upgrade
 
-**Deprecated.** This surface still ships in v1.5.0 and is removed in a later release (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
+This surface stays available as a fallback for when the panel gives you trouble.
 
 Browser access is off by default on every supported host, which is OpenCode Desktop 2.6.4 and newer. A valid explicit `dashboard.enabled` value always wins; a missing or unparseable host version fails closed only when the setting is absent. A malformed canonical file or invalid setting also fails closed. The plugin, retry handling, credentials, and shared dashboard runtime still load; only the HTTP/SSE/static web transport follows this setting.
 

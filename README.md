@@ -23,7 +23,7 @@ The panel and the browser dashboard draw the same views from one shared answer, 
 
 The panel is the surface this GUI is built around: Quota, Usage, Analytics and Models, all in OpenCode Desktop, with the full settings view one click away. A header strip and a composer pill put the same answers beside the session you are working in.
 
-**Deprecated:** the browser dashboard still ships in **1.5.0** and is removed in a later release (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
+**Fallback:** the browser dashboard is still included, off by default. If the panel gives you trouble, [turn it on](docs/readme/configuration.md#web-dashboard).
 
 ## Features
 
@@ -110,9 +110,7 @@ A model without a cache-read price has its prompt-cache hits charged at the inpu
 
 ## Optional browser dashboard
 
-**Deprecated:** this whole surface still ships in v1.5.0 and is removed in a later release (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes it as v1.4.0 shipped it.
-
-The browser dashboard is a fallback for browser access, not the primary surface. Its default follows the OpenCode host version: on supported hosts below **2.2.1**, including **2.2.0**, it is on by default because the full Native panel requires 2.2.1 or newer; at **2.2.1 or newer** it is off by default. An explicit `dashboard.enabled: true` or `false` in the canonical settings always wins. If the host version is missing or unparseable, the automatic fallback fails closed; a valid explicit setting still applies. A malformed canonical config or invalid setting also fails closed. When it runs, it is served on `127.0.0.1` at the fixed `dashboard.port` (default `4144`) only. It does not listen on network interfaces, does not fall back to another port, and has no cloud component. Local port forwarding, proxy configuration, or another process running on the same machine is outside this guarantee.
+The browser dashboard is a fallback for when the panel gives you trouble, not the primary surface. Its default follows the OpenCode host version: on supported hosts below **2.2.1**, including **2.2.0**, it is on by default because the full Native panel requires 2.2.1 or newer; at **2.2.1 or newer** it is off by default. An explicit `dashboard.enabled: true` or `false` in the canonical settings always wins. If the host version is missing or unparseable, the automatic fallback fails closed; a valid explicit setting still applies. A malformed canonical config or invalid setting also fails closed. When it runs, it is served on `127.0.0.1` at the fixed `dashboard.port` (default `4144`) only. It does not listen on network interfaces, does not fall back to another port, and has no cloud component. Local port forwarding, proxy configuration, or another process running on the same machine is outside this guarantee.
 
 The browser view exposes the same product areas:
 
