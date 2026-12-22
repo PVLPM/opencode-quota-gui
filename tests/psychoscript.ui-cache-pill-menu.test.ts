@@ -455,6 +455,16 @@ describe("the cache pill's popover", () => {
     expect(nodesOf(render()).some((rendered) => rendered.kind === "divider")).toBe(true);
   });
 
+  it("draws the agent as v1.4.0's bordered 10 px chip", () => {
+    const { render } = createPill();
+    const chip = nodeByKey(render(), "agent-ses_main");
+
+    // `.qg-cache-agent` (`74e8fcfd:src/native/native.css`): a 1 px weak border,
+    // a 4 px radius and 1/6 padding around 10 px text.
+    expect(chip?.args[0]).toMatchObject({ border: "border-weak", radius: 4, px: 6, py: 1 });
+    expect(styleOfText(render(), "build")).toMatchObject({ size: 10, color: "text-base" });
+  });
+
   it("carries v1.4.0's spoken state on the row's accessible name, and opens the session", () => {
     const { render, opened } = createPill();
     const body = nodeWith(render(), "key", "body-ses_main");

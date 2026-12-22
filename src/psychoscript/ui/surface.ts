@@ -24,22 +24,6 @@ export const DASHBOARD_DIALOG_ID = "dashboard";
 const ZONE_MISSING =
   "A dated payload carried no zone offsets, so its dates are drawn in this window's own zone. That server predates the field.";
 
-/**
- * The window's clock, read at call time.
- *
- * It is the same seam the cache pill takes (`./cache-pill.ts:114-134`): the VM
- * schedules nothing here and owns no ticker, so a test moves time by moving the
- * reading. The strip needs no timer, so this interface carries none.
- */
-interface SurfaceClock {
-  now(): number;
-}
-
-/** The VM's own clock, read at call time so a faked clock is honoured. */
-const SYSTEM_CLOCK: SurfaceClock = {
-  now: () => Date.now(),
-};
-
 export interface Surface {
   readonly reads: SurfaceReads;
   readonly layout: LayoutService;
@@ -86,21 +70,6 @@ export interface Surface {
    * made for `ui.titlebarItem` only (`opencode.d.ts:7713`).
    */
   onFire(listener: () => void): () => void;
-  /**
-   * The event connection as the host last reported it, or nothing before the
-   * first value (`./data/lifecycle.ts`).
-   *
-   * It is a reading rather than a listener so a render stays free of side
-   * effects — the data layer asks for the frame each edge owes.
-   */
-  connected(): boolean | undefined;
-  /**
-   * The reconnect generation (`../data/lifecycle.ts`): a read started after it
-   * is what can clear a stale mark.
-   */
-  reconnectEpoch(): number;
-  /** The window's clock at this render. */
-  now(): number;
   /** Re-reads on the user's behalf: the data layer's lifecycle plus these reads. */
   retry(): void;
   /**
@@ -112,8 +81,6 @@ export interface Surface {
    * internal route" (`74e8fcfd:src/native/panel-open.ts:6-14`).
    */
   revealPanel(sessionId?: string): void;
-  /** Opens the settings page. */
-  openSettings(): void;
   /**
    * Opens the full dashboard in an x-large dialog, at `path` (default
    * `/quota`).
@@ -163,19 +130,12 @@ interface SurfaceOptions {
   readonly openDashboardDialog?: (path?: string) => void;
   /** The window's own offset from UTC at `ms`, in seconds: `System.UtcOffset`. */
   readonly windowOffset: ZoneOffset;
-  /**
-   * The render-time clock, absent on a test or host that supplies none. The
-   * default reads `Date.now()` at call time, like the cache pill's
-   * (`./cache-pill.ts:129-134`).
-   */
-  readonly clock?: SurfaceClock;
   /** The plugin console's warning line, where a payload without a table is named. */
   readonly warn: (message: string) => void;
   readonly signal: RedrawSignal;
 }
 
 export function createSurface(options: SurfaceOptions): Surface {
-  const clock = options.clock ?? SYSTEM_CLOCK;
   const redraws = new Set<() => void>();
   const fire = () => {
     try {
@@ -225,19 +185,8 @@ export function createSurface(options: SurfaceOptions): Surface {
       };
     },
 
-    connected: () => options.data.connected(),
-
-    reconnectEpoch: () => options.data.reconnectEpoch(),
-
-    now: () => clock.now(),
-
     retry() {
       options.data.retry();
-      // Health has no invalidation topic, so the token bump every retry makes
-      // does not ask for it; 1.4.0's retry refreshed it explicitly, joining a
-      // read already on its way (`74e8fcfd:src/native/panel-state.ts:138-151`,
-      // `:285-288`). `refresh` is that rule.
-      reads.health.refresh();
       reads.quota.restart();
       reads.settings.restart();
       fire();
@@ -257,10 +206,6 @@ export function createSurface(options: SurfaceOptions): Surface {
       // as 1.4.0's reveal did for every caller but the cache pill
       // (`74e8fcfd:src/native/panel-open.ts:6-14`).
       options.layout.OpenPanel(PANEL_ID, { sessionId: target });
-    },
-
-    openSettings() {
-      options.layout.OpenSettings(SETTINGS_PAGE_ID);
     },
 
     ...(options.openDashboardDialog === undefined

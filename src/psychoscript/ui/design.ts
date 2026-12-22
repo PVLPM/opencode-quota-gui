@@ -229,11 +229,6 @@ export const TITLE: UiTextProps = Object.freeze<UiTextProps>({
   color: "text-strong",
 });
 
-export const SUBTITLE: UiTextProps = Object.freeze<UiTextProps>({
-  size: 11,
-  color: "text-weak",
-});
-
 /** A row's label. */
 export const LABEL: UiTextProps = Object.freeze<UiTextProps>({
   size: 12,

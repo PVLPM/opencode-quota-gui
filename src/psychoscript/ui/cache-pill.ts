@@ -61,7 +61,7 @@ import {
   WARMING_SEGMENT,
   WARMING_SPOKEN,
 } from "./cache-pill-model.js";
-import { HINT, LABEL, NOTE, SUBTITLE, TITLE, VALUE_LINE } from "./design.js";
+import { HINT, LABEL, NOTE, TITLE, VALUE_LINE } from "./design.js";
 import { providerMark } from "./provider-mark.js";
 
 const ui: UiLibrary = require("@opencode/ui");
@@ -212,6 +212,24 @@ const ROW_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
 const ROW_TEXT: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 2, grow: 1, minW: 0 });
 /** The row's name line: agent, title. */
 const ROW_NAME: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
+/**
+ * The agent's chip: v1.4.0's bordered tag (`.qg-cache-agent`,
+ * `74e8fcfd:src/native/native.css`: 1 px border, 4 px radius, 1/6 padding).
+ */
+const AGENT_CHIP: UiBoxProps = Object.freeze<UiBoxProps>({
+  px: 6,
+  py: 1,
+  radius: 4,
+  border: "border-weak",
+  align: "center",
+});
+/** The chip's text: 10 px, the base ink, one ellipsised line. */
+const AGENT_TEXT: UiTextProps = Object.freeze<UiTextProps>({
+  size: 10,
+  color: "text-base",
+  truncate: true,
+  noWrap: true,
+});
 /**
  * The row's figures: `TTL ~4:30 · 98.70% · Hit`, at the row's right end as
  * v1.4.0 had them (`.qg-cache-metrics`, `text-align: right`).
@@ -769,7 +787,11 @@ export function createCachePill(
     );
     const tone = mainMismatch ? ("danger" as const) : result.tone;
     const name: (UiNode | null)[] = [
-      agent === undefined ? null : ui.text(agent, SUBTITLE, { key: `agent-${sessionId}` }),
+      agent === undefined
+        ? null
+        : ui.box({ ...AGENT_CHIP, key: `agent-${sessionId}` }, [
+            ui.text(agent, AGENT_TEXT, { key: `agent-name-${sessionId}` }),
+          ]),
       ui.text(title, LABEL, {
         key: `title-${sessionId}`,
         grow: 1,

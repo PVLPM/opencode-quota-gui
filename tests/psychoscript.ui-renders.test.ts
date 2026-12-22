@@ -255,9 +255,6 @@ function createHarness(
     // It is a function of the instant, as `ZoneOffset` allows, because a wall time
     // asks for the offset at the moment it draws.
     windowOffset: () => 0,
-    // The render-time clock: the fixture's own quota instant, so a countdown is
-    // what the payload describes.
-    clock: { now: () => QUOTA.generatedAtMs },
     warn: () => undefined,
     signal: { Fire: () => undefined },
   } as unknown as Parameters<typeof createSurface>[0]);

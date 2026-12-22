@@ -6,11 +6,7 @@
  * for (so a frame can never make the next one ask again), and a settle asks the
  * window to draw again instead of a timer asking the server again.
  */
-import type {
-  DashboardHealth,
-  QuotaSnapshot,
-  SettingsSnapshot,
-} from "../../contracts/dashboard.js";
+import type { QuotaSnapshot, SettingsSnapshot } from "../../contracts/dashboard.js";
 import type { GuiData } from "../data/index.js";
 import type { ReadFailure, ReadOutcome } from "../data/rpc.js";
 import type { DataReadTopic, DataTokens } from "../data/tokens.js";
@@ -50,27 +46,6 @@ interface TopicRead<Result> {
   ensure(): void;
   /** Forces the next `ensure` to read again. */
   restart(): void;
-  /**
-   * Asks again unless a request is already on its way, which is joined with no
-   * follow-up read.
-   *
-   * 1.4.0's `refreshHealth` behaved this way: a visible re-entry, a reconnect
-   * or Retry that arrived during a read added no second request, while one
-   * that arrived with the read at rest refreshed it
-   * (`74e8fcfd:src/native/panel-state.ts:138-151`).
-   */
-  refresh(): void;
-  /**
-   * Drops a request nothing draws any more, without waiting for its answer.
-   *
-   * The answer is not the next view's to draw, so its settle finds a newer
-   * request and neither draws nor asks for a redraw. A read that had already
-   * answered keeps that answer — the last one is what it shows meanwhile — and
-   * only the topics the dropped request covered are forgotten, so coming back
-   * reads again; one that had never answered is idle again for the frame that
-   * draws it next.
-   */
-  abandon(): void;
   /** A `view.Memo` version covering the read's topics and its own attempts. */
   version(): string;
 }
@@ -254,45 +229,6 @@ function createTopicRead<Result>(options: TopicReadOptions<Result>): TopicRead<R
       coveredBy = undefined;
     },
 
-    refresh() {
-      const epoch = options.epoch();
-      const generation = options.freshEpoch?.() ?? 0;
-      // A request `ensure` would join is the whole read: dropping its coverage
-      // here would make the frame after it settles ask a second time even
-      // though this refresh was already answered.
-      if (inFlight && inFlightEpoch === epoch && inFlightFresh === generation) return;
-      attempts += 1;
-      coveredBy = undefined;
-    },
-
-    abandon() {
-      // Nothing in flight is nothing to drop.
-      if (!inFlight) return;
-      // The generation is the whole abort this seam has. `Server.RpcAsync` takes
-      // no signal (`opencode.d.ts:9887`, `ServerRequestOptions` `:8253-8273`), so
-      // a request already sent cannot be called back; a newer generation is what
-      // makes its answer unreadable when it lands, so it neither stores nor
-      // asks for a redraw.
-      request += 1;
-      inFlight = false;
-      inFlightEpoch = undefined;
-      inFlightFresh = undefined;
-      // The coverage goes with the request it was written for: the topics that
-      // started it are still ahead of the answer under them, so keeping the
-      // counts it recorded would make the next `ensure` believe the dropped
-      // request answered them, and the view would come back to the
-      // pre-invalidation answer with nothing asking again. `restart()` above
-      // drops the same coverage for the same reason.
-      coveredBy = undefined;
-      // The answer itself stays: a read that has answered goes on drawing its
-      // last one while the view is away, and the frame that draws it next asks
-      // again beside it. A read that has never answered drops the state it never
-      // reached as well, so that frame says it is reading rather than anything
-      // else.
-      if (settled()) return;
-      status = "idle";
-    },
-
     version() {
       return `${options.tokens.version(topics())}#${attempts}`;
     },
@@ -301,11 +237,9 @@ function createTopicRead<Result>(options: TopicReadOptions<Result>): TopicRead<R
 
 /** The window's reads, one per unit a view draws. */
 export interface SurfaceReads {
-  /** The server's health answer: the build/contract diagnostic the page reports. */
-  readonly health: TopicRead<DashboardHealth>;
   /** The session header's mark strip: providers and their peak/off-peak state. */
   readonly quota: TopicRead<QuotaSnapshot>;
-  /** Display settings and the visibility lists a toggle writes back. */
+  /** Display settings the header reads its preferences from. */
   readonly settings: TopicRead<SettingsSnapshot>;
 }
 
@@ -325,17 +259,6 @@ export function createSurfaceReads(data: GuiData, fire: () => void): SurfaceRead
    */
   const freshEpoch = () => data.reconnectEpoch();
   return {
-    health: createTopicRead<DashboardHealth>({
-      tokens: data.tokens,
-      epoch,
-      freshEpoch,
-      // No invalidation topic: 1.4.0 refreshed health when the tab became
-      // visible, on a reconnect and on retry, never on a dashboard event
-      // (`74e8fcfd:src/native/panel-state.ts:206-215`, `:235-240`, `:285-288`).
-      topics: [],
-      fire,
-      load: () => data.reads.read<DashboardHealth>("health"),
-    }),
     quota: createTopicRead<QuotaSnapshot>({
       tokens: data.tokens,
       epoch,
