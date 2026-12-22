@@ -145,6 +145,7 @@ function createWindow() {
     posted: [] as { id: string; payload: unknown }[],
   };
   let embedCount = 0;
+  let embedMessageListener: ((from: string, payload: unknown) => void) | undefined;
   const embedsChanged = createSignalHarness<[string]>();
   const embedsService = {
     Available: () => true,
@@ -168,7 +169,17 @@ function createWindow() {
       canGoBack: false,
       canGoForward: false,
     }),
-    Message: { Connect: () => ({ Connected: true, Disconnect: () => undefined }) },
+    Message: {
+      Connect: (callback: (from: string, payload: unknown) => void) => {
+        embedMessageListener = callback;
+        return {
+          Connected: true,
+          Disconnect: () => {
+            embedMessageListener = undefined;
+          },
+        };
+      },
+    },
     Changed: embedsChanged.signal,
   };
 
@@ -324,6 +335,10 @@ function createWindow() {
     dialogOpens,
     panels,
     settingsPages,
+    /** Delivers one page message, as `Embeds.Message` would. */
+    sendEmbedMessage(from: string, payload: unknown): void {
+      embedMessageListener?.(from, payload);
+    },
     setup(): void {
       const setup = setups[0];
       if (setup === undefined) throw new Error("the entry registered no window setup");
@@ -490,6 +505,17 @@ describe("the Psychoscript window entry", () => {
       window.dialogs[0].render(RENDER_VIEW, {});
       await vi.advanceTimersByTimeAsync(0);
       expect(window.embeds.created).toHaveLength(1);
+
+      // The page says it listens: the route the row asked for is delivered to
+      // it, so the dialog opens on the full settings view.
+      window.sendEmbedMessage("embed-1", {
+        protocol: EMBED_BRIDGE_PROTOCOL,
+        kind: "ready",
+      });
+      const navigated = window.embeds.posted
+        .map((message) => message.payload as { kind?: string; path?: string })
+        .find((payload) => payload.kind === "navigate");
+      expect(navigated?.path).toBe("/settings");
 
       window.dialogs[0].onDismiss?.();
       expect(window.embeds.closed).toEqual(["embed-1"]);
