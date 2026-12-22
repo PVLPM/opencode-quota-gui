@@ -177,10 +177,20 @@ const LEGEND_GROUP = "Cache status legend";
 
 /* The menu's own layout: 1.4.0's popover, in the host's nodes. ------------- */
 
-/** The popover's column: v1.4.0's 380 px popover. */
-const MENU: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, w: 380, maxW: 380 });
+/**
+ * The popover's column: the width the host gives the frame, never one of its
+ * own. `ComposerPillSpec.renderMenu` says the host owns the popover's frame
+ * (its width, a 4 pt inset), about 322 px live, so a fixed 380 drew the figures
+ * and the (i) outside it. v1.4.0's `.qg-cache-menu` was `width: 100%` too.
+ */
+const MENU: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, w: "full", minW: 0 });
 /** The heading row: the title, then the `(i)` that opens the legend. */
-const HEADING: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "center" });
+const HEADING: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 6,
+  align: "center",
+  w: "full",
+  minW: 0,
+});
 /** The legend: one weak line per caveat, inset from the heading. */
 const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 4,
@@ -323,21 +333,12 @@ export function createCachePill(
   /** Whether the heading's `(i)` legend is open. */
   let legendOpen = false;
   /**
-   * Every state this pill holds, counted. The popover's memo versions on it:
-   * `Contribution.Refresh` re-calls `show` and never the menu
-   * (`opencode.d.ts:402-403`), so a tick or a new observation has to move the
-   * version or the popover keeps the rows it was built with.
-   */
-  let revision = 0;
-  /**
    * Whether a subscription is being made.
    *
    * Both `subscribe` and `subscribeChildren` can notify synchronously while they
    * attach — a buffered model event, or the snapshot a watcher already holds
    * (`src/shared/cache-observer-runtime.ts:1318-1327`) — and a frame asked for
-   * from inside the frame that is drawing is a re-entry, not a redraw. The
-   * revision still moves, so the version the caller computes after `watch` is
-   * the new one.
+   * from inside the frame that is drawing is a re-entry, not a redraw.
    */
   let subscribing = false;
   let disposed = false;
@@ -358,13 +359,11 @@ export function createCachePill(
     watched = sessionId;
     historyStatus = "idle";
     historyTriggered = true;
-    revision += 1;
     if (sessionId === "") return;
     subscribing = true;
     try {
       release = observer.subscribe(sessionId, () => {
         historyTriggered = true;
-        revision += 1;
         if (!subscribing) host.fire();
       });
     } catch {
@@ -393,7 +392,6 @@ export function createCachePill(
       releaseChildren = observer.subscribeChildren(sessionId, (snapshot) => {
         children = snapshot;
         historyTriggered = true;
-        revision += 1;
         if (!subscribing) host.fire();
       });
     } catch {
@@ -427,11 +425,9 @@ export function createCachePill(
     const sessionId = transition.sessionId;
     flashTimer = clock.setTimer(() => {
       flashKey = sessionId;
-      revision += 1;
       host.fire();
       flashTimer = clock.setTimer(() => {
         clearFlash();
-        revision += 1;
         host.fire();
       }, MISMATCH_FLASH_MS);
     }, MISMATCH_FLASH_DELAY_MS);
@@ -452,7 +448,6 @@ export function createCachePill(
     releases = attached;
     /** Every one of these is an event: it may start or settle a read. */
     const note = (consume: () => boolean): void => {
-      revision += 1;
       if (subscribing) return;
       if (consume()) historyTriggered = true;
       host.fire();
@@ -548,7 +543,6 @@ export function createCachePill(
       pendingRetry.clear();
       if (historyStatus !== "ready") {
         historyStatus = "ready";
-        revision += 1;
       }
       return;
     }
@@ -592,7 +586,6 @@ export function createCachePill(
     historyController = controller;
     if (historyStatus !== "loading") {
       historyStatus = "loading";
-      revision += 1;
     }
     const settle = (status: "ready" | "error") => () => {
       if (disposed || controller.signal.aborted) return;
@@ -603,7 +596,6 @@ export function createCachePill(
         historyBatch = undefined;
       }
       historyStatus = status;
-      revision += 1;
       host.fire();
     };
     try {
@@ -740,7 +732,6 @@ export function createCachePill(
         timerHandle = undefined;
         timerAt = undefined;
         floorMs = boundary;
-        revision += 1;
         host.fire();
       },
       Math.max(0, boundary - now),
@@ -795,6 +786,7 @@ export function createCachePill(
       ui.text(title, LABEL, {
         key: `title-${sessionId}`,
         grow: 1,
+        minW: 0,
         truncate: true,
       }),
     ];
@@ -934,7 +926,14 @@ export function createCachePill(
     }
     return ui.col(MENU, { key: "cache-pill-menu" }, [
       ui.row(HEADING, { key: "cache-pill-heading" }, [
-        ui.text(MENU_HEADING, TITLE, { key: "cache-pill-heading-title", grow: 1 }),
+        // The title gives way first: the (i) keeps its place at the row's end.
+        ui.text(
+          MENU_HEADING,
+          { ...TITLE, grow: 1, minW: 0, truncate: true },
+          {
+            key: "cache-pill-heading-title",
+          },
+        ),
         ui.button({
           key: "cache-pill-legend-toggle",
           icon: "info",
@@ -944,7 +943,6 @@ export function createCachePill(
           pressed: legendOpen,
           onPress: view.Handler(() => {
             legendOpen = !legendOpen;
-            revision += 1;
             host.fire();
           }),
         }),
@@ -1008,10 +1006,10 @@ export function createCachePill(
       watch(props.sessionId);
       attach();
       syncHistory(props.sessionId);
-      // The legend's own state is part of the frame: a press that opened it
-      // cannot reach the memo through `show`.
-      const version = `${props.sessionId}|${revision}|${legendOpen ? "legend" : "-"}`;
-      return view.Memo("cache-pill-menu", version, () => menuBody(view, props));
+      // No `view.Memo` here: the host opens a tooltip by rebuilding it, and a
+      // memo replays its cached node for the same version, so the dot's tooltip
+      // could never open. The body is cheap to rebuild each frame.
+      return menuBody(view, props);
     },
 
     dispose(): void {

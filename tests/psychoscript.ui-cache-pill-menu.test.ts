@@ -395,7 +395,7 @@ describe("the cache pill's zone", () => {
 
 describe("the cache pill's popover", () => {
   it("draws v1.4.0's heading, and the legend only when its (i) is pressed", () => {
-    const { render, view, fires } = createPill();
+    const { render, fires } = createPill();
     const closed = render();
 
     expect(textsOf(closed)).toContain("Cache observation");
@@ -409,13 +409,10 @@ describe("the cache pill's popover", () => {
 
     // A press is a frame: the button's handler opens the legend and the window
     // redraws, which is what re-calls this render.
-    const version = view.versionOf("cache-pill-menu");
     (toggle?.onPress as () => void)();
     expect(fires.length).toBe(1);
-    expect(view.versionOf("cache-pill-menu")).toBe(version);
 
     const open = render();
-    expect(view.versionOf("cache-pill-menu")).not.toBe(version);
     const legend = nodeWith(open, "label", "Cache status legend");
     expect(legend?.role).toBe("group");
     const lines = textsOf(open).filter((text) => text.startsWith("TTL ~:") || text.includes(":"));
@@ -612,35 +609,25 @@ describe("the cache pill's popover", () => {
     expect(nodeWith(grey.render(), "key", "dot-ses_main")?.fill).toBe("text-weaker");
   });
 
-  it("moves the memo's version on every tick, observation and child update", () => {
-    const { pill, render, view, notify, notifyChildren } = createPill();
+  it("draws the newest tick, observation and child update on the next render", () => {
+    const { pill, render, notify, notifyChildren } = createPill();
     // The capsule is what arms the countdown; the popover only draws it.
     pill.show(PROPS);
     render();
-    expect(view.buildCount("cache-pill-menu")).toBe(1);
-
-    // A frame the same version asks for draws nothing new.
-    render();
-    expect(view.buildCount("cache-pill-menu")).toBe(1);
 
     // The countdown's own tick: the figures under the row are one second newer.
     vi.advanceTimersByTime(1_000);
-    render();
-    expect(view.buildCount("cache-pill-menu")).toBe(2);
     expect(textsOf(render())).toContain("~3:59");
 
+    // An observation and a child list are the frame's other two inputs.
     notify();
     render();
-    expect(view.buildCount("cache-pill-menu")).toBe(3);
-
     notifyChildren({ status: "ready", children: [{ sessionId: "ses_child", label: "Worker" }] });
-    render();
-    expect(view.buildCount("cache-pill-menu")).toBe(4);
     expect(textsOf(render())).toContain("Worker");
   });
 
   it("ticks for a child's deadline while the session above it has none", () => {
-    const { pill, render, view, fixture } = createPill(
+    const { pill, render, fixture } = createPill(
       baseFixture({
         // The selected session answers nothing about its lifetime; the child it
         // lists carries the only deadline on screen (`…:627-640`).
@@ -656,12 +643,28 @@ describe("the cache pill's popover", () => {
     expect(textOfKey(render(), "ttl-ses_main")).toBe("unknown");
     // The capsule is what arms the countdown, and it arms it for the child.
     pill.show(PROPS);
-    const version = view.versionOf("cache-pill-menu");
 
     vi.advanceTimersByTime(1_000);
-    expect(view.versionOf("cache-pill-menu")).toBe(version);
     expect(textOfKey(render(), "ttl-ses_child")).toBe("~3:59");
-    expect(view.versionOf("cache-pill-menu")).not.toBe(version);
+  });
+
+  it("fills the host's popover frame instead of asking for its own width", () => {
+    const tree = createPill().render();
+
+    // The host owns the frame (its width, a 4 pt inset): about 322 px live, so
+    // a fixed 380 drew the figures and the (i) outside it. v1.4.0's
+    // `.qg-cache-menu` was `width: 100%`.
+    const menu = nodeByKey(tree, "cache-pill-menu");
+    expect(menu?.args[0]).toMatchObject({ w: "full" });
+    expect((menu?.args[0] as Record<string, unknown>).maxW).toBeUndefined();
+
+    // The heading gives way before the (i): the title truncates, the button
+    // keeps its place at the row's end.
+    expect(styleOfText(tree, "Cache observation")).toMatchObject({
+      grow: 1,
+      minW: 0,
+      truncate: true,
+    });
   });
 
   it("draws a known provider as its mark and model#effort, and an unknown one in full", () => {
