@@ -667,6 +667,33 @@ describe("the cache pill's popover", () => {
     });
   });
 
+  it("scrolls the child rows alone, and lets no long figure cover a row's identity", () => {
+    const tree = createPill(
+      baseFixture({
+        children: {
+          status: "ready",
+          children: Array.from({ length: 30 }, (_, index) => ({
+            sessionId: `ses_child_${index}`,
+            label: `Worker ${index}`,
+          })),
+        },
+      }),
+    ).render();
+
+    // v1.4.0's `.qg-cache-children`: 15rem, then a scroll bar.
+    const children = nodeByKey(tree, "cache-pill-children");
+    expect(children?.args[0]).toMatchObject({ maxH: 240, scrollY: true });
+    expect(nodeByKey(children, "row-ses_child_29")).toBeDefined();
+    // The selected session stays outside the scrolling part.
+    expect(nodeByKey(children, "row-ses_main")).toBeUndefined();
+    expect(nodeByKey(tree, "row-ses_main")).toBeDefined();
+
+    // The figures are bounded, and both lines end in an ellipsis.
+    expect(nodeByKey(tree, "metrics-ses_main")?.args[0]).toMatchObject({ maxW: 160 });
+    expect(nodeByKey(tree, "ttl-ses_main")?.args[1]).toMatchObject({ truncate: true });
+    expect(nodeByKey(tree, "model-text-ses_main")?.args[1]).toMatchObject({ truncate: true });
+  });
+
   it("draws a known provider as its mark and model#effort, and an unknown one in full", () => {
     const { render } = createPill(
       baseFixture({

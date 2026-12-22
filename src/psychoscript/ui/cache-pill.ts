@@ -198,8 +198,18 @@ const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({
   radius: 6,
   fill: "surface-1",
 });
-/** The child rows' column, above the divider. */
-const CHILDREN: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4 });
+/**
+ * The child rows' column, above the divider: the menu's one scrolling part, at
+ * v1.4.0's height (`.qg-cache-children`, `max-height: 15rem`), so the selected
+ * session's row stays in view under it however many children there are.
+ */
+const CHILDREN: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 4,
+  w: "full",
+  minW: 0,
+  maxH: 240,
+  scrollY: true,
+});
 /** One row: its dot, then its body. */
 const ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "center", minW: 0 });
 /**
@@ -242,13 +252,18 @@ const AGENT_TEXT: UiTextProps = Object.freeze<UiTextProps>({
 });
 /**
  * The row's figures: `TTL ~4:30 · 98.70% · Hit`, at the row's right end as
- * v1.4.0 had them (`.qg-cache-metrics`, `text-align: right`).
+ * v1.4.0 had them (`.qg-cache-metrics`, `text-align: right`, `max-width: 50%`):
+ * half of the host's popover, so a long countdown never covers the identity.
  */
 const ROW_METRICS: UiBoxProps = Object.freeze<UiBoxProps>({
   gap: 0,
   align: "center",
   shrink: true,
+  minW: 0,
+  maxW: 160,
 });
+/** The countdown gives way before the share; the figures' tooltip has it whole. */
+const TTL_FIT: UiTextProps = Object.freeze<UiTextProps>({ minW: 0, shrink: true, truncate: true });
 /** A tooltip's body: v1.4.0's 320 px bubble, in the host's floating surface. */
 const TOOLTIP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, maxW: 320 });
 /**
@@ -815,9 +830,11 @@ export function createCachePill(
             ]),
           ]);
     const metrics = ui.row(ROW_METRICS, { key: `metrics-${sessionId}` }, [
-      ui.text(result.ttl.short, result.ttl.expired ? HINT : VALUE_LINE, {
-        key: `ttl-${sessionId}`,
-      }),
+      ui.text(
+        result.ttl.short,
+        { ...(result.ttl.expired ? HINT : VALUE_LINE), ...TTL_FIT },
+        { key: `ttl-${sessionId}` },
+      ),
       ui.text(` · ${result.cache.short}${result.warming ? WARMING_SEGMENT : ""}`, VALUE_LINE, {
         key: `share-${sessionId}`,
       }),
@@ -879,9 +896,11 @@ export function createCachePill(
                     identity.hasMark
                       ? providerMark(identity.logoKey, MODEL_MARK_SIZE, `mark-${sessionId}`)
                       : null,
-                    ui.text(identity.hasMark ? identity.short : identity.full, HINT, {
-                      key: `model-text-${sessionId}`,
-                    }),
+                    ui.text(
+                      identity.hasMark ? identity.short : identity.full,
+                      { ...HINT, grow: 1, minW: 0, truncate: true },
+                      { key: `model-text-${sessionId}` },
+                    ),
                   ],
                 ),
           ]),
