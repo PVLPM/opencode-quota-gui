@@ -236,6 +236,9 @@ function createHarness(
       dispose: () => {},
     } as unknown as Parameters<typeof createSurface>[0]["data"],
     layout: {
+      // The panel asks whether the window is too narrow to mount an embed
+      // (`embeds/poll.rs:69`); this harness draws it at full width.
+      Narrow: () => false,
       OpenPanel: (panelId: string, panelOptions?: { sessionId?: string }) => {
         panels.push({
           panelId,
@@ -274,13 +277,13 @@ function createHarness(
     async settleReads() {
       while (pending.length > 0) await Promise.all(pending.splice(0));
     },
-    /** How many requests this method took. */
-    countOf(method: string): number {
-      return calls.filter((call) => call.method === method).length;
-    },
     /** Every panel the surface opened, in order, with the session it named. */
     panels(): { panelId: string; sessionId?: string }[] {
       return [...panels];
+    },
+    /** Every tab the surface opened, in order, with its focus request. */
+    openedTabs(): { sessionId: string; focus?: boolean }[] {
+      return [...openedTabs];
     },
   };
 }
@@ -456,13 +459,13 @@ describe("the composer pill", () => {
     // it, and the pill is drawn the whole time (it has no hidden state).
     expect(host.pills[0].show(pillProps())).toEqual({
       label: "TTL — · Cache · Loading…",
-      icon: "archive",
+      icon: "server",
       title: "TTL — · Cache · Loading…",
     });
     await harness.settleReads();
     expect(host.pills[0].show(pillProps())).toEqual({
       label: "TTL — · Cache unknown",
-      icon: "archive",
+      icon: "server",
       title: "TTL — · Cache unknown",
     });
   });
@@ -479,7 +482,7 @@ describe("the composer pill", () => {
 
     expect(host.pills[0].show(pillProps())).toEqual({
       label: "TTL ~4:30 · Cache 98.70% · Hit",
-      icon: "archive",
+      icon: "server",
       tone: "success",
       title: "TTL ~4:30 · Cache 98.70% · Hit",
     });
@@ -535,6 +538,9 @@ describe("the composer pill", () => {
     if (row === undefined) throw new Error("no session row in the popover");
     (row.args[1] as { onPress: () => void }).onPress();
 
+    // The tab is opened first, with focus, then the panel
+    // (`src/psychoscript/ui/surface.ts:355-363`).
+    expect(harness.openedTabs()).toEqual([{ sessionId: "ses_other", focus: true }]);
     expect(harness.panels()).toEqual([{ panelId: "dashboard", sessionId: "ses_other" }]);
   });
 });

@@ -275,7 +275,7 @@ describe("the cache pill's label", () => {
 
     expect(pill.show(PROPS)).toEqual({
       label: "TTL ~4:30 · Cache 98.70% · Hit",
-      icon: "archive",
+      icon: "server",
       tone: "success",
       title: "TTL ~4:30 · Cache 98.70% · Hit",
     });
@@ -367,7 +367,7 @@ describe("the cache pill's label", () => {
     await completeHistory();
     expect(pill.show(PROPS)).toEqual({
       label: "TTL — · Cache unknown",
-      icon: "archive",
+      icon: "server",
       title: "TTL — · Cache unknown",
     });
   });
@@ -429,7 +429,7 @@ describe("the cache pill's label", () => {
 
     expect(pill.show(PROPS)).toEqual({
       label: "TTL ~4:30 · Cache 80.00% · Partial reuse",
-      icon: "archive",
+      icon: "server",
       tone: "danger",
       title: "Selected model differs from the last observed route.",
     });
@@ -535,7 +535,7 @@ describe("the cache pill's label", () => {
     await failHistory();
     expect(pill.show(PROPS)).toEqual({
       label: "TTL — · Cache unknown",
-      icon: "circle-exclamation",
+      icon: "warning",
       tone: "warning",
       title: "TTL — · Cache unknown",
     });
@@ -550,7 +550,7 @@ describe("the cache pill's label", () => {
     expect(pill.show(PROPS).label).toBe("TTL — · Cache · Loading…");
     await failHistory();
     expect(pill.show(PROPS)).toMatchObject({
-      icon: "circle-exclamation",
+      icon: "warning",
       tone: "warning",
     });
 
@@ -561,7 +561,7 @@ describe("the cache pill's label", () => {
     fixture.observed = observation({ ratio: 0.9 });
     expect(pill.show(PROPS)).toEqual({
       label: "TTL ~4:30 · Cache 90.00% · Hit",
-      icon: "archive",
+      icon: "server",
       tone: "success",
       title: "TTL ~4:30 · Cache 90.00% · Hit",
     });

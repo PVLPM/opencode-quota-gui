@@ -34,13 +34,25 @@ import * as hostUi from "./helpers/psychoscript-ui-fixture.js";
 
 const HOST_LIBRARY = "@opencode/ui";
 
+/**
+ * The host's `@opencode/ui` plus `image`, which a provider's mark draws.
+ *
+ * The fixture records the nodes a render asks for; `image` is added here rather
+ * than in the shared fixture because the marks are the only images the pill
+ * draws, and a row test needs to see the file a mark names.
+ */
+const library = {
+  ...hostUi,
+  image: (...args: unknown[]) => ({ kind: "image", args }),
+};
+
 function installHostLibrary(): () => void {
   const loader = Module as unknown as {
     _load(request: string, parent: unknown, isMain: boolean): unknown;
   };
   const load = loader._load;
   loader._load = function loadOrFixture(request: string, parent: unknown, isMain: boolean) {
-    if (request === HOST_LIBRARY) return hostUi;
+    if (request === HOST_LIBRARY) return library;
     return load.call(this, request, parent, isMain);
   };
   return () => {
@@ -113,6 +125,16 @@ function textOfKey(node: unknown, key: string): string | undefined {
     if (named) return String(rendered.args[0]);
   }
   return undefined;
+}
+
+/** The first node whose props carry `key`, so its subtree can be walked. */
+function nodeByKey(node: unknown, key: string): Rendered | undefined {
+  return nodesOf(node).find((rendered) =>
+    rendered.args.some(
+      (arg) =>
+        arg !== null && typeof arg === "object" && (arg as Record<string, unknown>).key === key,
+    ),
+  );
 }
 
 /** The style a render gave the `text` node drawing `content`. */
@@ -658,7 +680,11 @@ describe("the cache pill's popover", () => {
     expect(marked?.label).toBe("OpenAI: openai/gpt-5#high");
     expect(marked?.help).toBe("openai/gpt-5#high");
     expect(
-      nodesOf(rendered).some((entry) => entry.kind === "icon" && entry.args[0] === "openai"),
+      nodesOf(rendered).some(
+        (entry) =>
+          entry.kind === "image" &&
+          (entry.args[0] as { src?: unknown } | undefined)?.src === "marks/openai.svg",
+      ),
     ).toBe(true);
 
     // An unknown provider keeps the full text, so no generic mark loses the
@@ -702,19 +728,47 @@ describe("the cache pill's popover", () => {
     expect(nodeWith(rendered, "key", "busy-ses_main")).toBeUndefined();
   });
 
-  it("draws the state and the expiry as primary lines, and the basis and share as notes", () => {
+  it("keeps the state lines in the dot's tooltip, not in the row", () => {
     const { render } = createPill();
     const rendered = render();
 
-    // v1.4.0's bubble: two primary lines and two notes (`…:1122-1131`).
-    expect(styleOfText(rendered, "Estimated within retention")?.size).toBe(12);
-    expect(styleOfText(rendered, "Estimated expiry 00:14")?.size).toBe(12);
-    expect(styleOfText(rendered, "Basis · Current host settings snapshot (configured)")?.size).toBe(
+    // v1.4.0's bubble: two primary lines and two notes (`…:1122-1131`), inside
+    // the tooltip the dot opens rather than under the row.
+    const dotTip = nodeByKey(rendered, "dot-tip-ses_main");
+    expect(dotTip).toBeDefined();
+    const tipTexts = textsOf(dotTip);
+    expect(tipTexts).toContain("Estimated within retention");
+    expect(tipTexts).toContain("Estimated expiry 00:14");
+    expect(tipTexts).toContain("Basis · Current host settings snapshot (configured)");
+    expect(tipTexts).toContain("Cache 80.00% · Partial reuse · last completed call 00:09");
+    expect(styleOfText(dotTip, "Estimated within retention")?.size).toBe(12);
+    expect(styleOfText(dotTip, "Estimated expiry 00:14")?.size).toBe(12);
+    expect(styleOfText(dotTip, "Basis · Current host settings snapshot (configured)")?.size).toBe(
       11,
     );
     expect(
-      styleOfText(rendered, "Cache 80.00% · Partial reuse · last completed call 00:09")?.size,
+      styleOfText(dotTip, "Cache 80.00% · Partial reuse · last completed call 00:09")?.size,
     ).toBe(11);
+
+    // The row itself draws no detail line: the dot's bubble is where they live.
+    const body = nodeByKey(rendered, "body-ses_main");
+    expect(textsOf(body)).not.toContain("Estimated within retention");
+    expect(textsOf(body)).not.toContain("Basis · Current host settings snapshot (configured)");
+  });
+
+  it("keeps the figures' full labels in their own tooltip", () => {
+    const { render } = createPill();
+    const rendered = render();
+
+    // The metrics bubble is 1.4.0's `metricsText`: both labels, not the
+    // popover's short values (`…:881-886`).
+    const metricsTip = nodeByKey(rendered, "metrics-tip-ses_main");
+    expect(metricsTip).toBeDefined();
+    expect(textsOf(metricsTip)).toContain("TTL ~4:00 · Cache 80.00% · Partial reuse");
+    expect(textsOf(nodeByKey(rendered, "metrics-ses_main"))).toEqual([
+      "~4:00",
+      " · 80.00% · Partial reuse",
+    ]);
   });
 
   it("draws the pill's own session once, even when the child list names it", () => {

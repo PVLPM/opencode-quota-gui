@@ -28,11 +28,12 @@
  *
  * The popover is 1.4.0's own content (`…:891-1152`): the heading with its `(i)`
  * legend, one row per watched session — the selected one last, under a divider,
- * its child sessions above it oldest first — and, under each row, the state,
- * expiry, basis and share lines the hover bubble used to carry. What is *not*
- * ported is the popup-wide hover overlay: it anchored itself to measured DOM
- * rectangles, which this contract's nodes cannot give a plugin, and the host
- * owns the popover's frame instead.
+ * its child sessions above it oldest first. Each row keeps 1.4.0's hover
+ * bubble, as two host tooltips: the dot carries the state, expiry, basis and
+ * share source, and the figures carry their full labels. What is *not* ported is
+ * the bubble's own anchoring: it placed itself on measured DOM rectangles,
+ * which this contract's nodes cannot give a plugin, and the host places a
+ * tooltip on the node it wraps.
  */
 import type { CacheObserverClassification } from "../../shared/cache-observer.js";
 import type {
@@ -61,6 +62,7 @@ import {
   WARMING_SPOKEN,
 } from "./cache-pill-model.js";
 import { HINT, LABEL, NOTE, SUBTITLE, TITLE, VALUE_LINE } from "./design.js";
+import { providerMark } from "./provider-mark.js";
 
 const ui: UiLibrary = require("@opencode/ui");
 
@@ -147,12 +149,13 @@ export const CACHE_PILL_ID = "cache";
 export const CACHE_PILL_ORDER = 10;
 /**
  * v1.4.0's icon pair: `server`, or `warning` when the history read failed
- * (`74e8fcfd:src/native/cache-composer-pill.tsx:712`). The host's catalog
- * publishes neither name — it has `archive` and `circle-exclamation` — and a
- * name it does not know draws the plus glyph, so the pair maps onto those.
+ * (`74e8fcfd:src/native/cache-composer-pill.tsx:712`). Both names are in the
+ * installed host catalog (`@opencode/ui`'s `additionalIcons`), so no icon file
+ * is shipped beside the plugin: a name the catalog lacked would draw the plus
+ * glyph instead.
  */
-const ICON = "archive";
-const ICON_FAILED = "circle-exclamation";
+const ICON = "server";
+const ICON_FAILED = "warning";
 
 /**
  * v1.4.0's attention flash on a model mismatch: the capsule's tone turns
@@ -174,8 +177,8 @@ const LEGEND_GROUP = "Cache status legend";
 
 /* The menu's own layout: 1.4.0's popover, in the host's nodes. ------------- */
 
-/** The popover's column: v1.4.0's 380 px popover, capped instead of fixed. */
-const MENU: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, maxW: 320 });
+/** The popover's column: v1.4.0's 380 px popover. */
+const MENU: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, w: 380, maxW: 380 });
 /** The heading row: the title, then the `(i)` that opens the legend. */
 const HEADING: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "center" });
 /** The legend: one weak line per caveat, inset from the heading. */
@@ -189,9 +192,14 @@ const LEGEND: UiBoxProps = Object.freeze<UiBoxProps>({
 const CHILDREN: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4 });
 /** One row: its dot, then its body. */
 const ROW: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 6, align: "start", minW: 0 });
-/** The press target: everything but the dot, which explains the row. */
+/**
+ * The press target: the identity and the figures, as v1.4.0's
+ * `<button class="qg-cache-identity">` held both (`…:957-1026`). The dot is
+ * outside it, because it explains the row rather than opening it.
+ */
 const ROW_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
-  gap: 2,
+  gap: 6,
+  align: "center",
   grow: 1,
   minW: 0,
   pad: 2,
@@ -200,17 +208,28 @@ const ROW_BODY: UiBoxProps = Object.freeze<UiBoxProps>({
   hover: "surface-hover",
   press: "surface-press",
 });
-/** The row's name line: agent, title, then its model under them. */
+/** The identity column: the name line, then its model under it. */
+const ROW_TEXT: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 2, grow: 1, minW: 0 });
+/** The row's name line: agent, title. */
 const ROW_NAME: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
-/** The row's figures: `TTL ~4:30 · 98.70% · Hit`. */
-const ROW_METRICS: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 0, align: "center" });
+/**
+ * The row's figures: `TTL ~4:30 · 98.70% · Hit`, at the row's right end as
+ * v1.4.0 had them (`.qg-cache-metrics`, `text-align: right`).
+ */
+const ROW_METRICS: UiBoxProps = Object.freeze<UiBoxProps>({
+  gap: 0,
+  align: "center",
+  shrink: true,
+});
+/** A tooltip's body: v1.4.0's 320 px bubble, in the host's floating surface. */
+const TOOLTIP: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, maxW: 320 });
 /**
  * A row's model: the provider's mark, then `model#effort`
  * (`74e8fcfd:src/ui/components/model-identity.tsx:26-38`).
  */
 const MODEL_IDENTITY: UiBoxProps = Object.freeze<UiBoxProps>({ gap: 4, align: "center", minW: 0 });
-/** The provider mark's own box, so a long model name never squeezes it. */
-const MODEL_MARK: UiIconProps = Object.freeze<UiIconProps>({ w: 12, h: 12, shrink: true });
+/** The provider mark's size beside the model text, as v1.4.0's identity mark drew it. */
+const MODEL_MARK_SIZE = 12;
 /**
  * A child row's busy slot: v1.4.0 reserved it on every child row so the row
  * stayed aligned when the session's state changed, and drew the ring in it only
@@ -714,9 +733,10 @@ export function createCachePill(
    * One row of the popover.
    *
    * v1.4.0 drew a status dot, the session's agent, title and model, its figures,
-   * and — in the hover bubble the dot and the figures shared — the state,
-   * expiry, basis and share lines (`…:891-1052`). The lines are in the row here:
-   * the host owns the popover, and a node anchor cannot measure a bubble.
+   * and the state, expiry, basis and share lines in the hover bubble the dot and
+   * the figures shared (`…:891-1052`). Here each bubble is a `ui.tooltip` on
+   * the node it explained: the dot carries the state lines, the figures their
+   * full labels.
    */
   function rowNode(view: View, sessionId: string, child: boolean, fallback: string): UiNode {
     const nowMs = currentNow();
@@ -756,6 +776,54 @@ export function createCachePill(
         truncate: true,
       }),
     ];
+    const dot = ui.box({
+      ...DOT,
+      key: `dot-${sessionId}`,
+      fill: toneInk(tone),
+      role: "img",
+      label: detail === undefined ? "Cache observation unknown" : `Cache details for ${title}`,
+    });
+    // v1.4.0's bubble under the dot: the state and expiry lead, the basis and
+    // the share source follow (`…:1122-1151`). Nothing to explain draws no
+    // tooltip, as its plain span had none.
+    const dotNode =
+      primary.length === 0 && notes.length === 0
+        ? dot
+        : ui.tooltip({ key: `dot-tip-${sessionId}`, side: "bottom", align: "start" }, [
+            dot,
+            ui.col(TOOLTIP, [
+              ...primary.map((line, index) =>
+                ui.text(line, LABEL, { key: `line-${index}-${sessionId}`, wrap: true }),
+              ),
+              ...notes.map((line, index) =>
+                ui.text(line, NOTE, { key: `note-${index}-${sessionId}`, wrap: true }),
+              ),
+            ]),
+          ]);
+    const metrics = ui.row(ROW_METRICS, { key: `metrics-${sessionId}` }, [
+      ui.text(result.ttl.short, result.ttl.expired ? HINT : VALUE_LINE, {
+        key: `ttl-${sessionId}`,
+      }),
+      ui.text(` · ${result.cache.short}${result.warming ? WARMING_SEGMENT : ""}`, VALUE_LINE, {
+        key: `share-${sessionId}`,
+      }),
+    ]);
+    // The metrics line has no native title in 1.4.0 (a value that changes every
+    // tick makes the browser hide and re-show its tooltip): its bubble is the
+    // full labels, opened from the figures themselves (`…:880-886`).
+    const metricsNode = ui.tooltip(
+      { key: `metrics-tip-${sessionId}`, side: "bottom", align: "end" },
+      [
+        metrics,
+        ui.col(TOOLTIP, [
+          ui.text(
+            `${result.ttl.label} · ${result.cache.label}${result.warming ? WARMING_SEGMENT : ""}`,
+            LABEL,
+            { key: `metrics-tip-text-${sessionId}`, wrap: true },
+          ),
+        ]),
+      ],
+    );
     return ui.row(ROW, { key: `row-${sessionId}`, align: "start" }, [
       // A child row carries the busy slot v1.4.0 reserved for its ring
       // (`…:928-932`); the selected session never shows one.
@@ -764,14 +832,8 @@ export function createCachePill(
           ? ui.loader({ ...BUSY_MARK, key: `busy-${sessionId}`, role: "img", label: "Running" })
           : ui.box({ ...BUSY_SLOT, key: `busy-${sessionId}` })
         : null,
-      ui.box({
-        ...DOT,
-        key: `dot-${sessionId}`,
-        fill: toneInk(tone),
-        role: "img",
-        label: detail === undefined ? "Cache observation unknown" : `Cache details for ${title}`,
-      }),
-      ui.col(
+      dotNode,
+      ui.row(
         ROW_BODY,
         {
           key: `body-${sessionId}`,
@@ -786,43 +848,30 @@ export function createCachePill(
           }),
         },
         [
-          ui.row(ROW_NAME, { key: `name-${sessionId}` }, name),
-          identity === undefined
-            ? null
-            : ui.row(
-                MODEL_IDENTITY,
-                {
-                  key: `model-${sessionId}`,
-                  // 1.4.0 named the mark, and left a provider it has no mark
-                  // for to say its own name in text (`…:1027-1031`).
-                  ...(identity.hasMark ? { role: "img" as const, label: identity.spoken } : {}),
-                  help: identity.full,
-                },
-                [
-                  identity.hasMark
-                    ? ui.icon(identity.logoKey, MODEL_MARK, { key: `mark-${sessionId}` })
-                    : null,
-                  ui.text(identity.hasMark ? identity.short : identity.full, HINT, {
-                    key: `model-text-${sessionId}`,
-                  }),
-                ],
-              ),
-          ui.row(ROW_METRICS, { key: `metrics-${sessionId}` }, [
-            ui.text(result.ttl.short, result.ttl.expired ? HINT : VALUE_LINE, {
-              key: `ttl-${sessionId}`,
-            }),
-            ui.text(
-              ` · ${result.cache.short}${result.warming ? WARMING_SEGMENT : ""}`,
-              VALUE_LINE,
-              { key: `share-${sessionId}` },
-            ),
+          ui.col(ROW_TEXT, [
+            ui.row(ROW_NAME, { key: `name-${sessionId}` }, name),
+            identity === undefined
+              ? null
+              : ui.row(
+                  MODEL_IDENTITY,
+                  {
+                    key: `model-${sessionId}`,
+                    // 1.4.0 named the mark, and left a provider it has no mark
+                    // for to say its own name in text (`…:1027-1031`).
+                    ...(identity.hasMark ? { role: "img" as const, label: identity.spoken } : {}),
+                    help: identity.full,
+                  },
+                  [
+                    identity.hasMark
+                      ? providerMark(identity.logoKey, MODEL_MARK_SIZE, `mark-${sessionId}`)
+                      : null,
+                    ui.text(identity.hasMark ? identity.short : identity.full, HINT, {
+                      key: `model-text-${sessionId}`,
+                    }),
+                  ],
+                ),
           ]),
-          ...primary.map((line, index) =>
-            ui.text(line, LABEL, { key: `line-${index}-${sessionId}`, wrap: true }),
-          ),
-          ...notes.map((line, index) =>
-            ui.text(line, NOTE, { key: `note-${index}-${sessionId}`, wrap: true }),
-          ),
+          metricsNode,
         ],
       ),
     ]);
