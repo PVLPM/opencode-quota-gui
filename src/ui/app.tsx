@@ -260,13 +260,26 @@ export function App(props: {
     setLocation(next);
   }
 
+  /**
+   * OpenCode's Settings opens the page in a dialog for its settings alone: the
+   * window sends `/settings` there and nowhere else, so that route from the
+   * host, unlike the page's own gear, leaves no way to the other views.
+   */
+  const [openedForSettings, setOpenedForSettings] = createSignal(false);
+  const settingsOnly = (): boolean => openedForSettings() && route().name === "settings";
+
+  function navigateFromHost(path: string): void {
+    setOpenedForSettings(parseLocation(path, range()).route.name === "settings");
+    navigate(path);
+  }
+
   if (props.embedded) {
     // The window may have sent a route before this app existed (it answers the
     // page's `ready`, which is posted before the first render). Apply it once,
     // then follow every later one through the same parse-and-navigate path.
     const queued = takePendingNavigate();
-    if (queued !== undefined) navigate(queued);
-    onCleanup(onHostNavigate(navigate));
+    if (queued !== undefined) navigateFromHost(queued);
+    onCleanup(onHostNavigate(navigateFromHost));
   }
 
   /** True when the settings payload is failed or older than the last reconnect. */
@@ -525,95 +538,101 @@ export function App(props: {
 
   return (
     <div class="qg-app">
-      <header class="qg-chrome">
-        <nav class="qg-topbar__brand" aria-label="Views">
-          <Tooltip value="Quota" forceOpen={navTooltip() === "home"}>
-            <a
-              class="qg-topbar__link qg-nav-icon"
-              aria-label="Quota"
-              onFocus={() => setNavTooltip("home")}
-              onBlur={() => setNavTooltip(undefined)}
-              onPointerEnter={() => setNavTooltip("home")}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onClick={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setNavTooltip(undefined);
-              }}
-              aria-current={route().name === "home" ? "page" : undefined}
-              href={formatPath({ name: "home" }, range())}
-            >
-              <QuotaIcon />
-            </a>
-          </Tooltip>
-          <Tooltip value="Analytics" forceOpen={navTooltip() === "analytics"}>
-            <a
-              class="qg-topbar__link qg-nav-icon"
-              aria-label="Analytics"
-              data-section-active={analyticsTab() === undefined ? undefined : "true"}
-              href={formatPath({ name: "analytics" }, range())}
-              onFocus={() => setNavTooltip("analytics")}
-              onBlur={() => setNavTooltip(undefined)}
-              onPointerEnter={() => setNavTooltip("analytics")}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onClick={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setNavTooltip(undefined);
-              }}
-            >
-              <AnalyticsIcon />
-            </a>
-          </Tooltip>
-        </nav>
-        <div class="qg-topbar__actions">
-          <BuildMismatchStatus message={buildWarning()} />
-          <Show when={staleLabel()}>
-            {(label) => (
-              <Show
-                when={props.embedded}
-                fallback={
-                  <span class="qg-stale" aria-live="polite">
-                    {label()}
-                  </span>
-                }
-              >
-                <div class="qg-stale-group">
-                  <span class="qg-stale" aria-live="polite">
-                    {label()}
-                  </span>
-                  <Show when={connection() !== "connecting"}>
-                    <button
-                      type="button"
-                      class="qg-stale__retry"
-                      aria-label="Retry dashboard data"
-                      onClick={retryEmbedded}
-                    >
-                      Retry
-                    </button>
-                  </Show>
-                </div>
-              </Show>
-            )}
+      <Show when={!settingsOnly() || staleLabel() || buildWarning()}>
+        <header class="qg-chrome">
+          <Show when={!settingsOnly()}>
+            <nav class="qg-topbar__brand" aria-label="Views">
+              <Tooltip value="Quota" forceOpen={navTooltip() === "home"}>
+                <a
+                  class="qg-topbar__link qg-nav-icon"
+                  aria-label="Quota"
+                  onFocus={() => setNavTooltip("home")}
+                  onBlur={() => setNavTooltip(undefined)}
+                  onPointerEnter={() => setNavTooltip("home")}
+                  onPointerLeave={() => setNavTooltip(undefined)}
+                  onClick={() => setNavTooltip(undefined)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setNavTooltip(undefined);
+                  }}
+                  aria-current={route().name === "home" ? "page" : undefined}
+                  href={formatPath({ name: "home" }, range())}
+                >
+                  <QuotaIcon />
+                </a>
+              </Tooltip>
+              <Tooltip value="Analytics" forceOpen={navTooltip() === "analytics"}>
+                <a
+                  class="qg-topbar__link qg-nav-icon"
+                  aria-label="Analytics"
+                  data-section-active={analyticsTab() === undefined ? undefined : "true"}
+                  href={formatPath({ name: "analytics" }, range())}
+                  onFocus={() => setNavTooltip("analytics")}
+                  onBlur={() => setNavTooltip(undefined)}
+                  onPointerEnter={() => setNavTooltip("analytics")}
+                  onPointerLeave={() => setNavTooltip(undefined)}
+                  onClick={() => setNavTooltip(undefined)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setNavTooltip(undefined);
+                  }}
+                >
+                  <AnalyticsIcon />
+                </a>
+              </Tooltip>
+            </nav>
           </Show>
-          <Tooltip value="Settings" forceOpen={navTooltip() === "settings"}>
-            <a
-              class="qg-topbar__link"
-              aria-label="Settings"
-              onFocus={() => setNavTooltip("settings")}
-              onBlur={() => setNavTooltip(undefined)}
-              onPointerEnter={() => setNavTooltip("settings")}
-              onPointerLeave={() => setNavTooltip(undefined)}
-              onClick={() => setNavTooltip(undefined)}
-              onKeyDown={(event) => {
-                if (event.key === "Escape") setNavTooltip(undefined);
-              }}
-              aria-current={route().name === "settings" ? "page" : undefined}
-              href={formatPath({ name: "settings" }, range())}
-            >
-              <Icon name="settings-gear" />
-            </a>
-          </Tooltip>
-        </div>
-      </header>
+          <div class="qg-topbar__actions">
+            <BuildMismatchStatus message={buildWarning()} />
+            <Show when={staleLabel()}>
+              {(label) => (
+                <Show
+                  when={props.embedded}
+                  fallback={
+                    <span class="qg-stale" aria-live="polite">
+                      {label()}
+                    </span>
+                  }
+                >
+                  <div class="qg-stale-group">
+                    <span class="qg-stale" aria-live="polite">
+                      {label()}
+                    </span>
+                    <Show when={connection() !== "connecting"}>
+                      <button
+                        type="button"
+                        class="qg-stale__retry"
+                        aria-label="Retry dashboard data"
+                        onClick={retryEmbedded}
+                      >
+                        Retry
+                      </button>
+                    </Show>
+                  </div>
+                </Show>
+              )}
+            </Show>
+            <Show when={!settingsOnly()}>
+              <Tooltip value="Settings" forceOpen={navTooltip() === "settings"}>
+                <a
+                  class="qg-topbar__link"
+                  aria-label="Settings"
+                  onFocus={() => setNavTooltip("settings")}
+                  onBlur={() => setNavTooltip(undefined)}
+                  onPointerEnter={() => setNavTooltip("settings")}
+                  onPointerLeave={() => setNavTooltip(undefined)}
+                  onClick={() => setNavTooltip(undefined)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Escape") setNavTooltip(undefined);
+                  }}
+                  aria-current={route().name === "settings" ? "page" : undefined}
+                  href={formatPath({ name: "settings" }, range())}
+                >
+                  <Icon name="settings-gear" />
+                </a>
+              </Tooltip>
+            </Show>
+          </div>
+        </header>
+      </Show>
       <div class="qg-frame">
         <header class="qg-topbar">
           <div class="qg-topbar__left">

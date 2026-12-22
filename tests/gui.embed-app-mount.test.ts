@@ -108,9 +108,14 @@ describe("the embedded app", () => {
     return target;
   }
 
-  /** The settings gear marks the route in the top bar. */
+  /** The frame's own label names the route, with or without the navigation. */
   function settingsOpen(target: HTMLElement): boolean {
-    return target.querySelector('a[aria-label="Settings"][aria-current="page"]') !== null;
+    return target.querySelector(".qg-frame-tab")?.textContent === "Settings";
+  }
+
+  /** The links that lead from one view to another. */
+  function navigation(target: HTMLElement): number {
+    return target.querySelectorAll(".qg-chrome a").length;
   }
 
   it("opens the route the window sent before the app mounted", () => {
@@ -130,6 +135,24 @@ describe("the embedded app", () => {
     deliverNavigate("/settings");
 
     expect(settingsOpen(target)).toBe(true);
+  });
+
+  it("leaves no way to other views when OpenCode's Settings opened the page", () => {
+    deliverNavigate("/settings");
+    const target = mount(fakeClient({ settings: vi.fn(() => new Promise(() => {})) }));
+    expect(navigation(target)).toBe(0);
+
+    // The narrow window opens the whole dashboard in the same dialog.
+    deliverNavigate("/quota");
+    expect(navigation(target)).toBe(3);
+  });
+
+  it("keeps the navigation when the page's own gear opened Settings", () => {
+    const target = mount(fakeClient({ settings: vi.fn(() => new Promise(() => {})) }), {
+      path: "/settings",
+    });
+    expect(settingsOpen(target)).toBe(true);
+    expect(navigation(target)).toBe(3);
   });
 
   it("waits for the first settings read before mounting Quota", async () => {
