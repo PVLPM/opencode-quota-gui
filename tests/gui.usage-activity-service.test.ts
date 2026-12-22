@@ -2194,3 +2194,63 @@ describe("usage activity enrichment: the last known snapshot", () => {
     await retention.write(written);
   });
 });
+
+describe("usage activity enrichment: current hides windows the live plan no longer reports", () => {
+  it("drops the hidden window's exclusive provider scope from the activity read", async () => {
+    const db = await store();
+    const base = MISTRAL_API_BILLING_CUTOFF_MS;
+    const minute = (value: number): number => base + value * MINUTE;
+    const vibeBudget = series("mistral:aaaaaa", "named:Vibe budget|budget:percent", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "Vibe budget" }),
+    });
+    const apiBudget = series("mistral:aaaaaa", "named:API budget|budget:percent", {
+      providerId: "mistral",
+      providerLabel: "Mistral",
+      metricJson: JSON.stringify({ kind: "named", name: "API budget" }),
+    });
+    record(db, minute(-120), [
+      { series: vibeBudget, remaining: 80 },
+      { series: apiBudget, remaining: 70 },
+    ]);
+    record(db, minute(120), [
+      { series: vibeBudget, remaining: 70 },
+      { series: apiBudget, remaining: 60 },
+    ]);
+    // The live plan reports only the Studio API budget row: the Vibe row is no
+    // longer available, and only it ever bills the `vibe-agent` route.
+    const live = liveCard(
+      "mistral:aaaaaa",
+      "mistral",
+      [
+        cardRow("mistral:aaaaaa", "named:API budget|budget:percent", {
+          kind: "named",
+          name: "API budget",
+        }),
+      ],
+      { providerLabel: "Mistral" },
+    );
+
+    const reader = activityReader([]);
+    const current = await build(db, {
+      activity: reader.read,
+      now: () => minute(240),
+      latestQuotaCards: () => [live],
+    }).activity({ range: "current" });
+
+    const asked = reader.calls.flatMap((call) => call.providerIds);
+    expect(asked).toContain("mistral");
+    expect(asked).not.toContain("vibe-agent");
+    expect(
+      accountEntry(current, "mistral:aaaaaa")
+        ?.windows?.map((window) => window.rowId)
+        .sort(),
+    ).toEqual([apiBudget.rowId].sort());
+
+    // A longer range keeps the whole history, so the same read asks for both.
+    const wide = activityReader([]);
+    await build(db, { activity: wide.read, now: () => minute(240) }).activity({ range: "24h" });
+    expect(wide.calls.flatMap((call) => call.providerIds)).toContain("vibe-agent");
+  });
+});

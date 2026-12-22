@@ -976,6 +976,247 @@ describe("usage snapshot: imported Codex history in the OpenAI card", () => {
   });
 });
 
+describe("usage snapshot: current hides windows the live plan no longer reports", () => {
+  const CARD = "anthropic:aaaaaa";
+  const fiveHourMetric: AccountingMetric = { kind: "window", window: "five_hour" };
+  const weekMetric: AccountingMetric = { kind: "window", window: "week" };
+  const fiveHour = series(CARD, "window:five_hour|quota:percent", { label: "5h" });
+  const week = series(CARD, "window:week|quota:percent", {
+    label: "Week",
+    metricJson: JSON.stringify(weekMetric),
+  });
+
+  async function history(): Promise<UsageStore> {
+    const db = await store();
+    record(db, at(0), [
+      { series: fiveHour, remaining: 80 },
+      { series: week, remaining: 60 },
+    ]);
+    record(db, at(1), [
+      { series: fiveHour, remaining: 75 },
+      { series: week, remaining: 55 },
+    ]);
+    return db;
+  }
+
+  const fiveHourRow = () => cardRow(CARD, "window:five_hour|quota:percent", "5h", fiveHourMetric);
+
+  it("hides a window the clean live card no longer reports, in current only", async () => {
+    const db = await history();
+    const live = () => [card(CARD, [fiveHourRow()])];
+
+    const current = await build(db, { now: () => at(2), latestQuotaCards: live }).usage({
+      range: "current",
+    });
+    expect(current.accounts[0]?.windows.map((window) => window.metric)).toEqual([fiveHourMetric]);
+
+    for (const range of ["24h", "7d", "30d", "lifetime"] as const) {
+      const snapshot = await build(db, { now: () => at(2), latestQuotaCards: live }).usage({
+        range,
+      });
+      expect(snapshot.accounts[0]?.windows.map((window) => window.metric)).toEqual([
+        fiveHourMetric,
+        weekMetric,
+      ]);
+    }
+  });
+
+  it("hides nothing without a clean live card", async () => {
+    const db = await history();
+    const cases: ProviderCard[] = [
+      card(CARD, [fiveHourRow()], { stale: true }),
+      card(CARD, [fiveHourRow()], { errors: [{ label: "Anthropic", message: "failed" }] }),
+      card(CARD, [fiveHourRow()], {
+        errors: [{ label: "Anthropic", message: "wait", attemptOutcome: "cooldown" }],
+      }),
+      card(CARD, [fiveHourRow()], {
+        errors: [{ label: "Anthropic", message: "filtered", kind: "intentional-filter" }],
+      }),
+      card(CARD, []),
+      // Configured, but nothing observed yet: a status line is not a quota read.
+      card(CARD, [
+        {
+          ...fiveHourRow(),
+          rowId: `${CARD}#rate_limit:none` as RowId,
+          metric: undefined,
+          kind: "value",
+          resultType: "status",
+        },
+      ]),
+    ];
+    for (const live of cases) {
+      const snapshot = await build(db, {
+        now: () => at(2),
+        latestQuotaCards: () => [live],
+      }).usage({ range: "current" });
+      expect(snapshot.accounts[0]?.windows).toHaveLength(2);
+    }
+
+    // Before the first poll there is no live card at all: nothing is hidden.
+    const cold = await build(db, { now: () => at(2) }).usage({ range: "current" });
+    expect(cold.accounts[0]?.windows).toHaveLength(2);
+  });
+
+  it("brings the window back as soon as a live read reports it again", async () => {
+    const db = await history();
+    const absent = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: () => [card(CARD, [fiveHourRow()])],
+    }).usage({ range: "current" });
+    expect(absent.accounts[0]?.windows.map((window) => window.metric)).toEqual([fiveHourMetric]);
+
+    // The same semantic window under another observer's row-key text counts too.
+    const back = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: () => [
+        card(CARD, [
+          cardRow(CARD, "window:five_hour|rate_limit:percent", "5h", fiveHourMetric),
+          cardRow(CARD, "window:week|rate_limit:percent", "Week", weekMetric),
+        ]),
+      ],
+    }).usage({ range: "current" });
+    expect(back.accounts[0]?.windows.map((window) => window.metric)).toEqual([
+      fiveHourMetric,
+      weekMetric,
+    ]);
+  });
+
+  it("omits an account with no window left in current", async () => {
+    const db = await history();
+    const unrelated = () => [
+      card(CARD, [
+        cardRow(CARD, "window:day|quota:percent", "Day", { kind: "window", window: "day" }),
+      ]),
+    ];
+
+    const current = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: unrelated,
+    }).usage({ range: "current" });
+    expect(current.accounts).toEqual([]);
+
+    const lifetime = await build(db, {
+      now: () => at(2),
+      latestQuotaCards: unrelated,
+    }).usage({ range: "lifetime" });
+    expect(lifetime.accounts[0]?.windows).toHaveLength(2);
+  });
+
+  describe("the OpenAI card that absorbs Codex imports", () => {
+    const OPENAI_CARD = "openai:aaaaaa";
+    const SECOND_OPENAI = "openai:bbbbbb";
+    const IMPORT_CARD = "codex-import:90eb33";
+    const namedMetric: AccountingMetric = {
+      kind: "named",
+      name: "codex-152eb009ed2505d4|primary|43200",
+    };
+    const OPENAI = { providerId: "openai", providerLabel: "OpenAI" } as const;
+    const IMPORT = {
+      providerId: "codex-import",
+      providerLabel: "OpenAI Codex (imported)",
+      source: "codex-import",
+    } as const;
+
+    const liveFiveHour = series(OPENAI_CARD, "window:five_hour|rate_limit:percent", {
+      ...OPENAI,
+      label: "5h",
+    });
+    const importNamed = series(IMPORT_CARD, "named:codex-152eb009ed2505d4|primary|43200", {
+      ...IMPORT,
+      label: "Codex limit",
+      metricJson: JSON.stringify(namedMetric),
+    });
+    const secondNamed = series(
+      SECOND_OPENAI,
+      "named:codex-152eb009ed2505d4|primary|43200|rate_limit:percent",
+      { ...OPENAI, label: "Codex limit", metricJson: JSON.stringify(namedMetric) },
+    );
+
+    async function openAIHistory(secondLogin: boolean): Promise<UsageStore> {
+      const db = await store();
+      record(db, at(0), [{ series: importNamed, remaining: 40 }]);
+      record(db, at(1), [
+        { series: liveFiveHour, remaining: 80 },
+        ...(secondLogin ? [{ series: secondNamed, remaining: 45 }] : []),
+      ]);
+      return db;
+    }
+
+    const liveRow = () =>
+      cardRow(OPENAI_CARD, "window:five_hour|rate_limit:percent", "5h", fiveHourMetric);
+    const namedRow = () =>
+      cardRow(
+        SECOND_OPENAI,
+        "named:codex-152eb009ed2505d4|primary|43200|rate_limit:percent",
+        "Codex limit",
+        namedMetric,
+      );
+
+    async function currentMetrics(
+      db: UsageStore,
+      cards: ProviderCard[] | undefined,
+    ): Promise<(AccountingMetric | undefined)[]> {
+      const snapshot = await build(db, {
+        now: () => at(2),
+        latestQuotaCards: () => cards,
+      }).usage({ range: "current" });
+      return (snapshot.accounts[0]?.windows ?? []).map((window) => window.metric);
+    }
+
+    it("hides an import-only window only when every live OpenAI login is clean and silent", async () => {
+      const one = await openAIHistory(false);
+      expect(await currentMetrics(one, [card(OPENAI_CARD, [liveRow()], OPENAI)])).toEqual([
+        fiveHourMetric,
+      ]);
+
+      const two = await openAIHistory(true);
+      const reporting = [
+        card(OPENAI_CARD, [liveRow()], OPENAI),
+        card(SECOND_OPENAI, [namedRow()], OPENAI),
+      ];
+      // A second clean login that reports the window keeps it.
+      expect(await currentMetrics(two, reporting)).toEqual([fiveHourMetric, namedMetric]);
+      // A second login that is not clean proves nothing about the window.
+      const unclean = [card(OPENAI_CARD, [liveRow()], OPENAI), card(SECOND_OPENAI, [], OPENAI)];
+      expect(await currentMetrics(two, unclean)).toEqual([fiveHourMetric, namedMetric]);
+    });
+
+    it("hides no import-only window when no live OpenAI login exists", async () => {
+      const db = await store();
+      record(db, at(0), [{ series: importNamed, remaining: 40 }]);
+      const snapshot = await build(db, { now: () => at(2) }).usage({ range: "current" });
+      expect(snapshot.accounts[0]?.windows.map((window) => window.metric)).toEqual([namedMetric]);
+    });
+
+    it("keeps a window the live primary reports together with its imported evidence", async () => {
+      const db = await store();
+      const importFiveHour = series(IMPORT_CARD, "window:five_hour", {
+        ...IMPORT,
+        label: "5h",
+      });
+      record(db, at(0), [{ series: importFiveHour, remaining: 60 }]);
+      record(db, at(10), [
+        { series: liveFiveHour, remaining: 80 },
+        // A disagreeing imported reading at the same instant is evidence of the
+        // one window its primary keeps, never a second chart.
+        { series: importFiveHour, remaining: 40 },
+      ]);
+      record(db, at(12), [{ series: liveFiveHour, remaining: 70 }]);
+
+      const snapshot = await build(db, {
+        now: () => at(13),
+        latestQuotaCards: () => [card(OPENAI_CARD, [liveRow()], OPENAI)],
+      }).usage({ range: "current" });
+
+      // The live primary reports the window, so it stays one window: the import
+      // is merged as evidence and never becomes a chart of its own.
+      expect(snapshot.accounts[0]?.windows.map((window) => window.rowId)).toEqual([
+        liveFiveHour.rowId,
+      ]);
+    });
+  });
+});
+
 describe("usage snapshot: history availability", () => {
   it("distinguishes a fresh install from an unreadable history database", async () => {
     const fresh = await build(undefined, { path: join(root, "missing.sqlite") }).usage({

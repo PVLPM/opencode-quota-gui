@@ -45,7 +45,7 @@ import type {
   QuotaCardRow,
 } from "../contracts/dashboard.js";
 import { addCostedTokens, hasUnpricedTokens } from "../contracts/dashboard.js";
-import { buildRowKey, type CardId, type RowId } from "../contracts/identity.js";
+import { buildRowKey, type CardId, type RowId, rowFieldKey } from "../contracts/identity.js";
 import type {
   UsageAccount,
   UsageAccountActivity,
@@ -428,6 +428,33 @@ function bareRowKey(rowKey: string): string {
  */
 function windowKeyOf(plan: WindowPlan): string {
   return plan.metric !== undefined ? buildRowKey(plan.metric) : bareRowKey(plan.series.rowKey);
+}
+
+/**
+ * A live card only while it is complete evidence: present, not stale, no error
+ * of any kind (an intentional filter still means its row list may be short)
+ * and at least one quota row. A card that only carries a status line ("not
+ * observed yet") has read no quota, so it proves nothing about the plan.
+ */
+function cleanLiveCard(card: ProviderCard | undefined): ProviderCard | undefined {
+  if (card === undefined || card.stale === true) return undefined;
+  const readsQuota = card.rows.some((row) => row.resultType !== "status");
+  return card.errors.length === 0 && readsQuota ? card : undefined;
+}
+
+/**
+ * Whether a live card reports a planned window: by row id, or by the semantic
+ * metric key `windowKeyOf` names (two observers of one window store different
+ * row-key text). Never by label or array order.
+ */
+function reportsPlannedWindow(card: ProviderCard, planned: PlannedWindow): boolean {
+  const rowId = planned.primary.plan.series.rowId;
+  const key = windowKeyOf(planned.primary.plan);
+  return card.rows.some(
+    (row) =>
+      row.rowId === rowId ||
+      (row.metric !== undefined ? buildRowKey(row.metric) : rowFieldKey(row.rowId)) === key,
+  );
 }
 
 function neutralAccountLabel(providerLabel: string, cardId: string): string {
@@ -1065,6 +1092,24 @@ export function createUsageSnapshotBuilder(
       absorbedInto === undefined ? [] : importedGroups.filter((group) => group !== absorbedInto);
 
     /**
+     * Whether the live evidence still reports a planned window; only `current`
+     * hides one it does not. Only a clean card is evidence, so a stale, failed,
+     * filtered or empty read hides nothing. The OpenAI card that absorbs imports
+     * needs every live OpenAI login clean and silent about an import-only
+     * window, because either login could have produced the reading; with no
+     * live login nothing is hidden.
+     */
+    const windowReported = (group: SeriesGroup, planned: PlannedWindow): boolean => {
+      const importOnly = planned.primary.group !== group;
+      const observers = importOnly ? liveOpenAI : [group];
+      if (observers.length === 0) return true;
+      return observers.some((observer) => {
+        const card = cleanLiveCard(cardById.get(observer.cardId));
+        return card === undefined || reportsPlannedWindow(card, planned);
+      });
+    };
+
+    /**
      * The card's windows in presentation order: its own rows first, then any
      * window only the imports recorded. A window the sources describe is one
      * chart, never two or three — matched by semantic metric, because two
@@ -1175,6 +1220,11 @@ export function createUsageSnapshotBuilder(
       };
 
       for (const planned of plannedWindows(group, group === absorbedInto ? absorbed : [])) {
+        // `current` shows the plan as the live card states it: a window no
+        // clean live read reports is hidden, and returns by itself when one
+        // reports it again (stateless, nothing persisted). Every longer range
+        // keeps the recorded history unchanged.
+        if (range === "current" && !windowReported(group, planned)) continue;
         account.windows.push(buildWindow(planned));
         // Billing scope per row, reused from the reviewed attribution map: a
         // row no OpenCode runtime provider bills contributes no ids, so its card
@@ -1196,6 +1246,9 @@ export function createUsageSnapshotBuilder(
         }
       }
       account.activityProviderIds.sort(compareIds);
+      // A clean live read can leave an account with no window at all in
+      // `current`; it has nothing to show there.
+      if (range === "current" && account.windows.length === 0) continue;
       accounts.push(account);
     }
 
