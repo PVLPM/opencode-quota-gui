@@ -2,6 +2,22 @@
 
 User-facing release notes for OpenCode Quota GUI.
 
+## 1.5.0
+
+### Improved
+
+- **The panel draws 1.4.0's dashboard as an embedded page.** Quota, Usage, Analytics and Models are the same views and the same cards as 1.4.0, drawn in OpenCode Desktop's own web surface inside the side panel. There is no separate native chart dashboard.
+- **Settings in a dialog.** OpenCode Settings → **Quota & analytics** has one row with an **Open settings** button, which opens the full settings view in a dialog. The gear in the panel opens the same view.
+- **Session header.** Round tokens with up to three rings and the provider's logo replace the percentage figures. Hovering a token shows the preview card.
+- **A narrow window says so.** A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.
+
+### Compatibility
+
+- **OpenCode Desktop 2.6.4 or newer.** The Psychoscript GUI needs OpenCode Desktop 2.6.4+ (plugin contract 1.22), and the `@opencode/plugin` peer range stays `>=2.6.4 <3`. Users on older Desktops stay on `opencode-quota-gui@1.4.0`.
+- **No data migration.** The settings file, the usage history and the Analytics store are read as they are; nothing is converted or moved.
+- **The browser dashboard is deprecated.** It still ships in 1.5.0 and is removed in a later release.
+- **Enable the plugin once after updating.** OpenCode asks once to enable the plugin again after an update.
+
 ## 1.4.0
 
 ### Added

@@ -4,7 +4,7 @@
 
 # OpenCode Quota GUI
 
-Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI adds a native side panel, a session-header quota slot, and native notifications to OpenCode. Everything is read and shown locally: there is no hosted service, no cloud account, and no remote usage store.
+Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI adds a side panel, a session-header quota strip, and notifications to OpenCode. Everything is read and shown locally: there is no hosted service, no cloud account, and no remote usage store.
 
 <p align="center">
   <a href="https://www.npmjs.com/package/opencode-quota-gui"><img alt="npm" src="https://img.shields.io/npm/v/opencode-quota-gui?style=flat-square" /></a>
@@ -13,27 +13,22 @@ Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI ad
 
 ## OpenCode Desktop
 
-The GUI described on this page ships in **2.x**, the next major release of this package; this tree builds and verifies it at **1.4.0**, and the version bump is what publishes it. In **Quota & Usage** you get the panel's Quota, Usage, Analytics, Models and Settings tabs, and OpenCode Settings includes the plugin's **Quota & analytics** page. The session header carries a quota strip: one mark per provider, each opening the panel for that session.
+The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Models. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
 
-That release requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). The range this tree declares is `>=2.6.4 <3` for `@opencode/plugin`.
+1.5.0 requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). Users on older Desktops stay on `opencode-quota-gui@1.4.0`. The range this package declares is `>=2.6.4 <3` for `@opencode/plugin`.
 
-The panel draws these views from one shared answer, so a frame that is already
-reading never starts a second request: the quotas above, the Usage tab's account
-cards and their per-window plots, the Analytics and Models rankings, and the
-drilldown that walks a project down to one session. The only drawings in this
-GUI are those Usage plots: every other figure is a labelled line, a row, or a
-ring, and the only visual state is the tone a number takes when it is low.
+The panel and the browser dashboard draw the same views from one shared answer, so a frame that is already reading never starts a second request: the quota cards, the Usage tab's account cards and their per-window plots, the Analytics and Models rankings, and the drilldown that walks a project down to one session.
 
 ## What you get
 
-The panel is the surface this GUI is built around: Quota, Usage, Analytics, Models and Settings, all in OpenCode Desktop. A header strip and a composer pill put the same answers beside the session you are working in.
+The panel is the surface this GUI is built around: Quota, Usage, Analytics and Models, all in OpenCode Desktop, with the full settings view one click away. A header strip and a composer pill put the same answers beside the session you are working in.
 
-The browser dashboard is the fallback for browser access. **Deprecated:** it is removed in **1.5.0** (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)), and this tree still ships it.
+**Deprecated:** the browser dashboard still ships in **1.5.0** and is removed in a later release (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
 
 ## Features
 
-- **Panel:** Quota, Usage, Analytics, Models, and Settings live in OpenCode Desktop, with project, session, provider, and model drilldowns in the same side panel.
-- **Header quota strip:** one mark per provider — its logo, a ring for the plan window's percentage and the figure beside it — each with a tooltip naming the provider's rows and its next reset. Selecting a mark opens the panel for that session, and a read that failed draws a single warning mark that says why.
+- **Panel:** Quota, Usage, Analytics and Models live in OpenCode Desktop, with project, session, provider, and model drilldowns in the same side panel. The gear opens the full settings view in a dialog.
+- **Header quota strip:** one round token per provider, with up to three rings and the provider's logo in the middle, and no percentage figures. Hovering shows the preview card with the provider's rows and next resets. Selecting a token opens the panel for that session, and a read that failed draws a single warning mark that says why.
 - **Native notifications:** low quota, exhausted quota, quota reset, and provider or API failures. A focused window shows an in-app toast; a background window asks OpenCode to notify you. Set the low-quota threshold and duplicate cooldown in Settings.
 - **Quota by provider account:** provider logos with plan, account, or workspace labels, and one card per signed-in account, seat, API key, or workspace. Multiple logins for one provider each get their own card. Cards show the quota and rate-limit windows, reset countdowns, and balance, spend, budget, or status rows the integration supports. OpenAI cards can add banked resets and credits; Claude Agent cards can show read-only saved resets; Cursor can estimate from local history; Alibaba Coding Plan reads quota from the Bailian CLI. The active login is marked `(active)`.
 - **Usage:** a **Usage** tab beside **Quota** with its own range selector — `Current`, `24h`, `7d`, `30d`, and `lifetime` — working from the stored observation history. One card per account carries the identity line, one step chart per quota window with that window's latest observed balance and monitored usage, the recorded tokens and API-equivalent cost the range holds, and an expandable model breakdown; one legend below the cards explains the plots, runway, and resets. A range with no activity says so; while a newer read is on its way the card marks its latest balance and recorded figures busy. A history read that did not land leaves the last answer on screen under the topbar's `Data may be stale` mark; a recorded-activity read that fails shows `Recorded activity unavailable` on a card with no recorded figures yet, and a card that already has them keeps them too, still with that sentence.
@@ -67,9 +62,9 @@ That adds this entry to your OpenCode configuration, keeping the other plugins t
 
 OpenCode installs the configured npm plugin itself; you do not need a separate `npm install`. If you prefer to edit the config manually, add the same `opencode-quota-gui` entry to the plural `plugins` array in `~/.config/opencode/opencode.json(c)` or a project `opencode.json(c)`.
 
-Then open **Quota & Usage** in OpenCode Desktop. The panel, the header strip and the composer pill ship in **2.x**, the next major release of this package; that release requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22).
+Then open **Quota & Usage** in OpenCode Desktop. The panel, the header strip and the composer pill ship in **1.5.0**, which requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22).
 
-The browser dashboard default follows the OpenCode host version, and this package's own peer range starts at **2.6.0**, so on every host it supports, the dashboard is off by default and an explicit `dashboard.enabled` value is what turns it on. That value always wins. When it runs, it is served on `127.0.0.1` at `dashboard.port` (default `4144`). To pin the behavior either way, edit the canonical settings file and restart OpenCode:
+The browser dashboard default follows the OpenCode host version, and this package's own peer range starts at **2.6.4**, so on every host it supports, the dashboard is off by default and an explicit `dashboard.enabled` value is what turns it on. That value always wins. When it runs, it is served on `127.0.0.1` at `dashboard.port` (default `4144`). To pin the behavior either way, edit the canonical settings file and restart OpenCode:
 
 ```jsonc
 {
@@ -82,18 +77,18 @@ The browser dashboard default follows the OpenCode host version, and this packag
 
 `true` forces web access on and `false` keeps it off. Then open <http://localhost:4144/quota>. The first page may show an empty dashboard until OpenCode has loaded the plugin and discovered a provider account. The path and platform overrides are in [Configuration](docs/readme/configuration.md#web-dashboard).
 
-Requirements: OpenCode `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`. The GUI is a Psychoscript plugin folder that OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load from this package, and it ships in **2.x**: this tree is 1.4.0, and that major bump is the precondition for installing the folder. This package does not support OpenCode 1 or OpenCode Desktop 2.5 and older; pin `opencode-quota-gui@1` on those hosts. See [OpenCode version support](#opencode-version-support).
+Requirements: OpenCode `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`. The GUI is a Psychoscript plugin folder that OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load from this package, and it ships in **1.5.0**. This package does not support OpenCode 1 or OpenCode Desktop 2.5 and older; users on older Desktops stay on `opencode-quota-gui@1.4.0`. See [OpenCode version support](#opencode-version-support).
 
 ## Psychoscript panel
 
-In OpenCode Desktop 2.6.4+, **Quota & Usage** opens the product in the side panel, and OpenCode Settings includes the plugin's **Quota & analytics** page. The session header carries the quota strip: provider marks with their rings, placed beside OpenCode's own context indicator. Selecting a mark opens the panel for that session.
+In OpenCode Desktop 2.6.4+, **Quota & Usage** opens 1.4.0's dashboard as an embedded page in the side panel. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & analytics** row with an **Open settings** button that opens the same view. The session header carries the quota strip: round tokens with up to three rings and the provider's logo, and no percentages, placed beside OpenCode's own context indicator. Hovering a token shows the preview; selecting one opens the panel for that session. A window too narrow for the panel shows a short notice with a button that opens the dashboard in a dialog.
 
 - **Quota:** cards for discovered provider accounts, ordered and grouped by provider. Each card shows the provider mark, plan and account or workspace labels, the rows the integration supports, a compact percentage bar for percentage rows, reset countdowns, and card-local errors. OpenAI cards can include banked resets and credits. Multiple logins for one provider get their own cards, and the active login is marked `(active)`. For providers with time-based pricing, the header shows live peak and off-peak status; open a status for its schedule, next change, and holiday exceptions.
 - **Usage:** the second tab, with its own range selector and 1.4.0's cards: one per account, with the provider's mark, plan and account labels, one step chart per quota window showing that window's stored readings, its latest observed balance and its monitored usage, the recorded tokens and API-equivalent cost over the range, and an expandable model breakdown. A single legend below the cards explains the dots, the runway projection and the reset marks; while a newer read is on its way the card marks its latest balance and recorded figures busy. A history read that did not land leaves the last answer on screen under the topbar's `Data may be stale` mark, while a recorded-activity read that fails shows `Recorded activity unavailable` on a card with no recorded figures yet; a card that already has them keeps them too, still with that sentence.
 - **Analytics:** the range's stacked token chart with its cache hit rate, legend and per-bucket tooltip, then its projects ordered by activity or tokens. A project's row and a bucket of the chart share one selection, so pointing at either shows that project's share of the stack. Below them, the grouped breakdown by provider or model, a project's roots, and finally one session; every level ends with the activity the range recorded, per account.
 - **Models:** the ranking by provider or by model, with token and API-equivalent cost figures. Use the Provider/Model switch and sort by cost or tokens; a row opens the other dimension's children.
 - **Session:** the opened session and its descendants: own tokens, steps, cache share and the subtree's totals, then the session tree with each session's agent, model, tokens and steps.
-- **Settings:** display, provider, request, temporal pricing, visibility, and card-order controls, plus the web dashboard switch, the canonical settings file, any reported configuration issues, and build information.
+- **Settings:** the gear in the panel, or OpenCode Settings → **Quota & analytics** → **Open settings**, opens the full settings view in a dialog: display, provider, request, temporal pricing, visibility, and card-order controls, plus the web dashboard switch, the canonical settings file, any reported configuration issues, and build information.
 
 The panel follows you between sessions: switching sessions reuses the same shared quota and analytics state instead of starting over, and header quota indicators stay in place across OpenCode Desktop's normal dashboard watch rotations.
 
@@ -115,7 +110,7 @@ A model without a cache-read price has its prompt-cache hits charged at the inpu
 
 ## Optional browser dashboard
 
-**Deprecated:** this whole surface is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes v1.4.0.
+**Deprecated:** this whole surface still ships in v1.5.0 and is removed in a later release (see [D17](NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes it as v1.4.0 shipped it.
 
 The browser dashboard is a fallback for browser access, not the primary surface. Its default follows the OpenCode host version: on supported hosts below **2.2.1**, including **2.2.0**, it is on by default because the full Native panel requires 2.2.1 or newer; at **2.2.1 or newer** it is off by default. An explicit `dashboard.enabled: true` or `false` in the canonical settings always wins. If the host version is missing or unparseable, the automatic fallback fails closed; a valid explicit setting still applies. A malformed canonical config or invalid setting also fails closed. When it runs, it is served on `127.0.0.1` at the fixed `dashboard.port` (default `4144`) only. It does not listen on network interfaces, does not fall back to another port, and has no cloud component. Local port forwarding, proxy configuration, or another process running on the same machine is outside this guarantee.
 
@@ -144,7 +139,7 @@ The routes are real URLs, so reload and browser back/forward work:
 - **Cost estimates are not bills.** The API-equivalent figure applies list prices to recorded tokens. It is not subscription spend, an invoice, or a reconciliation of what a provider charged; plan pricing, credits, discounts, taxes, and provider billing adjustments are not applied.
 - **`Free`, `Unpriced`, and unknown tokens are distinct.** `Free` appears only for a non-empty total whose every token has an explicit zero list price. Unpriced or unknown tokens are excluded from the estimate; a mixed total is marked `Partial estimate`, and a non-empty total with no priced tokens is `Unpriced`, never `Free` or `USD 0`. A model with a missing or unrecognized identity or price can make a total partial or unpriced.
 - **Coverage is local and provider-limited.** Analytics covers completed steps in the local OpenCode database; other machines, other clients, deleted sessions, and activity not recorded as completed steps are absent. Historical provider/model attribution depends on the raw identities OpenCode stored. Provider coverage and plan support vary: some APIs expose only balance, spend, budget, or status, and a card cannot invent quota that the provider does not return. Cursor's local-history billing-cycle estimate is not an official provider total. Alibaba Coding Plan uses quota reported by the Bailian CLI.
-- **Native and browser surfaces.** The panel, strip and pill require OpenCode Desktop 2.6.4+ (plugin contract 1.22) and ship in 2.x. The optional browser dashboard binds to `127.0.0.1`; it is not a hosted service, and the package has no TUI.
+- **Native and browser surfaces.** The panel, strip and pill require OpenCode Desktop 2.6.4+ (plugin contract 1.22) and ship in 1.5.0. The optional browser dashboard binds to `127.0.0.1`; it is not a hosted service, and the package has no TUI.
 
 ## Providers
 
@@ -235,7 +230,7 @@ These show only your own member API key's usage, not the whole organization's.
 
 ### Custom providers
 
-A custom provider can read a supported quota API or estimate usage from your local OpenCode history. Define it in the global canonical settings file under `quotaProviders`; see the [custom-provider guide](docs/readme/providers.md#custom-providers) for the complete schema, adapter rules, and security limits. The Native Settings page does not create provider definitions.
+A custom provider can read a supported quota API or estimate usage from your local OpenCode history. Define it in the global canonical settings file under `quotaProviders`; see the [custom-provider guide](docs/readme/providers.md#custom-providers) for the complete schema, adapter rules, and security limits. The settings view does not create provider definitions.
 
 ## Settings and privacy
 
@@ -263,7 +258,7 @@ See [Configuration](docs/readme/configuration.md) for every supported settings k
 
 ## Installing and updating
 
-The normal install is the [Quick start](#quick-start) plugin entry. To update, let OpenCode resolve the same `opencode-quota-gui` entry again, then restart OpenCode. If you pin a version in `plugins`, update that version explicitly.
+The normal install is the [Quick start](#quick-start) plugin entry. To update, let OpenCode resolve the same `opencode-quota-gui` entry again, then restart OpenCode. After an update OpenCode asks once to enable the plugin again. If you pin a version in `plugins`, update that version explicitly.
 
 Optional maintenance commands are available for people who want a previewed config or cache cleanup:
 
@@ -289,9 +284,9 @@ Use the upstream project if you want its terminal surfaces. Use this project if 
 
 ## OpenCode version support
 
-OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load this package's `./gui-experimental` entry as a Psychoscript plugin folder: `plugin.toml` plus the CommonJS `init.js` the host runs itself. **2.x is the release that carries that folder.** This tree is **1.4.0**: it builds and verifies the folder, but the owner's major bump is the precondition for publishing it, so an install of 1.4.0 does not load the GUI.
+OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load this package's `./gui-experimental` entry as a Psychoscript plugin folder: `plugin.toml` plus the CommonJS `init.js` the host runs itself. **1.5.0 is the release that carries that folder.**
 
-OpenCode Desktop 2.5 and older only load the dropped Electron GUI bundle, so 2.x does not appear there. Users on those hosts should pin `opencode-quota-gui@1`. The ranges this tree declares are `@opencode/plugin` `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`, and they do not change with that bump.
+OpenCode Desktop 2.5 and older do not load this folder, so 1.5.0 does not appear there. Users on those Desktops stay on `opencode-quota-gui@1.4.0`. The ranges this package declares are `@opencode/plugin` `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`.
 
 ## Support
 

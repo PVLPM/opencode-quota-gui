@@ -7,7 +7,7 @@
 The normal update is the same OpenCode entry:
 
 1. Let OpenCode resolve `opencode-quota-gui` again from your `plugins` list.
-2. Restart OpenCode.
+2. Restart OpenCode. After an update OpenCode asks once to enable the plugin again.
 3. If web access is enabled, reload <http://localhost:4144/quota> and check Settings → About for the new Version and Build.
 
 If you pinned a version or a tarball URL in `plugins`, update that value explicitly. OpenCode installs the configured npm plugin; this package does not run a background updater.
@@ -16,9 +16,9 @@ Use a full OpenCode process restart when changing package versions. A cross-vers
 
 ## Web dashboard after upgrade
 
-**Deprecated.** This surface is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
+**Deprecated.** This surface still ships in v1.5.0 and is removed in a later release (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)).
 
-Browser access is off by default on every supported host, which is OpenCode Desktop 2.6.0 and newer. A valid explicit `dashboard.enabled` value always wins; a missing or unparseable host version fails closed only when the setting is absent. A malformed canonical file or invalid setting also fails closed. The plugin, retry handling, credentials, and shared dashboard runtime still load; only the HTTP/SSE/static web transport follows this setting.
+Browser access is off by default on every supported host, which is OpenCode Desktop 2.6.4 and newer. A valid explicit `dashboard.enabled` value always wins; a missing or unparseable host version fails closed only when the setting is absent. A malformed canonical file or invalid setting also fails closed. The plugin, retry handling, credentials, and shared dashboard runtime still load; only the HTTP/SSE/static web transport follows this setting.
 
 To override the default by editing canonical JSONC manually:
 
@@ -75,7 +75,7 @@ The server does not fall back to another port if the configured one is busy.
 
 ## OpenCode 1
 
-This package requires OpenCode `>=2.6.4 <3`. The Psychoscript GUI folder ships in **2.x**, the next major release, and the owner's bump is the precondition for it: this tree is 1.4.0 and installs the server plugin without the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
+This package requires OpenCode `>=2.6.4 <3`. The Psychoscript GUI folder ships in **1.5.0**. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, stay on `opencode-quota-gui@1.4.0`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
 
 ## Rolling back
 

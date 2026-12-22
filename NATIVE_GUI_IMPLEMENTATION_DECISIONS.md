@@ -62,6 +62,8 @@ recover by configuration. Reintroducing a browser surface in a later release
 remains possible.
 Owner review: approved by owner, 2026-12-01
 
+Note, 2026-12-22: 1.5.0 keeps the browser dashboard. It is deprecated and still shipped in 1.5.0, and its removal moves to a later release. The decision above stands; only the release that carries it out changed.
+
 ## D16 — Ring order follows the effective Quota row order
 
 Stage: 6

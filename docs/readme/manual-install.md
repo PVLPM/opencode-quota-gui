@@ -57,11 +57,11 @@ The dashboard reads its canonical settings from:
 ~/.config/opencode/opencode-quota-gui/config.jsonc
 ```
 
-A fresh setup works with defaults. The browser dashboard is off by default on every supported host, which is OpenCode Desktop 2.6.0 and newer. A missing or unparseable host version fails closed when the setting is absent; a valid explicit `dashboard.enabled` value still overrides host detection. A malformed canonical file or invalid setting fails closed. Set `dashboard.enabled` in that file to override either version default; changes apply after an OpenCode restart. Open the [Configuration](configuration.md) guide to set provider selection, display mode, accounting detail, web access, or a custom provider. Settings changes write only this canonical file; see [Settings and privacy](../../README.md#settings-and-privacy). Behavior settings are always global, even when the plugin entry is project-local.
+A fresh setup works with defaults. The browser dashboard is off by default on every supported host, which is OpenCode Desktop 2.6.4 and newer. A missing or unparseable host version fails closed when the setting is absent; a valid explicit `dashboard.enabled` value still overrides host detection. A malformed canonical file or invalid setting fails closed. Set `dashboard.enabled` in that file to override either version default; changes apply after an OpenCode restart. Open the [Configuration](configuration.md) guide to set provider selection, display mode, accounting detail, web access, or a custom provider. Settings changes write only this canonical file; see [Settings and privacy](../../README.md#settings-and-privacy). Behavior settings are always global, even when the plugin entry is project-local.
 
 ## Requirements
 
-- OpenCode `>=2.6.4 <3`, which is what this tree declares. The Psychoscript GUI folder ships in **2.x**, the next major release: the owner's version bump is the precondition, so an install of 1.4.0 loads the server plugin and not the GUI. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, must pin `opencode-quota-gui@1`. This package does not support OpenCode 1.
+- OpenCode `>=2.6.4 <3`, which is what this package declares. The Psychoscript GUI folder ships in **1.5.0**. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, stay on `opencode-quota-gui@1.4.0`. This package does not support OpenCode 1.
 - Node.js `22.13+` (or `23.4+` on Node 23), whether you run the package with `npx` or from a local checkout.
 
 ## Local checkout (development)

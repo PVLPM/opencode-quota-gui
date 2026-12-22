@@ -28,6 +28,18 @@ const SOURCES = readdirSync(UI_DIR)
   .filter((name) => name.endsWith(".ts"))
   .sort();
 
+/**
+ * The files known to draw an icon. A scan that stopped resolving one of them
+ * would still pass the unknown-name check, because it would have nothing left
+ * to name: each of these must yield at least one slot.
+ */
+const ICON_DRAWING_FILES = [
+  "cache-pill.ts",
+  "contributions.ts",
+  "session-header.ts",
+  "settings-page.ts",
+];
+
 /** One place a render names an icon, with the names that slot can hold. */
 interface IconSlot {
   readonly file: string;
@@ -186,13 +198,16 @@ describe("the icons the Psychoscript UI draws", () => {
     // The catalog was read, not guessed at: these are the names it exports.
     expect(iconNames().length).toBeGreaterThan(100);
 
-    const slots = SOURCES.flatMap((file) =>
-      slotsOf(file, readFileSync(`${UI_DIR}/${file}`, "utf8")),
+    const slotsByFile = new Map(
+      SOURCES.map((file) => [file, slotsOf(file, readFileSync(`${UI_DIR}/${file}`, "utf8"))]),
     );
     // A scan that resolved nothing would pass this test for the wrong reason.
-    // The floor follows the native surfaces that are left: the header strip,
-    // the cache pill, the settings page and the panel's embed.
-    expect(slots.length).toBeGreaterThan(10);
+    // Every file that is known to draw an icon has to yield a slot.
+    for (const file of ICON_DRAWING_FILES) {
+      expect(slotsByFile.get(file)?.length ?? 0, file).toBeGreaterThan(0);
+    }
+
+    const slots = [...slotsByFile.values()].flat();
 
     const unknown = slots.flatMap((slot) =>
       slot.names

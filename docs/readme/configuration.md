@@ -22,7 +22,7 @@ Provider credential sidecars are separate files in the same GUI namespace. For e
 
 ## Settings page
 
-In OpenCode Desktop 2.6.4 and newer (plugin contract 1.22), open the plugin's page in OpenCode Settings — the host that loads the panel whose **Settings** tab links to it. Alternatively, when the web dashboard is enabled, open <http://localhost:4144/settings>. The page groups the supported controls:
+In OpenCode Desktop 2.6.4 and newer (plugin contract 1.22), open OpenCode Settings → **Quota & analytics** and press **Open settings**; the gear in the panel opens the same view. Alternatively, when the web dashboard is enabled, open <http://localhost:4144/settings>. The page groups the supported controls:
 
 | Group | What it changes |
 | --- | --- |
@@ -88,7 +88,7 @@ For absolute price rules, status compares each rule with the base rates captured
 
 ### Web dashboard
 
-**Deprecated.** The browser dashboard is removed in v1.5.0; v1.4.0 is the last release that ships it (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes v1.4.0 and earlier.
+**Deprecated.** The browser dashboard still ships in v1.5.0 and is removed in a later release (see [D17](../../NATIVE_GUI_IMPLEMENTATION_DECISIONS.md)). Everything below describes the surface as v1.4.0 shipped it.
 
 The browser dashboard default follows the OpenCode host version. On supported hosts below 2.2.1, including 2.2.0, it is on by default, including after an upgrade from `1.2.0` or earlier, because the full Native panel requires 2.2.1 or newer. At 2.2.1 and newer it is off by default. A valid explicit `dashboard.enabled: true` or `false` always wins. If the host version is missing or unparseable and the switch is absent, web access fails closed. A malformed canonical file or invalid `dashboard.enabled` also fails closed. When on, it starts the optional HTTP/SSE/static transport; when off, none starts.
 

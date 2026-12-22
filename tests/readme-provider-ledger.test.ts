@@ -197,9 +197,9 @@ describe("native-first public documentation", () => {
       expect(section).toContain("2.2.1");
     }
     // The quick start states the threshold this package's own peer range makes
-    // moot — 2.6.0 is the lowest host it installs on.
+    // moot — 2.6.4 is the lowest host it installs on.
     expect(quickStart).toContain("follows the OpenCode host version");
-    expect(quickStart).toContain("2.6.0");
+    expect(quickStart).toContain("2.6.4");
 
     expect(browser).toContain("below **2.2.1**");
     expect(browser).toContain("including **2.2.0**");
@@ -227,12 +227,10 @@ describe("native-first public documentation", () => {
     expect(browser).toContain("fallback");
 
     // The hero names the host the shipped GUI needs and the version that
-    // carries it, with this tree's own version as the precondition: the GUI is
-    // a Psychoscript folder, which no 2.2 host loads.
+    // carries it: the GUI is a Psychoscript folder, which no 2.2 host loads.
     const hero = readMarkdownSection(readme, "OpenCode Desktop");
     expect(hero).toContain("OpenCode Desktop 2.6.4");
-    expect(hero).toContain("**2.x**");
-    expect(hero).toContain("**1.4.0**");
+    expect(hero).toContain("**1.5.0**");
 
     const settings = readMarkdownSection(readme, "Settings and privacy");
     expect(settings).toContain("~/.config/opencode/opencode-quota-gui/config.jsonc");
