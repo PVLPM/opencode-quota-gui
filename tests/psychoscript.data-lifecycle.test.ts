@@ -116,6 +116,35 @@ describe("the data lifecycle", () => {
     expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
   });
 
+  it("reports a seed refresh as a reading, not as an edge", () => {
+    let current: boolean | undefined = false;
+    const serverChanged = createSignalHarness<[]>();
+    const rig = createRig(() => false, {
+      currentConnection: () => current,
+      serverChanged: serverChanged.signal,
+    });
+    const edges: boolean[] = [];
+    const readings: boolean[] = [];
+    rig.lifecycle.onConnection((connected) => edges.push(connected));
+    rig.lifecycle.onConnectionReading((connected) => readings.push(connected));
+
+    // The server finishes starting before the event stream reports anything:
+    // a page drawing the connection must be told, or it stays on
+    // "Connecting…", but no gap or re-read follows from a reading.
+    current = true;
+    serverChanged.emit();
+
+    expect(readings).toEqual([true]);
+    expect(edges).toEqual([]);
+    expect(rig.lifecycle.connected()).toBe(true);
+    expect(rig.counts()).toEqual([0, 0, 0, 0, 0, 0]);
+
+    rig.lifecycle.dispose();
+    current = false;
+    serverChanged.emit();
+    expect(readings).toEqual([true]);
+  });
+
   it("refreshes the seed on the server list's edge until the stream reports", () => {
     let current: boolean | undefined = false;
     const serverChanged = createSignalHarness<[]>();

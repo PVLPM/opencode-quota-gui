@@ -28,7 +28,7 @@
  * subscriptions.
  */
 import { createGuiData } from "./data/index.js";
-import { createEmbedHost, type EmbedHost } from "./embed/host.js";
+import { createEmbedHost, type EmbedHost, embedReports } from "./embed/host.js";
 import { registerContributions } from "./ui/contributions.js";
 import { createSurface, type Surface } from "./ui/surface.js";
 
@@ -111,17 +111,15 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
 
   // The page is not drawn by the window's tokens: it reads through the bridge, so
   // the things it cannot ask for — that something changed, that the event
-  // connection moved, and that a plugin reload may have unblocked it — are
-  // forwarded to every embed as they happen.
-  data.onInvalidated((event) => {
-    for (const host of embeds) host.event(event);
-  });
-  data.onConnected((connected) => {
-    for (const host of embeds) host.connected(connected);
-  });
-  data.onPluginUpdated(() => {
-    for (const host of embeds) host.pluginUpdated();
-  });
+  // connection moved, that a reading changed outside the stream, and that a
+  // plugin reload may have unblocked it — are forwarded to every embed as they
+  // happen. One report goes to the whole list, so a host added later hears the
+  // next one.
+  const reports = embedReports(embeds);
+  data.onInvalidated(reports.invalidated);
+  data.onConnected(reports.connected);
+  data.onConnectionReading(reports.connected);
+  data.onPluginUpdated(reports.pluginUpdated);
 
   // The cache observer is the layer's own runtime, so the contributions take it
   // as an argument: no host service answers the same question, and the pill

@@ -1,8 +1,8 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BUILD_IDENTITY } from "../src/contracts/build-identity.js";
 import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
 import type { DashboardRpcRequest } from "../src/psychoscript/data/rpc.js";
-import { createEmbedHost, type EmbedHost } from "../src/psychoscript/embed/host.js";
+import { createEmbedHost, type EmbedHost, embedReports } from "../src/psychoscript/embed/host.js";
 import { createSignalHarness } from "./helpers/psychoscript-signals.js";
 
 /**
@@ -13,8 +13,8 @@ import { createSignalHarness } from "./helpers/psychoscript-signals.js";
  * check, the document read with its deadline, the protocol gate, the page's
  * handshake, the retry budget, a closed embed and the ways it declines.
  *
- * Time is owned: the backoff runs on `vi.useFakeTimers`, and every wait is
- * advanced explicitly. No test sleeps.
+ * Time is owned: fake timers run the backoff, and `settle()` advances them by
+ * nothing so every pending promise resolves without a tick count or a sleep.
  */
 
 interface Deferred<T> {
@@ -33,9 +33,9 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
-/** Lets every pending microtask run, so an awaited read settles. */
-async function flush(times = 8): Promise<void> {
-  for (let index = 0; index < times; index += 1) await Promise.resolve();
+/** Lets every pending promise run: zero fake milliseconds, no time passes. */
+async function settle(): Promise<void> {
+  await vi.advanceTimersByTimeAsync(0);
 }
 
 interface FakeEmbeds {
@@ -142,6 +142,9 @@ function documentAnswer(document = EMBED_DOCUMENT): ServerResponse {
   };
 }
 
+/** The page's half of the handshake. */
+const READY = { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" };
+
 /** One recorded host call. */
 interface Call {
   readonly rpcId: string;
@@ -161,7 +164,6 @@ function host(
   } = {},
 ) {
   const embeds = fakeEmbeds({ available: options.available, create: options.create });
-  const fired = deferred<void>();
   const warns: string[] = [];
   const copies: string[] = [];
   const calls: Call[] = [];
@@ -178,40 +180,37 @@ function host(
     warn: (message) => {
       warns.push(message);
     },
-    fire: () => fired.resolve(),
+    fire: () => undefined,
     copy: (text) => {
       copies.push(text);
     },
     ...(options.initialPath === undefined ? {} : { initialPath: options.initialPath }),
   });
-  return { embeds, instance, fired, warns, copies, calls };
+  return { embeds, instance, warns, copies, calls };
 }
 
-/** A request helper that records what it was called with. */
-function recordingRequest(answer: () => ServerResponse): {
-  request: DashboardRpcRequest;
-  calls: Call[];
-} {
-  const calls: Call[] = [];
-  return {
-    calls,
-    request: async (rpcId, method, input, options) => {
-      calls.push({ rpcId, method, input, options });
-      return answer();
-    },
-  };
+/**
+ * The panel in the room: a render asks for the id after every frame, which is
+ * what tells the host it is still drawn. A test that expects a retry to run
+ * calls this after the failure, as that render would.
+ */
+function drawn(instance: EmbedHost): void {
+  instance.id();
 }
+
+beforeEach(() => {
+  vi.useFakeTimers();
+});
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
 describe("the embedded dashboard's host", () => {
-  it("declines when the host has no embed engine", async () => {
+  it("declines when the host has no embed engine", () => {
     const { embeds, instance } = host({ available: () => false });
 
     expect(instance.id()).toBeUndefined();
-    await flush();
 
     expect(instance.state()).toBe("failed");
     expect(instance.failure()).toBe("unavailable");
@@ -219,14 +218,13 @@ describe("the embedded dashboard's host", () => {
   });
 
   it("asks for the document with the one deadline it carries", async () => {
-    const recorded = recordingRequest(() => documentAnswer());
-    const { instance } = host({ request: recorded.request });
+    const { instance, calls } = host();
 
     instance.id();
-    await flush();
+    await settle();
 
-    expect(recorded.calls).toHaveLength(1);
-    expect(recorded.calls[0]).toMatchObject({
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({
       method: "embedDocument",
       input: {},
       options: { timeout: 30 },
@@ -237,7 +235,7 @@ describe("the embedded dashboard's host", () => {
     const { embeds, instance } = host();
 
     expect(instance.id()).toBeUndefined();
-    await flush();
+    await settle();
     expect(embeds.created).toHaveLength(1);
     expect(embeds.created[0]).toMatchObject({
       html: EMBED_DOCUMENT,
@@ -261,7 +259,7 @@ describe("the embedded dashboard's host", () => {
     });
 
     instance.id();
-    await flush();
+    await settle();
 
     expect(instance.state()).toBe("failed");
     expect(instance.failure()).toBe("protocol");
@@ -274,7 +272,7 @@ describe("the embedded dashboard's host", () => {
     });
 
     instance.id();
-    await flush();
+    await settle();
 
     expect(instance.failure()).toBe("protocol");
     expect(embeds.created).toHaveLength(0);
@@ -286,10 +284,10 @@ describe("the embedded dashboard's host", () => {
       initialPath: "/session/ses_1",
     });
     instance.id();
-    await flush();
+    await settle();
     expect(embeds.posted).toHaveLength(0);
 
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    embeds.send("embed-1", READY);
 
     expect(embeds.posted.map(({ payload }) => payload)).toEqual([
       { protocol: EMBED_BRIDGE_PROTOCOL, kind: "host", version: BUILD_IDENTITY.version },
@@ -301,9 +299,9 @@ describe("the embedded dashboard's host", () => {
   it("sends a connection message at ready even when no edge has arrived", async () => {
     const { embeds, instance } = host({ connected: () => undefined });
     instance.id();
-    await flush();
+    await settle();
 
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    embeds.send("embed-1", READY);
 
     // Nothing known is not connected: the page is told false rather than left
     // on "Connecting…" forever.
@@ -317,8 +315,8 @@ describe("the embedded dashboard's host", () => {
   it("sends the connection on every edge it is given", async () => {
     const { embeds, instance } = host();
     instance.id();
-    await flush();
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    await settle();
+    embeds.send("embed-1", READY);
     embeds.posted.length = 0;
 
     instance.connected(false);
@@ -333,13 +331,13 @@ describe("the embedded dashboard's host", () => {
   it("queues a navigation until the page is ready, then sends the latest one", async () => {
     const { embeds, instance } = host();
     instance.id();
-    await flush();
+    await settle();
 
     instance.navigate("/quota");
     instance.navigate("/session/ses_9");
     expect(embeds.posted).toHaveLength(0);
 
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    embeds.send("embed-1", READY);
     const navigations = embeds.posted.filter(
       ({ payload }) => (payload as { kind?: string }).kind === "navigate",
     );
@@ -356,10 +354,31 @@ describe("the embedded dashboard's host", () => {
     });
   });
 
+  it("keeps the queued route when the page refuses the post", async () => {
+    const { embeds, instance } = host({ initialPath: "/quota" });
+    instance.id();
+    await settle();
+
+    embeds.accept(false);
+    embeds.send("embed-1", READY);
+    // Nothing was delivered: no navigate in the accepted messages (there are
+    // none at all while every post is refused).
+    expect(embeds.posted).toHaveLength(0);
+
+    // The next handshake delivers it: the route was not dropped on a refusal.
+    embeds.accept(true);
+    embeds.send("embed-1", READY);
+    expect(
+      embeds.posted
+        .map(({ payload }) => payload as { kind?: string; path?: string })
+        .filter((payload) => payload.kind === "navigate"),
+    ).toEqual([{ protocol: EMBED_BRIDGE_PROTOCOL, kind: "navigate", path: "/quota" }]);
+  });
+
   it("copies the page's text through the host, and drops a malformed copy", async () => {
     const { embeds, instance, copies } = host();
     instance.id();
-    await flush();
+    await settle();
 
     embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text: "copied" });
     embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "copy", text: 7 });
@@ -369,7 +388,6 @@ describe("the embedded dashboard's host", () => {
   });
 
   it("backs off 1, 2, 4, 8 and 15 seconds, then shows the notice, and Retry starts over", async () => {
-    vi.useFakeTimers();
     let calls = 0;
     const { instance } = host({
       request: async () => {
@@ -379,18 +397,21 @@ describe("the embedded dashboard's host", () => {
     });
 
     instance.id();
-    await flush();
+    await settle();
     expect(instance.state()).toBe("waiting");
     expect(calls).toBe(1);
 
     // Each silent failure waits the next delay, and the attempt runs at the
-    // end of the earlier ones.
+    // end of the earlier ones. `drawn` is the panel's render after the failure:
+    // without it the host would build nothing behind a closed panel.
     for (const [index, delay] of [1_000, 2_000, 4_000, 8_000].entries()) {
+      drawn(instance);
       await vi.advanceTimersByTimeAsync(delay);
       expect(calls).toBe(index + 2);
       expect(instance.state()).toBe("waiting");
     }
     // The fifth wait is the grace period before the notice: no sixth attempt.
+    drawn(instance);
     await vi.advanceTimersByTimeAsync(15_000);
     expect(calls).toBe(5);
     expect(instance.state()).toBe("failed");
@@ -398,13 +419,12 @@ describe("the embedded dashboard's host", () => {
 
     // Retry empties the budget: the next attempt runs at once.
     instance.retry();
-    await flush();
+    await settle();
     expect(calls).toBe(6);
     expect(instance.state()).toBe("waiting");
   });
 
   it("retries at once on a plugin reload, without advancing a timer", async () => {
-    vi.useFakeTimers();
     let calls = 0;
     const { embeds, instance } = host({
       request: async () => {
@@ -415,17 +435,30 @@ describe("the embedded dashboard's host", () => {
     });
 
     instance.id();
-    await flush();
+    await settle();
     expect(instance.state()).toBe("waiting");
     expect(embeds.created).toHaveLength(0);
 
+    drawn(instance);
     instance.pluginUpdated();
-    await flush();
+    await settle();
 
     // The timer it was waiting on is gone and the fresh attempt already made
     // the page: a plugin reload is a signal, not a guess at a delay.
     expect(embeds.created).toHaveLength(1);
     expect(instance.state()).toBe("ready");
+  });
+
+  it("builds nothing on a plugin reload before the panel was ever drawn", () => {
+    const { embeds, instance, calls } = host();
+
+    instance.pluginUpdated();
+
+    // No frame ever asked for the page, so no surface is built behind a closed
+    // panel: the reload only empties the budget.
+    expect(calls).toHaveLength(0);
+    expect(embeds.created).toHaveLength(0);
+    expect(instance.state()).toBe("loading");
   });
 
   it("drops a document that arrives after the window went, and creates nothing", async () => {
@@ -460,45 +493,136 @@ describe("the embedded dashboard's host", () => {
     });
 
     instance.id();
-    await flush();
+    await settle();
     expect(creates).toHaveLength(1);
 
     // A plugin reload replaces the attempt: the first create is no longer the
     // page this window waits for.
+    drawn(instance);
     instance.pluginUpdated();
-    await flush();
+    await settle();
     expect(documents).toBe(2);
     expect(creates).toHaveLength(2);
 
     creates[0]?.resolve("embed-old");
-    await creates[0]?.promise;
+    await settle();
     expect(embeds.closedIds).toEqual(["embed-old"]);
     expect(instance.id()).toBeUndefined();
 
     creates[1]?.resolve("embed-new");
-    await creates[1]?.promise;
+    await settle();
     expect(instance.id()).toBe("embed-new");
     expect(instance.state()).toBe("ready");
   });
 
-  it("recreates a closed embed on the next drawn frame", async () => {
+  it("gives up on a create that never settles, and closes the embed that arrives late", async () => {
+    const created = deferred<string>();
+    const { embeds, instance } = host({ create: () => created.promise });
+
+    instance.id();
+    await settle();
+    expect(instance.state()).toBe("loading");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    // The deadline is a retryable failure, exactly like a failed read.
+    expect(instance.state()).toBe("waiting");
+    expect(instance.failure()).toBe("server");
+
+    created.resolve("embed-late");
+    await created.promise;
+    // Nothing draws it: the attempt it belonged to is over.
+    expect(embeds.closedIds).toEqual(["embed-late"]);
+    expect(instance.id()).toBeUndefined();
+  });
+
+  it("clears the create deadline once the embed exists", async () => {
+    const { embeds, instance } = host();
+    instance.id();
+    await settle();
+    expect(instance.state()).toBe("ready");
+
+    await vi.advanceTimersByTimeAsync(30_000);
+
+    // The deadline was the attempt's, not the embed's: a page that opened has
+    // no timer left to fail on.
+    expect(instance.state()).toBe("ready");
+    expect(embeds.closedIds).toEqual([]);
+  });
+
+  it("recreates a closed embed on the next drawn frame, after the first wait", async () => {
     const { embeds, instance } = host();
     expect(instance.id()).toBeUndefined();
-    await flush();
+    await settle();
     expect(instance.id()).toBe("embed-1");
 
     embeds.status("closed");
     embeds.changed("embed-1");
 
-    // Nothing is created from the close itself: the panel is not drawn at that
-    // instant, so the surface waits for its next frame.
-    expect(instance.state()).toBe("loading");
+    // The close is a failed attempt: it waits instead of rebuilding on every
+    // frame, and nothing is created until the drawn panel's wait is over.
+    expect(instance.state()).toBe("waiting");
     expect(embeds.created).toHaveLength(1);
 
-    expect(instance.id()).toBeUndefined();
-    await flush();
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(embeds.created).toHaveLength(2);
     expect(instance.id()).toBe("embed-2");
+  });
+
+  it("ends in the notice when a page keeps closing right after it loads", async () => {
+    const { embeds, instance } = host();
+    instance.id();
+    await settle();
+    // From here every `Changed` finds the embed closed.
+    embeds.status("closed");
+
+    const current = () => `embed-${embeds.created.length}`;
+    for (const delay of [1_000, 2_000, 4_000, 8_000]) {
+      embeds.send(current(), READY);
+      embeds.changed(current());
+      expect(instance.state()).toBe("waiting");
+      drawn(instance);
+      await vi.advanceTimersByTimeAsync(delay);
+      expect(instance.state()).toBe("ready");
+    }
+
+    // The fifth close spends the last wait: then the notice, not a sixth page.
+    embeds.send(current(), READY);
+    embeds.changed(current());
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(instance.state()).toBe("failed");
+    expect(instance.failure()).toBe("server");
+  });
+
+  it("starts the budget over once the page has answered", async () => {
+    const { embeds, instance } = host();
+    instance.id();
+    await settle();
+
+    // First close: one second, then a page again.
+    embeds.status("closed");
+    embeds.changed("embed-1");
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(embeds.created).toHaveLength(2);
+
+    // The page answers one relayed read: it works, so its budget is empty.
+    embeds.send("embed-2", READY);
+    embeds.send("embed-2", {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "request",
+      id: "r1",
+      method: "health",
+      input: {},
+    });
+    await settle();
+
+    // The next close waits one second again, not the second delay.
+    embeds.changed("embed-2");
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(embeds.created).toHaveLength(3);
   });
 
   it("drops a refused page and recreates it with a fresh relay", async () => {
@@ -509,11 +633,12 @@ describe("the embedded dashboard's host", () => {
     });
 
     instance.id();
-    await flush();
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    await settle();
+    embeds.send("embed-1", READY);
 
     // The host stops taking messages, as a closed embed does: the relay's
-    // answer is refused, even as a terminal error, so the surface is dropped.
+    // answer is refused, even as a terminal error, so the surface is dropped
+    // and charged to the budget.
     embeds.accept(false);
     embeds.send("embed-1", {
       protocol: EMBED_BRIDGE_PROTOCOL,
@@ -525,14 +650,14 @@ describe("the embedded dashboard's host", () => {
     relayAnswer.resolve({ ok: true, status: 200, json: { output: {} }, text: "" });
     await relayAnswer.promise;
 
-    expect(instance.state()).toBe("loading");
+    expect(instance.state()).toBe("waiting");
     expect(embeds.closedIds).toEqual(["embed-1"]);
 
-    // The next frame builds a new page, and its relay answers again: the
-    // aborted one belonged to the embed that closed.
+    // After the wait, the next frame builds a new page and its relay answers
+    // again: the aborted one belonged to the embed that closed.
     embeds.accept(true);
-    instance.id();
-    await flush();
+    drawn(instance);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(embeds.created).toHaveLength(2);
     expect(instance.id()).toBe("embed-2");
   });
@@ -540,7 +665,7 @@ describe("the embedded dashboard's host", () => {
   it("ignores a change for another embed and a change that is not a close", async () => {
     const { embeds, instance } = host();
     instance.id();
-    await flush();
+    await settle();
 
     embeds.changed("embed-9");
     expect(instance.state()).toBe("ready");
@@ -553,13 +678,37 @@ describe("the embedded dashboard's host", () => {
   it("releases the message signal and the embed on dispose", async () => {
     const { embeds, instance } = host();
     instance.id();
-    await flush();
-    embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" });
+    await settle();
+    embeds.send("embed-1", READY);
 
     instance.dispose();
 
     expect(embeds.closedIds).toEqual(["embed-1"]);
     expect(embeds.messageDisconnects).toBe(1);
     expect(instance.state()).toBe("idle");
+  });
+
+  it("sends one report to every embed in the window's list", () => {
+    const calls: string[] = [];
+    const recording = (name: string) =>
+      ({
+        event: (event: unknown) => calls.push(`${name}:event:${String(event)}`),
+        connected: (connected: boolean) => calls.push(`${name}:connection:${connected}`),
+        pluginUpdated: () => calls.push(`${name}:plugin`),
+      }) as unknown as EmbedHost;
+    const reports = embedReports([recording("first"), recording("second")]);
+
+    reports.invalidated("e1");
+    reports.connected(true);
+    reports.pluginUpdated();
+
+    expect(calls).toEqual([
+      "first:event:e1",
+      "second:event:e1",
+      "first:connection:true",
+      "second:connection:true",
+      "first:plugin",
+      "second:plugin",
+    ]);
   });
 });

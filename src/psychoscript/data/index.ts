@@ -144,6 +144,15 @@ export interface GuiData {
    */
   onConnected(listener: (connected: boolean) => void): () => void;
   /**
+   * Subscribes to the connection reading the host services give outside the
+   * event stream (the setup seed, refreshed by `Servers.Changed`).
+   *
+   * The page draws the connection from values, not edges: a server that
+   * finished starting before the stream reported anything changes this reading
+   * alone, and without it the page would stay on "Connecting…".
+   */
+  onConnectionReading(listener: (connected: boolean) => void): () => void;
+  /**
    * Subscribes to the server's `plugin.updated` events.
    *
    * A plugin reload raises no connection edge, so this is the only signal that
@@ -387,6 +396,9 @@ export function createGuiData(ctx: WindowContext, options: GuiDataOptions = {}):
     },
     onConnected(listener) {
       return pump.onConnected(listener);
+    },
+    onConnectionReading(listener) {
+      return lifecycle.onConnectionReading(listener);
     },
     onPluginUpdated(listener) {
       return pump.onPluginUpdated(listener);

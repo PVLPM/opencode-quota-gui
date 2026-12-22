@@ -22,13 +22,15 @@
  * session, or none" (`opencode.d.ts:9828-9829`) and `Changed` "fires with a session
  * after it changes" (`opencode.d.ts:9826-9827`).
  *
- * The `Servers` service is deliberately not read. Its `Changed` "fires when the
- * list or a server's state changes" (`opencode.d.ts:9907`) — not when the route
- * moves — and the manifest has a capability for exactly that service, `servers`
- * (`opencode.d.ts:316`), which this plugin does not declare: a package plugin is
- * default-deny and must declare every privileged capability it uses
- * (`opencode.d.ts:314-315`). So a lookup of `Servers` is a capability the window
- * may be refused, and a detector that depends on it is no detector at all.
+ * The `Servers` service is read for one thing only: the connection's initial
+ * value, combined with `Server.IsLive()`, because `Server.Connected` cannot be
+ * read synchronously and a window that opens while it is already true would
+ * otherwise hear nothing. That lookup is guarded: the manifest has a capability
+ * for exactly that service, `servers` (`opencode.d.ts:316`), which this plugin
+ * does not declare, so the host may refuse it and the seed must cost only the
+ * initial value, never a function. It is no switch detector either: its
+ * `Changed` "fires when the list or a server's state changes"
+ * (`opencode.d.ts:9907`), not when the route moves.
  *
  * A different key does the work a reconnection does — every token is bumped, the
  * scoped viewers are acquired again and the toast policy is re-read — plus one
@@ -146,6 +148,17 @@ export interface DataLifecycle {
    * announced exactly once and a recovery exactly once per drop.
    */
   onConnection(listener: (connected: boolean) => void): () => void;
+  /**
+   * Reports a change of the connection reading that came from the host's
+   * services rather than from the event stream (the setup seed, refreshed by
+   * `Servers.Changed`), and nothing else.
+   *
+   * It exists for a consumer that draws the value elsewhere and would
+   * otherwise stay on "Connecting…" when the server finishes starting before
+   * the stream reports anything: the edge listeners above are deliberately
+   * not fired for a reading.
+   */
+  onConnectionReading(listener: (connected: boolean) => void): () => void;
   /** Reports a false-to-true edge: one per drop that recovered. */
   onReconnect(listener: () => void): () => void;
   /**
@@ -181,6 +194,7 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
   /** Recovered drops so far; only a false-to-true edge moves it. */
   let reconnects = 0;
   const connectionListeners = new Set<(connected: boolean) => void>();
+  const readingListeners = new Set<(connected: boolean) => void>();
   const reconnectListeners = new Set<() => void>();
   const seedConnections: Connection[] = [];
   let disposed = false;
@@ -293,8 +307,18 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
     } catch {
       current = undefined;
     }
-    if (current === undefined) return;
+    if (current === undefined || current === previous) return;
     previous = current;
+    // Only the consumers that draw the value are told: the edge listeners
+    // above must keep their once-per-change contract, and a reading is not an
+    // edge (a `false` one would announce a gap that never happened).
+    for (const listener of [...readingListeners]) {
+      try {
+        listener(current);
+      } catch {
+        // A consumer that cannot draw the reading does not stop the others.
+      }
+    }
   }
 
   seedConnection();
@@ -378,6 +402,14 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
       };
     },
 
+    onConnectionReading(listener) {
+      if (disposed) return () => undefined;
+      readingListeners.add(listener);
+      return () => {
+        readingListeners.delete(listener);
+      };
+    },
+
     // The same value the listeners above are told, read back: a render that
     // draws the connection asks once per frame instead of keeping a listener
     // of its own, which is what keeps a render free of side effects.
@@ -389,6 +421,7 @@ export function startDataLifecycle(options: DataLifecycleOptions): DataLifecycle
       if (disposed) return;
       disposed = true;
       connectionListeners.clear();
+      readingListeners.clear();
       reconnectListeners.clear();
       try {
         release();

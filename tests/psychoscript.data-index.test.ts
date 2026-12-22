@@ -407,9 +407,13 @@ describe("the window's data layer", () => {
     // handshake instead of drawing "Connecting…" until something drops.
     expect(data.connected()).toBe(true);
 
+    const readings: boolean[] = [];
+    data.onConnectionReading((connected) => readings.push(connected));
     state = "starting";
     changed.emit();
     expect(data.connected()).toBe(false);
+    // The page draws a value, not an edge: the new reading is reported to it.
+    expect(readings).toEqual([false]);
 
     // The list's signal is the layer's to release with the rest.
     expect(changed.listeners()).toBe(1);

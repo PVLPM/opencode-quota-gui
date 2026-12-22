@@ -13,11 +13,11 @@
  * page can be lost is recoverable: a plugin reload makes the RPC answer
  * `rpc.unavailable` for a while, the host can close the embed, and the engine
  * may not be there yet. `idle → loading → ready`, `loading → waiting → loading`,
- * `waiting → failed(reason)` and `ready → loading` on a close. A failure with no
- * signal waits 1, 2, 4, 8 and 15 seconds; a signal (`plugin.updated`, a
- * recovery, the page's own `ready`), Retry and the page's `ready` reset that
- * budget. A generation counter drops the answer of an attempt that was
- * replaced, so a late create is closed rather than shown.
+ * `waiting → failed(reason)` and `ready → waiting` on a close. A failure with no
+ * signal waits 1, 2, 4, 8 and 15 seconds; a signal (`plugin.updated`, a recovery),
+ * Retry, and the first answer the page accepted reset that budget. A generation
+ * counter drops the answer of an attempt that was replaced, so a late create is
+ * closed rather than shown.
  *
  * The page it creates is a complete document read from this package's own
  * build output through the plugin's RPC (`./document.ts`), so the embed loads
@@ -69,13 +69,19 @@ export type EmbedFailure =
  *
  * A failure with no signal waits the next one; the last wait is the final
  * grace period before the notice, so five silent failures end in it. Any signal
- * (a plugin reload, a recovery), Retry or the page's `ready` empties the budget
- * again.
+ * (a plugin reload, a recovery), Retry or the page's first accepted answer
+ * empties the budget again.
  */
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
 /** The document request's deadline in seconds (`ServerRequestOptions.timeout`). */
 const DOCUMENT_TIMEOUT_SECONDS = 30;
+
+/** The create's deadline in milliseconds: the same 30 s the document read gets. */
+const CREATE_TIMEOUT_MS = DOCUMENT_TIMEOUT_SECONDS * 1_000;
+
+/** What the create's deadline rejects with, told apart from a host refusal. */
+const CREATE_TIMED_OUT = Object.freeze({ timedOut: true });
 
 export interface EmbedHostOptions {
   readonly embeds: EmbedsService;
@@ -136,6 +142,10 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
   let retryScheduled = false;
   /** A document read or a create is in flight. */
   let inFlight = false;
+  /** The panel asked for an id since the last attempt started. */
+  let wanted = false;
+  /** The relay of this page has answered at least once: its budget is spent. */
+  let answered = false;
   /** Moves on every attempt that replaces or drops an earlier one. */
   let generation = 0;
   /** The page's listener is attached: only then can a message reach it. */
@@ -196,19 +206,19 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
   /**
    * The embed went away under this half: a close, an error or a refused post.
    *
-   * Nothing is recreated here. The state is `loading` and the next `id()` call
-   * starts the attempt, so a panel that is not drawn costs no web surface. The
-   * backoff budget is kept: a page that keeps closing shares it with a page
-   * that keeps failing to load.
+   * It is a failed attempt like any other: it charges the backoff budget and
+   * waits its turn, so a page that closes as soon as it opens is not rebuilt on
+   * every frame for ever. A page that had answered once starts over from the
+   * first wait (its budget was emptied by the answer). Nothing is recreated
+   * here: the retry timer (or, with no wait left, the notice) is all that
+   * follows, and the next `id()` call is what builds the surface again.
    */
   function lost(): void {
     if (disposed) return;
     generation += 1;
     inFlight = false;
     release();
-    phase = "loading";
-    failure = undefined;
-    options.fire();
+    failed("server", true);
   }
 
   /** One attempt's outcome that may be retried: a wait, or the notice when none is left. */
@@ -233,6 +243,13 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
         retryScheduled = false;
         retryHandle = undefined;
         if (disposed) return;
+        // Nothing was drawn since the attempt: no surface is built behind a
+        // closed panel. The next `id()` starts the attempt, and the budget it
+        // has left still applies to it.
+        if (!wanted) {
+          phase = "loading";
+          return;
+        }
         // Every wait has been spent: the last one is the grace period before
         // the notice, not another attempt.
         if (retries >= RETRY_DELAYS_MS.length) {
@@ -269,6 +286,7 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     if (disposed || inFlight) return;
     const run = ++generation;
     inFlight = true;
+    wanted = false;
     phase = "loading";
     failure = undefined;
     options.fire();
@@ -320,9 +338,19 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     }
     let id: string;
     try {
-      id = await created;
+      id = await withinDeadline(created);
     } catch (error) {
-      if (run !== generation || disposed) return;
+      if (disposed) return;
+      if (error === CREATE_TIMED_OUT) {
+        // The create is abandoned: a surface that arrives for it later is
+        // closed by `withinDeadline`, and no continuation of this attempt may
+        // draw anything.
+        generation += 1;
+        inFlight = false;
+        failed("server", true, new Error("The embedded dashboard did not open in time"));
+        return;
+      }
+      if (run !== generation) return;
       inFlight = false;
       failed("server", true, error);
       return;
@@ -330,15 +358,57 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     if (run !== generation || disposed) {
       // A replaced or disposed attempt owns no surface: the one it made is
       // closed here rather than left behind an id nothing draws.
-      try {
-        options.embeds.Close(id);
-      } catch {
-        // The host closed it with the window.
-      }
+      closeEmbed(id);
       return;
     }
     inFlight = false;
     ready(id);
+  }
+
+  /**
+   * Awaits the host's create, giving up at the deadline.
+   *
+   * `CreateAsync` resolves as soon as the embed's entry and browser tab exist
+   * (`embeds/create.rs:88-106`, `service.rs:165-181` at v2.6.6): it does not
+   * wait for the browser engine to download or the page to load, so a promise
+   * still pending after this deadline is a lost request, not a slow page. An
+   * embed that resolves after it is closed, never drawn.
+   */
+  async function withinDeadline(created: Promise<string>): Promise<string> {
+    let expired = false;
+    let handle: unknown;
+    const deadline = new Promise<string>((_resolve, reject) => {
+      handle = setTimer(() => {
+        expired = true;
+        reject(CREATE_TIMED_OUT);
+      }, CREATE_TIMEOUT_MS);
+    });
+    created.then(
+      (late) => {
+        if (expired) closeEmbed(late);
+      },
+      () => undefined,
+    );
+    try {
+      return await Promise.race([created, deadline]);
+    } finally {
+      if (!expired) {
+        try {
+          clearTimer(handle);
+        } catch {
+          // A timer the host already ran.
+        }
+      }
+    }
+  }
+
+  /** Closes one embed the window no longer draws. */
+  function closeEmbed(id: string): void {
+    try {
+      options.embeds.Close(id);
+    } catch {
+      // The host closed it with the window.
+    }
   }
 
   /** The page exists: listen to it, and draw it. */
@@ -346,12 +416,23 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     embedId = id;
     phase = "ready";
     failure = undefined;
+    answered = false;
     // One relay per page: its in-flight ids and its aborted flag belong to the
     // embed they were posted to, so a recreated page starts unanswered and
     // listening rather than inheriting a dead transport.
     relay = createEmbedRelay({
       request: options.request,
-      post: (message) => post(message),
+      post: (message) => {
+        const accepted = post(message);
+        // The first answer the page accepted is what proves this embed works:
+        // only then is the retry budget spent, never on a page that merely
+        // loaded.
+        if (accepted && !answered) {
+          answered = true;
+          resetBudget();
+        }
+        return accepted;
+      },
       // Every post this relay makes is under a quarter of the host's
       // per-message cap, so a refusal is a closed embed rather than an
       // oversized payload (`embeds/service.rs:120-141` at v2.6.4). A page
@@ -382,7 +463,8 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
   /** Answers the page's handshake with the state the window already holds. */
   function onPageReady(): void {
     pageListening = true;
-    resetBudget();
+    // Not a budget reset: a page that loads and then closes at once must still
+    // count against the backoff. Its first accepted answer is the reset.
     const host: EmbedBridgeHost = {
       protocol: EMBED_BRIDGE_PROTOCOL,
       kind: "host",
@@ -398,14 +480,15 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     };
     post(connection);
     const path = pendingPath;
-    pendingPath = undefined;
     if (path === undefined) return;
     const navigate: EmbedBridgeNavigate = {
       protocol: EMBED_BRIDGE_PROTOCOL,
       kind: "navigate",
       path,
     };
-    post(navigate);
+    // Kept until the host takes it: a refused post is a page that will need it
+    // again after it is recreated.
+    if (post(navigate)) pendingPath = undefined;
   }
 
   /** One page→window copy, bounded by the host's message cap already. */
@@ -432,7 +515,15 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     if (disposed || phase === "ready") return;
     // A read in flight is left alone by a connection edge; only a reload is
     // known to invalidate it, and that path calls `restart` itself.
-    if (phase === "waiting" || phase === "failed") restart();
+    if (phase !== "waiting" && phase !== "failed") return;
+    resetBudget();
+    if (!wanted) {
+      // Nothing is drawn: the next id() starts the attempt.
+      phase = "loading";
+      failure = undefined;
+      return;
+    }
+    restart();
   }
 
   // The embed's own status is the other way the page disappears: the host can
@@ -461,6 +552,7 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       if (disposed) return undefined;
       // The panel is drawn: an attempt that nothing else would start begins
       // here, which is what keeps a recreation off a closed panel.
+      wanted = true;
       if (phase === "idle" || (phase === "loading" && !inFlight)) void attempt();
       return phase === "ready" ? embedId : undefined;
     },
@@ -473,8 +565,17 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     navigate(path: string): void {
       if (disposed) return;
       if (pageListening) {
-        post({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "navigate", path });
-        return;
+        const navigate: EmbedBridgeNavigate = {
+          protocol: EMBED_BRIDGE_PROTOCOL,
+          kind: "navigate",
+          path,
+        };
+        // Only a delivered route is dropped: one the host refused is sent
+        // again once the page is recreated.
+        if (post(navigate)) {
+          pendingPath = undefined;
+          return;
+        }
       }
       // The page is not listening yet: the latest route is the one it opens.
       pendingPath = path;
@@ -501,6 +602,14 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
 
     pluginUpdated(): void {
       if (disposed || phase === "ready") return;
+      resetBudget();
+      if (!wanted) {
+        // The panel is not drawn: no surface is built here. The next id()
+        // starts the attempt, with the budget this reload emptied.
+        phase = "loading";
+        failure = undefined;
+        return;
+      }
       // A reload invalidates a read in flight too: it is answered by a plugin
       // that was disposed, so it is abandoned and a fresh attempt starts now.
       restart();
@@ -519,6 +628,34 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       }
       changed = undefined;
       phase = "idle";
+    },
+  };
+}
+
+/** The data-layer reports every embedded dashboard hears. */
+export interface EmbedReports {
+  readonly invalidated: (event: unknown) => void;
+  readonly connected: (connected: boolean) => void;
+  readonly pluginUpdated: () => void;
+}
+
+/**
+ * One report per channel, sent to every host in `hosts`.
+ *
+ * The list is read at each report rather than captured once, so a host the
+ * window adds later (the settings dialog) hears the next one. This is the
+ * fan-out `init.ts` wires, kept here so it can be tested without a window.
+ */
+export function embedReports(hosts: readonly EmbedHost[]): EmbedReports {
+  return {
+    invalidated: (event) => {
+      for (const host of hosts) host.event(event);
+    },
+    connected: (connected) => {
+      for (const host of hosts) host.connected(connected);
+    },
+    pluginUpdated: () => {
+      for (const host of hosts) host.pluginUpdated();
     },
   };
 }
