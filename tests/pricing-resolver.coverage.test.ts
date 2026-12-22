@@ -1030,4 +1030,28 @@ describe("resolvePricingKey snapshot coverage", () => {
       }),
     ).toMatchObject({ status: "priced", costUsd: 0 });
   });
+
+  // Mistral bills Vibe's models at its own API rates, including the hosted GLM
+  // ids that no other catalog knows.
+  it("prices vibe-agent routes from the Mistral catalog", () => {
+    for (const modelID of ["zai-glm-5-3", "zai-glm-5-3-flash", "mistral-large-4"]) {
+      expect(resolvePricingKey({ providerID: "vibe-agent", modelID })).toMatchObject({
+        ok: true,
+        key: { provider: "mistral", model: modelID },
+      });
+    }
+  });
+});
+
+describe("resolvePricingKey Mistral Large 4 ids", () => {
+  // docs.mistral.ai lists mistral-large-4 and mistral-large-4-0 as one model.
+  it.each([
+    "mistral",
+    "vibe-agent",
+  ])("prices the versioned id of %s at Mistral's rates", (providerID) => {
+    expect(resolvePricingKey({ providerID, modelID: "mistral-large-4-0" })).toMatchObject({
+      ok: true,
+      key: { provider: "mistral", model: "mistral-large-4" },
+    });
+  });
 });
