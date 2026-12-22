@@ -297,7 +297,9 @@ export function App(props: {
         connection: connection(),
         settingsLoaded: settingsQuery.data() !== undefined,
         settingsStale: settingsStale(),
-        routeStale: routeStale(),
+        // Settings is the one route that reports no staleness of its own, so the
+        // marker there would be the previous route's.
+        routeStale: route().name !== "settings" && routeStale(),
         quotaFailed: quotaQuery.error() !== undefined,
         healthFailed: healthError() !== undefined,
       });

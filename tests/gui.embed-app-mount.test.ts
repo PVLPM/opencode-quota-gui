@@ -212,6 +212,19 @@ describe("the embedded app", () => {
     await vi.waitFor(() => expect(target.querySelector(".qg-stale")).toBeNull());
   });
 
+  it("leaves a route's stale label behind when Settings opens", async () => {
+    const target = mount(
+      fakeClient({ quota: vi.fn(async () => ({ ...quotaSnapshot(), stale: true })) }),
+    );
+    await vi.waitFor(() =>
+      expect(target.querySelector(".qg-stale")?.textContent).toBe("Data may be stale"),
+    );
+
+    deliverNavigate("/settings");
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-stale")).toBeNull());
+  });
+
   it("re-reads health when the connection returns", async () => {
     let pushConnection: (state: ConnectionState) => void = () => {};
     const client = fakeClient({
