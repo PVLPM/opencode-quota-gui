@@ -3,6 +3,7 @@ import solid from "vite-plugin-solid";
 import { configDefaults, defineConfig } from "vitest/config";
 
 const DOM_TESTS = [
+  "tests/gui.embed-app-mount.test.ts",
   "tests/gui.embed-transport.test.ts",
   "tests/gui.runway-web-dom.test.ts",
   "tests/gui.usage-dom.test.ts",
