@@ -330,22 +330,22 @@ describe("the window's data layer", () => {
     data.dispose();
   });
 
-  it("ends the holds, the signals and the focus source on dispose", () => {
+  it("ends the signals and the focus source on dispose, keeping one lease", () => {
     const task = stubTaskHost();
     const window = createWindow();
     const data = createGuiData(window.ctx);
 
-    // One acquisition for the window, one held viewer per scope.
-    expect(data.viewers.state("quota")).toBe("held");
-    expect(data.viewers.state("analytics")).toBe("held");
-    expect(task.spawned).toBe(2);
-    expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(2);
+    // One leased viewer for the window, never a held request: the analytics
+    // lease answers at once, and no host task is spawned for it.
+    expect(data.viewers.failed()).toBe(false);
+    expect(task.spawned).toBe(0);
+    expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(1);
 
     data.dispose();
 
-    // The requests are ended, not abandoned: no viewer outlives the window.
-    expect(task.cancelled).toHaveLength(2);
-    expect(data.viewers.state("quota")).toBe("released");
+    // Nothing is cancelled because nothing is held: the lease ends on the
+    // server by itself, and the window only stops renewing it.
+    expect(task.cancelled).toHaveLength(0);
     expect(window.invalidated.listeners()).toBe(0);
     expect(window.quota.listeners()).toBe(0);
     expect(window.connected.listeners()).toBe(0);
@@ -376,8 +376,9 @@ describe("the window's data layer", () => {
     expect(DATA_READ_TOPICS.map((topic) => data.tokens.count(topic))).toEqual([1, 1, 1, 1, 1, 1]);
     // The previous server's answers stop being drawable from here on.
     expect(data.epoch.current()).toBe(1);
-    // The holds in flight were replaced, not left polling the server it left.
-    expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(4);
+    // The lease in flight is not replaced beside itself: one call, one host
+    // thread, until it answers. The switch's fresh attempt starts then.
+    expect(window.readMethods.filter((method) => method.endsWith("/watch"))).toHaveLength(1);
 
     // The route is what was read. `Servers` is asked once, for the connection's
     // initial value, and the list's absence there costs only that value; the

@@ -456,14 +456,13 @@ describe("the Psychoscript window entry", () => {
     const window = createWindow();
     window.setup();
 
-    // Two held viewers, one per scope: the setup's own acquisition.
-    expect(window.reads.filter((method) => method === "watch")).toHaveLength(2);
+    // One leased viewer: the analytics lease, which answers at once.
+    expect(window.reads.filter((method) => method === "watch")).toHaveLength(1);
 
     window.disposing.emit();
 
-    // Every connection the entry opened is released, and both holds were ended
-    // through `task.cancel`: the server stops polling for a window that is going
-    // away instead of holding its viewers to their deadline.
+    // Every connection the entry opened is released. The lease is not a held
+    // request, so nothing is cancelled: the server ends it by itself.
     expect(window.invalidated.listeners()).toBe(0);
     expect(window.quota.listeners()).toBe(0);
     expect(window.pluginUpdated.listeners()).toBe(0);
@@ -471,7 +470,8 @@ describe("the Psychoscript window entry", () => {
     expect(window.focus.listeners()).toBe(0);
     expect(window.sessionsChanged.listeners()).toBe(0);
     expect(window.sessionsRoutedChanged.listeners()).toBe(0);
-    expect(task.cancelled).toHaveLength(2);
+    // No held request is cancelled: the lease ends on the server by itself.
+    expect(task.cancelled).toHaveLength(0);
 
     // A late event reaches nothing: no frame, no toast, no notification.
     window.invalidated.emit(

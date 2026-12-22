@@ -273,6 +273,15 @@ function waitForAbort(signal: AbortSignal, onStop: (stop: () => void) => void): 
   });
 }
 
+/**
+ * How long a leased viewer lives before the server releases it.
+ *
+ * The window renews every 45 s, so this is twice the renewal period: one lost
+ * renewal is a gap in nothing, and the lease still ends on its own if the
+ * window half goes away without disposing.
+ */
+const LEASE_MS = 90_000;
+
 function createHandlers(
   runtime: DashboardRpcRuntime,
   heldWatches: Set<() => void>,
@@ -292,16 +301,27 @@ function createHandlers(
         }
       }
       let stopped = false;
-      let stop = () => {};
-      await waitForAbort(context.signal, (finish) => {
-        stop = () => {
-          if (stopped) return;
-          stopped = true;
-          heldWatches.delete(stop);
-          finish();
-          viewer.release();
-        };
-        heldWatches.add(stop);
+      let finish = () => {};
+      const stop = () => {
+        if (stopped) return;
+        stopped = true;
+        heldWatches.delete(stop);
+        finish();
+        viewer.release();
+      };
+      heldWatches.add(stop);
+      if (input.lease === true) {
+        // A leased viewer answers at once and is released by its timer or by
+        // dispose: the calling window never blocks a host thread waiting for
+        // an abort that only it could send.
+        const timer = setTimeout(stop, LEASE_MS);
+        // A lease must not keep the process alive on its own.
+        if (typeof timer.unref === "function") timer.unref();
+        finish = () => clearTimeout(timer);
+        return { active: true };
+      }
+      await waitForAbort(context.signal, (resolve) => {
+        finish = resolve;
       });
       stop();
       return { active: false };

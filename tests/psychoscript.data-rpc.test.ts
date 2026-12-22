@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { DASHBOARD_RPC_ID } from "../src/contracts/dashboard.js";
-import { createDashboardReads, WATCH_TIMEOUT_SECONDS } from "../src/psychoscript/data/rpc.js";
+import { createDashboardReads } from "../src/psychoscript/data/rpc.js";
 
 /**
  * The read seam's error mapping.
@@ -142,16 +142,16 @@ describe("the read seam", () => {
     });
   });
 
-  it("reads a held viewer's status-0 answer as a deadline, whatever the host called it", async () => {
+  it("reads a viewer's status-0 answer as no transport, since it carries no deadline", async () => {
     const { request, reads } = createRequest();
-    // The renewal a hold earns is decided on this class, so the wording cannot
-    // decide it: `watch` always carries the 300 s deadline.
+    // A lease is answered at once, so it asks for no deadline of its own: a
+    // status-0 answer is no transport, whatever wording the host sent.
     const message = `${ENDPOINT}/watch: the connection went away`;
     request.mockResolvedValueOnce({ ok: false, status: 0, text: "", error: message });
 
     expect(await reads.watch({ scope: "quota", attemptNonce: "a1" })).toEqual({
       ok: false,
-      error: { kind: "timeout", status: 0, message },
+      error: { kind: "unreachable", status: 0, message },
     });
   });
 
@@ -218,7 +218,7 @@ describe("the read seam", () => {
     );
   });
 
-  it("holds a viewer with the scoped input and the longest deadline", async () => {
+  it("leases a viewer with the scoped input and no deadline", async () => {
     const { request, reads } = createRequest();
     request.mockResolvedValueOnce({
       ok: true,
@@ -227,15 +227,33 @@ describe("the read seam", () => {
       text: "",
     });
 
-    const outcome = await reads.watch({ scope: "analytics", attemptNonce: "a1-abcd" });
+    const outcome = await reads.watch({ scope: "analytics", attemptNonce: "a1-abcd", lease: true });
     expect(outcome).toEqual({ ok: true, data: { active: true } });
     expect(request).toHaveBeenLastCalledWith(
       DASHBOARD_RPC_ID,
       "watch",
-      { scope: "analytics", attemptNonce: "a1-abcd" },
-      { timeout: WATCH_TIMEOUT_SECONDS },
+      { scope: "analytics", attemptNonce: "a1-abcd", lease: true },
+      undefined,
     );
-    expect(WATCH_TIMEOUT_SECONDS).toBe(300);
+  });
+
+  it("sends a plain renewal without a nonce", async () => {
+    const { request, reads } = createRequest();
+    request.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: { output: { active: true } },
+      text: "",
+    });
+
+    await reads.watch({ scope: "analytics", lease: true });
+    // The nonce belongs to the attempt, not to every tick.
+    expect(request).toHaveBeenLastCalledWith(
+      DASHBOARD_RPC_ID,
+      "watch",
+      { scope: "analytics", lease: true },
+      undefined,
+    );
   });
 
   it("records a viewer's failure under the watch method", async () => {

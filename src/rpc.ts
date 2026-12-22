@@ -227,6 +227,14 @@ export type DashboardRpcWatchInput = {
   scope: DashboardRpcViewScope;
   /** Optional for older callers; Native uses it to correlate the source cutover snapshot. */
   attemptNonce?: string;
+  /**
+   * Lease the viewer instead of holding the request open.
+   *
+   * The server keeps the scoped viewer for a fixed lease and answers at once;
+   * the caller renews before it ends. Without it the call holds until aborted,
+   * which is what older clients expect.
+   */
+  lease?: true;
 };
 export type DashboardRpcWatchOutput = { active: boolean };
 export type DashboardRpcOpenSettingsOutput = { opened: true };
@@ -585,11 +593,14 @@ export const DashboardRpc = {
     },
     watch: {
       input: schema<DashboardRpcWatchInput>((value) => {
-        if (!isObject(value) || !hasOnlyKeys(value, ["scope", "attemptNonce"])) {
-          return "input must contain only scope and attemptNonce";
+        if (!isObject(value) || !hasOnlyKeys(value, ["scope", "attemptNonce", "lease"])) {
+          return "input must contain only scope, attemptNonce and lease";
         }
         if (value.scope !== "quota" && value.scope !== "analytics") {
           return "scope must be quota or analytics";
+        }
+        if (value.lease !== undefined && value.lease !== true) {
+          return "lease must be true when given";
         }
         return value.attemptNonce === undefined ||
           (typeof value.attemptNonce === "string" && isValidResourceId(value.attemptNonce))

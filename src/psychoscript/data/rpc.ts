@@ -57,8 +57,6 @@ export type ViewScope = "quota" | "analytics";
  */
 const HEAVY_READS: readonly DataReadMethod[] = ["usage", "usageActivity", "home", "groups"];
 const HEAVY_READ_TIMEOUT_SECONDS = 180;
-/** A held viewer's deadline: the longest the contract allows. */
-export const WATCH_TIMEOUT_SECONDS = 300;
 
 export type ReadFailureKind =
   /** The request's own deadline expired: nothing answered in time. */
@@ -89,7 +87,14 @@ export interface ReadOptions {
 
 export interface WatchInput {
   readonly scope: ViewScope;
-  readonly attemptNonce: string;
+  /**
+   * Correlates the source cutover snapshot on the server. It is sent when a
+   * lease is (re)acquired, never on a plain renewal: the snapshot belongs to
+   * the attempt, not to every tick.
+   */
+  readonly attemptNonce?: string;
+  /** Leases the viewer: the server answers at once and releases it later. */
+  readonly lease?: true;
 }
 
 export interface DashboardReads {
@@ -99,7 +104,7 @@ export interface DashboardReads {
     input?: unknown,
     options?: ReadOptions,
   ): Promise<ReadOutcome<Result>>;
-  /** Holds one scoped viewer until the server or the deadline releases it. */
+  /** Leases one scoped viewer for a while; it answers at once. */
   watch(input: WatchInput): Promise<ReadOutcome<{ readonly active: boolean }>>;
   /** The method's last failure, cleared by its next success. */
   failure(method: DataReadMethod): ReadFailure | undefined;
@@ -261,8 +266,12 @@ export function createDashboardReads(request: DashboardRpcRequest): DashboardRea
     async watch(input: WatchInput): Promise<ReadOutcome<{ readonly active: boolean }>> {
       const outcome = await call(
         "watch",
-        { scope: input.scope, attemptNonce: input.attemptNonce },
-        { timeout: WATCH_TIMEOUT_SECONDS },
+        {
+          scope: input.scope,
+          ...(input.attemptNonce === undefined ? {} : { attemptNonce: input.attemptNonce }),
+          ...(input.lease === undefined ? {} : { lease: input.lease }),
+        },
+        undefined,
       );
       // `=== false`, not `!outcome.ok`: the Psychoscript project is not
       // strict, and only an explicit comparison narrows the outcome's unions.
