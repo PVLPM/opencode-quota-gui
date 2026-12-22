@@ -354,7 +354,13 @@ describe("dashboard RPC definition", () => {
     await expectRejected(
       methods.watch.input,
       { scope: "quota", attemptNonce: "nonce-quota", extra: true },
-      "input must contain only scope and attemptNonce",
+      "input must contain only scope, attemptNonce and lease",
+    );
+    await expectAccepted(methods.watch.input, { scope: "analytics", lease: true });
+    await expectRejected(
+      methods.watch.input,
+      { scope: "analytics", lease: false },
+      "lease must be true when given",
     );
     await expectRejected(methods.watch.output, { active: "yes" }, "output must report active");
   });

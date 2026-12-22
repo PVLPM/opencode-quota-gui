@@ -264,7 +264,11 @@ describe("delayed foreground loading", () => {
     const subscriptionHandler = appSource.slice(subscribeStart, subscribeEnd);
     expect(subscriptionHandler).toContain("setReloadToken");
     expect(subscriptionHandler).not.toContain("toaster");
-    // The only toast API is absent from app-level event invalidation.
-    expect(appSource).not.toMatch(/\btoaster\.push\(/u);
+    // The one app-level toast answers a press on "Copy diagnostics".
+    expect(appSource.match(/\btoaster\.push\(/gu)).toHaveLength(1);
+    const copyStart = appSource.indexOf("function copyDiagnostics()");
+    const copyEnd = appSource.indexOf("const diagnosticsAction", copyStart);
+    expect(copyStart).toBeGreaterThan(-1);
+    expect(appSource.slice(copyStart, copyEnd)).toContain("toaster.push(");
   });
 });
