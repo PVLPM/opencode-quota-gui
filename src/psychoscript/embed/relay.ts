@@ -11,9 +11,9 @@
  *
  * Three rules make this a relay rather than a proxy:
  *
- * 1. Only `RELAY_METHODS` is answered. An unknown name is refused here, before
- *    any host call, so the page cannot reach a method this plugin also exposes
- *    to the server but never to a page.
+ * 1. Only `EMBED_READ_METHODS` is answered. An unknown name is refused here,
+ *    before any host call, so the page cannot reach a method this plugin also
+ *    exposes to the server but never to a page.
  * 2. The call's options are the method's own, read from the same table the
  *    native layer uses (`REQUEST_OPTIONS` in `../data/rpc.js`). The page cannot
  *    name a server, a directory or a timeout, so it cannot scope a read to
@@ -21,22 +21,27 @@
  * 3. The input crosses unchanged and is validated by the RPC definition on the
  *    server — the same schema the native panel's calls meet.
  *
- * The answer is shaped like the loopback dashboard's HTTP answer is
- * (`src/gui/server.ts`), because the page decodes it with the code it already
- * had: a DTO body on success, `{ error: { code, message, details? } }` on
- * failure (`src/ui/dashboard-client.ts:2332-2356`). The RPC's own answer is an
- * envelope, `{ output }` or `{}` (`../../contracts/rpc-response.ts`), and its
- * failure is a `RpcError` carrying `{ type, message, data? }` with status 400 or
- * 500 (`packages/protocol/src/errors.ts:21-39` at v2.6.4). Both are translated
- * into the page's vocabulary, and the message is always the dashboard's fixed
- * one: the host's own sentence never reaches the page.
+ * Every request is one `embedRead` call, whose answer is the method's output
+ * already serialized and gzipped as base64 (`../../contracts/embed-read.ts`).
+ * This half never parses or re-serializes that text: it extracts `data`, drops
+ * the response, and slices it into host-size pieces. That is what keeps a
+ * large answer inside the VM's 64 MiB heap and 250 ms slice.
  *
- * Large answers are split: one `Embeds.PostMessage` payload is capped at 1 MiB
- * of JSON (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:39-40`,
+ * The failure half is unchanged and shaped like the loopback dashboard's HTTP
+ * answer (`src/gui/server.ts`), because the page decodes it with the code it
+ * already had: `{ error: { code, message, details? } }`
+ * (`src/ui/dashboard-client.ts:2332-2356`). The RPC's failure is a `RpcError`
+ * carrying `{ type, message, data? }` with status 400 or 500
+ * (`packages/protocol/src/errors.ts:21-39` at v2.6.4); it is translated into
+ * the page's vocabulary, and the message is always the dashboard's fixed one:
+ * the host's own sentence never reaches the page.
+ *
+ * One `Embeds.PostMessage` payload is capped at 1 MiB of JSON
+ * (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:39-40`,
  * enforced at `embeds/service.rs:120-127`), and a send over the cap is refused
- * with `false` rather than delivered. `postResponse` sends the body as
- * `{ kind: "chunk" }` pieces the page reassembles, each message a quarter of the
- * cap.
+ * with `false` rather than delivered. Chunks are a quarter of the cap, and the
+ * relay awaits a host call (`pause`) between posts so each post starts in a
+ * fresh VM time slice.
  */
 
 import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
@@ -47,6 +52,7 @@ import {
   type EmbedBridgeMessage,
   type EmbedBridgeResponse,
 } from "../../contracts/embed-bridge-protocol.js";
+import { EMBED_READ_METHODS, isEmbedReadPackedOutput } from "../../contracts/embed-read.js";
 import { dashboardFailureFromRpc, decodeRpcOutput } from "../../contracts/rpc-response.js";
 import {
   type DashboardRpcRequest,
@@ -58,32 +64,12 @@ import {
 /**
  * Every method the embedded page may ask for.
  *
- * It is the read/write surface of `DashboardDataSource`
- * (`src/contracts/dashboard.ts:920-963`) plus `diagnostics`, the one-shot
- * server-facts read behind the settings page's "Copy diagnostics": one method
- * per member, with the same input. The members it leaves out are window-level
- * or native-only: `watch` is held by the window for its whole life
- * (`../data/index.ts:313-315`), `subscribe` is pushed to the page as events, and
- * `cacheObserverHistory` is read by the native panel alone.
+ * The list itself is the shared contract (`../../contracts/embed-read.ts`):
+ * the server refuses the same set one `embedRead` may run, so what this relay
+ * accepts and what it can get answered are one decision. Typed here as the
+ * window's read names so a typo fails to compile.
  */
-export const RELAY_METHODS: readonly DataReadMethod[] = [
-  "health",
-  "diagnostics",
-  "quota",
-  "usage",
-  "usageActivity",
-  "home",
-  "groups",
-  "project",
-  "session",
-  "settings",
-  "saveSettings",
-  "saveVisibility",
-  "importPreview",
-  "importApply",
-  "openSettingsFile",
-  "deleteImportedHistory",
-];
+const RELAY_METHODS: readonly DataReadMethod[] = EMBED_READ_METHODS;
 
 /**
  * The ids a request may carry.
@@ -195,6 +181,15 @@ export interface EmbedRelayOptions {
    * forever, so the window half is told to drop the surface (`./host.ts`).
    */
   readonly abort?: () => void;
+  /**
+   * A host call that ends this VM's time slice, awaited between posts.
+   *
+   * Slicing a multi-megabyte answer is frames of work in one entry; without a
+   * real await the 250 ms CPU limit kills the VM mid-answer. `task.wait()`
+   * resolves on the next frame and costs no CPU (`opencode.d.ts`, `TaskLibrary`),
+   * and `./init.ts` wires it in. Absent (a test) posts back to back.
+   */
+  readonly pause?: () => Promise<unknown>;
 }
 
 export interface EmbedRelay {
@@ -204,34 +199,6 @@ export interface EmbedRelay {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** The UTF-8 size of one character, as JSON's own encoders write it. */
-function escapedCharBytes(code: number): number {
-  if (code === 0x22 || code === 0x5c) return 2;
-  if (code < 0x20) {
-    // `\n`, `\t`, `\r`, `\b` and `\f` are two bytes; every other control
-    // character is written as `\u00XX`, six.
-    return code === 0x08 || code === 0x09 || code === 0x0a || code === 0x0c || code === 0x0d
-      ? 2
-      : 6;
-  }
-  if (code < 0x80) return 1;
-  if (code < 0x800) return 2;
-  if (code >= 0xd800 && code <= 0xdbff) return 4;
-  return 3;
-}
-
-/** The UTF-8 size one string takes inside a JSON string literal. */
-function escapedBytes(text: string, limit: number): number {
-  let bytes = 0;
-  for (let index = 0; index < text.length && bytes <= limit; index += 1) {
-    const code = text.charCodeAt(index);
-    bytes += escapedCharBytes(code);
-    // A surrogate pair is one character: the low half adds no bytes of its own.
-    if (code >= 0xd800 && code <= 0xdbff && index + 1 < text.length) index += 1;
-  }
-  return bytes;
 }
 
 /** The envelope the page's error decoder reads, built from fixed text. */
@@ -255,6 +222,9 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
 
   /** Set once the embed refused a message: no later message can arrive either. */
   let aborted = false;
+
+  /** The host call between posts; a test's default posts back to back. */
+  const pause = options.pause ?? (() => Promise.resolve());
 
   /** One raw post, reporting only whether the host accepted it. */
   function raw(message: EmbedBridgeMessage): boolean {
@@ -313,45 +283,51 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
     );
   }
 
-  /** One success: the DTO itself, or the chunks that carry it. */
-  function postSuccess(id: string, status: number, output: unknown): void {
-    const body = JSON.stringify(output);
-    if (body === undefined) {
-      postFailure(id, 500, undefined);
-      return;
-    }
-    if (
-      body.length <= CHUNK_PART_BYTES &&
-      escapedBytes(body, CHUNK_PART_BYTES) <= CHUNK_PART_BYTES
-    ) {
-      postPiece(id, answer(id, status, output));
-      return;
-    }
-    // The body is too large for one message: send its JSON in pieces the page
-    // joins in order, then the answer that carries no body of its own. Every
-    // piece is checked: a refusal part way through would otherwise leave the
-    // page holding a body that can never be finished.
-    const parts = chunkText(body);
-    for (let index = 0; index < parts.length; index += 1) {
-      const chunk: EmbedBridgeChunk = {
+  /**
+   * One success: the packed text as chunk messages, then the answer that
+   * carries their count.
+   *
+   * `data` is base64, so one character is one byte of JSON and slicing by
+   * character never splits an escape. Consecutive posts are separated by
+   * `pause`, a host call that starts the next one in a fresh time slice, and
+   * the page is checked before every send so a dead page is never posted to.
+   */
+  async function postPacked(id: string, status: number, data: string): Promise<void> {
+    const total = Math.max(1, Math.ceil(data.length / CHUNK_PART_BYTES));
+    for (let index = 0; index <= total; index += 1) {
+      if (index > 0) {
+        try {
+          await pause();
+        } catch {
+          // The host call failed: the VM is going, and the page gets the one
+          // small terminal error it can still read.
+          postPiece(id, answer(id, 500, refusal("internal", DASHBOARD_ERROR_MESSAGES.internal)));
+          return;
+        }
+      }
+      if (aborted || options.alive?.() === false) return;
+      if (index < total) {
+        const chunk: EmbedBridgeChunk = {
+          protocol: EMBED_BRIDGE_PROTOCOL,
+          kind: "chunk",
+          id,
+          index,
+          total,
+          part: data.slice(index * CHUNK_PART_BYTES, (index + 1) * CHUNK_PART_BYTES),
+        };
+        // A refusal part way through leaves the page holding a body that can
+        // never be finished, so `postPiece` ends the answer itself.
+        if (!postPiece(id, chunk)) return;
+        continue;
+      }
+      postPiece(id, {
         protocol: EMBED_BRIDGE_PROTOCOL,
-        kind: "chunk",
+        kind: "response",
         id,
-        index,
-        total: parts.length,
-        // SAFETY: `chunkText` only ever slices the string it was given, so every
-        // part is a string; the index is inside the array.
-        part: parts[index] as string,
-      };
-      if (!postPiece(id, chunk)) return;
+        status,
+        chunks: total,
+      });
     }
-    postPiece(id, {
-      protocol: EMBED_BRIDGE_PROTOCOL,
-      kind: "response",
-      id,
-      status,
-      chunks: parts.length,
-    });
   }
 
   /** The answer a dead loopback dashboard would have sent: status 0. */
@@ -391,12 +367,12 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
 
   /** The one host call and the page's answer, once any heavy slot is held. */
   async function callHost(id: string, method: string, input: unknown): Promise<void> {
-    let response: ServerResponse;
+    let response: ServerResponse | undefined;
     try {
       response = await options.request(
         DASHBOARD_RPC_ID,
-        method,
-        input,
+        "embedRead",
+        { method, input },
         requestOptions(method as DataReadMethod, undefined),
       );
     } catch {
@@ -407,26 +383,35 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
       postUnreachable(id);
       return;
     }
+    if (response === undefined) return;
+    const status = response.status;
     // `Server.RpcAsync` resolves for every outcome, including the one where
     // nothing answered: status 0 with `ok: false` (`opencode.d.ts:8202-8212`).
     // That is the same "unreachable" a thrown call is, and the page must see it
     // as such instead of as a server that answered 0.
-    if (response.status === 0) {
+    if (status === 0) {
+      response = undefined;
       postUnreachable(id);
       return;
     }
-    if (response.ok === true) {
-      const decoded = decodeRpcOutput(response.json);
-      if (decoded.kind === "output") {
-        postSuccess(id, response.status, decoded.output);
-        return;
-      }
+    if (response.ok !== true) {
+      const json = response.json;
+      response = undefined;
+      postFailure(id, status, json);
+      return;
+    }
+    // The one thing kept from a success is its opaque text: extracting it here
+    // and dropping the response lets the tree and the envelope be collected
+    // before the first pause, inside the VM's small heap.
+    const data = packedData(response);
+    response = undefined;
+    if (data === undefined) {
       // `{}` is an undefined return and any other body is not this route's
       // answer; a dashboard read always has a DTO, so neither is data.
       postFailure(id, 500, undefined);
       return;
     }
-    postFailure(id, response.status, response.json);
+    await postPacked(id, status, data);
   }
 
   return {
@@ -467,31 +452,13 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
 }
 
 /**
- * Splits one JSON body into parts whose escaped size fits a chunk message.
+ * The opaque text of one packed answer, or nothing when the answer is not one.
  *
- * The scan measures each character the way a JSON encoder writes it, so a part
- * full of quotes or backslashes still fits: measuring the raw string would
- * under-count exactly those bodies.
+ * Its locals are the only references to the parsed answer, so returning the
+ * string alone lets everything else be collected.
  */
-function chunkText(text: string): string[] {
-  const parts: string[] = [];
-  let start = 0;
-  while (start < text.length) {
-    let bytes = 0;
-    let end = start;
-    while (end < text.length) {
-      const code = text.charCodeAt(end);
-      const step = escapedCharBytes(code);
-      if (bytes + step > CHUNK_PART_BYTES) break;
-      bytes += step;
-      // A surrogate pair is one character; its low half adds no bytes of its own.
-      if (code >= 0xd800 && code <= 0xdbff && end + 1 < text.length) end += 1;
-      end += 1;
-    }
-    // One character is at most six escaped bytes, so this cannot loop forever.
-    if (end === start) end = start + 1;
-    parts.push(text.slice(start, end));
-    start = end;
-  }
-  return parts;
+function packedData(response: ServerResponse): string | undefined {
+  const decoded = decodeRpcOutput(response.json);
+  if (decoded.kind !== "output") return undefined;
+  return isEmbedReadPackedOutput(decoded.output) ? decoded.output.data : undefined;
 }

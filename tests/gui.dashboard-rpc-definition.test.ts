@@ -95,6 +95,7 @@ describe("dashboard RPC definition", () => {
       "openSettingsFile",
       "deleteImportedHistory",
       "watch",
+      "embedRead",
     ]);
     expect(Object.keys(DashboardRpc.events)).toEqual(["invalidated", "quotaNotification"]);
   });

@@ -19,6 +19,7 @@
  * access control.
  */
 
+import { gzip } from "node:zlib";
 import type {
   RpcCallContext,
   RpcDomain,
@@ -36,6 +37,11 @@ import type {
   GuiSettingsStore,
   ImportedHistoryDeleter,
 } from "../contracts/dashboard.js";
+import {
+  type EmbedReadMethod,
+  type EmbedReadPackedOutput,
+  isEmbedReadMethod,
+} from "../contracts/embed-read.js";
 import {
   DASHBOARD_HEALTH,
   DashboardRpc,
@@ -178,6 +184,10 @@ interface MappedRpcError {
   message: string;
   details: DashboardRpcErrorDetails;
 }
+
+/** One method of the dashboard definition, and the input its schema declares. */
+type RpcMethodName = keyof typeof DashboardRpc.methods;
+type MethodInput<M extends RpcMethodName> = Parameters<RpcHandlers<typeof DashboardRpc>[M]>[0];
 
 const SETTINGS_ERROR_CODES: ReadonlySet<string> = new Set([
   "config-read-error",
@@ -334,7 +344,14 @@ function createHandlers(
   const history =
     runtime.session === undefined ? undefined : createCacheObserverHistoryReader(runtime.session);
 
-  const handlers = {
+  /**
+   * Every allowlisted read, unguarded.
+   *
+   * The typed handler and `embedRead` both call these, so one read runs through
+   * one implementation and its failure is mapped by whichever single `guard`
+   * surrounds that path.
+   */
+  const rawReads = {
     health: async (): Promise<DashboardHealth> => ({
       ...DASHBOARD_HEALTH,
       version: BUILD_IDENTITY.version,
@@ -348,71 +365,139 @@ function createHandlers(
         ...(runtime.usage !== undefined ? { usage: runtime.usage } : {}),
         ...(runtime.analyticsState !== undefined ? { analyticsState: runtime.analyticsState } : {}),
       }),
+    quota: (input) => runtime.snapshots.quota(input),
+    usage: (input) => runtime.snapshots.usage(input),
+    usageActivity: (input) => runtime.snapshots.usageActivity(input),
+    home: (input) => runtime.snapshots.home(input),
+    groups: (input) => runtime.snapshots.groups(input),
+    project: (input) => runtime.snapshots.project(input),
+    session: (input) => runtime.snapshots.session(input),
+    settings: () => runtime.settings.settings(),
+    saveSettings: async (input) => {
+      const result = await runtime.settings.saveSettings(input);
+      runtime.snapshots.notifySettingsChanged();
+      return result;
+    },
+    saveVisibility: async (input) => {
+      const result = await runtime.settings.saveVisibility(input);
+      runtime.snapshots.notifySettingsChanged({ scope: "visibility" });
+      return result;
+    },
+    importPreview: () => runtime.settings.importPreview(),
+    importApply: async (input) => {
+      const result = await runtime.settings.importApply(input);
+      runtime.snapshots.notifySettingsChanged();
+      return result;
+    },
+    openSettingsFile: async () => {
+      const open = runtime.settings.openSettingsFile;
+      if (!open) {
+        throw new GuiSettingsError(
+          "config-target-error",
+          "Opening the settings file is not available",
+        );
+      }
+      await open();
+      return { opened: true as const };
+    },
+    deleteImportedHistory: async (input) => {
+      const usage = runtime.usage;
+      if (!usage) {
+        throw new GuiSettingsError(
+          "config-target-error",
+          "Deleting imported history is not available",
+        );
+      }
+      const result = await usage.deleteImportedHistory(input.harness);
+      // The deleted rows feed the Usage read; settings are untouched.
+      runtime.snapshots.notifyUsageChanged();
+      return result;
+    },
+  } satisfies { [M in EmbedReadMethod]: (input: MethodInput<M>) => Promise<unknown> };
+
+  const handlers = {
+    health: (_input, context) => guard(context, () => rawReads.health()),
+    diagnostics: (_input, context) => guard(context, () => rawReads.diagnostics()),
     // The built embed page: a fixed file from this package, read at the moment a
     // window asks for it, and never cached here so a rebuilt package is served
     // as it is now (`./embed-document.ts`).
     embedDocument: (_input, context) => guard(context, () => readEmbedDocument()),
-    quota: (input, context) => guard(context, () => runtime.snapshots.quota(input)),
-    usage: (input, context) => guard(context, () => runtime.snapshots.usage(input)),
-    usageActivity: (input, context) => guard(context, () => runtime.snapshots.usageActivity(input)),
-    home: (input, context) => guard(context, () => runtime.snapshots.home(input)),
-    groups: (input, context) => guard(context, () => runtime.snapshots.groups(input)),
-    project: (input, context) => guard(context, () => runtime.snapshots.project(input)),
-    session: (input, context) => guard(context, () => runtime.snapshots.session(input)),
+    quota: (input, context) => guard(context, () => rawReads.quota(input)),
+    usage: (input, context) => guard(context, () => rawReads.usage(input)),
+    usageActivity: (input, context) => guard(context, () => rawReads.usageActivity(input)),
+    home: (input, context) => guard(context, () => rawReads.home(input)),
+    groups: (input, context) => guard(context, () => rawReads.groups(input)),
+    project: (input, context) => guard(context, () => rawReads.project(input)),
+    session: (input, context) => guard(context, () => rawReads.session(input)),
     cacheObserverHistory: (input, context) =>
       guard(context, async () => {
         if (history === undefined) throw new Error("Cache observer history is unavailable");
         return await history(input.sessionId);
       }),
-    settings: (_input, context) => guard(context, () => runtime.settings.settings()),
-    saveSettings: (input, context) =>
-      guard(context, async () => {
-        const result = await runtime.settings.saveSettings(input);
-        runtime.snapshots.notifySettingsChanged();
-        return result;
-      }),
-    saveVisibility: (input, context) =>
-      guard(context, async () => {
-        const result = await runtime.settings.saveVisibility(input);
-        runtime.snapshots.notifySettingsChanged({ scope: "visibility" });
-        return result;
-      }),
-    importPreview: (_input, context) => guard(context, () => runtime.settings.importPreview()),
-    importApply: (input, context) =>
-      guard(context, async () => {
-        const result = await runtime.settings.importApply(input);
-        runtime.snapshots.notifySettingsChanged();
-        return result;
-      }),
-    openSettingsFile: (_input, context) =>
-      guard(context, async () => {
-        const open = runtime.settings.openSettingsFile;
-        if (!open) {
-          throw new GuiSettingsError(
-            "config-target-error",
-            "Opening the settings file is not available",
-          );
-        }
-        await open();
-        return { opened: true };
-      }),
+    settings: (_input, context) => guard(context, () => rawReads.settings()),
+    saveSettings: (input, context) => guard(context, () => rawReads.saveSettings(input)),
+    saveVisibility: (input, context) => guard(context, () => rawReads.saveVisibility(input)),
+    importPreview: (_input, context) => guard(context, () => rawReads.importPreview()),
+    importApply: (input, context) => guard(context, () => rawReads.importApply(input)),
+    openSettingsFile: (_input, context) => guard(context, () => rawReads.openSettingsFile()),
     deleteImportedHistory: (input, context) =>
-      guard(context, async () => {
-        const usage = runtime.usage;
-        if (!usage) {
-          throw new GuiSettingsError(
-            "config-target-error",
-            "Deleting imported history is not available",
-          );
-        }
-        const result = await usage.deleteImportedHistory(input.harness);
-        // The deleted rows feed the Usage read; settings are untouched.
-        runtime.snapshots.notifyUsageChanged();
-        return result;
-      }),
+      guard(context, () => rawReads.deleteImportedHistory(input)),
     watch,
+    /**
+     * The embedded page's one read: an allowlisted method, validated by its own
+     * schema, answered as packed text.
+     *
+     * The outer schema only fixes the envelope; the method list and the inner
+     * input are checked here, against the same definition the typed call uses,
+     * so a refusal is the page's usual bad-request. The read itself is the
+     * unguarded function above: this guard is the only one on the path, so an
+     * error is returned once and never packed as data.
+     */
+    embedRead: async (input, context) => {
+      const method = input.method;
+      if (!isEmbedReadMethod(method)) {
+        return context.error("bad-request", DASHBOARD_ERROR_MESSAGES["bad-request"], {});
+      }
+      const checked = DashboardRpc.methods[method].input["~standard"].validate(input.input);
+      if (!("value" in checked)) {
+        return context.error("bad-request", DASHBOARD_ERROR_MESSAGES["bad-request"], {});
+      }
+      return guard(context, async () => {
+        // SAFETY: `checked.value` is exactly what this method's own input schema
+        // accepted a moment ago.
+        const value = await rawReads[method](checked.value as never);
+        // An undefined return is not data: the relay reads `{}` as it always
+        // has, and the page turns that into its failure.
+        if (value === undefined) return undefined;
+        // The host checks a typed method's output against its schema; here it
+        // sees only the envelope, so the same check runs before packing.
+        const output = DashboardRpc.methods[method].output["~standard"].validate(value);
+        if (!("value" in output)) throw new Error("Output does not match the dashboard contract");
+        const text = JSON.stringify(value);
+        if (text === undefined) return undefined;
+        const zipped = await gzipBytes(Buffer.from(text, "utf8"));
+        const packed: EmbedReadPackedOutput = {
+          encoding: "gzip-base64",
+          data: zipped.toString("base64"),
+        };
+        return packed;
+      });
+    },
   } satisfies RpcHandlers<typeof DashboardRpc>;
   return handlers;
+}
+
+/**
+ * Asynchronous gzip: the synchronous call would block the server's event loop
+ * for the whole of a large answer.
+ */
+function gzipBytes(bytes: Buffer): Promise<Buffer> {
+  return new Promise((resolve, reject) => {
+    gzip(bytes, (error, result) => {
+      if (error) reject(error);
+      else resolve(result);
+    });
+  });
 }
 
 /** Adds a setup's registration to the shared entry, creating its subscription once. */

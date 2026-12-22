@@ -38,6 +38,7 @@ import {
   isUsageSnapshot,
 } from "./contracts/dto-guards.js";
 import { isEmbedDocumentPayload } from "./contracts/embed-document.js";
+import { type EmbedReadPackedOutput, isEmbedReadPackedOutput } from "./contracts/embed-read.js";
 import { hasControlCharacters, hasExactKeys, hasOnlyKeys } from "./contracts/guards.js";
 import { isRangeKey, type RangeKey } from "./contracts/ranges.js";
 import {
@@ -259,6 +260,14 @@ export type DashboardRpcErrorDetails = {
   key?: string;
   reason?: string;
 };
+/**
+ * One relayed read: an allowlisted method and the input that method declares.
+ *
+ * `method` is checked against the shared allowlist and `input` against the
+ * named method's own schema by the server handler; this schema only fixes the
+ * envelope, so the page cannot send anything else alongside them.
+ */
+export type DashboardRpcEmbedReadInput = { method: string; input?: unknown };
 
 const NO_INPUT = schema<DashboardRpcNoInput>(
   (value) =>
@@ -609,6 +618,29 @@ export const DashboardRpc = {
       }),
       output: schema<DashboardRpcWatchOutput>((value) =>
         isObject(value) && typeof value.active === "boolean" ? null : "output must report active",
+      ),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    /**
+     * One relayed read, packed for the embed: the inner method's output as
+     * gzip-base64 text.
+     *
+     * The page's relay calls it with an allowlisted method and that method's
+     * own input; the server validates both against the same definitions the
+     * typed methods use. An undefined inner return stays undefined, exactly as
+     * the typed method's answer would be.
+     */
+    embedRead: {
+      input: schema<DashboardRpcEmbedReadInput>((value) => {
+        if (!isObject(value) || !hasOnlyKeys(value, ["method", "input"])) {
+          return "input must contain only method and input";
+        }
+        return typeof value.method === "string" ? null : "method must be a string";
+      }),
+      output: schema<EmbedReadPackedOutput | undefined>((value) =>
+        value === undefined || isEmbedReadPackedOutput(value)
+          ? null
+          : "output must be a packed embed read",
       ),
       errors: DASHBOARD_RPC_ERRORS,
     },

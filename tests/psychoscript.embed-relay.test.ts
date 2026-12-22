@@ -1,12 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   EMBED_BRIDGE_PROTOCOL,
   type EmbedBridgeMessage,
   type EmbedBridgeRequest,
   type EmbedBridgeResponse,
 } from "../src/contracts/embed-bridge-protocol.js";
+import { EMBED_READ_METHODS } from "../src/contracts/embed-read.js";
 import type { DashboardRpcRequest } from "../src/psychoscript/data/rpc.js";
-import { createEmbedRelay, RELAY_METHODS } from "../src/psychoscript/embed/relay.js";
+import { createEmbedRelay } from "../src/psychoscript/embed/relay.js";
 import { DashboardRpc } from "../src/rpc.js";
 
 /**
@@ -102,34 +103,71 @@ function output(json: unknown): ServerResponse {
   return { ok: true, status: 200, json: { output: json }, text: "" };
 }
 
+/** One answer as the server packs it: opaque text, never a JSON tree. */
+function packed(data: string): { encoding: "gzip-base64"; data: string } {
+  return { encoding: "gzip-base64", data };
+}
+
+/**
+ * The relay's posts for one packed answer, joined back.
+ *
+ * The relay only slices, so the joined parts must be the exact text the server
+ * sent, and the closing answer must promise exactly the count that arrived.
+ */
+async function takePacked(
+  sink: Collector,
+): Promise<{ status: number; data: string; posted: EmbedBridgeMessage[] }> {
+  const parts: string[] = [];
+  const posted: EmbedBridgeMessage[] = [];
+  let total = -1;
+  for (;;) {
+    const message = await sink.take();
+    posted.push(message);
+    if (message.kind === "chunk") {
+      expect(message.index).toBe(parts.length);
+      total = message.total;
+      parts.push(message.part);
+      continue;
+    }
+    if (message.kind !== "response") throw new Error(`expected an answer, got ${message.kind}`);
+    expect(message.chunks).toBe(total);
+    return { status: message.status, data: parts.join(""), posted };
+  }
+}
+
 describe("the embedded dashboard's relay", () => {
   it("relays every method the dashboard client calls, and nothing else", () => {
     const declared = Object.keys(DashboardRpc.methods);
-    for (const method of RELAY_METHODS) {
+    for (const method of EMBED_READ_METHODS) {
       // A method this plugin does not declare cannot be answered by the host at all.
       expect(declared).toContain(method);
     }
     // The settings page's diagnostics read is page-level now.
-    expect(RELAY_METHODS).toContain("diagnostics");
-    // What the relay withholds is window-level or native-only: the page never
-    // asks for itself, the window holds the watch, and the cache observer
-    // history is the native panel's.
-    expect(RELAY_METHODS).not.toContain("watch");
-    expect(RELAY_METHODS).not.toContain("cacheObserverHistory");
-    expect(RELAY_METHODS).not.toContain("embedDocument");
+    expect(EMBED_READ_METHODS).toContain("diagnostics");
+    // What the relay withholds is window-level, native-only or the relay
+    // itself: the page never asks for its own document, the window holds the
+    // watch, the cache observer history is the native panel's, and embedRead
+    // is what the relay calls instead of relaying.
+    expect(EMBED_READ_METHODS).not.toContain("watch");
+    expect(EMBED_READ_METHODS).not.toContain("cacheObserverHistory");
+    expect(EMBED_READ_METHODS).not.toContain("embedDocument");
+    expect(EMBED_READ_METHODS).not.toContain("embedRead");
   });
 
   it("relays the settings page's diagnostics read under its own method", async () => {
-    const facts = { app: "opencode-quota-gui", contractVersion: 2 };
-    const fake = fakeRequest(output(facts));
+    const facts = JSON.stringify({ app: "opencode-quota-gui", contractVersion: 2 });
+    const fake = fakeRequest(output(packed(facts)));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("facts", "diagnostics", {}));
-    const answer = await takeResponse(sink);
+    const answer = await takePacked(sink);
 
-    expect(fake.calls[0]).toMatchObject({ method: "diagnostics", input: {} });
-    expect(answer.body).toEqual(facts);
+    expect(fake.calls[0]).toMatchObject({
+      method: "embedRead",
+      input: { method: "diagnostics", input: {} },
+    });
+    expect(answer.data).toBe(facts);
   });
 
   it("answers each request under the id it carried, in the order the host answered", async () => {
@@ -146,45 +184,63 @@ describe("the embedded dashboard's relay", () => {
     relay.receive(request("second", "quota", {}));
 
     // The second answer first: correlation is the id's, not the arrival order's.
-    pending[1]?.({ ok: true, status: 200, json: { output: { providers: "second" } }, text: "" });
-    pending[0]?.({ ok: true, status: 200, json: { output: { app: "first" } }, text: "" });
+    // Both answers interleave (each pauses between posts), so every message is
+    // collected and then grouped by the id it carries.
+    pending[1]?.(output(packed("second")));
+    pending[0]?.(output(packed("first")));
+    const messages: EmbedBridgeMessage[] = [];
+    while (messages.filter((message) => message.kind === "response").length < 2) {
+      messages.push(await sink.take());
+    }
 
-    const one = await takeResponse(sink);
-    const two = await takeResponse(sink);
-    expect([one.id, two.id]).toEqual(["second", "first"]);
-    expect(one.body).toEqual({ providers: "second" });
-    expect(two.body).toEqual({ app: "first" });
-    expect(one).toMatchObject({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "response", status: 200 });
+    const packedFor = (id: string): string => {
+      const own = messages.filter((message) => message.id === id);
+      const chunks = own.filter((message) => message.kind === "chunk");
+      for (const [index, chunk] of chunks.entries()) expect(chunk.index).toBe(index);
+      expect(own.find((message) => message.kind === "response")).toMatchObject({
+        protocol: EMBED_BRIDGE_PROTOCOL,
+        status: 200,
+        chunks: chunks.length,
+      });
+      return chunks.map((chunk) => chunk.part).join("");
+    };
+    expect(packedFor("second")).toBe("second");
+    expect(packedFor("first")).toBe("first");
   });
 
-  it("unwraps the RPC's envelope and answers with the DTO alone", async () => {
-    const fake = fakeRequest(output({ contractVersion: 22 }));
+  it("unwraps the RPC's envelope and forwards only the packed text", async () => {
+    const fake = fakeRequest(output(packed('{"contractVersion":22}')));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("health", "health", {}));
-    const answer = await takeResponse(sink);
+    const answer = await takePacked(sink);
 
     expect(answer.status).toBe(200);
-    expect(answer.body).toEqual({ contractVersion: 22 });
+    expect(answer.data).toBe('{"contractVersion":22}');
     // The envelope's key never reaches the page, which would decode it as a DTO.
-    expect(JSON.stringify(answer.body)).not.toContain("output");
+    expect(answer.data).not.toContain("output");
   });
 
   it("passes a heavy read the deadline its method carries and a light one none", async () => {
-    const fake = fakeRequest(output({}));
+    const fake = fakeRequest(output(packed("x")));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("a", "usage", { range: "7d" }));
-    await takeResponse(sink);
+    await takePacked(sink);
     relay.receive(request("b", "quota", {}));
-    await takeResponse(sink);
+    await takePacked(sink);
 
     expect(fake.calls[0]).toMatchObject({
       rpcId: "opencode-quota-gui.dashboard",
-      method: "usage",
+      method: "embedRead",
+      input: { method: "usage", input: { range: "7d" } },
       options: { timeout: 180 },
+    });
+    expect(fake.calls[1]).toMatchObject({
+      method: "embedRead",
+      input: { method: "quota", input: {} },
     });
     expect(fake.calls[1]?.options).toBeUndefined();
   });
@@ -340,8 +396,8 @@ describe("the embedded dashboard's relay", () => {
   it("bounds the id it echoes and refuses one that is already in flight", async () => {
     const pending: Array<(response: ServerResponse) => void> = [];
     const calls: string[] = [];
-    const request_: DashboardRpcRequest = (_rpcId, method) => {
-      calls.push(method);
+    const request_: DashboardRpcRequest = (_rpcId, _method, input) => {
+      calls.push((input as { method: string }).method);
       return new Promise<ServerResponse>((resolve) => {
         pending.push(resolve);
       });
@@ -363,70 +419,157 @@ describe("the embedded dashboard's relay", () => {
     expect(refusal).toMatchObject({ id: "dup", status: 400 });
 
     // The first request's own answer still arrives, and its id is free again.
-    pending[0]?.({ ok: true, status: 200, json: { output: {} }, text: "" });
-    expect((await takeResponse(sink)).id).toBe("dup");
+    pending[0]?.(output(packed("first")));
+    expect((await takePacked(sink)).posted[0]?.id).toBe("dup");
 
     relay.receive(request("dup", "quota", {}));
     expect(calls).toEqual(["health", "quota"]);
-    pending[1]?.({ ok: true, status: 200, json: { output: {} }, text: "" });
-    expect((await takeResponse(sink)).id).toBe("dup");
+    pending[1]?.(output(packed("second")));
+    expect((await takePacked(sink)).posted[0]?.id).toBe("dup");
   });
 
   it("answers ids that name objects without treating them as keys", async () => {
-    const fake = fakeRequest(output({ contractVersion: 22 }));
+    const fake = fakeRequest(output(packed('{"contractVersion":22}')));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     for (const id of ["__proto__", "constructor", "prototype"]) {
       relay.receive(request(id, "health", {}));
-      const answer = await takeResponse(sink);
-      expect(answer.id).toBe(id);
-      expect(answer.body).toEqual({ contractVersion: 22 });
+      const answer = await takePacked(sink);
+      expect(answer.posted[0]?.id).toBe(id);
+      expect(answer.data).toBe('{"contractVersion":22}');
     }
     expect(fake.calls).toHaveLength(3);
   });
 
-  it("splits an answer larger than one host message into ordered chunks", async () => {
-    const big = "x".repeat(POST_LIMIT_BYTES + 1024);
-    const fake = fakeRequest(output({ text: big }));
+  it("forwards a multi-MB payload without parsing or stringifying it", async () => {
+    const marker = "PAYLOADMARK";
+    // Several MB of opaque text: what a large usage answer compresses to.
+    const data = `${marker}${"QUJD".repeat(1_200_000)}`;
+    const fake = fakeRequest(output(packed(data)));
     const sink = relayed();
-    const relay = createEmbedRelay({ request: fake.request, post: sink.post });
+    const relay = createEmbedRelay({
+      request: fake.request,
+      post: sink.post,
+      pause: async () => undefined,
+    });
 
-    relay.receive(request("large", "usageActivity", { range: "30d" }));
-
+    const parse = vi.spyOn(JSON, "parse");
+    const stringify = vi.spyOn(JSON, "stringify");
     const parts: string[] = [];
-    let chunks = 0;
-    for (;;) {
-      const message = await sink.take();
-      // Every message the host receives is inside the cap it enforces.
-      expect(JSON.stringify(message).length).toBeLessThanOrEqual(POST_LIMIT_BYTES);
-      if (message.kind === "chunk") {
-        expect(message.index).toBe(parts.length);
-        expect(message.id).toBe("large");
-        parts.push(message.part);
-        chunks = message.total;
-        continue;
+    const messages: EmbedBridgeMessage[] = [];
+    try {
+      relay.receive(request("big", "usage", { range: "7d" }));
+      for (;;) {
+        const message = await sink.take();
+        messages.push(message);
+        if (message.kind === "chunk") {
+          parts.push(message.part);
+          continue;
+        }
+        expect(message).toMatchObject({ kind: "response", id: "big", status: 200 });
+        break;
       }
-      expect(message).toMatchObject({ kind: "response", id: "large", status: 200, chunks });
-      expect(chunks).toBe(parts.length);
-      // The page joins the parts back into the body it was promised.
-      expect(JSON.parse(parts.join(""))).toEqual({ text: big });
-      break;
+    } finally {
+      const originalStringify = JSON.stringify;
+      const touchedPayload = (calls: unknown[][]): boolean =>
+        calls.some((callArgs) => {
+          try {
+            return originalStringify(callArgs)?.includes(marker) === true;
+          } catch {
+            return false;
+          }
+        });
+      const parseCalls = [...parse.mock.calls] as unknown[][];
+      const stringifyCalls = [...stringify.mock.calls] as unknown[][];
+      parse.mockRestore();
+      stringify.mockRestore();
+      // The text crossed the relay as text: no JSON codec ever saw it.
+      expect(touchedPayload(parseCalls)).toBe(false);
+      expect(touchedPayload(stringifyCalls)).toBe(false);
     }
-    expect(chunks).toBeGreaterThan(1);
+
+    expect(parts.length).toBeGreaterThan(1);
+    expect(parts.join("")).toBe(data);
+    // Every message the host receives is inside the cap it enforces.
+    for (const message of messages) {
+      expect(JSON.stringify(message).length).toBeLessThanOrEqual(POST_LIMIT_BYTES);
+    }
     expect(sink.posted).toHaveLength(0);
   });
 
-  it("keeps a small answer in one message", async () => {
-    const fake = fakeRequest(output({ contractVersion: 22 }));
+  it("awaits exactly one pause between consecutive posts", async () => {
+    const fake = fakeRequest(output(packed("A".repeat(POST_LIMIT_BYTES * 2))));
+    const sink = relayed();
+    const log: string[] = [];
+    const relay = createEmbedRelay({
+      request: fake.request,
+      post: (message) => {
+        log.push("post");
+        return sink.post(message);
+      },
+      pause: async () => {
+        log.push("pause");
+      },
+    });
+
+    relay.receive(request("large", "usageActivity", { range: "30d" }));
+    for (;;) {
+      if ((await sink.take()).kind === "response") break;
+    }
+
+    const posts = log.filter((entry) => entry === "post").length;
+    expect(posts).toBeGreaterThan(2);
+    // Exactly one pause between consecutive posts, never two and never none.
+    expect(log.join(" ")).toBe(Array.from({ length: posts }, () => "post").join(" pause "));
+  });
+
+  it("stops posting when the page dies midway", async () => {
+    let alive = true;
+    let release: () => void = () => undefined;
+    const paused = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered: () => void = () => undefined;
+    const pauseEntered = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const posted: EmbedBridgeMessage[] = [];
+    const relay = createEmbedRelay({
+      request: fakeRequest(output(packed("A".repeat(POST_LIMIT_BYTES * 2)))).request,
+      post: (message) => {
+        posted.push(message);
+        return true;
+      },
+      alive: () => alive,
+      // Not async: the relay awaits this promise itself, so its continuation is
+      // queued before the test's when it resolves.
+      pause: () => {
+        entered();
+        return paused;
+      },
+    });
+
+    relay.receive(request("big", "health", {}));
+    await pauseEntered;
+    alive = false;
+    release();
+    await paused;
+
+    expect(posted).toHaveLength(1);
+    expect(posted[0]).toMatchObject({ kind: "chunk", index: 0 });
+  });
+
+  it("sends even a small answer as one chunk and its closing answer", async () => {
+    const fake = fakeRequest(output(packed('{"contractVersion":22}')));
     const sink = relayed();
     const relay = createEmbedRelay({ request: fake.request, post: sink.post });
 
     relay.receive(request("small", "health", {}));
-    const answer = await takeResponse(sink);
+    const answer = await takePacked(sink);
 
-    expect(answer.chunks).toBeUndefined();
-    expect(answer.body).toEqual({ contractVersion: 22 });
+    expect(answer.posted).toHaveLength(2);
+    expect(answer.data).toBe('{"contractVersion":22}');
   });
 
   it("reports a resolved answer with status 0 as unreachable, as a rejected call is", async () => {
@@ -482,12 +625,12 @@ describe("the embedded dashboard's relay", () => {
       };
     }
 
-    const big = "x".repeat(POST_LIMIT_BYTES + 1024);
+    const big = "A".repeat(POST_LIMIT_BYTES + 1024);
 
     async function runFailing(
       fail: (message: EmbedBridgeMessage, call: number) => boolean,
     ): Promise<FailingSink> {
-      const fake = fakeRequest(output({ text: big }));
+      const fake = fakeRequest(output(packed(big)));
       const sink = failingSink(fail);
       const relay = createEmbedRelay({
         request: fake.request,
@@ -619,6 +762,42 @@ describe("the embedded dashboard's relay", () => {
       expect(held.pending).toHaveLength(2);
     });
 
+    it("holds the heavy slot until the last post", async () => {
+      const held = heldRequest(3);
+      const sink = relayed();
+      const pauses: Array<() => void> = [];
+      const relay = createEmbedRelay({
+        request: held.request,
+        post: sink.post,
+        pause: () =>
+          new Promise<void>((resolve) => {
+            pauses.push(resolve);
+          }),
+      });
+
+      relay.receive(request("h1", "usage", {}));
+      relay.receive(request("h2", "home", {}));
+      relay.receive(request("h3", "groups", {}));
+      expect(held.pending).toHaveLength(2);
+
+      held.pending[0]?.(output(packed("A".repeat(POST_LIMIT_BYTES * 2))));
+      // Three chunks and the closing answer: the third read waits for all four.
+      for (let index = 0; index < 3; index += 1) {
+        await sink.take();
+        expect(held.pending).toHaveLength(2);
+        pauses.shift()?.();
+      }
+      await sink.take();
+      await held.started;
+      expect(held.pending).toHaveLength(3);
+
+      // Settle the rest so no slot outlives this test.
+      for (const index of [1, 2]) {
+        held.pending[index]?.(output({}));
+        await sink.take();
+      }
+    });
+
     it("keeps one embed's queued read when the other embed is lost", async () => {
       const held = heldRequest(3);
       const sink = relayed();
@@ -645,6 +824,25 @@ describe("the embedded dashboard's relay", () => {
         held.pending[index]?.(output({}));
         await sink.take();
       }
+    });
+
+    it("frees the slot when a post is refused", async () => {
+      const held = heldRequest(3);
+      const relay = createEmbedRelay({
+        request: held.request,
+        // Every chunk is refused; the small terminal error still gets through.
+        post: (message) => message.kind !== "chunk",
+      });
+
+      relay.receive(request("h1", "usage", {}));
+      relay.receive(request("h2", "home", {}));
+      relay.receive(request("h3", "groups", {}));
+      expect(held.pending).toHaveLength(2);
+
+      held.pending[0]?.(output(packed("A".repeat(POST_LIMIT_BYTES * 2))));
+      // The refused answer ends, and the queued read takes the freed slot.
+      await held.started;
+      expect(held.pending).toHaveLength(3);
     });
   });
 });

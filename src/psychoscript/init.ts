@@ -88,6 +88,9 @@ module.exports = plugin.defineWindow((ctx: WindowContext) => {
       warn: (message) => {
         log.Warn(message);
       },
+      // Between relayed chunks: a host call that ends this VM's time slice, so
+      // slicing a large answer never runs out of the 250 ms budget mid-way.
+      pause: () => task.wait(),
       // Late-bound for the same reason the data layer's redraw is: the host
       // is created before the surface it asks for frames from.
       fire: () => surface?.fire(),

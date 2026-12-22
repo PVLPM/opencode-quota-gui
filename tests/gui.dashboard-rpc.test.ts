@@ -1,5 +1,5 @@
+import { gunzipSync } from "node:zlib";
 import { describe, expect, it, vi } from "vitest";
-
 import type {
   AnalyticsGroupSnapshot,
   DashboardEvent,
@@ -14,7 +14,9 @@ import type {
   SettingsSnapshot,
   SettingsWriteResult,
 } from "../src/contracts/dashboard.js";
-import type { UsageSnapshot } from "../src/contracts/usage.js";
+import { DASHBOARD_ERROR_MESSAGES } from "../src/contracts/dashboard-errors.js";
+import { EMBED_READ_METHODS } from "../src/contracts/embed-read.js";
+import type { UsageActivitySnapshot, UsageSnapshot } from "../src/contracts/usage.js";
 import { GuiSettingsError } from "../src/gui/config.js";
 import {
   type DashboardRpcRegister,
@@ -23,6 +25,17 @@ import {
 } from "../src/gui/rpc.js";
 import type { SnapshotService } from "../src/gui/snapshot-service.js";
 import type { DashboardRpc } from "../src/rpc.js";
+import {
+  validGroupSnapshot,
+  validHomeSnapshot,
+  validImportPreview,
+  validProjectSnapshot,
+  validQuotaSnapshot,
+  validSessionSnapshot,
+  validSettingsSnapshot,
+  validSettingsWriteResult,
+  validUsageSnapshot,
+} from "./helpers/dashboard-dto-fixtures.js";
 
 type RpcMethodName = keyof typeof DashboardRpc.methods;
 type AnyHandler = (
@@ -132,6 +145,9 @@ function createFakeRuntime() {
     home: vi.fn(async () => ({ marker: "home" }) as unknown as HomeSnapshot),
     quota: vi.fn(async () => ({ marker: "quota" }) as unknown as QuotaSnapshot),
     usage: vi.fn(async () => ({ marker: "usage" }) as unknown as UsageSnapshot),
+    usageActivity: vi.fn(
+      async () => ({ marker: "usageActivity" }) as unknown as UsageActivitySnapshot,
+    ),
     project: vi.fn(async () => ({ marker: "project" }) as unknown as ProjectSnapshot),
     session: vi.fn(async () => ({ marker: "session" }) as unknown as SessionSnapshot),
     groups: vi.fn(async () => ({ marker: "groups" }) as unknown as AnalyticsGroupSnapshot),
@@ -251,6 +267,160 @@ describe("dashboard RPC handlers", () => {
     await expect(call(captured, "importPreview", {})).resolves.toEqual({ from: "legacy" });
     await call(captured, "openSettingsFile", {});
     expect(fake.settings.openSettingsFile).toHaveBeenCalledOnce();
+  });
+
+  describe("embedRead", () => {
+    /** The one input each allowlisted method is called with. */
+    const INPUTS: { [M in (typeof EMBED_READ_METHODS)[number]]: unknown } = {
+      health: {},
+      diagnostics: {},
+      quota: {},
+      usage: { range: "7d" },
+      usageActivity: { range: "7d" },
+      home: { range: "7d" },
+      groups: { range: "7d", dimension: "model" },
+      project: { projectId: "p1", range: "7d" },
+      session: { sessionId: "s1" },
+      settings: {},
+      saveSettings: { patch: {}, expectedRevision: "rev-1" },
+      saveVisibility: { hiddenCards: [], hiddenRows: [], expectedRevision: "rev-1" },
+      importPreview: {},
+      importApply: { expectedRevision: "rev-1" },
+      openSettingsFile: {},
+      deleteImportedHistory: { harness: "codex" },
+    };
+
+    /** `setup`, with reads whose answers satisfy each method's output schema. */
+    async function setupReads() {
+      const context = await setup();
+      const activity: UsageActivitySnapshot = {
+        generatedAtMs: 1,
+        range: "7d",
+        timeZone: "UTC",
+        accounts: [],
+        imports: [],
+        importedActivity: [],
+      };
+      Object.assign(context.fake.snapshots, {
+        home: vi.fn(async () => validHomeSnapshot()),
+        quota: vi.fn(async () => validQuotaSnapshot()),
+        usage: vi.fn(async () => validUsageSnapshot()),
+        usageActivity: vi.fn(async () => activity),
+        project: vi.fn(async () => validProjectSnapshot()),
+        session: vi.fn(async () => validSessionSnapshot()),
+        groups: vi.fn(async () => validGroupSnapshot()),
+      });
+      Object.assign(context.fake.settings, {
+        settings: vi.fn(async () => validSettingsSnapshot()),
+        saveSettings: vi.fn(async () => validSettingsWriteResult()),
+        saveVisibility: vi.fn(async () => validSettingsWriteResult()),
+        importPreview: vi.fn(async () => validImportPreview()),
+        importApply: vi.fn(async () => validSettingsWriteResult()),
+      });
+      return context;
+    }
+
+    /** The packed answer's own payload, inflated and parsed. */
+    function unpack(answer: unknown): unknown {
+      expect(answer).toMatchObject({ encoding: "gzip-base64" });
+      const { data } = answer as { data: string };
+      return JSON.parse(gunzipSync(Buffer.from(data, "base64")).toString("utf8")) as unknown;
+    }
+
+    it("answers every allowlisted method exactly as its typed method does", async () => {
+      const { captured } = await setupReads();
+
+      for (const method of EMBED_READ_METHODS) {
+        const typed = await call(captured, method, INPUTS[method]);
+        const relayed = await call(captured, "embedRead", {
+          method,
+          input: INPUTS[method],
+        });
+        expect(unpack(relayed), method).toEqual(typed);
+      }
+    });
+
+    it("uses the inner method's normalized input", async () => {
+      const { captured, fake } = await setupReads();
+
+      // No input at all: the quota schema turns that into `{}`, exactly as the
+      // RPC layer does for a typed call.
+      const relayed = await call(captured, "embedRead", { method: "quota" });
+
+      expect(unpack(relayed)).toEqual(validQuotaSnapshot());
+      expect(fake.snapshots.quota).toHaveBeenCalledWith({});
+    });
+
+    it("refuses an excluded or unknown method and a bad inner input", async () => {
+      const { captured, fake } = await setupReads();
+      const badRequest = { type: "bad-request", message: "Malformed request", data: {} };
+
+      for (const method of [
+        "watch",
+        "embedDocument",
+        "cacheObserverHistory",
+        "embedRead",
+        "nope",
+      ]) {
+        await expect(call(captured, "embedRead", { method, input: {} })).resolves.toEqual(
+          badRequest,
+        );
+      }
+      await expect(
+        call(captured, "embedRead", { method: "usage", input: { range: "nope" } }),
+      ).resolves.toEqual(badRequest);
+      // Nothing reached a read on any refusal.
+      expect(fake.snapshots.usage).not.toHaveBeenCalled();
+      expect(fake.snapshots.addScopedViewer).not.toHaveBeenCalled();
+    });
+
+    it("maps a failure exactly as the typed method does", async () => {
+      const { captured, fake } = await setupReads();
+      fake.snapshots.project = vi.fn(async () => {
+        throw Object.assign(new Error("missing"), { code: "project-not-found" });
+      }) as unknown as typeof fake.snapshots.project;
+
+      const typed = await call(captured, "project", { projectId: "p1", range: "7d" });
+      const relayed = await call(captured, "embedRead", {
+        method: "project",
+        input: { projectId: "p1", range: "7d" },
+      });
+
+      expect(relayed).toEqual(typed);
+      expect(relayed).toEqual({
+        type: "project-not-found",
+        message: "Project not found",
+        data: {},
+      });
+    });
+
+    it("answers internal when a read breaks its method's output schema", async () => {
+      const { captured, fake } = await setupReads();
+      fake.snapshots.usage = vi.fn(async () => ({
+        ...validUsageSnapshot(),
+        generatedAtMs: Number.NaN,
+      }));
+
+      await expect(
+        call(captured, "embedRead", { method: "usage", input: { range: "7d" } }),
+      ).resolves.toEqual({
+        type: "internal",
+        message: DASHBOARD_ERROR_MESSAGES.internal,
+        data: {},
+      });
+    });
+
+    it("leaves an undefined return as no output, as the typed method does", async () => {
+      const { captured, fake } = await setupReads();
+      fake.snapshots.session = vi.fn(
+        async () => undefined,
+      ) as unknown as typeof fake.snapshots.session;
+
+      await expect(call(captured, "session", { sessionId: "s1" })).resolves.toBeUndefined();
+      await expect(
+        call(captured, "embedRead", { method: "session", input: { sessionId: "s1" } }),
+      ).resolves.toBeUndefined();
+    });
   });
 
   it("answers diagnostics from the passive runtime seams only", async () => {

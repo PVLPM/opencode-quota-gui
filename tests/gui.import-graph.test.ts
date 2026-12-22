@@ -78,6 +78,7 @@ describe("contract layer import rules", () => {
       "src/contracts/dto-guards.ts",
       "src/contracts/embed-bridge-protocol.ts",
       "src/contracts/embed-document.ts",
+      "src/contracts/embed-read.ts",
       "src/contracts/guards.ts",
       "src/contracts/identity.ts",
       "src/contracts/mistral-vibe-quota.ts",

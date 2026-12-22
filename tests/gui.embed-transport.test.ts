@@ -1,3 +1,4 @@
+import { gzipSync } from "node:zlib";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EMBED_BRIDGE_PROTOCOL } from "../src/contracts/embed-bridge-protocol.js";
 
@@ -50,12 +51,31 @@ function windowWithApi(): { opencode?: HostApi } {
   return window as unknown as { opencode?: HostApi };
 }
 
+/** The window half's success answer: one method's output as packed text. */
+function packedAnswer(value: unknown): ServerResponse {
+  const text = JSON.stringify(value) ?? "null";
+  return {
+    ok: true,
+    status: 200,
+    json: {
+      output: {
+        encoding: "gzip-base64",
+        data: gzipSync(Buffer.from(text, "utf8")).toString("base64"),
+      },
+    },
+    text: "",
+  };
+}
+
 /** What the host does with a payload the page posted: hand it to the relay. */
 function fakeWindowHalf(relay: RelayModule, answer: (method: string) => ServerResponse) {
   const posted: unknown[] = [];
   const delivered: unknown[] = [];
   const instance = relay.createEmbedRelay({
-    request: async (_rpcId, method) => answer(method),
+    // The relay wraps every page request in one `embedRead`; the test's answer
+    // is still chosen by the inner method the page asked for.
+    request: async (_rpcId, _method, input) =>
+      answer((input as { method?: string } | undefined)?.method ?? ""),
     // `Embeds.PostMessage`: the payload reaches the page as an
     // `opencode:message` event, and `true` is the host accepting it.
     post: (message) => {
@@ -82,12 +102,7 @@ beforeEach(() => {
 describe("the embedded page's transport", () => {
   it("waits for the host's API, then posts ready and releases what it queued", async () => {
     const { bridge, relay } = await load();
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: { contractVersion: 22 } },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer({ contractVersion: 22 }));
     const transport = bridge.createEmbedTransport();
     const answer = transport.fetchImpl("/api/v1/health");
 
@@ -111,12 +126,7 @@ describe("the embedded page's transport", () => {
 
   it("posts ready at once when the host was installed before the page mounted", async () => {
     const { bridge, relay } = await load();
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: { contractVersion: 22 } },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer({ contractVersion: 22 }));
     windowWithApi().opencode = { postMessage: (payload) => host.post(payload) };
 
     const transport = bridge.createEmbedTransport();
@@ -132,12 +142,7 @@ describe("the embedded page's transport", () => {
   it("decodes a real RPC answer through the dashboard's own client", async () => {
     const { bridge, client, relay } = await load();
     const health = { contractVersion: 22, version: "1.4.0", build: "abc1234" };
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: health },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer(health));
     windowWithApi().opencode = { postMessage: (payload) => host.post(payload) };
     const transport = bridge.createEmbedTransport();
     const dashboard = client.createHttpDashboardClient({
@@ -187,12 +192,7 @@ describe("the embedded page's transport", () => {
   it("joins an answer the window half had to split", async () => {
     const { bridge, client, relay } = await load();
     const big = "x".repeat(300 * 1024);
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: { contractVersion: 22, padding: big } },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer({ contractVersion: 22, padding: big }));
     windowWithApi().opencode = { postMessage: (payload) => host.post(payload) };
     const transport = bridge.createEmbedTransport();
     const dashboard = client.createHttpDashboardClient({
@@ -213,12 +213,7 @@ describe("the embedded page's transport", () => {
 
   it("keeps a burst well under the host's 64-slot queue", async () => {
     const { bridge, relay } = await load();
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: { contractVersion: 22 } },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer({ contractVersion: 22 }));
     const outstanding = new Set<string>();
     let peak = 0;
     // An answer frees its request's slot, as the page's own listener sees it.
@@ -262,12 +257,7 @@ describe("the embedded page's transport", () => {
 
   it("measures an outbound request in UTF-8 bytes, as the host's drain does", async () => {
     const { bridge, client, relay } = await load();
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: {} },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer({}));
     windowWithApi().opencode = { postMessage: (payload) => host.post(payload) };
     const transport = bridge.createEmbedTransport();
 
@@ -487,6 +477,15 @@ describe("the embedded page's transport", () => {
       );
     }
 
+    /** One packed body, split into `count` slices as the window half sends it. */
+    function packedParts(value: unknown, count = 1): string[] {
+      const data = gzipSync(Buffer.from(JSON.stringify(value), "utf8")).toString("base64");
+      const size = Math.ceil(data.length / count);
+      return Array.from({ length: count }, (_, index) =>
+        data.slice(index * size, (index + 1) * size),
+      );
+    }
+
     it("refuses a body with a missing part", async () => {
       const { client, transport } = await page();
       const answer = transport.fetchImpl("/api/v1/health");
@@ -529,9 +528,9 @@ describe("the embedded page's transport", () => {
     it("ignores parts for an id it never minted", async () => {
       const { transport } = await page();
       const answer = transport.fetchImpl("/api/v1/health");
-      deliver("chunk", "embed-99", { index: 0, total: 1, part: "{}" });
+      deliver("chunk", "embed-99", { index: 0, total: 1, part: packedParts({})[0] });
       deliver("response", "embed-99", { status: 200, chunks: 1 });
-      deliver("chunk", "embed-1", { index: 0, total: 1, part: '{"a":1}' });
+      deliver("chunk", "embed-1", { index: 0, total: 1, part: packedParts({ a: 1 })[0] });
       deliver("response", "embed-1", { status: 200, chunks: 1 });
       const body = (await (await answer).json()) as unknown;
       expect(body).toEqual({ a: 1 });
@@ -541,25 +540,60 @@ describe("the embedded page's transport", () => {
       const { transport } = await page();
       const first = transport.fetchImpl("/api/v1/health");
       const second = transport.fetchImpl("/api/v1/quota");
-      deliver("chunk", "embed-1", { index: 0, total: 2, part: '{"who":' });
-      deliver("chunk", "embed-2", { index: 0, total: 2, part: '{"who":' });
-      deliver("chunk", "embed-2", { index: 1, total: 2, part: '"two"}' });
-      deliver("chunk", "embed-1", { index: 1, total: 2, part: '"one"}' });
+      const one = packedParts({ who: "one" }, 2);
+      const two = packedParts({ who: "two" }, 2);
+      deliver("chunk", "embed-1", { index: 0, total: 2, part: one[0] });
+      deliver("chunk", "embed-2", { index: 0, total: 2, part: two[0] });
+      deliver("chunk", "embed-2", { index: 1, total: 2, part: two[1] });
+      deliver("chunk", "embed-1", { index: 1, total: 2, part: one[1] });
       deliver("response", "embed-2", { status: 200, chunks: 2 });
       deliver("response", "embed-1", { status: 200, chunks: 2 });
       expect(await (await first).json()).toEqual({ who: "one" });
       expect(await (await second).json()).toEqual({ who: "two" });
     });
+
+    it("refuses a body that is not gzip", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      const notGzip = Buffer.from("this is not gzip", "utf8").toString("base64");
+      deliver("chunk", "embed-1", { index: 0, total: 1, part: notGzip });
+      deliver("response", "embed-1", { status: 200, chunks: 1 });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("refuses a part that is not base64", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 0, total: 1, part: "!!!!not base64!!!!" });
+      deliver("response", "embed-1", { status: 200, chunks: 1 });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
+
+    it("rejects an answer still inflating when the page closes", async () => {
+      const { transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      deliver("chunk", "embed-1", { index: 0, total: 1, part: packedParts({ a: 1 })[0] });
+      deliver("response", "embed-1", { status: 200, chunks: 1 });
+      // The body is decoded off the message event, so the close lands first.
+      transport.dispose();
+      await expect(answer).rejects.toThrow("closed");
+    });
+
+    it("refuses a short gzip stream", async () => {
+      const { client, transport } = await page();
+      const answer = transport.fetchImpl("/api/v1/health");
+      const complete = packedParts({ a: 1 })[0] ?? "";
+      // Cut the gzip trailer: the stream ends before it says it did.
+      const short = Buffer.from(complete, "base64").subarray(0, -8).toString("base64");
+      deliver("chunk", "embed-1", { index: 0, total: 1, part: short });
+      deliver("response", "embed-1", { status: 200, chunks: 1 });
+      await expect(answer).rejects.toBeInstanceOf(client.DashboardError);
+    });
   });
 
   it("refuses a request the page's own bridge would drop", async () => {
     const { bridge, client, relay } = await load();
-    const host = fakeWindowHalf(relay, () => ({
-      ok: true,
-      status: 200,
-      json: { output: {} },
-      text: "",
-    }));
+    const host = fakeWindowHalf(relay, () => packedAnswer({}));
     windowWithApi().opencode = { postMessage: (payload) => host.post(payload) };
     const transport = bridge.createEmbedTransport();
 

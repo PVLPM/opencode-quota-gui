@@ -49,7 +49,13 @@ import { deliverNavigate } from "./embed/navigation";
  * - A payload over 1 MiB, measured in UTF-8 bytes by the host's drain
  *   (`embeds/bridge.rs:283-289`), is dropped. A request that large is refused
  *   here instead of waiting for an answer that cannot come, and an answer that
- *   arrives in `{ kind: "chunk" }` pieces is joined before it is decoded.
+ *   arrives in `{ kind: "chunk" }` pieces is joined, inflated and decoded
+ *   before the client's own decoders read it.
+ *
+ * A successful answer is packed: the method's output as gzip-base64 text
+ * (`src/contracts/embed-read.ts`), which the window half only slices. The page
+ * reverses it in `unpackPacked`; a failure answer still carries its small JSON
+ * body directly.
  */
 /** The one API the host installs in an embed page: outbound messages only. */
 interface EmbedWindow {
@@ -472,6 +478,35 @@ interface Buffered {
 }
 
 /**
+ * One packed body back into a value: base64 text, gzip, then JSON.
+ *
+ * The window half sends `embedRead`'s answer as one opaque string and never
+ * parses it (`src/psychoscript/embed/relay.ts`); this is the one place it
+ * becomes a value again. Every step rejects on bad input — base64 that is not,
+ * a stream that is corrupt or short, text that is not JSON — and the caller
+ * reports that as the broken answer it is.
+ */
+async function unpackPacked(data: string): Promise<unknown> {
+  const binary = atob(data);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+
+  const stream = new DecompressionStream("gzip");
+  const writer = stream.writable.getWriter();
+  const written = (async () => {
+    await writer.write(bytes);
+    await writer.close();
+  })();
+  // A reader failure rejects the writer's promise too; the reader is where it
+  // is reported, so it must not also surface as unhandled.
+  written.catch(() => undefined);
+
+  const value = (await new Response(stream.readable).json()) as unknown;
+  await written;
+  return value;
+}
+
+/**
  * The live transport: one request map, one listener, one stream.
  *
  * Requests are correlated by an id the page mints; the answers may arrive in any
@@ -487,6 +522,15 @@ export function createEmbedTransport(): EmbedTransport {
     { resolve(response: Response): void; reject(error: unknown): void }
   >();
   const chunks = new Map<string, Buffered>();
+  /**
+   * Answers whose packed body is still inflating.
+   *
+   * They left `pending` when the final message arrived, but the caller is not
+   * answered until the body is decoded: keeping them here is what lets
+   * `dispose` reject one mid-inflate instead of leaving it to resolve after the
+   * page was closed.
+   */
+  const decoding = new Map<string, { reject(error: unknown): void }>();
   const streams = new Set<EmbedStream>();
   let sequence = 0;
 
@@ -512,6 +556,24 @@ export function createEmbedTransport(): EmbedTransport {
   function fail(id: string): void {
     const waiter = finish(id);
     waiter?.reject(bridgeFailure("internal"));
+  }
+
+  /** Hands one decoded body to its waiter, or the failure its status means. */
+  function handOver(
+    waiter: { resolve(response: Response): void; reject(error: unknown): void },
+    status: number,
+    body: unknown,
+  ): void {
+    if (status === 0) {
+      // What a dead loopback server raises: the client turns it into a failed read.
+      waiter.reject(new TypeError("The dashboard bridge is not connected"));
+      return;
+    }
+    if (status < 200 || status > 599) {
+      waiter.reject(new TypeError(`The dashboard bridge answered ${status}`));
+      return;
+    }
+    waiter.resolve(jsonResponse(status, body));
   }
 
   function settle(message: EmbedBridgeMessage): void {
@@ -558,7 +620,6 @@ export function createEmbedTransport(): EmbedTransport {
       const waitingChunks = chunks.get(message.id);
       const waiter = finish(message.id);
       if (waiter === undefined) return;
-      let body = message.body;
       if (waitingChunks !== undefined && message.chunks === undefined) {
         // Parts arrived but the final answer does not say how many: the body
         // was never terminated, so it is refused rather than half-read.
@@ -566,8 +627,8 @@ export function createEmbedTransport(): EmbedTransport {
         return;
       }
       if (message.chunks !== undefined) {
-        // The body did not fit in one host message: join the parts the window
-        // half sent and decode the JSON they spell.
+        // A successful answer: join the parts the window half sent, then
+        // inflate the packed text they spell.
         //
         // No byte ceiling is checked here, and none should be: a body's size is
         // already bounded by the number of requests that may be in flight
@@ -588,23 +649,21 @@ export function createEmbedTransport(): EmbedTransport {
           }
           parts.push(part);
         }
-        try {
-          body = JSON.parse(parts.join("")) as unknown;
-        } catch {
-          waiter.reject(bridgeFailure("internal"));
-          return;
-        }
-      }
-      if (message.status === 0) {
-        // What a dead loopback server raises: the client turns it into a failed read.
-        waiter.reject(new TypeError("The dashboard bridge is not connected"));
+        decoding.set(message.id, waiter);
+        unpackPacked(parts.join("")).then(
+          (body) => {
+            // A disposed page removed it: its waiter was already rejected.
+            if (!decoding.delete(message.id)) return;
+            handOver(waiter, message.status, body);
+          },
+          () => {
+            if (!decoding.delete(message.id)) return;
+            waiter.reject(bridgeFailure("internal"));
+          },
+        );
         return;
       }
-      if (message.status < 200 || message.status > 599) {
-        waiter.reject(new TypeError(`The dashboard bridge answered ${message.status}`));
-        return;
-      }
-      waiter.resolve(jsonResponse(message.status, body));
+      handOver(waiter, message.status, message.body);
       return;
     }
     if (message.kind === "event") {
@@ -724,6 +783,10 @@ export function createEmbedTransport(): EmbedTransport {
       }
       pending.clear();
       chunks.clear();
+      for (const waiter of decoding.values()) {
+        waiter.reject(new TypeError("The dashboard bridge was closed"));
+      }
+      decoding.clear();
       posted.clear();
       postedBytes = 0;
       for (const next of waiting) {

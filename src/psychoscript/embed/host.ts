@@ -104,6 +104,11 @@ export interface EmbedHostOptions {
   /** The backoff's clock, injectable so a test owns time. Defaults to `setTimeout`. */
   readonly setTimer?: (run: () => void, delayMs: number) => unknown;
   readonly clearTimer?: (handle: unknown) => void;
+  /**
+   * The host call awaited between relay posts, so each starts in a fresh VM
+   * time slice; `./init.ts` wires `task.wait` in. Absent posts back to back.
+   */
+  readonly pause?: () => Promise<unknown>;
 }
 
 export interface EmbedHost {
@@ -448,6 +453,7 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       // A queued read is the page's, not this relay's: once another embed is
       // current, or this one is released, it is never sent.
       alive: () => embedId === id,
+      ...(options.pause === undefined ? {} : { pause: options.pause }),
       // Every post this relay makes is under a quarter of the host's
       // per-message cap, so a refusal is a closed embed rather than an
       // oversized payload (`embeds/service.rs:120-141` at v2.6.4). A page

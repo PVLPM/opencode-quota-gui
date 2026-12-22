@@ -28,12 +28,13 @@
 /**
  * The one protocol version both halves speak; a mismatch is dropped.
  *
- * Version 2 adds the window's route and identity messages (`navigate`,
- * `host`) and the page's `copy`, and the document states the number in a
- * `<meta name="opencode-quota-embed-protocol">` so the window half can read a
- * page's version before creating the embed.
+ * Version 3 carries successful answers as packed text: the window half sends
+ * `embedRead`'s gzip-base64 output as chunk messages the page inflates, so a
+ * large answer never crosses the VM as a JSON tree. The document states the
+ * number in a `<meta name="opencode-quota-embed-protocol">` so the window half
+ * can read a page's version before creating the embed.
  */
-export const EMBED_BRIDGE_PROTOCOL = 2;
+export const EMBED_BRIDGE_PROTOCOL = 3;
 
 /** One dashboard method the page asks the window half to call. */
 export interface EmbedBridgeRequest {
@@ -56,9 +57,9 @@ export interface EmbedBridgeRequest {
  * success, `{ error: { code, message, details? } }` on failure, which is the
  * envelope `src/ui/dashboard-client.ts:2332-2356` reads.
  *
- * `chunks` is set when the body was too large for one message and was sent as
- * that many `EmbedBridgeChunk` messages immediately before this one; `body` is
- * then absent and the page joins the parts.
+ * `chunks` is set on a successful answer: its packed text (`embed-read.ts`) was
+ * sent as that many `EmbedBridgeChunk` messages immediately before this one;
+ * `body` is then absent and the page joins and inflates the parts.
  */
 export interface EmbedBridgeResponse {
   readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
@@ -70,13 +71,13 @@ export interface EmbedBridgeResponse {
 }
 
 /**
- * One piece of a response body that did not fit in one message.
+ * One piece of a packed answer.
  *
  * The host caps a payload at 1 MiB of JSON
  * (`packages/desktop/apps/desktop/src/plugin_host/native/embeds/bridge.rs:39-40`
  * at v2.6.4) and refuses a larger one with `false`, so the window half splits
- * the body's JSON text and the page joins `part` in `index` order before
- * decoding the answer.
+ * the base64 text and the page joins `part` in `index` order before inflating
+ * the answer.
  */
 export interface EmbedBridgeChunk {
   readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
