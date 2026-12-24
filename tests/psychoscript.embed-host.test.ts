@@ -930,25 +930,73 @@ describe("the ready page's recovery from a plugin reload", () => {
     expect(page.plugin.health).toBe(probes);
   });
 
-  it("does not loop when health answers but other reads stay unavailable", async () => {
+  it("recovers again after a second reload that health answered between", async () => {
+    const page = await readyPage();
+    page.plugin.up = false;
+    await page.read();
+    page.plugin.up = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.edges()).toEqual([false, true]);
+
+    // The next reload lands while the last recovery is still cooling down.
+    page.plugin.up = false;
+    await page.read();
+    page.plugin.up = true;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(page.edges()).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(page.edges()).toEqual([false, true, false, true]);
+  });
+
+  /** A page whose reads stay unavailable while `health` answers, asking every second. */
+  async function stuckPage() {
     const page = await readyPage();
     page.plugin.reads = false;
-    await page.read();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(page.edges()).toEqual([false, true]);
+    const drops: number[] = [];
+    let seconds = 0;
+    return {
+      ...page,
+      drops,
+      async askFor(count: number) {
+        for (let index = 0; index < count; index += 1) {
+          await page.read();
+          while (drops.length < page.edges().filter((edge) => edge === false).length) {
+            drops.push(seconds);
+          }
+          await vi.advanceTimersByTimeAsync(1_000);
+          seconds += 1;
+        }
+      },
+    };
+  }
 
-    await page.read();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(page.edges()).toEqual([false, true]);
+  it("backs the cooldown off and stops after five recoveries of a stuck method", async () => {
+    const page = await stuckPage();
+    await page.askFor(300);
+    // Each gap is the 1 s probe, then a cooldown of 5, 10, 20 and 30 s.
+    expect(page.drops.map((at, index) => at - (page.drops[index - 1] ?? 0))).toEqual([
+      0, 6, 11, 21, 31,
+    ]);
+  });
 
-    // A reload signal is explicit and is not held back.
-    page.instance.pluginUpdated();
-    await vi.advanceTimersByTimeAsync(1_000);
-    expect(page.edges()).toEqual([false, true, false, true]);
-
-    await vi.advanceTimersByTimeAsync(30_000);
-    await page.read();
-    expect(page.edges()).toEqual([false, true, false, true, false]);
+  it.each([
+    [
+      "a reload signal",
+      (page: Awaited<ReturnType<typeof stuckPage>>) => page.instance.pluginUpdated(),
+    ],
+    ["a server switch", (page: Awaited<ReturnType<typeof stuckPage>>) => page.instance.refetch()],
+    [
+      "the user's Retry",
+      (page: Awaited<ReturnType<typeof stuckPage>>) =>
+        page.embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "reset" }),
+    ],
+    ["a quiet cooldown", () => vi.advanceTimersByTimeAsync(60_000)],
+  ])("recovers again after %s", async (_name, signal) => {
+    const page = await stuckPage();
+    await page.askFor(300);
+    await signal(page);
+    await page.askFor(40);
+    expect(page.drops.length).toBeGreaterThan(6);
   });
 
   it("leaves the recovery to the window's own edge when the connection is down", async () => {
