@@ -58,6 +58,9 @@ export const EMBED_WRITE_METHODS: readonly EmbedReadMethod[] = [
   "deleteImportedHistory",
 ];
 
+/** The writes that wait for a running import to finish, so they can take minutes. */
+export const EMBED_LONG_WRITE_METHODS: readonly EmbedReadMethod[] = ["deleteImportedHistory"];
+
 /**
  * The calls a person waits on with nothing else to look at: the window gives
  * the host a 15 s deadline for them, and the page gives up just after.
@@ -65,7 +68,7 @@ export const EMBED_WRITE_METHODS: readonly EmbedReadMethod[] = [
 export const EMBED_PROMPT_METHODS: readonly EmbedReadMethod[] = [
   "settings",
   "health",
-  ...EMBED_WRITE_METHODS,
+  ...EMBED_WRITE_METHODS.filter((method) => !EMBED_LONG_WRITE_METHODS.includes(method)),
 ];
 
 /** The reads that aggregate history: a long deadline, and only a couple at once. */

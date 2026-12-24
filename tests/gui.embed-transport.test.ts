@@ -621,16 +621,18 @@ describe("the page's deadlines and reset", () => {
     const { bridge, client } = await load();
     const posted: Array<{ kind: string; id?: string; method?: string }> = [];
     windowWithApi().opencode = {
+      // SAFETY: the transport posts only bridge messages, which all have a kind.
       postMessage: (payload) => posted.push(payload as { kind: string }),
     };
     const transport = bridge.createEmbedTransport();
     const outcome = (promise: Promise<unknown>) => {
-      const result: { error?: unknown; settled: boolean } = { settled: false };
+      // SAFETY: undefined until the request is rejected.
+      const result = { error: undefined as Error | undefined, settled: false };
       promise.then(
         () => {
           result.settled = true;
         },
-        (error: unknown) => {
+        (error: Error) => {
           result.settled = true;
           result.error = error;
         },
@@ -679,6 +681,24 @@ describe("the page's deadlines and reset", () => {
       const before = posted.length;
       outcome(transport.fetchImpl("/api/v1/health"));
       expect(posted).toHaveLength(before + 1);
+      transport.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("waits past the host's 180 s for a delete, which a reset keeps", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { transport, outcome } = await silentHost();
+      const deletion = outcome(
+        transport.fetchImpl("/api/v1/imported-history/delete", { method: "POST", body: "{}" }),
+      );
+      transport.reset();
+      await vi.advanceTimersByTimeAsync(199_999);
+      expect(deletion.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(deletion.settled).toBe(true);
       transport.dispose();
     } finally {
       vi.useRealTimers();

@@ -11,6 +11,7 @@ import {
 } from "../contracts/embed-bridge-protocol";
 import {
   EMBED_HEAVY_METHODS,
+  EMBED_LONG_WRITE_METHODS,
   EMBED_PROMPT_METHODS,
   EMBED_WRITE_METHODS,
 } from "../contracts/embed-read";
@@ -445,13 +446,16 @@ function bridgeFailure(code: DashboardErrorCode): DashboardError {
 /**
  * The page's own deadlines, each a little past the window's host timeout
  * (`src/psychoscript/data/rpc.ts`): 15 s calls, other reads on the host's
- * default, and heavy reads, which may wait for two others before their 180 s.
+ * default, heavy reads, which may wait for two others before their 180 s, and
+ * the long writes, which have that 180 s and no queue.
  */
 const PROMPT_DEADLINE_MS = 20_000;
 const LIGHT_DEADLINE_MS = 75_000;
 const HEAVY_DEADLINE_MS = 390_000;
+const LONG_WRITE_DEADLINE_MS = 200_000;
 
 function deadlineFor(method: string): number {
+  if (EMBED_LONG_WRITE_METHODS.some((name) => name === method)) return LONG_WRITE_DEADLINE_MS;
   if (EMBED_PROMPT_METHODS.some((name) => name === method)) return PROMPT_DEADLINE_MS;
   if (EMBED_HEAVY_METHODS.some((name) => name === method)) return HEAVY_DEADLINE_MS;
   return LIGHT_DEADLINE_MS;
@@ -584,7 +588,7 @@ export function createEmbedTransport(): EmbedTransport {
   }
 
   /** Gives up on one request, whether it was posted or still queued. */
-  function abandon(id: string, error: unknown): void {
+  function abandon(id: string, error: DashboardError): void {
     const queued = waiting.findIndex((next) => next.message.id === id);
     if (queued >= 0) waiting.splice(queued, 1);
     finish(id)?.reject(error);

@@ -21,7 +21,11 @@
  * reads again.
  */
 import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
-import { EMBED_HEAVY_METHODS, EMBED_PROMPT_METHODS } from "../../contracts/embed-read.js";
+import {
+  EMBED_HEAVY_METHODS,
+  EMBED_LONG_WRITE_METHODS,
+  EMBED_PROMPT_METHODS,
+} from "../../contracts/embed-read.js";
 import { decodeRpcOutput } from "../../contracts/rpc-response.js";
 
 /** Every method the dashboard RPC definition registers. */
@@ -152,7 +156,7 @@ export function requestOptions(
   method: DataReadMethod,
   options: ReadOptions | undefined,
 ): { directory?: string; timeout?: number } | undefined {
-  const timeout = HEAVY_READS.includes(method)
+  const timeout = [...HEAVY_READS, ...EMBED_LONG_WRITE_METHODS].includes(method)
     ? HEAVY_READ_TIMEOUT_SECONDS
     : (EMBED_PROMPT_METHODS as readonly DataReadMethod[]).includes(method)
       ? PROMPT_TIMEOUT_SECONDS

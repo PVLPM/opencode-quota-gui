@@ -199,11 +199,19 @@ describe("the read seam", () => {
       "saveVisibility",
       "importApply",
       "openSettingsFile",
-      "deleteImportedHistory",
     ] as const) {
       await reads.read(method, {});
       expect(request).toHaveBeenLastCalledWith(DASHBOARD_RPC_ID, method, {}, { timeout: 15 });
     }
+
+    // A delete waits for a running import to finish, so 15 s would call it failed.
+    await reads.read("deleteImportedHistory", {});
+    expect(request).toHaveBeenLastCalledWith(
+      DASHBOARD_RPC_ID,
+      "deleteImportedHistory",
+      {},
+      { timeout: 180 },
+    );
 
     for (const method of ["quota", "session", "diagnostics", "importPreview"] as const) {
       await reads.read(method, {});
