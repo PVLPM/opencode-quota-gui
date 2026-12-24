@@ -479,6 +479,13 @@ export interface QuotaCardRow {
   metric?: AccountingMetric;
   percentRemaining?: number;
   percentUsed?: number;
+  /**
+   * Share of the row's quota window elapsed at mapping time, 0–100 (additive).
+   * The even-use mark sits here on a used bar and at `100 - pacePercent` on a
+   * remaining bar. Absent unless the row is a percent row with a trustworthy
+   * window and a reset inside it.
+   */
+  pacePercent?: number;
   quantity?: { decimal: string; unit: AccountingUnit };
   value?: string;
   booleanValue?: boolean;

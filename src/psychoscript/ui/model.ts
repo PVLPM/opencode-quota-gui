@@ -502,6 +502,12 @@ export interface PreviewRowView {
   severity: Severity;
   /** The reset context the shared card projection already formatted. */
   countdown?: string;
+  /**
+   * Elapsed share of the row's window, 0–100, copied from the card row's
+   * `pacePercent`; the even-use mark sits here on a used bar and at its
+   * complement on a remaining bar. Absent when the row carries no pace.
+   */
+  pacePercent?: number;
 }
 
 /**
@@ -664,6 +670,7 @@ function previewPercentRows(
       percent: clampRingPercent(percent),
       severity: quotaSeverity(quotaUsedPercent(row)),
       ...(row.countdown === undefined ? {} : { countdown: row.countdown }),
+      ...(row.pacePercent === undefined ? {} : { pacePercent: row.pacePercent }),
     });
   }
   return rows;

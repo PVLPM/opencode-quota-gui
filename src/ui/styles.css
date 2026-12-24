@@ -1048,6 +1048,7 @@
     calc(var(--qg-used-position) / 2),
     calc((100% - var(--qg-used-position)) / 2)
   );
+  position: relative;
   display: flex;
   grid-column: 1 / -1;
   gap: var(--qg-quota-gap);
@@ -1067,6 +1068,18 @@
   min-width: 0;
   border-radius: 2px;
   background: #494949;
+}
+
+/* The even-use mark: a 2px label-ink line over the bar where even use would be. */
+.qg-row__bar-pace {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: clamp(0px, calc(var(--qg-pace-position) - 1px), calc(100% - 2px));
+  width: 2px;
+  border-radius: 1px;
+  background: var(--qg-text-secondary);
+  pointer-events: none;
 }
 
 .qg-row__meta {

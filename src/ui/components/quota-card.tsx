@@ -19,6 +19,7 @@ import {
   accountLabelDisambiguates,
   type DisplayPreferences,
   inlineAccountLabel,
+  paceMarkerPercent,
   quotaSeverity,
   quotaUsedPercent,
   rowPercent,
@@ -63,13 +64,22 @@ export function QuotaBar(props: {
   label: string;
   displayPercent: number;
   displayMode: "used" | "remaining";
+  /** Elapsed share of the row's window, 0–100: where the even-use mark sits. */
+  pacePercent?: number;
 }): JSX.Element {
   const position = () => Math.min(Math.max(props.displayPercent, 0), 100);
+  const pacePosition = () =>
+    props.pacePercent === undefined
+      ? undefined
+      : paceMarkerPercent(props.pacePercent, props.displayMode);
   return (
     <span
       class="qg-row__bar"
       data-mode={props.displayMode}
-      style={{ "--qg-used-position": `${position()}%` }}
+      style={{
+        "--qg-used-position": `${position()}%`,
+        ...(pacePosition() === undefined ? {} : { "--qg-pace-position": `${pacePosition()}%` }),
+      }}
     >
       <meter
         class="sr-only"
@@ -84,6 +94,9 @@ export function QuotaBar(props: {
       </Show>
       <Show when={position() < 100}>
         <span class="qg-row__bar-remaining" aria-hidden="true" />
+      </Show>
+      <Show when={pacePosition() !== undefined}>
+        <span class="qg-row__bar-pace" aria-hidden="true" />
       </Show>
     </span>
   );
@@ -647,6 +660,7 @@ export function QuotaCardView(props: {
                           label={row.label}
                           displayPercent={rowPercent(row, props.preferences) ?? 0}
                           displayMode={props.preferences.percentMode}
+                          pacePercent={row.pacePercent}
                         />
                       }
                     >
@@ -661,6 +675,7 @@ export function QuotaCardView(props: {
                             label={row.label}
                             displayPercent={rowPercent(row, props.preferences) ?? 0}
                             displayMode={props.preferences.percentMode}
+                            pacePercent={row.pacePercent}
                           />
                         </Tooltip>
                       )}

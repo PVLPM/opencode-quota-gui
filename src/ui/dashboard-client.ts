@@ -533,6 +533,13 @@ function readRow(value: JsonValue, endpoint: string): QuotaCardRow {
   if (percentRemaining !== undefined) parsed.percentRemaining = percentRemaining;
   const percentUsed = readOptionalNumber(row.percentUsed, endpoint, `${detail}.percentUsed`);
   if (percentUsed !== undefined) parsed.percentUsed = percentUsed;
+  const pacePercent = readOptionalNumber(row.pacePercent, endpoint, `${detail}.pacePercent`);
+  if (pacePercent !== undefined) {
+    if (pacePercent < 0 || pacePercent > 100) {
+      throw faulty(endpoint, `${detail}.pacePercent`);
+    }
+    parsed.pacePercent = pacePercent;
+  }
   const valueText = readOptionalText(row.value, endpoint, `${detail}.value`);
   if (valueText !== undefined) parsed.value = valueText;
   const booleanValue = readOptionalBoolean(row.booleanValue, endpoint, `${detail}.booleanValue`);

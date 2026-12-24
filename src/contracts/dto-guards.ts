@@ -308,6 +308,7 @@ function isQuotaCardRow(value: unknown): value is QuotaCardRow {
   if (!isOptional(value.info, isText)) return false;
   if (!isOptional(value.percentRemaining, isFiniteNumber)) return false;
   if (!isOptional(value.percentUsed, isFiniteNumber)) return false;
+  if (!isOptional(value.pacePercent, isPercentValue)) return false;
   if (!isOptional(value.value, isText)) return false;
   if (!isOptional(value.booleanValue, isBoolean)) return false;
   if (!isOptional(value.resetAtIso, isText)) return false;

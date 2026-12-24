@@ -190,6 +190,17 @@ export const PREVIEW_BAR_REST: UiBoxProps = Object.freeze<UiBoxProps>({
   grow: 1,
 });
 
+/** The even-use mark's width: a 2 px line over the 4 px preview bar. */
+export const PREVIEW_PACE_WIDTH = 2;
+
+/** The even-use mark: 2 px wide, full bar height, in the row label's `#c7c7c7`. */
+export const PREVIEW_PACE: UiBoxProps = Object.freeze<UiBoxProps>({
+  w: PREVIEW_PACE_WIDTH,
+  h: "full",
+  radius: 1,
+  fill: "#c7c7c7",
+});
+
 /* Panel --------------------------------------------------------------------- */
 
 /**
