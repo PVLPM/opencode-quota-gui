@@ -302,6 +302,18 @@ async function fetchOpenCodeGoConsoleAccounts(
     ]);
   }
 
+  const fetchLegacyKey = async () => {
+    const diagnostics = await getOpenCodeGoAuthDiagnostics({
+      maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
+    });
+    return fetchOpenCodeGoLegacy(ctx, diagnostics, [
+      ...authStatusDetails(diagnostics),
+      ...statusDetails,
+      { key: "go_source", value: "legacy_key" },
+      { key: "selected_windows", value: windows.join(",") },
+    ]);
+  };
+
   if (errors.length === 0) {
     // No workspace produced rows. A Console login without Go does not prove a
     // workspace API key lacks Go, so ask the legacy path once. A key that is
@@ -312,15 +324,7 @@ async function fetchOpenCodeGoConsoleAccounts(
       ...(notSubscribedCount > 0 ? [{ key: "opencode_go_state", value: "not_subscribed" }] : []),
       { key: "selected_windows", value: windows.join(",") },
     ];
-    const diagnostics = await getOpenCodeGoAuthDiagnostics({
-      maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
-    });
-    const legacy = await fetchOpenCodeGoLegacy(ctx, diagnostics, [
-      ...authStatusDetails(diagnostics),
-      ...statusDetails,
-      { key: "go_source", value: "legacy_key" },
-      { key: "selected_windows", value: windows.join(",") },
-    ]);
+    const legacy = await fetchLegacyKey();
     const hasNonCredentialError = legacy.errors.some(
       (error) => error.failureCategory !== "credentials",
     );
@@ -332,15 +336,7 @@ async function fetchOpenCodeGoConsoleAccounts(
 
   // The Console sign-in is readable but its request failed. Keep the legacy
   // API-key path available, and keep each failed workspace visible.
-  const diagnostics = await getOpenCodeGoAuthDiagnostics({
-    maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
-  });
-  const legacy = await fetchOpenCodeGoLegacy(ctx, diagnostics, [
-    ...authStatusDetails(diagnostics),
-    ...statusDetails,
-    { key: "go_source", value: "legacy_key" },
-    { key: "selected_windows", value: windows.join(",") },
-  ]);
+  const legacy = await fetchLegacyKey();
   if (!legacy.attempted) {
     return withStatusDetails({ ...attemptedResult(entries, errors), accounts }, [
       ...statusDetails,
