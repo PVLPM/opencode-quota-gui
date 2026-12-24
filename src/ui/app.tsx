@@ -495,6 +495,7 @@ export function App(props: {
       }
     } finally {
       setRefreshing(false);
+      analyticsSync?.check();
     }
   }
 

@@ -625,6 +625,113 @@ describe("the embedded app", () => {
       await vi.waitFor(() => expect(label(target)).toBe(STALE));
     });
 
+    it("keeps asking after a rejected status request", async () => {
+      vi.useFakeTimers();
+      let asked = 0;
+      const page = inference(async () => {
+        asked += 1;
+        if (asked === 1) throw new Error("rpc.unavailable");
+        if (asked === 2) return { state: "running" };
+        if (asked === 3) throw new Error("timed out");
+        page.data.stale = false;
+        return { state: "done" };
+      });
+      const target = mountInference(page.client);
+
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(label(target)).toBe(UPDATING);
+      await vi.advanceTimersByTimeAsync(6_000);
+
+      await vi.waitFor(() => expect(label(target)).toBeUndefined());
+      // The start is repeated until it is answered; then only the status is asked.
+      expect(calls(page.client.analyticsRefresh)).toBe(4);
+      expect(vi.mocked(page.client.analyticsRefresh!).mock.calls.map(([input]) => input)).toEqual([
+        { range: "30d" },
+        { range: "30d" },
+        {},
+        {},
+      ]);
+    });
+
+    it("gives up on a status request that keeps being rejected", async () => {
+      vi.useFakeTimers();
+      const page = inference(async () => {
+        throw new Error("rpc.unavailable");
+      });
+      const target = mountInference(page.client);
+
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      await vi.waitFor(() => expect(label(target)).toBe(STALE));
+      expect(calls(page.client.analyticsRefresh)).toBe(5);
+    });
+
+    it("starts a person's sync once more when a reload lost it, and only once", async () => {
+      vi.useFakeTimers();
+      const page = inference(async (input) => {
+        if (!input.manual) return { state: input.range ? "failed" : "idle" };
+        return { state: "running" };
+      });
+      const target = mountInference(page.client);
+      await vi.waitFor(() => expect(label(target)).toBe(STALE));
+
+      retry(target)?.click();
+      await vi.advanceTimersByTimeAsync(20_000);
+
+      await vi.waitFor(() => expect(toasts(target)).toBe(""));
+      expect(label(target)).toBe(STALE);
+      const starts = vi
+        .mocked(page.client.analyticsRefresh!)
+        .mock.calls.filter(([input]) => input.manual);
+      expect(starts).toHaveLength(2);
+    });
+
+    it("claims nothing about analytics when the page left during Retry", async () => {
+      vi.useFakeTimers();
+      const page = inference(async () => ({ state: "running" }));
+      const target = mountInference(page.client);
+      await vi.waitFor(() => expect(label(target)).toBe(UPDATING));
+
+      refreshButton(target)?.click();
+      await vi.advanceTimersByTimeAsync(100);
+      deliverNavigate("/quota");
+      await vi.advanceTimersByTimeAsync(2_000);
+
+      await vi.waitFor(() => expect(refreshButton(target)?.disabled).toBe(false));
+      expect(toasts(target)).toContain("Settings and quotas refreshed.");
+      expect(toasts(target)).not.toContain("still updating");
+      expect(toasts(target)).not.toContain("analytics");
+    });
+
+    it("starts the sync a read could not start while Retry was busy", async () => {
+      const page = inference(async () => ({ state: "running" }));
+      let release: (() => void) | undefined;
+      let held = false;
+      const settings = page.client.settings;
+      page.client.settings = vi.fn(async () => {
+        if (held) {
+          await new Promise<void>((resolve) => {
+            release = resolve;
+          });
+        }
+        return settings();
+      });
+      const target = mount(page.client);
+      await vi.waitFor(() => expect(calls(page.client.quota)).toBeGreaterThan(0));
+      held = true;
+
+      refreshButton(target)?.click();
+      await vi.waitFor(() => expect(release).toBeDefined());
+      deliverNavigate("/models?range=30d");
+      await vi.waitFor(() => expect(page.groups).toHaveBeenCalled());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(refreshButton(target)?.disabled).toBe(true);
+      expect(calls(page.client.analyticsRefresh)).toBe(0);
+      release?.();
+
+      await vi.waitFor(() => expect(calls(page.client.analyticsRefresh)).toBeGreaterThan(0));
+    });
+
     it("stops waiting on a long sync and says it is still updating", async () => {
       vi.useFakeTimers();
       let running = true;

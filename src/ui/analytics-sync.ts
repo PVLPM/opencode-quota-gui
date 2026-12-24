@@ -16,9 +16,14 @@ import {
 import type { RangeKey } from "../contracts/ranges";
 
 const POLL_MS = 2_000;
+/** A plugin reload refuses calls for several seconds; this spans about ten. */
+const MAX_REJECTIONS = 5;
 
-/** `running` means not confirmed either way: still going, or no longer watched. */
-export type AnalyticsSyncOutcome = "done" | "failed" | "running";
+/**
+ * `running`: still going when the wait ended. `aborted`: the page stopped
+ * watching, so nothing is known about the sync.
+ */
+export type AnalyticsSyncOutcome = "done" | "failed" | "running" | "aborted";
 
 export interface AnalyticsSyncHost {
   ask: (input: AnalyticsRefreshInput) => Promise<AnalyticsRefreshStatus>;
@@ -38,6 +43,8 @@ export interface AnalyticsSync {
   onRead: (read: Promise<unknown>) => void;
   /** A person asked. Answers within a bounded time. */
   run: (range: RangeKey) => Promise<AnalyticsSyncOutcome>;
+  /** A read that settled while Retry was busy could not start one. */
+  check: () => void;
   /** Another route, range or connection: stop asking and forget the episode. */
   reset: () => void;
 }
@@ -85,23 +92,33 @@ export function createAnalyticsSync(host: AnalyticsSyncHost): AnalyticsSync {
     signal: AbortSignal,
     deadline: number,
   ): Promise<AnalyticsSyncOutcome> {
+    // The first input is repeated until one call is answered.
     let input = first;
+    let asked = false;
+    let rejections = 0;
+    let restarts = first.manual ? 1 : 0;
     while (!signal.aborted) {
       // A hidden page keeps waiting without asking.
-      if (input === first || globalThis.document?.visibilityState !== "hidden") {
+      if (!asked || globalThis.document?.visibilityState !== "hidden") {
+        asked = true;
         try {
           const { state } = await host.ask(input);
-          // `idle` is a server that lost the sync, which is no success.
-          if (state !== "running") return state === "done" ? "done" : "failed";
+          rejections = 0;
+          if (state === "running") input = {};
+          else if (state === "idle" && restarts > 0) {
+            // The server lost the sync: a person's is started once more.
+            restarts -= 1;
+            input = first;
+          } else return state === "done" ? "done" : "failed";
         } catch {
-          return "failed";
+          rejections += 1;
+          if (rejections >= MAX_REJECTIONS) return "failed";
         }
-        input = {};
       }
-      if (Date.now() >= deadline) break;
+      if (Date.now() >= deadline) return "running";
       await new Promise((resolve) => setTimeout(resolve, POLL_MS));
     }
-    return "running";
+    return "aborted";
   }
 
   async function follow(
@@ -111,16 +128,25 @@ export function createAnalyticsSync(host: AnalyticsSyncHost): AnalyticsSync {
   ): Promise<AnalyticsSyncOutcome> {
     const deadline = Date.now() + waitMs;
     const state = await serverState(first, signal, deadline);
-    if (signal.aborted || state === "running") return "running";
+    if (signal.aborted) return "aborted";
+    if (state === "running") return state;
     if (state === "done") {
       host.reload();
-      if (!(await settlesWithin(settledRead(), deadline - Date.now()))) return "running";
-      if (signal.aborted) return "running";
+      const read = await settlesWithin(settledRead(), deadline - Date.now());
+      if (signal.aborted) return "aborted";
+      if (!read) return "running";
     }
     const failed = state === "failed" || host.stale();
     current = undefined;
     setSpent(failed);
     return failed ? "failed" : "done";
+  }
+
+  /** Starts a sync for a stale route nothing is watching. */
+  function check(): void {
+    if (current === undefined && !spent() && host.stale() && host.automatic()) {
+      void follow({ range: host.range() }, begin(), Number.POSITIVE_INFINITY);
+    }
   }
 
   return {
@@ -130,11 +156,10 @@ export function createAnalyticsSync(host: AnalyticsSyncHost): AnalyticsSync {
       void read.then(() => {
         if (latestRead !== read) return;
         if (!host.stale()) setSpent(false);
-        else if (current === undefined && !spent() && host.automatic()) {
-          void follow({ range: host.range() }, begin(), Number.POSITIVE_INFINITY);
-        }
+        else check();
       });
     },
+    check,
     async run(range) {
       const signal = begin();
       const outcome = await follow(
@@ -143,7 +168,7 @@ export function createAnalyticsSync(host: AnalyticsSyncHost): AnalyticsSync {
         ANALYTICS_DEFAULT_REQUEST_TIMEOUT_MS,
       );
       // Not over yet: keep watching so the label clears when it lands.
-      if (outcome === "running" && !signal.aborted) {
+      if (outcome === "running") {
         void follow({}, signal, Number.POSITIVE_INFINITY);
       }
       return outcome;
