@@ -182,6 +182,11 @@ export interface EmbedRelayOptions {
    */
   readonly abort?: () => void;
   /**
+   * Called when an answer says the plugin's RPC is not registered
+   * (`rpc.unavailable`), which is what a plugin reload looks like.
+   */
+  readonly unavailable?: () => void;
+  /**
    * A host call that ends this VM's time slice, awaited between posts.
    *
    * Slicing a multi-megabyte answer is frames of work in one entry; without a
@@ -219,6 +224,9 @@ function answer(id: string, status: number, body?: unknown): EmbedBridgeResponse
 export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
   /** The ids the host is working on; a second request under one is refused. */
   const inFlight = new Set<string>();
+
+  /** Moves on each page reset: a heavy read queued before it is not sent. */
+  let resets = 0;
 
   /** Set once the embed refused a message: no later message can arrive either. */
   let aborted = false;
@@ -271,6 +279,7 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
   /** One failure, in the page's vocabulary and at the page's own status. */
   function postFailure(id: string, status: number, json: unknown): void {
     const failure = dashboardFailureFromRpc(status, json);
+    const down = isRecord(json) && json.type === "rpc.unavailable";
     postPiece(
       id,
       answer(id, failure.status, {
@@ -281,6 +290,8 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
         },
       }),
     );
+    // After the answer: the page hears its own failure before the drop.
+    if (down) options.unavailable?.();
   }
 
   /**
@@ -346,9 +357,10 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
 
   function relay(id: string, method: string, input: unknown): Promise<void> {
     if (!HEAVY_READS.includes(method as DataReadMethod)) return callHost(id, method, input);
+    const asked = resets;
     return new Promise<void>((resolve) => {
       takeHeavySlot(
-        () => aborted || options.alive?.() === false,
+        () => aborted || resets !== asked || options.alive?.() === false,
         (granted) => {
           // The page that asked is gone (or the transport is): nothing is sent.
           if (!granted) {
@@ -383,7 +395,10 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
       postUnreachable(id);
       return;
     }
-    if (response === undefined) return;
+    if (response === undefined) {
+      postUnreachable(id);
+      return;
+    }
     const status = response.status;
     // `Server.RpcAsync` resolves for every outcome, including the one where
     // nothing answered: status 0 with `ok: false` (`opencode.d.ts:8202-8212`).
@@ -419,7 +434,12 @@ export function createEmbedRelay(options: EmbedRelayOptions): EmbedRelay {
       // After the first refusal there is nowhere to answer: the page is gone.
       if (aborted) return;
       if (!isRecord(payload)) return;
-      if (payload.protocol !== EMBED_BRIDGE_PROTOCOL || payload.kind !== "request") return;
+      if (payload.protocol !== EMBED_BRIDGE_PROTOCOL) return;
+      if (payload.kind === "reset") {
+        resets += 1;
+        return;
+      }
+      if (payload.kind !== "request") return;
       const id =
         typeof payload.id === "string" && REQUEST_ID.test(payload.id) ? payload.id : undefined;
       // Nothing correlates an answer without an id, and answering one would be a

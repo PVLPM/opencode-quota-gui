@@ -10,9 +10,9 @@
  * caller's success branch only ever holds decoded JSON.
  *
  * The seam also owns the transport timing the RPC contract leaves to callers:
- * the four reads that aggregate history get a 180 s deadline, everything else
- * takes the host's default, and a held viewer gets the whole 300 s the contract
- * allows. Only a call that carried one of those deadlines can end as a deadline:
+ * the four reads that aggregate history get a 180 s deadline, settings, health
+ * and the writes 15 s, everything else takes the host's default, and a held
+ * viewer gets the whole 300 s the contract allows. Only a call that carried one of those deadlines can end as a deadline:
  * a status-0 answer to a call we gave no `timeout` is reported as no transport,
  * whatever sentence the host put in `error`.
  *
@@ -58,6 +58,21 @@ export type ViewScope = "quota" | "analytics";
  */
 export const HEAVY_READS: readonly DataReadMethod[] = ["usage", "usageActivity", "home", "groups"];
 const HEAVY_READ_TIMEOUT_SECONDS = 180;
+
+/**
+ * The calls a person waits on with nothing else to look at: a lost answer must
+ * fail soon enough to be retried. The rest take the host's default.
+ */
+const PROMPT_METHODS: readonly DataReadMethod[] = [
+  "settings",
+  "health",
+  "saveSettings",
+  "saveVisibility",
+  "importApply",
+  "openSettingsFile",
+  "deleteImportedHistory",
+];
+const PROMPT_TIMEOUT_SECONDS = 15;
 
 export type ReadFailureKind =
   /** The request's own deadline expired: nothing answered in time. */
@@ -149,7 +164,11 @@ export function requestOptions(
   method: DataReadMethod,
   options: ReadOptions | undefined,
 ): { directory?: string; timeout?: number } | undefined {
-  const timeout = HEAVY_READS.includes(method) ? HEAVY_READ_TIMEOUT_SECONDS : undefined;
+  const timeout = HEAVY_READS.includes(method)
+    ? HEAVY_READ_TIMEOUT_SECONDS
+    : PROMPT_METHODS.includes(method)
+      ? PROMPT_TIMEOUT_SECONDS
+      : undefined;
   const directory = options?.directory;
   if (directory === undefined && timeout === undefined) return undefined;
   return {

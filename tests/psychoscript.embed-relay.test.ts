@@ -846,3 +846,67 @@ describe("the embedded dashboard's relay", () => {
     });
   });
 });
+
+describe("the relay under a plugin reload, a lost answer and a reset", () => {
+  it("reports an rpc.unavailable answer to the host after answering the page", async () => {
+    const sink = relayed();
+    const unavailable = vi.fn();
+    const relay = createEmbedRelay({
+      request: async () => ({
+        ok: false,
+        status: 400,
+        json: { type: "rpc.unavailable" },
+        text: "",
+      }),
+      post: sink.post,
+      unavailable,
+    });
+
+    relay.receive(request("a", "quota", {}));
+
+    await sink.take();
+    expect(unavailable).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers a call that resolves with nothing", async () => {
+    const sink = relayed();
+    const relay = createEmbedRelay({
+      request: async () => undefined as unknown as ServerResponse,
+      post: sink.post,
+    });
+
+    relay.receive(request("a", "quota", {}));
+
+    expect(await sink.take()).toMatchObject({ kind: "response", id: "a", status: 0 });
+  });
+
+  it("drops queued heavy reads on reset, and keeps the running ones", async () => {
+    const pending: Array<(response: ServerResponse) => void> = [];
+    const sink = relayed();
+    // The heavy slots are module state: a fresh copy starts with both free.
+    vi.resetModules();
+    const fresh = await import("../src/psychoscript/embed/relay.js");
+    const relay = fresh.createEmbedRelay({
+      request: () =>
+        new Promise<ServerResponse>((resolve) => {
+          pending.push(resolve);
+        }),
+      post: sink.post,
+    });
+    relay.receive(request("h1", "usage", {}));
+    relay.receive(request("h2", "home", {}));
+    relay.receive(request("h3", "groups", {}));
+    relay.receive({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "reset" });
+    // Queued after the reset: this one is wanted.
+    relay.receive(request("h4", "groups", {}));
+
+    pending[0]?.(output({}));
+    await sink.take();
+    pending[1]?.(output({}));
+    await sink.take();
+    await vi.waitFor(() => expect(pending).toHaveLength(3));
+    pending[2]?.(output({}));
+    expect(await sink.take()).toMatchObject({ id: "h4" });
+    expect(pending).toHaveLength(3);
+  });
+});
