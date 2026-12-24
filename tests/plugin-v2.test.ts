@@ -46,6 +46,7 @@ vi.mock("../src/providers/opencode-go.js", async (importOriginal) => ({
 
 import { startDashboard } from "../src/gui/lifecycle.js";
 import { registerDashboardRpc } from "../src/gui/rpc.js";
+import { createSnapshotService } from "../src/gui/snapshot-service.js";
 import { recordClaudeAgentModelEvidence } from "../src/lib/model-alias-evidence.js";
 import {
   clearReadAuthFileCacheForTests,
@@ -465,10 +466,13 @@ describe("V2 server plugin credential lifecycle", () => {
   it("coalesces a credential event burst into one quota snapshot refresh and ignores provider updates", async () => {
     const ctx = createContext();
     const queue = createHostEventQueue();
-    const quota = vi.fn(async () => ({}) as never);
+    const quota = vi.fn(async () => ({ stale: false, providers: { cards: [] } }) as never);
+    // The real service decides what an event costs; a viewer makes it a refresh.
+    const snapshots = createSnapshotService({ source: { quota } as never });
+    snapshots.addViewer();
     vi.mocked(startDashboard).mockResolvedValueOnce({
-      runtime: { snapshots: { quota } } as never,
-      dispose: async () => {},
+      runtime: { snapshots } as never,
+      dispose: async () => snapshots.close(),
     } as never);
     await setupPlugin({ ...ctx, event: { subscribe: queue.subscribe } });
     await vi.waitFor(() => expect(queue.pulls).toBeGreaterThan(0));

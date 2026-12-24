@@ -2792,3 +2792,40 @@ describe("GUI snapshot service stale-while-revalidate", () => {
     vi.useRealTimers();
   });
 });
+
+describe("a credential event", () => {
+  function quotaService() {
+    const quota = vi.fn<NonNullable<SnapshotSource["quota"]>>(async () => ({
+      generatedAtMs: NOW,
+      stale: false,
+      providers: { polledAtMs: NOW, cards: [] },
+    }));
+    // SAFETY: these tests read quota only.
+    const source = { quota } as never;
+    const service = createSnapshotService({ source, logger: quiet() });
+    return { quota, service };
+  }
+
+  it("only marks quota stale while nobody is viewing", async () => {
+    const { quota, service } = quotaService();
+    await service.quota();
+    service.credentialsChanged();
+    await Promise.resolve();
+    expect(quota).toHaveBeenCalledTimes(1);
+    await service.quota();
+    expect(quota).toHaveBeenCalledTimes(2);
+    service.close();
+  });
+
+  it("forces one refresh while somebody is viewing", async () => {
+    const { quota, service } = quotaService();
+    const release = service.addViewer();
+    await service.quota();
+    service.credentialsChanged();
+    service.credentialsChanged();
+    await vi.waitFor(() => expect(quota).toHaveBeenLastCalledWith({ refresh: true }));
+    expect(quota).toHaveBeenCalledTimes(2);
+    release();
+    service.close();
+  });
+});

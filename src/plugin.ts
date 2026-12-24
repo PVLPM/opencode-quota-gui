@@ -378,7 +378,7 @@ export const QuotaToastPlugin = Plugin.define({
         if (disposed) return;
         const snapshots = dashboardLease?.runtime?.snapshots;
         if (!snapshots) return;
-        void snapshots.quota({ refresh: true }).catch(() => undefined);
+        snapshots.credentialsChanged();
       }, CREDENTIAL_QUOTA_REFRESH_COALESCE_MS);
       credentialRefreshTimer.unref?.();
     };

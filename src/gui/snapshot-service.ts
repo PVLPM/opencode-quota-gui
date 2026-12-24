@@ -175,6 +175,12 @@ export interface SnapshotService
    */
   notifyUsageChanged(): void;
   /**
+   * OpenCode reported a credential event, which token renewals raise too. With
+   * viewers it forces one coalesced quota refresh; without, it only marks the
+   * cached quota stale so the next view reads fresh.
+   */
+  credentialsChanged(): void;
+  /**
    * Viewer-scoped interest signal. An explicit `signal` (UI route change) wins
    * over an inferred `request` (a read of that kind) until the last disconnect;
    * while the scope is `quota`, analytics refresh/derivation is skipped.
@@ -1121,7 +1127,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     });
   }
 
-  return {
+  const service: SnapshotService = {
     home: (input) => {
       const key = homeKey(input.range);
       const request = load(
@@ -1312,6 +1318,19 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       emit({ topic: "quota.changed", at: now(), scope: "usage-history" });
     },
 
+    credentialsChanged(): void {
+      if (closed) return;
+      if (viewers > 0) {
+        void service.quota({ refresh: true }).catch(() => undefined);
+        return;
+      }
+      const cached = cache.get(quotaKey());
+      if (cached) {
+        cached.stale = true;
+        cached.invalidated = true;
+      }
+    },
+
     notifySettingsChanged(settingsOptions?: { scope?: "visibility" }): void {
       if (closed) return;
       if (settingsOptions?.scope !== "visibility") {
@@ -1371,4 +1390,5 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       scopedViewers.clear();
     },
   };
+  return service;
 }
