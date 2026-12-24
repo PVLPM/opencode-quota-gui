@@ -524,6 +524,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
   let unavailable = false;
   /** Lets a forced refresh tell that a batch it waited for failed. */
   let failedBatches = 0;
+  let forcedRefreshes = 0;
   let peakHeapUsed = 0;
   let peakRss = 0;
 
@@ -3190,7 +3191,15 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           detailSessionIds: [],
           projectScopes: [],
         };
-        if (refreshNow && syncedSinceStart && closePromise === undefined && !fullSyncDue(atMs)) {
+        // A forced refresh can run for minutes and the host's queue runs one
+        // read at a time, so this read must not wait behind it either.
+        if (
+          refreshNow &&
+          syncedSinceStart &&
+          forcedRefreshes === 0 &&
+          closePromise === undefined &&
+          !fullSyncDue(atMs)
+        ) {
           // Only a sync newer than this request can cover it, so wait for that
           // one: a read's intervals end "now", and answering first left the
           // first read of every batch uncertified for good.
@@ -3389,6 +3398,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
         lastProjectScopes.size > 0;
       if (!hasInterests) pendingMetadataOnly = true;
       const failedBefore = failedBatches;
+      forcedRefreshes += 1;
       await requestRefresh({
         ...(lastGlobalRange.value === undefined ? {} : { globalRange: lastGlobalRange.value }),
         detailSessionIds: [...lastDetailSessionIds],
@@ -3399,6 +3409,8 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
               !coversSince(rangeWindow(range, atMs).sinceMs, state.extent),
           )
           .map(([projectId, range]) => ({ projectId, range })),
+      }).finally(() => {
+        forcedRefreshes -= 1;
       });
       // Only a caller that named its range waits for an answer it can show.
       if (range !== undefined && failedBatches !== failedBefore) {

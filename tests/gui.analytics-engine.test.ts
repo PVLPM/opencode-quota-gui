@@ -5806,6 +5806,28 @@ describe("analytics engine: activity syncing coverage", () => {
     await engine.close();
   });
 
+  it("answers an activity read at once while a forced refresh is running", async () => {
+    const gated = gatedHarness();
+    const { engine } = gated;
+    await engine.home("24h");
+    await engine.refresh();
+    const readsBefore = gated.reads();
+    gated.hold();
+    const sync = engine.refresh("30d");
+    await vi.waitFor(() => expect(gated.reads()).toBe(readsBefore + 1));
+
+    // The span ends after the indexed extent, which would otherwise wait for a sync.
+    const answer = await engine.activity({
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + HOUR }],
+      providerIds: ["openai"],
+    });
+    expect(answer.coverage).toMatchObject({ complete: false, syncing: true });
+
+    gated.release();
+    await sync;
+    await engine.close();
+  });
+
   it("reports the background sync a read starts as syncing in its own answer", async () => {
     const gated = gatedHarness();
     gated.hold();
