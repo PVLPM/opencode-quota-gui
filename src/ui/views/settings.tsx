@@ -240,6 +240,17 @@ export function SettingsView(props: {
   const dirty = createMemo(() =>
     dirtyKeys(draft(), props.snapshot.values, props.snapshot.writable),
   );
+
+  // A later read that holds every edit (the unanswered write did land) ends the error.
+  createEffect(
+    on(
+      () => props.snapshot,
+      () => {
+        if (dirty().length === 0) setSaveError(undefined);
+      },
+      { defer: true },
+    ),
+  );
   const errors = createMemo(() =>
     fieldErrors(draft(), [...editableFields(), ...nativeAlertFields()]),
   );

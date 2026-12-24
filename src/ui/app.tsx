@@ -430,8 +430,13 @@ export function App(props: {
         healthRead ? "" : `Server check: ${describeError(healthError())}`,
         quotaRead ? "" : `Quota: ${describeError(quotaQuery.error())}`,
       ].filter((failure) => failure !== "");
-      if (failures.length === 0) toaster.push("success", "Dashboard refreshed.");
-      else toaster.push("error", `Refresh failed. ${failures.join(" ")}`);
+      if (failures.length > 0) toaster.push("error", `Refresh failed. ${failures.join(" ")}`);
+      else if (quotaQuery.data()?.stale) {
+        toaster.push(
+          "info",
+          "Some providers could not be refreshed. Their last known values are shown.",
+        );
+      } else toaster.push("success", "Settings and quotas refreshed.");
     } finally {
       setRefreshing(false);
     }

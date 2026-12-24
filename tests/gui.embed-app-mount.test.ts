@@ -404,7 +404,7 @@ describe("the embedded app", () => {
   });
 
   it("holds Retry busy until the reads settle, then says the dashboard is fresh", async () => {
-    let answer: (value: unknown) => void = () => {};
+    let answer: (value: Awaited<ReturnType<DashboardClient["health"]>>) => void = () => {};
     const health = vi
       .fn()
       .mockRejectedValueOnce(new Error("no answer"))
@@ -434,9 +434,24 @@ describe("the embedded app", () => {
     expect(resetTransport).toHaveBeenCalledOnce();
 
     answer({ contractVersion: DASHBOARD_CONTRACT_VERSION, version: "1.5.0", build: "abc1234" });
-    await vi.waitFor(() => expect(target.textContent).toContain("Dashboard refreshed."));
+    await vi.waitFor(() => expect(target.textContent).toContain("Settings and quotas refreshed."));
     expect(target.querySelector(".qg-stale")).toBeNull();
     expect(refreshButton(target)?.disabled).toBe(false);
+  });
+
+  it("does not claim success when last known rows stand in for a provider", async () => {
+    const quota = vi.fn(async () => ({ ...quotaSnapshot(), stale: true }));
+    const target = mount(fakeClient({ quota }));
+    await vi.waitFor(() => expect(calls(quota)).toBeGreaterThan(0));
+
+    refreshButton(target)?.click();
+
+    await vi.waitFor(() =>
+      expect(target.textContent).toContain(
+        "Some providers could not be refreshed. Their last known values are shown.",
+      ),
+    );
+    expect(target.textContent).not.toContain("Settings and quotas refreshed.");
   });
 
   it("names what failed when a refresh fails, and can be run again", async () => {
@@ -470,6 +485,7 @@ describe("the embedded app", () => {
   });
 
   describe("saving settings", () => {
+    type Values = SettingsSnapshot["values"];
     const saveButton = (target: HTMLElement) =>
       [...target.querySelectorAll<HTMLButtonElement>(".qg-savebar button")].at(-1);
     const bar = (target: HTMLElement) =>
@@ -478,11 +494,11 @@ describe("the embedded app", () => {
     /** A settings file a save can change, moved on or fail to read. */
     function settingsFile() {
       const file = { snapshot: settingsSnapshot(), readable: true };
-      const commit = (patch: Record<string, unknown>) => {
+      const commit = (patch: Partial<Values>) => {
         const next = `revision-${Number(file.snapshot.revision.split("-")[1]) + 1}`;
         file.snapshot = settingsSnapshot({
           revision: next,
-          values: { ...file.snapshot.values, ...patch } as SettingsSnapshot["values"],
+          values: { ...file.snapshot.values, ...patch },
         });
         return { revision: next, applied: patch, warnings: [] };
       };
@@ -493,7 +509,7 @@ describe("the embedded app", () => {
       return { file, commit, settings };
     }
 
-    async function openAndEdit(overrides: Record<string, unknown>) {
+    async function openAndEdit(overrides: Parameters<typeof fakeClient>[0]) {
       const target = mount(fakeClient(overrides), { path: "/settings" });
       await vi.waitFor(() => expect(target.querySelector(".qg-settings")).not.toBeNull());
       target.querySelector<HTMLInputElement>('.qg-settings input[type="checkbox"]')?.click();
@@ -514,7 +530,7 @@ describe("the embedded app", () => {
 
     it("treats a lost reply whose edits reached the file as saved", async () => {
       const { commit, settings } = settingsFile();
-      const saveSettings = vi.fn(async ({ patch }: { patch: Record<string, unknown> }) => {
+      const saveSettings = vi.fn(async ({ patch }: { patch: Partial<Values> }) => {
         commit(patch);
         throw new Error("reply lost");
       });
@@ -545,10 +561,29 @@ describe("the embedded app", () => {
       await vi.waitFor(() => expect(bar(target)).toBeUndefined());
     });
 
+    it("drops the save error once a later read holds the edits", async () => {
+      const { commit, settings } = settingsFile();
+      let patch: Partial<Values> = {};
+      const saveSettings = vi.fn(async (input: { patch: Partial<Values> }) => {
+        patch = input.patch;
+        throw new Error("no answer");
+      });
+      const target = await openAndEdit({ settings, saveSettings });
+      saveButton(target)?.click();
+      await vi.waitFor(() => expect(bar(target)).toContain("OpenCode did not return"));
+
+      // The write reached the file after the page had given up on it.
+      commit(patch);
+      refreshButton(target)?.click();
+
+      await vi.waitFor(() => expect(target.textContent).toContain("No unsaved changes."));
+      expect(bar(target)).toBeUndefined();
+    });
+
     it("gets the fresh revision first after a conflict whose re-read failed", async () => {
       const { file, commit, settings } = settingsFile();
       const saveSettings = vi.fn(
-        async (input: { patch: Record<string, unknown>; expectedRevision: string }) => {
+        async (input: { patch: Partial<Values>; expectedRevision: string }) => {
           if (input.expectedRevision !== file.snapshot.revision) {
             throw new DashboardError("config-changed", 409, "changed");
           }

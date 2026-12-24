@@ -258,17 +258,20 @@ describe("delayed foreground loading", () => {
 
   it("does not toast background range work", () => {
     const subscribeStart = appSource.indexOf("props.client.subscribe(");
-    const subscribeEnd = appSource.indexOf("void (async", subscribeStart);
+    const subscribeEnd = appSource.indexOf("onCleanup(", subscribeStart);
     expect(subscribeStart).toBeGreaterThan(-1);
     expect(subscribeEnd).toBeGreaterThan(subscribeStart);
     const subscriptionHandler = appSource.slice(subscribeStart, subscribeEnd);
     expect(subscriptionHandler).toContain("setReloadToken");
     expect(subscriptionHandler).not.toContain("toaster");
-    // The one app-level toast answers a press on "Copy diagnostics".
-    expect(appSource.match(/\btoaster\.push\(/gu)).toHaveLength(1);
-    const copyStart = appSource.indexOf("function copyDiagnostics()");
-    const copyEnd = appSource.indexOf("const diagnosticsAction", copyStart);
-    expect(copyStart).toBeGreaterThan(-1);
-    expect(appSource.slice(copyStart, copyEnd)).toContain("toaster.push(");
+    // App-level toasts answer presses only: Refresh/Retry and "Copy diagnostics".
+    const between = (from: string, to: string) =>
+      appSource.slice(appSource.indexOf(from), appSource.indexOf(to));
+    const pressed =
+      between("async function retryEmbedded()", "function copyDiagnostics()") +
+      between("function copyDiagnostics()", "const diagnosticsAction");
+    const toasts = (source: string) => source.match(/\btoaster\.push\(/gu)?.length ?? 0;
+    expect(toasts(pressed)).toBeGreaterThan(0);
+    expect(toasts(appSource)).toBe(toasts(pressed));
   });
 });
