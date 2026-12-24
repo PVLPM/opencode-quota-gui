@@ -45,6 +45,7 @@ import {
   type QuotaToastConfig,
 } from "../src/lib/types.js";
 import { openaiProvider } from "../src/providers/openai.js";
+import { createFakeIntegration } from "./helpers/fake-integration.js";
 
 const NOW = Date.parse("2026-10-18T10:30:00.000Z");
 
@@ -254,7 +255,7 @@ describe("quota read source", () => {
   });
   it("clears cached credentials once on a user-forced refresh, not on polls or probe bypasses", async () => {
     const auth = await import("../src/lib/opencode-auth.js");
-    const notify = vi.spyOn(auth, "notifyCredentialsChanged");
+    const notify = vi.spyOn(auth, "dropCredentialReadCaches");
     let key = "key-one";
     let reads = 0;
     const unbind = auth.bindCredentialSource({
@@ -285,6 +286,7 @@ describe("quota read source", () => {
           integrationIds: ["opencode-go"],
           methods: ["key"],
         });
+        // SAFETY: the bound source above returns a key login for this id.
         const entry = cached?.["opencode-go"] as { key?: string } | undefined;
         seenKeys.push(entry?.key ?? "(none)");
         return result({ entries: [percentEntry(50)] });
@@ -328,6 +330,61 @@ describe("quota read source", () => {
       expect(notify).toHaveBeenCalledTimes(1);
     } finally {
       notify.mockRestore();
+      unbind();
+    }
+  });
+  it("joins a resolve still running when the user forces a refresh", async () => {
+    const auth = await import("../src/lib/opencode-auth.js");
+    const integration = createFakeIntegration([
+      {
+        integrationId: "openai",
+        id: "cred-openai",
+        label: "default",
+        registered: true,
+        method: "oauth",
+        value: { type: "oauth", methodID: "device", access: "a", refresh: "r", expires: 10 },
+      },
+    ]);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A second resolve would spend the same rotating refresh token twice.
+    integration.connection.resolve.mockImplementation(async () => {
+      await held;
+      return { type: "oauth", access: "a" };
+    });
+    const unbind = auth.bindCredentialSource(
+      // SAFETY: the fake implements the integration members the source calls.
+      auth.createIntegrationCredentialSource(integration as never),
+    );
+    const provider: QuotaProvider = {
+      id: "refresh-integration",
+      cachePolicy: { kind: "account-neutral" },
+      isAvailable: async () => true,
+      async fetch() {
+        await auth.readCredentialRows(["openai"]);
+        return result({ entries: [percentEntry(50)] });
+      },
+    };
+    const config = baseConfig({ enabledProviders: [provider.id], minIntervalMs: 0 });
+    const source = createDashboardReadSource({
+      client: CLIENT,
+      workspaceRoot: "C:/synthetic-workspace",
+      configDir: "C:/synthetic-config",
+      providers: [provider],
+      loadConfig: async () => config,
+    });
+    try {
+      const reading = auth.readCredentialRows(["openai"]);
+      await vi.waitFor(() => expect(integration.connection.resolve).toHaveBeenCalledTimes(1));
+      const forced = source.quota({ refresh: true });
+      await vi.waitFor(() => expect(integration.connection.active).toHaveBeenCalledTimes(2));
+      release();
+      await Promise.all([reading, forced]);
+      expect(integration.connection.resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
       unbind();
     }
   });

@@ -39,7 +39,7 @@ import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage
 import { readBillingAccountLinks } from "../lib/billing-account-links.js";
 import { createLoadConfigMeta, loadConfig } from "../lib/config.js";
 import type { QuotaProvider, QuotaProviderContext, QuotaToastEntry } from "../lib/entries.js";
-import { notifyCredentialsChanged } from "../lib/opencode-auth.js";
+import { dropCredentialReadCaches } from "../lib/opencode-auth.js";
 import { rawAssistantRowHasTokenUsage } from "../lib/opencode-storage.js";
 import { PLAN_KEY_PREFIX } from "../lib/quota-identity.js";
 import {
@@ -810,7 +810,7 @@ export function createDashboardReadSource(
     if (refresh) {
       // A user-forced refresh re-reads credentials and re-asks keys that were
       // remembered as not subscribed; ordinary polls and probes keep caches.
-      notifyCredentialsChanged();
+      dropCredentialReadCaches();
       clearOpenCodeGoNotSubscribedCache();
     }
     const nowMs = now();

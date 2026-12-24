@@ -222,13 +222,22 @@ export function bindCredentialSource(source: CredentialSource): () => void {
 }
 
 /**
- * Drops cached logins, failed-login entries, in-flight resolves and the last
- * `list()` error.
+ * A login changed: drops the cached reads and also disowns the resolves still
+ * running, which belong to the previous login.
  */
 export function notifyCredentialsChanged(): void {
   credentialEpoch += 1;
-  credentialFailures.clear();
   pendingResolves.clear();
+  dropCredentialReadCaches();
+}
+
+/**
+ * Drops cached logins, failed-login entries and the last `list()` error, for a
+ * user-forced re-read of the same logins. In-flight resolves stay shared: a
+ * second one for the same connection could spend a rotating refresh token twice.
+ */
+export function dropCredentialReadCaches(): void {
+  credentialFailures.clear();
   authCache.clear();
   authCacheGeneration += 1;
   lastListError = undefined;
