@@ -500,26 +500,39 @@ describe("the session header's combined preview", () => {
     const paceBox = (tree: unknown, rowId: string) =>
       nodesOf(tree, "box").find((node) => propsOf(node).key === `pace-${rowId}`);
 
-    // Remaining mode (default): 100 - 25 = 75% of 358 px = round(268.5) = 269.
+    const paceMark = (tree: unknown, rowId: string) =>
+      nodesOf(tree, "box").find((node) => propsOf(node).key === `pace-mark-${rowId}`);
+
+    // Remaining mode (default): 100 - 25 = 75% of 358 px = round(268.5) = 269
+    // centered; the 4 px border box starts at 269 - 2 = 267.
     const remainingTree = previewBodyOf(createHarness({ quota }).draw());
     const remaining = paceBox(remainingTree, paced.rowId);
     expect(remaining).toBeDefined();
     expect(propsOf(remaining as FakeNode)).toMatchObject({
-      w: 2,
+      w: 4,
       h: "full",
       radius: 1,
-      fill: "#c7c7c7",
-      pin: { left: 269, top: 0 },
+      fill: "#232323",
+      pin: { left: 267, top: 0 },
     });
     expect(propsOf(remaining as FakeNode).role).toBeUndefined();
     expect(propsOf(remaining as FakeNode).label).toBeUndefined();
+    expect(propsOf(paceMark(remainingTree, paced.rowId) as FakeNode)).toMatchObject({
+      w: 2,
+      h: 2,
+      radius: 1,
+      fill: "#c7c7c7",
+      pin: { left: 1, top: 1 },
+    });
     expect(paceBox(remainingTree, unpaced.rowId)).toBeUndefined();
+    expect(paceMark(remainingTree, unpaced.rowId)).toBeUndefined();
 
-    // Used mode: the elapsed share itself, 25% of 358 px = round(89.5) = 90.
+    // Used mode: the elapsed share itself, 25% of 358 px = round(89.5) = 90
+    // centered; the 4 px border box starts at 90 - 2 = 88.
     const usedTree = previewBodyOf(
       createHarness({ quota, values: { percentDisplayMode: "used" } }).draw(),
     );
-    expect(propsOf(paceBox(usedTree, paced.rowId) as FakeNode).pin).toEqual({ left: 90, top: 0 });
+    expect(propsOf(paceBox(usedTree, paced.rowId) as FakeNode).pin).toEqual({ left: 88, top: 0 });
 
     // Carried unchanged on the preview row view; absent rows carry no field.
     const view = previewCards(
@@ -552,9 +565,9 @@ describe("the session header's combined preview", () => {
       return (propsOf(node as FakeNode).pin as { left: number }).left;
     };
     // Remaining mode: pace 100 sits at 0%; pace 0 would sit at 358 px, clamped
-    // to 358 - 2 so the 2 px mark stays inside the bar.
+    // to 358 - 4 so the 4 px border box stays inside the bar.
     expect(leftOf(atStart.rowId)).toBe(0);
-    expect(leftOf(atEnd.rowId)).toBe(PREVIEW_BAR_WIDTH - 2);
+    expect(leftOf(atEnd.rowId)).toBe(PREVIEW_BAR_WIDTH - 4);
   });
 
   it("leaves ring shapes unchanged when a ring row carries a pace mark", () => {

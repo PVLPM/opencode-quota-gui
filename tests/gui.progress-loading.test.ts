@@ -91,13 +91,17 @@ describe("QuotaBar even-use pace mark", () => {
     expect(absent).toContain("qg-row__bar-fill");
   });
 
-  it("styles the mark as a thin label-ink line over the bar", () => {
+  it("styles the mark as a thin label-ink line with a 1px inner border", () => {
     expect(cssRule(styles, ".qg-row__bar")).toContain("position: relative");
     const pace = cssRule(styles, ".qg-row__bar-pace");
     expect(pace).toContain("position: absolute");
+    expect(pace).toContain("top: 1px");
+    expect(pace).toContain("bottom: 1px");
     expect(pace).toContain("width: 2px");
+    expect(pace).toContain("transform: translateX(-50%)");
     expect(pace).toContain("border-radius: 1px");
     expect(pace).toContain("background: var(--qg-text-secondary)");
+    expect(pace).toContain("box-shadow: 0 0 0 1px var(--qg-surface)");
     expect(pace).toContain("pointer-events: none");
   });
 

@@ -1070,15 +1070,19 @@
   background: #494949;
 }
 
-/* The even-use mark: a 2px label-ink line over the bar where even use would be. */
+/* The even-use mark: a 2px label-ink line where even use would be, inset 1px
+   from the bar's top and bottom with a 1px inner border in the card surface so
+   the white core separates from both the fill and the track. */
 .qg-row__bar-pace {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: clamp(0px, calc(var(--qg-pace-position) - 1px), calc(100% - 2px));
+  top: 1px;
+  bottom: 1px;
+  left: clamp(2px, var(--qg-pace-position), calc(100% - 2px));
   width: 2px;
+  transform: translateX(-50%);
   border-radius: 1px;
   background: var(--qg-text-secondary);
+  box-shadow: 0 0 0 1px var(--qg-surface);
   pointer-events: none;
 }
 

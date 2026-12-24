@@ -66,24 +66,32 @@ describe("provider card pace projection", () => {
       percentEntry({
         resetTimeIso: iso(fixedEnd),
         fixedWindow: fixed,
-        semantic: { metric: { kind: "window", window: "month" }, prominence: "primary" },
+        semantic: { metric: { kind: "window", window: "year" }, prominence: "primary" },
       }),
       percentEntry({
         name: "Weekly",
         resetTimeIso: iso(NOW + DAY_MS),
         semantic: { metric: { kind: "window", window: "week" }, prominence: "primary" },
       }),
+      percentEntry({
+        name: "Monthly",
+        resetTimeIso: iso(Date.UTC(2026, 10, 1, 0, 0, 0)),
+        semantic: { metric: { kind: "window", window: "month" }, prominence: "primary" },
+      }),
     ]);
     expect(rows[0]?.pacePercent).toBeCloseTo(50);
     expect(rows[1]?.pacePercent).toBeCloseTo(600 / 7);
+    expect(rows[2]?.pacePercent).toBeCloseTo(
+      ((NOW - Date.UTC(2026, 9, 1)) / (Date.UTC(2026, 10, 1) - Date.UTC(2026, 9, 1))) * 100,
+    );
   });
 
   it("omits pace on rows without a percentage, known window or future reset", () => {
     const rows = rowsFor([
       percentEntry({
-        name: "Monthly",
+        name: "Yearly",
         resetTimeIso: iso(NOW + DAY_MS),
-        semantic: { metric: { kind: "window", window: "month" }, prominence: "primary" },
+        semantic: { metric: { kind: "window", window: "year" }, prominence: "primary" },
       }),
       percentEntry({ name: "No reset", resetTimeIso: undefined }),
       percentEntry({

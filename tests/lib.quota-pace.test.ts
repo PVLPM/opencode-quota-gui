@@ -113,8 +113,41 @@ describe("quota pace evidence", () => {
     expect(pacePercentOf(mismatched, NOW)).toBeCloseTo(60);
   });
 
+  it("reads a typed month's pace as the elapsed share of the calendar month ending at its reset", () => {
+    // October 2026 is 31 days; a November 1 reset starts the window October 1.
+    const octoberReset = Date.UTC(2026, 10, 1, 0, 0, 0);
+    const octoberEntry = percentEntry({
+      resetTimeIso: iso(octoberReset),
+      semantic: { metric: { kind: "window", window: "month" }, prominence: "primary" },
+    });
+    const octoberStart = Date.UTC(2026, 9, 1, 0, 0, 0);
+    expect(pacePercentOf(octoberEntry, NOW)).toBeCloseTo(
+      ((NOW - octoberStart) / (octoberReset - octoberStart)) * 100,
+    );
+
+    // A reset on the 31st starts on the previous month's last day, not an overflowing date.
+    const mayReset = Date.UTC(2026, 4, 31, 12, 0, 0);
+    const aprilStart = Date.UTC(2026, 3, 30, 12, 0, 0);
+    const mayEntry = percentEntry({
+      resetTimeIso: iso(mayReset),
+      semantic: { metric: { kind: "window", window: "month" }, prominence: "primary" },
+    });
+    expect(pacePercentOf(mayEntry, (aprilStart + mayReset) / 2)).toBeCloseTo(50);
+    expect(pacePercentOf(mayEntry, aprilStart)).toBeUndefined();
+    expect(pacePercentOf(mayEntry, aprilStart - 1)).toBeUndefined();
+    expect(pacePercentOf(mayEntry, mayReset)).toBeUndefined();
+
+    const marchReset = Date.UTC(2026, 2, 31, 12, 0, 0);
+    const februaryStart = Date.UTC(2026, 1, 28, 12, 0, 0);
+    const marchEntry = percentEntry({
+      resetTimeIso: iso(marchReset),
+      semantic: { metric: { kind: "window", window: "month" }, prominence: "primary" },
+    });
+    expect(pacePercentOf(marchEntry, (februaryStart + marchReset) / 2)).toBeCloseTo(50);
+  });
+
   it("does not guess a length for windows without a fixed one", () => {
-    for (const window of ["month", "year", "rpm", "mcp", "code_review"] as const) {
+    for (const window of ["year", "rpm", "mcp", "code_review"] as const) {
       const entry = percentEntry({
         resetTimeIso: iso(NOW + DAY_MS),
         semantic: { metric: { kind: "window", window }, prominence: "primary" },

@@ -190,13 +190,27 @@ export const PREVIEW_BAR_REST: UiBoxProps = Object.freeze<UiBoxProps>({
   grow: 1,
 });
 
-/** The even-use mark's width: a 2 px line over the 4 px preview bar. */
+/** The even-use mark's white core width: a 2 px line over the 4 px preview bar. */
 export const PREVIEW_PACE_WIDTH = 2;
 
-/** The even-use mark: 2 px wide, full bar height, in the row label's `#c7c7c7`. */
+/** The mark's inner border, one pixel on every side. */
+export const PREVIEW_PACE_BORDER = 1;
+
+/** The whole mark: the white core plus a 1 px border each side. */
+export const PREVIEW_PACE_OUTER_WIDTH = PREVIEW_PACE_WIDTH + 2 * PREVIEW_PACE_BORDER;
+
+/** The mark's inner border box: 4 px wide, full bar height, in the card surface `#232323`. */
 export const PREVIEW_PACE: UiBoxProps = Object.freeze<UiBoxProps>({
-  w: PREVIEW_PACE_WIDTH,
+  w: PREVIEW_PACE_OUTER_WIDTH,
   h: "full",
+  radius: 1,
+  fill: "#232323",
+});
+
+/** The mark's white core: 2 px square, centered inside the 1 px border. */
+export const PREVIEW_PACE_MARK: UiBoxProps = Object.freeze<UiBoxProps>({
+  w: PREVIEW_PACE_WIDTH,
+  h: PREVIEW_PACE_WIDTH,
   radius: 1,
   fill: "#c7c7c7",
 });

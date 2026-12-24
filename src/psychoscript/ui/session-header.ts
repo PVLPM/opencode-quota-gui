@@ -40,7 +40,9 @@ import {
   PREVIEW_META,
   PREVIEW_META_TEXT,
   PREVIEW_PACE,
-  PREVIEW_PACE_WIDTH,
+  PREVIEW_PACE_BORDER,
+  PREVIEW_PACE_MARK,
+  PREVIEW_PACE_OUTER_WIDTH,
   PREVIEW_PEAK,
   PREVIEW_PROVIDER,
   PREVIEW_RESET,
@@ -318,14 +320,16 @@ function previewRowNode(
   const segments = barSegments(row.percent);
   const pace =
     row.pacePercent === undefined ? undefined : paceMarkerPercent(row.pacePercent, displayMode);
+  const paceCenter =
+    pace === undefined ? undefined : Math.round((clampRingPercent(pace) / 100) * PREVIEW_BAR_WIDTH);
   const paceLeft =
-    pace === undefined
+    paceCenter === undefined
       ? undefined
       : Math.max(
           0,
           Math.min(
-            PREVIEW_BAR_WIDTH - PREVIEW_PACE_WIDTH,
-            Math.round((clampRingPercent(pace) / 100) * PREVIEW_BAR_WIDTH),
+            PREVIEW_BAR_WIDTH - PREVIEW_PACE_OUTER_WIDTH,
+            paceCenter - PREVIEW_PACE_OUTER_WIDTH / 2,
           ),
         );
   return ui.col(PREVIEW_ROW, { key: `row-${row.rowId}` }, [
@@ -341,11 +345,20 @@ function previewRowNode(
       clampRingPercent(row.percent) < 100 ? ui.box(PREVIEW_BAR_REST) : null,
       paceLeft === undefined
         ? null
-        : ui.box({
-            ...PREVIEW_PACE,
-            key: `pace-${row.rowId}`,
-            pin: { left: paceLeft, top: 0 },
-          }),
+        : ui.box(
+            {
+              ...PREVIEW_PACE,
+              key: `pace-${row.rowId}`,
+              pin: { left: paceLeft, top: 0 },
+            },
+            [
+              ui.box({
+                ...PREVIEW_PACE_MARK,
+                key: `pace-mark-${row.rowId}`,
+                pin: { left: PREVIEW_PACE_BORDER, top: PREVIEW_PACE_BORDER },
+              }),
+            ],
+          ),
     ]),
   ]);
 }
