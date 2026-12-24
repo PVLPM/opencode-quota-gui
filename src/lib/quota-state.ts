@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
+import { rowKeyForEntry } from "../contracts/identity.js";
 import { CLAUDE_AGENT_RESETS_ROW_KEY } from "../contracts/openai-quota.js";
-import { isTransientProviderFailureCategory } from "../contracts/provider-failure.js";
+import {
+  isCredentialRejection,
+  isTransientProviderFailureCategory,
+} from "../contracts/provider-failure.js";
 import { writeJsonAtomic } from "./atomic-json.js";
 import type {
   QuotaProvider,
@@ -46,20 +50,40 @@ function isClaudeResetsEntry(entry: QuotaToastEntry): boolean {
   return "rowKey" in entry && entry.rowKey === CLAUDE_AGENT_RESETS_ROW_KEY;
 }
 
-/** Retained (not freshly measured) entries must never carry Claude Agent saved resets. */
-export function withoutClaudeAgentSavedResets(
-  entries: readonly QuotaToastEntry[],
+function retainedEntryIdentity(entry: QuotaToastEntry): string {
+  // Legacy rows without a typed semantic or explicit rowKey all share the aggregate row key, so
+  // their name keeps distinct untyped rows from colliding in the identity.
+  const legacyName = entry.semantic === undefined && entry.rowKey === undefined ? entry.name : "";
+  return JSON.stringify([entry.accounting.sourceId ?? "", rowKeyForEntry(entry), legacyName]);
+}
+
+/**
+ * Previous rows a partial failure still has to carry: every last-good row whose stable identity
+ * is absent from the current rows, in their stored order. Current rows win for the same identity.
+ */
+export function missingRetainedEntries(
+  current: readonly QuotaToastEntry[],
+  previous: readonly QuotaToastEntry[],
 ): QuotaToastEntry[] {
-  return entries.filter((entry) => !isClaudeResetsEntry(entry));
+  const seen = new Set(current.map(retainedEntryIdentity));
+  const missing: QuotaToastEntry[] = [];
+  for (const entry of previous) {
+    const identity = retainedEntryIdentity(entry);
+    if (seen.has(identity)) continue;
+    seen.add(identity);
+    missing.push(entry);
+  }
+  return missing;
 }
 
 /**
  * What a provider's optional Claude Agent saved-resets read established for one result. It is kept
  * off the DTO on purpose: it describes this attempt, never the inventory, so it must not be cached,
- * persisted or exported. Only `skipped` lets an earlier row survive, because only a cycle that made
- * no request can neither prove nor disprove it.
+ * persisted or exported. `measured` owns the inventory (including a measured absence); `skipped`
+ * and `failed` made no successful measurement, so an earlier unexpired row may be carried;
+ * `rejected` is a credential rejection and must never carry.
  */
-export type ClaudeAgentSavedResetsRead = "measured" | "skipped" | "failed";
+export type ClaudeAgentSavedResetsRead = "measured" | "skipped" | "failed" | "rejected";
 
 const claudeAgentSavedResetsReadByResult = new WeakMap<object, ClaudeAgentSavedResetsRead>();
 
@@ -80,13 +104,16 @@ export function claudeAgentSavedResetsReadState(
 }
 
 /**
- * Cached reads must not show a saved reset past its expiry. Unknown (absent) and explicit-null
- * expiries are kept; once no reset remains the row is dropped.
+ * Saved-resets rows with credits whose `expiresAtIso` has passed removed. Unknown (absent)
+ * and explicit-null expiries are kept; `availableCount` and `value` are rewritten, and a row
+ * with no remaining credit is dropped. Every cached or retained path must apply this so an
+ * expired credit is never shown as still available.
  */
-function withoutExpiredClaudeResets(result: QuotaProviderResult): QuotaProviderResult {
-  if (!result.entries.some(isClaudeResetsEntry)) return result;
-  const nowMs = Date.now();
-  const entries = result.entries.flatMap((entry): QuotaToastEntry[] => {
+export function withoutExpiredClaudeResetEntries(
+  entries: readonly QuotaToastEntry[],
+  nowMs: number = Date.now(),
+): QuotaToastEntry[] {
+  return entries.flatMap((entry): QuotaToastEntry[] => {
     if (!isClaudeResetsEntry(entry) || entry.kind !== "value" || !entry.bankedResets)
       return [entry];
     const credits = entry.bankedResets.credits.filter(
@@ -105,31 +132,59 @@ function withoutExpiredClaudeResets(result: QuotaProviderResult): QuotaProviderR
         ]
       : [];
   });
-  return { ...result, entries };
+}
+
+/** Cached reads must not show a saved reset past its expiry. */
+function withoutExpiredClaudeResets(result: QuotaProviderResult): QuotaProviderResult {
+  if (!result.entries.some(isClaudeResetsEntry)) return result;
+  return { ...result, entries: withoutExpiredClaudeResetEntries(result.entries) };
 }
 
 /**
  * Carries a previously measured saved-resets row onto a fresh, error-less result whose cycle made
- * no request for it. A skip says nothing about the account's inventory, so the row - and only the
- * row, keeping its measured expiry - travels; the measurement itself stays this cycle's. A row
- * whose credits have all expired is dropped.
+ * no successful measurement of the inventory. A skipped read made no request and a failed read
+ * proved nothing about the inventory, so the row - and only the row, keeping its measured expiry -
+ * travels; the measurement itself stays this cycle's. A row whose credits have all expired is
+ * dropped.
  *
- * The carry needs positive evidence of that skip. A result that measured no saved reset and one
- * that never asked are the same shape otherwise, and resurrecting the row a fresh measurement just
- * disproved would keep a dead inventory visible until every credit expired.
+ * The carry needs positive evidence of such an outcome. A result that measured no saved reset and
+ * one that never asked are the same shape otherwise, and resurrecting the row a fresh measurement
+ * just disproved would keep a dead inventory visible until every credit expired. A credential
+ * rejection (`rejected`) forbids the carry as well.
  */
 function withCarriedClaudeResets(
   snapshot: QuotaProviderResult,
   previous: QuotaProviderResult | undefined,
   read: ClaudeAgentSavedResetsRead | undefined,
 ): QuotaProviderResult {
-  if (read !== "skipped") return snapshot;
+  if (read !== "skipped" && read !== "failed") return snapshot;
   if (snapshot.entries.some(isClaudeResetsEntry)) return snapshot;
   const measured = previous?.entries.filter(isClaudeResetsEntry) ?? [];
   if (measured.length === 0) return snapshot;
   const carried = withoutExpiredClaudeResets({ ...snapshot, entries: measured }).entries;
   if (carried.length === 0) return snapshot;
   return { ...snapshot, entries: [...snapshot.entries, ...carried] };
+}
+
+/** Previous non-entry metadata a failed snapshot omitted, keeping the snapshot's own outcome. */
+function retainedSnapshot(
+  previous: QuotaProviderResult,
+  snapshot: QuotaProviderResult,
+  entries: QuotaToastEntry[],
+): QuotaProviderResult {
+  const accounts = snapshot.accounts ?? previous.accounts;
+  const planLabel = snapshot.planLabel ?? previous.planLabel;
+  const presentation = snapshot.presentation ?? previous.presentation;
+  const rawDetails = snapshot.rawDetails ?? previous.rawDetails;
+  return withoutExpiredClaudeResets({
+    ...previous,
+    ...snapshot,
+    ...(accounts !== undefined ? { accounts } : {}),
+    ...(planLabel !== undefined ? { planLabel } : {}),
+    ...(presentation !== undefined ? { presentation } : {}),
+    ...(rawDetails !== undefined ? { rawDetails } : {}),
+    entries,
+  });
 }
 
 const inMemoryCache = new Map<string, PersistedQuotaProviderCacheEntry & { stale?: boolean }>();
@@ -751,10 +806,7 @@ export async function fetchQuotaProviderResult(params: {
           inMemoryCache.set(key, {
             ...previous,
             stale: true,
-            result: {
-              ...previous.result,
-              entries: previous.result.entries.filter((entry) => !isClaudeResetsEntry(entry)),
-            },
+            result: previous.result,
           });
           // The persisted measurement is kept for the same reason as in the retention
           // branch below: another restart during this failure still has it. It stays
@@ -769,15 +821,38 @@ export async function fetchQuotaProviderResult(params: {
 
     const completedAtMs = Date.now();
     const failures = snapshot.errors.filter((error) => error.kind !== "intentional-filter");
+    // Credential rejections are never retained, and nothing measured for an account they reject
+    // may ride along beside them: the account itself may have changed.
+    const credentialFailures = failures.filter(isCredentialRejection);
+    const credentialFailedAccounts = new Set(
+      credentialFailures
+        .map((error) => error.sourceId)
+        .filter((sourceId): sourceId is string => sourceId !== undefined),
+    );
+    const providerWideCredentialFailure = credentialFailures.some(
+      (error) => error.sourceId === undefined,
+    );
     const allFailuresTransient =
       failures.length > 0 &&
       failures.every((error) => isTransientProviderFailureCategory(error.failureCategory));
     // A rate-limited account and a transient provider failure both prove nothing about that
     // account's quota, so its last measurement stays. A credentials failure (or a mixed result
-    // that includes one) still drops it: the account itself may have changed.
-    const retentionFailures = allFailuresTransient
-      ? failures
-      : snapshot.errors.filter((error) => error.retryAtMs !== undefined);
+    // that includes one) still drops it, even when the same account also reported a retryable
+    // error: no retention failure may belong to a credential-rejected account.
+    const retentionFailures = providerWideCredentialFailure
+      ? []
+      : allFailuresTransient
+        ? failures.filter(
+            (error) =>
+              !isCredentialRejection(error) &&
+              !(error.sourceId !== undefined && credentialFailedAccounts.has(error.sourceId)),
+          )
+        : snapshot.errors.filter(
+            (error) =>
+              error.retryAtMs !== undefined &&
+              !isCredentialRejection(error) &&
+              !(error.sourceId !== undefined && credentialFailedAccounts.has(error.sourceId)),
+          );
     const previousInMemory = inMemoryCache.get(key);
     // A cooldown or an outage outlives the process that measured the account, and the
     // cooldown itself is cross-process. The persisted cache holds that measurement, so it
@@ -804,28 +879,40 @@ export async function fetchQuotaProviderResult(params: {
       const failedAccounts = new Set(
         retentionFailures.map((error) => error.sourceId).filter((id) => id !== undefined),
       );
-      const accountsWithFreshEntries = new Set(
-        snapshot.entries
-          .map((entry) => entry.accounting.sourceId)
-          .filter((id): id is string => id !== undefined),
+      const unscopedFailure = retentionFailures.some((error) => error.sourceId === undefined);
+      // A failed refresh proves neither eligibility nor remaining expiry: the account's last
+      // measurement stays, saved resets included, until the next successful poll. Expiry still
+      // applies to the carried result, and an account a credential failure rejected is never
+      // carried.
+      const previousEntries = previous.result.entries.filter(
+        (entry) =>
+          entry.accounting.sourceId === undefined ||
+          !credentialFailedAccounts.has(entry.accounting.sourceId),
       );
-      // A failed refresh proves neither eligibility nor remaining expiry, so saved resets are
-      // never carried over from an earlier snapshot.
-      const retained = previous.result.entries.filter((entry) => !isClaudeResetsEntry(entry));
       const fallback =
-        snapshot.entries.length === 0 &&
-        retentionFailures.some((error) => error.sourceId === undefined)
-          ? provider.id === "openrouter"
-            ? retained.filter((entry) => entry.accounting.sourceId === undefined)
-            : retained
-          : retained.filter(
-              (entry) =>
-                entry.accounting.sourceId !== undefined &&
-                failedAccounts.has(entry.accounting.sourceId) &&
-                !accountsWithFreshEntries.has(entry.accounting.sourceId),
-            );
+        snapshot.entries.length > 0
+          ? missingRetainedEntries(
+              snapshot.entries,
+              previousEntries.filter((entry) =>
+                entry.accounting.sourceId === undefined
+                  ? unscopedFailure
+                  : failedAccounts.has(entry.accounting.sourceId),
+              ),
+            )
+          : unscopedFailure
+            ? provider.id === "openrouter"
+              ? previousEntries.filter((entry) => entry.accounting.sourceId === undefined)
+              : previousEntries
+            : previousEntries.filter(
+                (entry) =>
+                  entry.accounting.sourceId !== undefined &&
+                  failedAccounts.has(entry.accounting.sourceId),
+              );
       if (fallback.length > 0) {
-        const stale = { ...snapshot, entries: [...snapshot.entries, ...fallback] };
+        const stale = retainedSnapshot(previous.result, snapshot, [
+          ...snapshot.entries,
+          ...fallback,
+        ]);
         inMemoryCache.set(key, {
           ...previous,
           stale: true,
@@ -836,6 +923,8 @@ export async function fetchQuotaProviderResult(params: {
         // deleting it after restoring it into memory - is what lets a second restart
         // during the same cooldown still show the last measurement. It stays expired
         // for every ordinary read; only this retention branch reads it past its TTL.
+        // A credential-rejected account in the same result must not survive on disk.
+        if (credentialFailures.length > 0) await removePersistedCacheFile();
         return markQuotaResultMeasuredAt(stale, previous.timestamp);
       }
     }
@@ -855,12 +944,12 @@ export async function fetchQuotaProviderResult(params: {
     // skipped it says nothing about this account's inventory. The row measured earlier under
     // this same key stays true while its credits are unexpired, so it is carried into the write
     // below instead of being dropped - otherwise the first cycle after a restart replaces the
-    // last copy that had it. The provider's own read outcome is what distinguishes that skip from a
-    // measurement that found nothing: a row is only ever carried for a cycle that made no request,
-    // and an expired-inventory row is dropped by the carry itself. The key carries the resolved auth
-    // identity, so another login's row is never reachable, and a credentials rejection deleted both
-    // copies already. Memory is asked first: a retained failure copy is this process's newest
-    // knowledge and never holds a resets row.
+    // last copy that had it. The provider's own read outcome is what distinguishes that skip or
+    // failure from a measurement that found nothing: a row is only ever carried for a cycle that
+    // made no successful measurement, and an expired-inventory row is dropped by the carry itself.
+    // The key carries the resolved auth identity, so another login's row is never reachable, and a
+    // credentials rejection deleted both copies already. Memory is asked first: a retained failure
+    // copy is this process's newest knowledge.
     let storedResult = snapshot;
     if (!snapshotFailed && !snapshot.entries.some(isClaudeResetsEntry)) {
       const carrySource =
@@ -891,9 +980,36 @@ export async function fetchQuotaProviderResult(params: {
     });
 
     if (snapshotFailed) {
-      inMemoryCache.set(key, { ...entry, stale: true, result: cloneQuotaProviderResult(snapshot) });
-      await removePersistedCacheFile();
-      return markQuotaResultMeasuredAt(snapshot, entry.timestamp);
+      // The error-bearing snapshot is never written to disk, but the previous persisted
+      // measurement is kept so a restart during a transient failure can still retain it. A
+      // credential rejection proves the account may have changed, so it removes that copy.
+      // Any other failure still keeps the account's non-entry metadata (accounts, plan label,
+      // presentation, raw details) when this snapshot omitted it.
+      let failedResult = snapshot;
+      if (credentialFailures.length === 0) {
+        const metadataSource =
+          previous ??
+          (memoryOnly
+            ? undefined
+            : ((await readPersistedQuotaProviderCacheEntry({
+                key,
+                providerId: provider.id,
+                packageVersion,
+                ttlMs,
+                now,
+                ignoreExpiry: true,
+              })) ?? undefined));
+        if (metadataSource !== undefined) {
+          failedResult = retainedSnapshot(metadataSource.result, snapshot, snapshot.entries);
+        }
+      }
+      inMemoryCache.set(key, {
+        ...entry,
+        stale: true,
+        result: cloneQuotaProviderResult(failedResult),
+      });
+      if (credentialFailures.length > 0) await removePersistedCacheFile();
+      return markQuotaResultMeasuredAt(failedResult, entry.timestamp);
     }
 
     inMemoryCache.set(key, {

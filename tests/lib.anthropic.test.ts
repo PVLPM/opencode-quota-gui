@@ -1121,6 +1121,13 @@ describe("Claude CLI diagnostics", () => {
   });
 
   it("keeps a JSON-reported login when stderr carries unauthenticated-looking noise", async () => {
+    setProcessPlatform("linux");
+    readFileMock.mockResolvedValue(
+      JSON.stringify({ claudeAiOauth: { accessToken: "noise-test-token" } }),
+    );
+    fetchResponseMock.mockResolvedValue(
+      mockJsonResponse({ five_hour: { utilization: 10 }, seven_day: { utilization: 20 } }),
+    );
     mockExecSequence([
       { stdout: "claude 1.2.3\n" },
       {
@@ -1132,6 +1139,7 @@ describe("Claude CLI diagnostics", () => {
     const diagnostics = await getAnthropicDiagnostics({});
 
     expect(diagnostics.authStatus).toBe("authenticated");
+    expect(diagnostics.quotaSupported).toBe(true);
     expect(diagnostics.failureCategory).toBeUndefined();
   });
 
@@ -1511,6 +1519,7 @@ describe("Claude CLI diagnostics", () => {
     expect(diagnostics.authStatus).toBe("unknown");
     expect(diagnostics.quotaSupported).toBe(false);
     expect(diagnostics.message).toContain("claude.ai subscription");
+    expect(diagnostics.failureCategory).toBeUndefined();
     expect(readFileMock).not.toHaveBeenCalled();
   });
 
@@ -2459,6 +2468,7 @@ describe("Claude CLI diagnostics", () => {
     expect(diagnostics.authStatus).toBe("authenticated");
     expect(diagnostics.quotaSupported).toBe(false);
     expect(diagnostics.quotaSource).toBe("none");
+    expect(diagnostics.failureCategory).toBe("local");
     expect(diagnostics.message).toContain(
       "Claude CLI auth detected, but quota was unavailable from the local CLI and OAuth credential sources.",
     );
@@ -3123,6 +3133,24 @@ describe("Claude CLI diagnostics", () => {
     await getAnthropicDiagnostics();
   });
 
+  it("classifies an unsupported auth-status command as a local failure", async () => {
+    setProcessPlatform("linux");
+    mockExecSequence([
+      { stdout: "claude 1.2.3\n" },
+      { code: 1, stderr: "unexpected argument '--json'" },
+      { code: 1, stderr: "unexpected argument 'status'" },
+    ]);
+
+    const diagnostics = await getAnthropicDiagnostics();
+
+    expect(diagnostics.installed).toBe(true);
+    expect(diagnostics.authStatus).toBe("unknown");
+    expect(diagnostics.failureCategory).toBe("local");
+    expect(diagnostics.message).toContain(
+      "Claude CLI authentication status JSON is unavailable in this version of Claude.",
+    );
+  });
+
   it("sanitizes unexpected auth probe output", async () => {
     mockExecSequence([
       { stdout: "claude 1.2.3\n" },
@@ -3275,16 +3303,36 @@ describe("Claude Agent retained measurement", () => {
 
   async function primeSuccessfulRead(): Promise<void> {
     setProcessPlatform("linux");
-    mockExecSequence(authenticatedWithoutQuotaSteps(4));
+    mockExecSequence(
+      Array.from({ length: 4 }, () => [
+        { stdout: "claude 1.2.3\n" },
+        {
+          stdout: JSON.stringify({
+            authenticated: true,
+            subscriptionType: "max",
+            ...FIRST_PARTY_CLAUDE_AI_LOGIN,
+          }),
+        },
+      ]).flat(),
+    );
     readFileMock.mockResolvedValue(
       JSON.stringify({ claudeAiOauth: { accessToken: "retained-login-token" } }),
     );
     fetchResponseMock.mockResolvedValueOnce(
-      mockJsonResponse({ five_hour: { utilization: 10 }, seven_day: { utilization: 20 } }),
+      mockJsonResponse({
+        five_hour: { utilization: 10 },
+        seven_day: { utilization: 20 },
+        cedar_ember: {
+          eligible: true,
+          grants: [{ resets_left: 1, paused: false, ends_at: "2099-01-01T00:00:00Z" }],
+        },
+      }),
     );
     const measured = await getAnthropicDiagnostics();
     expect(measured.quotaMeasuredAtMs).toBe(START_MS);
     expect(measured.quota?.five_hour.percentRemaining).toBe(90);
+    expect(measured.planLabel).toBe("Max");
+    expect(measured.quota?.saved_resets).toMatchObject({ availableCount: 1 });
   }
 
   it("keeps the last measurement through a 429 and names the server's own retry deadline", async () => {
@@ -3304,14 +3352,16 @@ describe("Claude Agent retained measurement", () => {
       // 240s from the server, never earlier than the shared request spacing.
       retryAtMs: refusedAtMs + 240_000,
     });
-    // The retained rows are the earlier measurement, kept at the time it was measured.
+    // The retained rows and plan are the earlier measurement, kept at the time it was measured.
     expect(refused.retainedQuota).toMatchObject({
       measuredAtMs: START_MS,
       quota: {
         five_hour: { percentRemaining: 90 },
         seven_day: { percentRemaining: 80 },
+        saved_resets: { availableCount: 1 },
       },
     });
+    expect(refused.planLabel).toBe("Max");
     expect(fetchResponseMock).toHaveBeenCalledTimes(2);
 
     // The cooldown publishes the same deadline, so a poll inside it makes no request and keeps
@@ -3320,6 +3370,8 @@ describe("Claude Agent retained measurement", () => {
     expect(duringCooldown.attemptOutcome).toBe("cooldown");
     expect(duringCooldown.retryAtMs).toBe(refusedAtMs + 240_000);
     expect(duringCooldown.retainedQuota?.measuredAtMs).toBe(START_MS);
+    expect(duringCooldown.retainedQuota?.quota.saved_resets).toMatchObject({ availableCount: 1 });
+    expect(duringCooldown.planLabel).toBe("Max");
     expect(fetchResponseMock).toHaveBeenCalledTimes(2);
   });
 
@@ -3337,6 +3389,8 @@ describe("Claude Agent retained measurement", () => {
       expect(failed.retryAtMs).toBeUndefined();
       expect(failed.retainedQuota?.measuredAtMs).toBe(START_MS);
       expect(failed.retainedQuota?.quota.five_hour?.percentRemaining).toBe(90);
+      expect(failed.retainedQuota?.quota.saved_resets).toMatchObject({ availableCount: 1 });
+      expect(failed.planLabel).toBe("Max");
     }
     expect(fetchResponseMock).toHaveBeenCalledTimes(3);
   });

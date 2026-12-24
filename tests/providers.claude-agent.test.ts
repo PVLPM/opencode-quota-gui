@@ -93,7 +93,7 @@ describe("claude agent provider", () => {
       checkedCommands: [],
       quota: { success: true },
     };
-    const fetchWith = async (read?: "measured" | "skipped" | "failed") => {
+    const fetchWith = async (read?: "measured" | "skipped" | "failed" | "rejected") => {
       vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
         ...base,
         ...(read === undefined ? {} : { savedResetsRead: read }),
@@ -106,6 +106,7 @@ describe("claude agent provider", () => {
     expect(claudeAgentSavedResetsReadState(await fetchWith("measured"))).toBe("measured");
     expect(claudeAgentSavedResetsReadState(await fetchWith("skipped"))).toBe("skipped");
     expect(claudeAgentSavedResetsReadState(await fetchWith("failed"))).toBe("failed");
+    expect(claudeAgentSavedResetsReadState(await fetchWith("rejected"))).toBe("rejected");
     // A diagnostics source that claims nothing is not evidence of a skip.
     expect(claudeAgentSavedResetsReadState(await fetchWith())).toBeUndefined();
   });
@@ -277,7 +278,7 @@ describe("claude agent provider", () => {
     ]);
   });
 
-  it("keeps the login's last measurement beside the refusal, never as a fresh one", async () => {
+  it("keeps the login's last measurement and resets beside the refusal, never as a fresh one", async () => {
     const { getAnthropicDiagnostics } = await import("../src/lib/anthropic.js");
     vi.mocked(getAnthropicDiagnostics).mockResolvedValue({
       installed: true,
@@ -290,9 +291,20 @@ describe("claude agent provider", () => {
       attemptOutcome: "transient",
       httpStatus: 429,
       retryAtMs: 1_700_000_000_000,
+      planLabel: "Max",
       retainedQuota: {
         measuredAtMs: 1_699_000_000_000,
-        quota: { success: true, five_hour: { percentRemaining: 73 } },
+        quota: {
+          success: true,
+          five_hour: { percentRemaining: 73 },
+          saved_resets: {
+            availableCount: 2,
+            credits: [
+              { expiresAtIso: "2000-01-01T00:00:00.000Z" },
+              { expiresAtIso: "2099-01-01T00:00:00.000Z" },
+            ],
+          },
+        },
       },
     } as never);
     const result = await claudeAgentProvider.fetch(
@@ -307,7 +319,20 @@ describe("claude agent provider", () => {
           observedAtIso: new Date(1_699_000_000_000).toISOString(),
         }),
       }),
+      expect.objectContaining({
+        rowKey: "claude-agent:resets",
+        value: "1 available",
+        bankedResets: {
+          availableCount: 1,
+          credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+        },
+        accounting: expect.objectContaining({
+          acquisitionMethod: "remote_api",
+          observedAtIso: new Date(1_699_000_000_000).toISOString(),
+        }),
+      }),
     ]);
+    expect(result.planLabel).toBe("Max");
     expect(result.errors).toEqual([
       expect.objectContaining({
         label: "Claude Agent",
@@ -1391,6 +1416,7 @@ describe("claude agent provider", () => {
 
     expectAttemptedWithErrorLabel(out, "Claude Agent");
     expect(out.errors?.[0]?.message).toContain("Claude is not authenticated");
+    expect(out.errors?.[0]?.failureCategory).toBeUndefined();
   });
 
   it("reports a Claude Code route whose CLI probe throws as an error row instead of dropping it", async () => {
@@ -1410,6 +1436,7 @@ describe("claude agent provider", () => {
 
     expectAttemptedWithErrorLabel(out, "Claude Agent");
     expect(out.errors?.[0]?.message).toBe("Claude CLI probe failed.");
+    expect(out.errors?.[0]?.failureCategory).toBe("local");
   });
 
   it("shows a selected Claude Code route with no probe message as an error row", async () => {

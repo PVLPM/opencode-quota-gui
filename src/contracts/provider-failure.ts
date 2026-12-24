@@ -55,6 +55,18 @@ export function isQuotaAttemptOutcome(value: unknown): value is QuotaAttemptOutc
 }
 
 /**
+ * A failure that proves the credential may have changed (an authentication or authorization
+ * rejection). Unlike a transient failure it must purge the account's last-known measurement
+ * instead of retaining it.
+ */
+export function isCredentialRejection(error: {
+  failureCategory?: ProviderFailureCategory;
+  attemptOutcome?: QuotaAttemptOutcome;
+}): boolean {
+  return error.failureCategory === "credentials" || error.attemptOutcome === "credentials";
+}
+
+/**
  * HTTP 401/403 is an authentication/authorization outcome; every other failed
  * response is a provider API failure. Callers must only use this at an actual
  * request/response boundary.
