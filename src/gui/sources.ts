@@ -39,6 +39,7 @@ import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage
 import { readBillingAccountLinks } from "../lib/billing-account-links.js";
 import { createLoadConfigMeta, loadConfig } from "../lib/config.js";
 import type { QuotaProvider, QuotaProviderContext, QuotaToastEntry } from "../lib/entries.js";
+import { notifyCredentialsChanged } from "../lib/opencode-auth.js";
 import { rawAssistantRowHasTokenUsage } from "../lib/opencode-storage.js";
 import { PLAN_KEY_PREFIX } from "../lib/quota-identity.js";
 import {
@@ -47,6 +48,7 @@ import {
 } from "../lib/quota-render-data.js";
 import { quotaResultMeasuredAtMs, withoutClaudeAgentSavedResets } from "../lib/quota-state.js";
 import type { QuotaToastConfig } from "../lib/types.js";
+import { clearOpenCodeGoNotSubscribedCache } from "../providers/opencode-go.js";
 import { getProviders } from "../providers/registry.js";
 import {
   AnalyticsNotFoundError,
@@ -805,6 +807,12 @@ export function createDashboardReadSource(
   }
 
   async function runQuotaCycle(refresh = false): Promise<QuotaSnapshot> {
+    if (refresh) {
+      // A user-forced refresh re-reads credentials and re-asks keys that were
+      // remembered as not subscribed; ordinary polls and probes keep caches.
+      notifyCredentialsChanged();
+      clearOpenCodeGoNotSubscribedCache();
+    }
     const nowMs = now();
     try {
       const config = await loadDashboardConfig();

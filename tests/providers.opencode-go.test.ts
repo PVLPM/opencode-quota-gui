@@ -45,8 +45,10 @@ vi.mock("../src/lib/opencode-auth.js", async (importOriginal) => ({
 }));
 
 import { buildProviderCards } from "../src/gui/provider-cards.js";
+import { QUOTA_FORCE_REFRESH } from "../src/lib/entries.js";
 import {
   __resetOpenCodeGoNotSubscribedForTests,
+  clearOpenCodeGoNotSubscribedCache,
   opencodeGoProvider,
 } from "../src/providers/opencode-go.js";
 
@@ -193,7 +195,35 @@ describe("opencode-go provider", () => {
     ]);
   });
 
-  it("reports a console not-subscribed state without errors", async () => {
+  it("reports a console not-subscribed state without errors when the API key has no Go either", async () => {
+    consoleConfigured();
+    mocks.queryOpenCodeGoConsoleStatus.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go subscription not found for this console account (404)",
+      notSubscribed: true,
+    });
+    mocks.queryOpenCodeGoQuota.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go not subscribed (403 EntitlementError)",
+      notSubscribed: true,
+      retryable: false,
+    });
+
+    const out = await runFetch();
+
+    expectNotAttempted(out);
+    expect(out.entries).toEqual([]);
+    expect(out.accounts).toBeUndefined();
+    expect(out.statusDetails).toEqual(
+      expect.arrayContaining([
+        { key: "opencode_go_state", value: "not_subscribed" },
+        { key: "selected_windows", value: "rolling,weekly,monthly" },
+      ]),
+    );
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledOnce();
+  });
+
+  it("uses the API key rows when every Console workspace lacks Go", async () => {
     consoleConfigured();
     mocks.queryOpenCodeGoConsoleStatus.mockResolvedValueOnce({
       success: false,
@@ -201,14 +231,120 @@ describe("opencode-go provider", () => {
       notSubscribed: true,
     });
 
+    const out = await runFetch(["rolling", "weekly"]);
+
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledOnce();
+    expectAttemptedWithNoErrors(out);
+    expect(visibleEntries(out.entries, "opencode-go")).toHaveLength(2);
+    expect(out.errors).toEqual([]);
+    expect(out.statusDetails).toEqual(
+      expect.arrayContaining([
+        { key: "go_source", value: "legacy_key" },
+        { key: "selected_windows", value: "rolling,weekly" },
+      ]),
+    );
+    expect(out.statusDetails).not.toContainEqual({ key: "go_source", value: "console" });
+  });
+
+  it("keeps the API key account descriptors when every Console workspace lacks Go", async () => {
+    consoleConfigured();
+    mocks.queryOpenCodeGoConsoleStatus.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go subscription not found for this console account (404)",
+      notSubscribed: true,
+    });
+    const { readCredentialRows } = await import("../src/lib/opencode-auth.js");
+    (readCredentialRows as any).mockResolvedValueOnce([
+      {
+        id: "go-key-row",
+        integrationId: "opencode-go",
+        label: "default",
+        active: true,
+        value: { type: "key", key: "row-key" },
+      },
+    ]);
+    mocks.resolveOpenCodeGoAuth.mockReturnValue({ state: "configured", apiKey: "row-token" });
+
+    const out = await runFetch(["rolling"]);
+
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledOnce();
+    expect(visibleEntries(out.entries, "opencode-go")).toHaveLength(1);
+    expect(out.entries[0]?.accounting.sourceId).toBe("go-key-row");
+    expect(out.accounts).toEqual([
+      { sourceId: "go-key-row", label: "[OpenCode Go]", active: true },
+    ]);
+    expect(out.statusDetails).toContainEqual({ key: "go_source", value: "legacy_key" });
+  });
+
+  it("stays quiet when the API key is absent and Console lacks Go", async () => {
+    consoleConfigured();
+    mocks.queryOpenCodeGoConsoleStatus.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go subscription not found for this console account (404)",
+      notSubscribed: true,
+    });
+    mocks.getOpenCodeGoAuthDiagnostics.mockResolvedValueOnce(diagnostics("none"));
+    mocks.resolveOpenCodeGoAuthCached.mockResolvedValueOnce({ state: "none" });
+
     const out = await runFetch();
 
     expectNotAttempted(out);
-    expect(out.entries).toEqual([]);
-    expect(out.statusDetails).toEqual(
-      expect.arrayContaining([{ key: "opencode_go_state", value: "not_subscribed" }]),
-    );
+    expect(out.accounts).toBeUndefined();
+    expect(out.statusDetails).toContainEqual({
+      key: "opencode_go_state",
+      value: "not_subscribed",
+    });
     expect(mocks.queryOpenCodeGoQuota).not.toHaveBeenCalled();
+  });
+
+  it("stays quiet on an API key 401 when Console lacks Go", async () => {
+    consoleConfigured();
+    mocks.queryOpenCodeGoConsoleStatus.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go subscription not found for this console account (404)",
+      notSubscribed: true,
+    });
+    mocks.queryOpenCodeGoQuota.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go API error 401: unauthorized",
+      retryable: false,
+      failureCategory: "credentials",
+    });
+
+    const out = await runFetch();
+
+    expectNotAttempted(out);
+    expect(out.accounts).toBeUndefined();
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledOnce();
+    expect(out.statusDetails).toContainEqual({
+      key: "opencode_go_state",
+      value: "not_subscribed",
+    });
+  });
+
+  it("surfaces a non-credential API key failure when Console lacks Go", async () => {
+    consoleConfigured();
+    mocks.queryOpenCodeGoConsoleStatus.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go subscription not found for this console account (404)",
+      notSubscribed: true,
+    });
+    mocks.queryOpenCodeGoQuota.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go API error 503: unavailable",
+      retryable: true,
+      failureCategory: "provider_api",
+    });
+
+    const out = await runFetch();
+
+    expectAttemptedWithErrorLabel(out, "OpenCode Go");
+    expect(out.errors[0]).toMatchObject({
+      message: "OpenCode Go API error 503: unavailable",
+      retryable: true,
+      failureCategory: "provider_api",
+    });
+    expect(out.statusDetails).toContainEqual({ key: "go_source", value: "legacy_key" });
   });
 
   it("falls back to the legacy key path when the console request fails", async () => {
@@ -949,6 +1085,137 @@ describe("opencode-go provider", () => {
     expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(1);
   });
 
+  it("re-asks a remembered not-subscribed key after 10 minutes but not before", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      mocks.queryOpenCodeGoQuota.mockResolvedValue({
+        success: false,
+        error: "OpenCode Go not subscribed (403 EntitlementError)",
+        notSubscribed: true,
+        retryable: false,
+      });
+
+      await runFetch();
+      await runFetch();
+      expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + 10 * 60_000 - 1);
+      await runFetch();
+      expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(1_000_000 + 10 * 60_000);
+      await runFetch();
+      expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(2);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("re-asks after the remembered not-subscribed state is cleared", async () => {
+    mocks.queryOpenCodeGoQuota.mockResolvedValue({
+      success: false,
+      error: "OpenCode Go not subscribed (403 EntitlementError)",
+      notSubscribed: true,
+      retryable: false,
+    });
+
+    await runFetch();
+    await runFetch();
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(1);
+
+    clearOpenCodeGoNotSubscribedCache();
+    await runFetch();
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(2);
+  });
+
+  it("re-asks a remembered not-subscribed key on a forced refresh but not on an ordinary fetch", async () => {
+    mocks.queryOpenCodeGoQuota.mockResolvedValue({
+      success: false,
+      error: "OpenCode Go not subscribed (403 EntitlementError)",
+      notSubscribed: true,
+      retryable: false,
+    });
+
+    await runFetch();
+    await runFetch();
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(1);
+
+    const forcedContext = createProviderAvailabilityContext({
+      configOverrides: { opencodeGoWindows: ["rolling"], requestTimeoutMs: 5_000 },
+    });
+    forcedContext.operationCache = new Map([[QUOTA_FORCE_REFRESH, true]]);
+    await opencodeGoProvider.fetch(forcedContext);
+
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledTimes(2);
+  });
+
+  it("honours a 429 Retry-After cooldown on a forced refresh", async () => {
+    const actual = await vi.importActual<typeof import("../src/lib/opencode-go.js")>(
+      "../src/lib/opencode-go.js",
+    );
+    mocks.queryOpenCodeGoQuota.mockReset();
+    mocks.queryOpenCodeGoQuota.mockImplementation(actual.queryOpenCodeGoQuota);
+    const start = Date.parse("2026-11-02T12:00:00.000Z");
+    const now = vi.spyOn(Date, "now").mockReturnValue(start);
+    const successPayload = {
+      usage: {
+        rolling: {
+          status: "ok",
+          percent: 50,
+          resetsAt: "2026-11-02T17:00:00.000Z",
+        },
+        weekly: {
+          status: "ok",
+          percent: 25,
+          resetsAt: "2026-11-09T00:00:00.000Z",
+        },
+        monthly: {
+          status: "ok",
+          percent: 10,
+          resetsAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response("limited", { status: 429, headers: { "Retry-After": "60" } }),
+      )
+      .mockResolvedValueOnce(new Response(JSON.stringify(successPayload), { status: 200 }));
+    vi.stubGlobal("fetch", fetcher);
+    mocks.resolveOpenCodeGoAuthCached.mockResolvedValue({
+      state: "configured",
+      apiKey: "cooldown-force-token",
+    });
+    try {
+      const first = await runFetch(["rolling"]);
+      expect(first.errors).toHaveLength(1);
+      expect(first.errors[0]).toMatchObject({
+        retryable: true,
+        retryAtMs: start + 60_000,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      const forcedContext = createProviderAvailabilityContext({
+        configOverrides: { opencodeGoWindows: ["rolling"], requestTimeoutMs: 5_000 },
+      });
+      forcedContext.operationCache = new Map([[QUOTA_FORCE_REFRESH, true]]);
+      const forced = await opencodeGoProvider.fetch(forcedContext);
+      expect(forced.errors).toHaveLength(1);
+      expect(forced.errors[0]?.retryAtMs).toBe(start + 60_000);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      now.mockReturnValue(start + 60_000);
+      const recovered = await opencodeGoProvider.fetch(forcedContext);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(recovered.errors).toEqual([]);
+      expect(visibleEntries(recovered.entries, "opencode-go")).toHaveLength(1);
+    } finally {
+      now.mockRestore();
+      mocks.queryOpenCodeGoQuota.mockReset();
+    }
+  });
+
   it("queries again after the credential changes, including when the original returns", async () => {
     mocks.queryOpenCodeGoQuota.mockResolvedValueOnce({
       success: false,
@@ -1190,9 +1457,16 @@ describe("opencode-go multi-workspace Console accounts", () => {
       error: "OpenCode Go subscription not found for this console account (404)",
       notSubscribed: true,
     });
+    mocks.queryOpenCodeGoQuota.mockResolvedValueOnce({
+      success: false,
+      error: "OpenCode Go not subscribed (403 EntitlementError)",
+      notSubscribed: true,
+      retryable: false,
+    });
 
     const out = await runFetch();
 
+    expect(mocks.queryOpenCodeGoQuota).toHaveBeenCalledOnce();
     expect(out.attempted).toBe(false);
     expect(out.entries).toEqual([]);
     expect(out.errors).toEqual([]);

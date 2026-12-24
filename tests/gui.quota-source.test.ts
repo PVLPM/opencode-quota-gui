@@ -31,9 +31,14 @@ import {
   type DashboardAnalyticsService,
   type DashboardReadSourceOptions,
 } from "../src/gui/sources.js";
-import type { QuotaPercentEntry, QuotaProvider, QuotaProviderResult } from "../src/lib/entries.js";
+import {
+  QUOTA_FORCE_REFRESH,
+  type QuotaPercentEntry,
+  type QuotaProvider,
+  type QuotaProviderResult,
+} from "../src/lib/entries.js";
 import { bindCredentialSource } from "../src/lib/opencode-auth.js";
-import type { QuotaStatusLiveProbe } from "../src/lib/quota-render-data.js";
+import { collectQuotaRenderData, type QuotaStatusLiveProbe } from "../src/lib/quota-render-data.js";
 import {
   DEFAULT_CONFIG,
   type NativeQuotaNotificationPolicy,
@@ -246,6 +251,85 @@ describe("quota read source", () => {
     await snapshots.quota({ refresh: true });
     expect(fetch).toHaveBeenCalledTimes(2);
     snapshots.close();
+  });
+  it("clears cached credentials once on a user-forced refresh, not on polls or probe bypasses", async () => {
+    const auth = await import("../src/lib/opencode-auth.js");
+    const notify = vi.spyOn(auth, "notifyCredentialsChanged");
+    let key = "key-one";
+    let reads = 0;
+    const unbind = auth.bindCredentialSource({
+      kind: "opencode-integration-api",
+      async readRows() {
+        reads += 1;
+        return [
+          {
+            id: "go-cred",
+            integrationId: "opencode-go",
+            label: "default",
+            active: true,
+            value: { type: "key", key },
+          },
+        ];
+      },
+    });
+    notify.mockClear();
+    const seenKeys: string[] = [];
+    const forceMarkers: boolean[] = [];
+    const provider: QuotaProvider = {
+      id: "refresh-integration",
+      isAvailable: async () => true,
+      async fetch(ctx) {
+        forceMarkers.push(ctx.operationCache?.get(QUOTA_FORCE_REFRESH) === true);
+        const cached = await auth.readAuthFileCached({
+          maxAgeMs: 60_000,
+          integrationIds: ["opencode-go"],
+          methods: ["key"],
+        });
+        const entry = cached?.["opencode-go"] as { key?: string } | undefined;
+        seenKeys.push(entry?.key ?? "(none)");
+        return result({ entries: [percentEntry(50)] });
+      },
+    };
+    const config = baseConfig({ enabledProviders: [provider.id], minIntervalMs: 60_000 });
+    const source = createDashboardReadSource({
+      client: CLIENT,
+      workspaceRoot: "C:/synthetic-workspace",
+      configDir: "C:/synthetic-config",
+      providers: [provider],
+      loadConfig: async () => config,
+    });
+    try {
+      await source.quota();
+      key = "key-two";
+      await source.quota();
+      const probe = await collectQuotaRenderData({
+        client: CLIENT,
+        config,
+        providers: [provider],
+        workspaceRoot: "C:/synthetic-workspace",
+        surfaceExplicitProviderIssues: false,
+        bypassProviderCache: true,
+      });
+      expect(probe.providerResults).toHaveLength(1);
+      expect(seenKeys).toEqual(["key-one", "key-one", "key-one"]);
+      expect(forceMarkers).toEqual([false, false, false]);
+      expect(reads).toBe(1);
+      expect(notify).not.toHaveBeenCalled();
+
+      const snapshots = createSnapshotService({ source });
+      try {
+        await snapshots.quota({ refresh: true });
+      } finally {
+        snapshots.close();
+      }
+      expect(seenKeys).toEqual(["key-one", "key-one", "key-one", "key-two"]);
+      expect(forceMarkers).toEqual([false, false, false, true]);
+      expect(reads).toBe(2);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      notify.mockRestore();
+      unbind();
+    }
   });
   it("does not substitute another account's last-good measurement", async () => {
     let cycle = 0;

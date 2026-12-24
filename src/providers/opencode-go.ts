@@ -8,7 +8,7 @@ import type {
   QuotaProviderStatusDetail,
   QuotaToastEntry,
 } from "../lib/entries.js";
-import { windowSemantic } from "../lib/entries.js";
+import { QUOTA_FORCE_REFRESH, windowSemantic } from "../lib/entries.js";
 import {
   credentialRowAuthEntry,
   formatCredentialDisplayNames,
@@ -56,18 +56,39 @@ const OPENCODE_GO_WINDOW_METRICS: Record<OpenCodeGoWindowKey, AccountingWindow> 
   monthly: "month",
 };
 
-const notSubscribedCredentialFingerprints = new Set<string>();
+/** How long a remembered "not subscribed" answer may suppress a key request. */
+const NOT_SUBSCRIBED_CACHE_TTL_MS = 10 * 60_000;
+/** Fingerprint -> time the provider answered "not subscribed". */
+const notSubscribedCredentialFingerprints = new Map<string, number>();
+
+export function clearOpenCodeGoNotSubscribedCache(): void {
+  notSubscribedCredentialFingerprints.clear();
+}
 
 export function __resetOpenCodeGoNotSubscribedForTests(): void {
-  notSubscribedCredentialFingerprints.clear();
+  clearOpenCodeGoNotSubscribedCache();
 }
 
 function fingerprintCredential(apiKey: string): string {
   return createHash("sha256").update(apiKey).digest("hex");
 }
 
+function isRememberedNotSubscribed(fingerprint: string, nowMs = Date.now()): boolean {
+  const rememberedAtMs = notSubscribedCredentialFingerprints.get(fingerprint);
+  if (rememberedAtMs === undefined) return false;
+  if (nowMs - rememberedAtMs >= NOT_SUBSCRIBED_CACHE_TTL_MS) {
+    notSubscribedCredentialFingerprints.delete(fingerprint);
+    return false;
+  }
+  return true;
+}
+
+function rememberNotSubscribed(fingerprint: string, nowMs = Date.now()): void {
+  notSubscribedCredentialFingerprints.set(fingerprint, nowMs);
+}
+
 function retainCurrentCredentialFingerprints(current: ReadonlySet<string>): void {
-  for (const fingerprint of notSubscribedCredentialFingerprints) {
+  for (const fingerprint of notSubscribedCredentialFingerprints.keys()) {
     if (!current.has(fingerprint)) notSubscribedCredentialFingerprints.delete(fingerprint);
   }
 }
@@ -282,15 +303,31 @@ async function fetchOpenCodeGoConsoleAccounts(
   }
 
   if (errors.length === 0) {
-    // No workspace produced rows. Report the attempt only in diagnostics: a
-    // non-attempted result keeps an all-not-entitled workspace set from
-    // becoming an empty provider card.
+    // No workspace produced rows. A Console login without Go does not prove a
+    // workspace API key lacks Go, so ask the legacy path once. A key that is
+    // absent, not subscribed, or rejected as credentials stays quiet as a
+    // not-attempted result; other key failures surface so last-known rows stay.
     const noGoDetails: QuotaProviderStatusDetail[] = [
       ...statusDetails,
       ...(notSubscribedCount > 0 ? [{ key: "opencode_go_state", value: "not_subscribed" }] : []),
       { key: "selected_windows", value: windows.join(",") },
     ];
-    return withStatusDetails(notAttemptedResult(), noGoDetails);
+    const diagnostics = await getOpenCodeGoAuthDiagnostics({
+      maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
+    });
+    const legacy = await fetchOpenCodeGoLegacy(ctx, diagnostics, [
+      ...authStatusDetails(diagnostics),
+      ...statusDetails,
+      { key: "go_source", value: "legacy_key" },
+      { key: "selected_windows", value: windows.join(",") },
+    ]);
+    const hasNonCredentialError = legacy.errors.some(
+      (error) => error.failureCategory !== "credentials",
+    );
+    if (!legacy.attempted || (legacy.entries.length === 0 && !hasNonCredentialError)) {
+      return withStatusDetails(notAttemptedResult(), noGoDetails);
+    }
+    return legacy;
   }
 
   // The Console sign-in is readable but its request failed. Keep the legacy
@@ -336,7 +373,7 @@ export const opencodeGoProvider: QuotaProvider = {
       maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
     });
     if (auth.state !== "configured") {
-      notSubscribedCredentialFingerprints.clear();
+      clearOpenCodeGoNotSubscribedCache();
       return false;
     }
     return true;
@@ -348,6 +385,9 @@ export const opencodeGoProvider: QuotaProvider = {
   },
 
   async fetch(ctx: QuotaProviderContext): Promise<QuotaProviderResult> {
+    if (ctx.operationCache?.get(QUOTA_FORCE_REFRESH) === true) {
+      clearOpenCodeGoNotSubscribedCache();
+    }
     const windows = ctx.config.opencodeGoWindows ?? OPENCODE_GO_WINDOW_ORDER;
     const consoleAccounts = await resolveOpenCodeConsoleAuthAccounts({
       fallbackLabel: OPENCODE_GO_PROVIDER_LABEL,
@@ -385,7 +425,7 @@ async function fetchOpenCodeGoLegacy(
   });
 
   if (auth.state === "none") {
-    notSubscribedCredentialFingerprints.clear();
+    clearOpenCodeGoNotSubscribedCache();
     return withStatusDetails(notAttemptedResult(), baseStatusDetails);
   }
 
@@ -429,14 +469,14 @@ async function fetchOpenCodeGoLegacy(
       const results = await Promise.all(
         credentials.map(async ({ row, auth: rowAuth }) => {
           const fingerprint = fingerprintCredential(rowAuth.apiKey);
-          if (notSubscribedCredentialFingerprints.has(fingerprint)) {
+          if (isRememberedNotSubscribed(fingerprint)) {
             return { row, result: null };
           }
           const result = await queryOpenCodeGoQuota(rowAuth.apiKey, {
             requestTimeoutMs: ctx.config.requestTimeoutMs,
           });
           if (!result.success && result.notSubscribed === true) {
-            notSubscribedCredentialFingerprints.add(fingerprint);
+            rememberNotSubscribed(fingerprint);
             return { row, result: null };
           }
           return { row, result };
@@ -481,7 +521,7 @@ async function fetchOpenCodeGoLegacy(
   }
 
   if (auth.state === "invalid") {
-    notSubscribedCredentialFingerprints.clear();
+    clearOpenCodeGoNotSubscribedCache();
     return withStatusDetails(
       attemptedErrorResult(OPENCODE_GO_PROVIDER_LABEL, auth.error, {
         failureCategory: "credentials",
@@ -493,7 +533,7 @@ async function fetchOpenCodeGoLegacy(
   const credentialFingerprint = fingerprintCredential(auth.apiKey);
   retainCurrentCredentialFingerprints(new Set([credentialFingerprint]));
 
-  if (notSubscribedCredentialFingerprints.has(credentialFingerprint)) {
+  if (isRememberedNotSubscribed(credentialFingerprint)) {
     return withStatusDetails(attemptedResult([]), [
       ...baseStatusDetails,
       { key: "opencode_go_state", value: "not_subscribed" },
@@ -506,7 +546,7 @@ async function fetchOpenCodeGoLegacy(
 
   if (!result.success) {
     if (result.notSubscribed === true) {
-      notSubscribedCredentialFingerprints.add(credentialFingerprint);
+      rememberNotSubscribed(credentialFingerprint);
       return withStatusDetails(attemptedResult([]), [
         ...baseStatusDetails,
         { key: "opencode_go_state", value: "not_subscribed" },
