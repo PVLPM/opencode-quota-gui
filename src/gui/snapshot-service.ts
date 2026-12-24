@@ -209,6 +209,11 @@ interface CacheEntry {
   substantive: string;
   stale: boolean;
   invalidated?: boolean;
+  /**
+   * A forced sync ran since: the next read waits for a new compute, and this
+   * payload is only the fallback if that fails.
+   */
+  outdated?: boolean;
   /** Source identity that produced this entry; old entries are only last-good. */
   sourceGeneration: number;
   /**
@@ -636,7 +641,10 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     const fresh = loadSingleFlight(key, compute, force, promote, foreground);
     if (force || closed || isQuotaKey(key) || !inflight.has(key)) return fresh;
     const lastGood =
-      prior && prior.sourceGeneration === sourceGeneration && hasStaleMarker(prior.snapshot)
+      prior &&
+      !prior.outdated &&
+      prior.sourceGeneration === sourceGeneration &&
+      hasStaleMarker(prior.snapshot)
         ? (markStale(prior.snapshot) as T)
         : undefined;
     if (lastGood === undefined) return fresh;
@@ -1054,13 +1062,18 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
 
   /**
    * Makes every loaded analytics page compute again on its next read, so no
-   * answer from before the sync is served, joined or committed afterwards.
+   * answer from before the sync is served as current, joined or committed
+   * afterwards.
    */
-  function dropAnalyticsPages(): void {
+  function outdateAnalyticsPages(): void {
     for (const key of Array.from(tracked.keys())) {
       if (!isAnalyticsKey(key)) continue;
       tracked.set(key, ++versionCounter);
-      cache.delete(key);
+      const entry = cache.get(key);
+      if (entry) {
+        entry.stale = true;
+        entry.outdated = true;
+      }
       inflight.delete(key);
       settledFailures.delete(key);
     }
@@ -1081,7 +1094,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     // A sync of the previous owner says nothing about the current one.
     if (generation !== sourceGeneration) outcome = "idle";
     analyticsSyncFailedAtMs = outcome === "failed" ? now() : undefined;
-    if (outcome === "done") dropAnalyticsPages();
+    if (outcome === "done") outdateAnalyticsPages();
     analyticsSync = outcome;
     // Other windows re-read too. A failed sync changed nothing to read.
     if (outcome === "done") emit({ topic: "sessions.changed", at: now() });

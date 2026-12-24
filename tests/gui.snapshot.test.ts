@@ -2902,6 +2902,31 @@ describe("the forced analytics sync", () => {
     service.close();
   });
 
+  it("falls back to last-known data when the read after the sync fails", async () => {
+    const held = heldSync();
+    let broken = false;
+    const service = makeService(
+      fakeSource({
+        refreshAnalytics: held.refreshAnalytics,
+        home: async ({ range }) => {
+          if (broken) throw new Error("source is locked");
+          return home(range, { total: 7 });
+        },
+      }).source,
+    );
+    await service.home({ range: "30d" });
+    await service.analyticsRefresh({ range: "30d" });
+    held.end();
+    await settled();
+    broken = true;
+
+    const after = await service.home({ range: "30d" });
+
+    expect(after.usage.totals.total).toBe(7);
+    expect(after.stale).toBe(true);
+    service.close();
+  });
+
   it("repeats a failed sync only when a person asks", async () => {
     const refreshAnalytics = vi.fn(async () => {
       throw new Error("source is locked");
