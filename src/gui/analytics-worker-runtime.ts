@@ -106,7 +106,10 @@ export function createAnalyticsWorkerRuntime(
       return await engine.activity(command.query);
     }
     if (command.kind === "refresh") {
-      await engine.refresh();
+      if (command.range !== undefined && !isRangeKey(command.range)) {
+        throw new AnalyticsReadError("bad-request");
+      }
+      await engine.refresh(command.range);
       return undefined;
     }
     if (command.kind === "stats") {

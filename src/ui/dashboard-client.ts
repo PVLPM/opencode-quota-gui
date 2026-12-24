@@ -11,6 +11,8 @@ import type {
   AnalyticsGroupFilter,
   AnalyticsGroupRow,
   AnalyticsGroupSnapshot,
+  AnalyticsRefreshInput,
+  AnalyticsRefreshStatus,
   AnalyticsSeries,
   AnalyticsSeriesChildBucket,
   Bucket,
@@ -2386,6 +2388,11 @@ export interface DashboardClient extends DashboardDataSource {
    * the transport state or the product data on screen.
    */
   diagnostics(): Promise<DashboardServerFacts>;
+  /**
+   * Starts or polls the forced analytics sync behind the embed's Retry. Only the
+   * embedded page calls it; optional for older injected clients.
+   */
+  analyticsRefresh?(input: AnalyticsRefreshInput): Promise<AnalyticsRefreshStatus>;
   /** SSE transport state; `live` means the stream is open. */
   connection(): ConnectionState;
   /** Observes transport state; returns an unsubscribe function. */
@@ -2396,6 +2403,7 @@ export interface DashboardClient extends DashboardDataSource {
 type DashboardWriteBody =
   | Record<string, never>
   | { scope: ActiveViewScope }
+  | AnalyticsRefreshInput
   | Parameters<DashboardDataSource["saveSettings"]>[0]
   | Parameters<DashboardDataSource["saveVisibility"]>[0]
   | Parameters<DashboardDataSource["importApply"]>[0]
@@ -2494,6 +2502,14 @@ export function createHttpDashboardClient(options: DashboardClientOptions = {}):
     async diagnostics() {
       const endpoint = "/api/v1/diagnostics";
       return readServerFacts(await request(endpoint), endpoint);
+    },
+
+    async analyticsRefresh(input) {
+      const endpoint = "/api/v1/analytics/refresh";
+      const root = readRecord(await write(endpoint, input, "POST"), endpoint, "not an object");
+      return {
+        state: readEnum(root.state, ["idle", "running", "done", "failed"], endpoint, "state"),
+      };
     },
 
     async quota(input) {

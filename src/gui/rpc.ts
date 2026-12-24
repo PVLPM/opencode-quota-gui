@@ -372,6 +372,7 @@ function createHandlers(
     groups: (input) => runtime.snapshots.groups(input),
     project: (input) => runtime.snapshots.project(input),
     session: (input) => runtime.snapshots.session(input),
+    analyticsRefresh: (input) => runtime.snapshots.analyticsRefresh(input),
     settings: () => runtime.settings.settings(),
     saveSettings: async (input) => {
       const result = await runtime.settings.saveSettings(input);
@@ -429,6 +430,7 @@ function createHandlers(
     groups: (input, context) => guard(context, () => rawReads.groups(input)),
     project: (input, context) => guard(context, () => rawReads.project(input)),
     session: (input, context) => guard(context, () => rawReads.session(input)),
+    analyticsRefresh: (input, context) => guard(context, () => rawReads.analyticsRefresh(input)),
     cacheObserverHistory: (input, context) =>
       guard(context, async () => {
         if (history === undefined) throw new Error("Cache observer history is unavailable");

@@ -86,6 +86,7 @@ describe("dashboard RPC definition", () => {
       "groups",
       "project",
       "session",
+      "analyticsRefresh",
       "cacheObserverHistory",
       "settings",
       "saveSettings",
@@ -112,6 +113,18 @@ describe("dashboard RPC definition", () => {
     expect(DashboardRpc.events.invalidated.schema["~standard"]).toEqual(
       expect.objectContaining({ version: 1, vendor: "opencode-quota-gui" }),
     );
+  });
+
+  it("takes a range or nothing for the forced analytics sync", async () => {
+    const { input, output } = methods.analyticsRefresh;
+    await expectAccepted(input, {});
+    await expectAccepted(input, { range: "30d" });
+    await expectAccepted(input, { range: "30d", manual: true });
+    for (const rejected of [{ range: "1y" }, { manual: "yes" }, { force: true }]) {
+      expect((await validate(input, rejected)).issues).toBeDefined();
+    }
+    await expectAccepted(output, { state: "running" });
+    expect((await validate(output, { state: "stale" })).issues).toBeDefined();
   });
 
   it("validates empty inputs", async () => {

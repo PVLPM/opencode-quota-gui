@@ -2829,3 +2829,108 @@ describe("a credential event", () => {
     service.close();
   });
 });
+
+describe("the forced analytics sync", () => {
+  /** A sync the test ends by hand. */
+  function heldSync() {
+    let end: (error?: Error) => void = () => {};
+    const refreshAnalytics = vi.fn(
+      (_range?: RangeKey) =>
+        new Promise<void>((resolve, reject) => {
+          end = (error) => (error ? reject(error) : resolve());
+        }),
+    );
+    return { refreshAnalytics, end: (error?: Error) => end(error) };
+  }
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+  it("answers while the sync runs, and runs one for two callers", async () => {
+    const held = heldSync();
+    const service = makeService(fakeSource({ refreshAnalytics: held.refreshAnalytics }).source);
+
+    expect(await service.analyticsRefresh({})).toEqual({ state: "idle" });
+    expect(await service.analyticsRefresh({ range: "30d" })).toEqual({ state: "running" });
+    expect(await service.analyticsRefresh({ range: "7d", manual: true })).toEqual({
+      state: "running",
+    });
+    expect(held.refreshAnalytics).toHaveBeenCalledExactlyOnceWith("30d");
+
+    held.end();
+    await settled();
+
+    expect(await service.analyticsRefresh({})).toEqual({ state: "done" });
+    service.close();
+  });
+
+  it("computes loaded pages again after the sync, and tells other windows", async () => {
+    const held = heldSync();
+    let synced = false;
+    let release: () => void = () => {};
+    let holdNext = false;
+    const service = makeService(
+      fakeSource({
+        refreshAnalytics: held.refreshAnalytics,
+        home: async ({ range }) => {
+          const total = synced ? 2 : 1;
+          if (holdNext) {
+            holdNext = false;
+            await new Promise<void>((resolve) => {
+              release = resolve;
+            });
+          }
+          return home(range, { total });
+        },
+      }).source,
+    );
+    const events: DashboardEvent[] = [];
+    service.subscribe((event) => events.push(event));
+    expect((await service.home({ range: "30d" })).usage.totals.total).toBe(1);
+
+    await service.analyticsRefresh({ range: "30d" });
+    // A read computed before the sync ended must not come back afterwards.
+    holdNext = true;
+    void service.home({ range: "7d" });
+    synced = true;
+    held.end();
+    await settled();
+    release();
+    await settled();
+
+    expect((await service.home({ range: "30d" })).usage.totals.total).toBe(2);
+    expect((await service.home({ range: "7d" })).usage.totals.total).toBe(2);
+    expect(events.filter((event) => event.topic === "sessions.changed")).not.toHaveLength(0);
+    service.close();
+  });
+
+  it("repeats a failed sync only when a person asks", async () => {
+    const refreshAnalytics = vi.fn(async () => {
+      throw new Error("source is locked");
+    });
+    const service = makeService(fakeSource({ refreshAnalytics }).source);
+    const events: DashboardEvent[] = [];
+    service.subscribe((event) => events.push(event));
+
+    await service.analyticsRefresh({ range: "30d" });
+    await settled();
+    expect(await service.analyticsRefresh({})).toEqual({ state: "failed" });
+    expect(await service.analyticsRefresh({ range: "30d" })).toEqual({ state: "failed" });
+    expect(refreshAnalytics).toHaveBeenCalledTimes(1);
+    expect(events).toEqual([]);
+
+    expect(await service.analyticsRefresh({ range: "30d", manual: true })).toEqual({
+      state: "running",
+    });
+    expect(refreshAnalytics).toHaveBeenCalledTimes(2);
+    service.close();
+  });
+
+  it("does not call it done when the source cannot sync", async () => {
+    const service = makeService(fakeSource().source);
+
+    await service.analyticsRefresh({ range: "30d", manual: true });
+    await settled();
+
+    expect(await service.analyticsRefresh({})).toEqual({ state: "failed" });
+    service.close();
+  });
+});

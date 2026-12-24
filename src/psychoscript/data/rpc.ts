@@ -39,6 +39,7 @@ export type DataReadMethod =
   | "groups"
   | "project"
   | "session"
+  | "analyticsRefresh"
   | "settings"
   | "saveSettings"
   | "saveVisibility"

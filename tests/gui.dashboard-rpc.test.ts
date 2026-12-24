@@ -281,6 +281,7 @@ describe("dashboard RPC handlers", () => {
       groups: { range: "7d", dimension: "model" },
       project: { projectId: "p1", range: "7d" },
       session: { sessionId: "s1" },
+      analyticsRefresh: { range: "7d" },
       settings: {},
       saveSettings: { patch: {}, expectedRevision: "rev-1" },
       saveVisibility: { hiddenCards: [], hiddenRows: [], expectedRevision: "rev-1" },
@@ -309,6 +310,7 @@ describe("dashboard RPC handlers", () => {
         project: vi.fn(async () => validProjectSnapshot()),
         session: vi.fn(async () => validSessionSnapshot()),
         groups: vi.fn(async () => validGroupSnapshot()),
+        analyticsRefresh: vi.fn(async () => ({ state: "running" })),
       });
       Object.assign(context.fake.settings, {
         settings: vi.fn(async () => validSettingsSnapshot()),

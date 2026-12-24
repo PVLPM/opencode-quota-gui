@@ -57,6 +57,12 @@ describe("the embedded dashboard's request mapping", () => {
       method: "quota",
       input: { refresh: true },
     });
+    expect(
+      bridgeCallFor("/api/v1/analytics/refresh", {
+        method: "POST",
+        body: JSON.stringify({ range: "30d" }),
+      }),
+    ).toEqual({ method: "analyticsRefresh", input: { range: "30d" } });
     expect(bridgeCallFor("/api/v1/settings/open", { method: "POST", body: "{}" })).toEqual({
       method: "openSettingsFile",
       input: {},

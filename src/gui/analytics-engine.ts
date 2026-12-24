@@ -522,6 +522,8 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
   let lastGlobalAttemptAtMs = 0;
   let lastScopedAttemptAtMs = 0;
   let unavailable = false;
+  /** Lets a forced refresh tell that a batch it waited for failed. */
+  let failedBatches = 0;
   let peakHeapUsed = 0;
   let peakRss = 0;
 
@@ -2491,6 +2493,7 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
    * run, so the re-read this triggers cannot start another one.
    */
   function failedBatch(job: RefreshJob): void {
+    failedBatches += 1;
     runningGlobal = false;
     if (job.globalRange === undefined || closed || closing) return;
     try {
@@ -3370,16 +3373,22 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
       }
     },
 
-    async refresh() {
+    async refresh(range) {
       if (closed) throw new Error("analytics closed");
       await ensureIndexLoaded();
       ensurePricingRevision();
       const atMs = now();
+      // The caller's range is an interest too: a worker that was retired while
+      // idle has none left, and would otherwise sync nothing.
+      if (range !== undefined) {
+        lastGlobalRange.value = widerRange(lastGlobalRange.value, range);
+      }
       const hasInterests =
         lastGlobalRange.value !== undefined ||
         lastDetailSessionIds.size > 0 ||
         lastProjectScopes.size > 0;
       if (!hasInterests) pendingMetadataOnly = true;
+      const failedBefore = failedBatches;
       await requestRefresh({
         ...(lastGlobalRange.value === undefined ? {} : { globalRange: lastGlobalRange.value }),
         detailSessionIds: [...lastDetailSessionIds],
@@ -3391,6 +3400,10 @@ export function createAnalyticsEngine(options: AnalyticsEngineOptions = {}): Ana
           )
           .map(([projectId, range]) => ({ projectId, range })),
       });
+      // Only a caller that named its range waits for an answer it can show.
+      if (range !== undefined && failedBatches !== failedBefore) {
+        throw new AnalyticsLookupError("unavailable");
+      }
     },
 
     async stats() {

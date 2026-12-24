@@ -20,6 +20,7 @@ import type {
   AnalyticsGroupQuery,
   AnalyticsGroupRow,
   AnalyticsGroupSnapshot,
+  AnalyticsRefreshStatus,
   AnalyticsSeries,
   AnalyticsSeriesChildBucket,
   Bucket,
@@ -1111,6 +1112,10 @@ function isAnalyticsTemporalBreakdown(value: unknown): value is AnalyticsTempora
         isCostedTokens(row.offpeak),
     )
   );
+}
+
+export function isAnalyticsRefreshStatus(value: unknown): value is AnalyticsRefreshStatus {
+  return isRecord(value) && ["idle", "running", "done", "failed"].includes(value.state as string);
 }
 
 export function isAnalyticsGroupSnapshot(value: unknown): value is AnalyticsGroupSnapshot {

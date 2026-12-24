@@ -116,7 +116,7 @@ function coalescedCommandKey(command: AnalyticsWorkerRequest["command"]): string
     case "activity":
       return `activity\u0000${JSON.stringify(command.query)}`;
     case "refresh":
-      return "refresh";
+      return `refresh\u0000${command.range ?? ""}`;
     default:
       return undefined;
   }
@@ -622,7 +622,7 @@ export function createAnalyticsBridge(options: AnalyticsBridgeOptions = {}): Ana
     groups: (query) => call({ kind: "groups", query }),
     activity: (query: UsageActivityQuery): Promise<UsageActivityResult> =>
       call({ kind: "activity", query }),
-    refresh: () => call<void>({ kind: "refresh" }),
+    refresh: (range) => call<void>({ kind: "refresh", ...(range ? { range } : {}) }),
     stats: () => call({ kind: "stats" }),
     gc: () => call({ kind: "gc" }),
     subscribe(listener) {

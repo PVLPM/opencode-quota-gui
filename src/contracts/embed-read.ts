@@ -20,8 +20,9 @@
  * Every method an embedded page may ask for, and `embedRead` may run.
  *
  * It is the read/write surface of `DashboardDataSource` plus `diagnostics`, the
- * one-shot server-facts read behind the settings page's "Copy diagnostics": one
- * method per member, with the same input. The members it leaves out are
+ * one-shot server-facts read behind the settings page's "Copy diagnostics" and
+ * `analyticsRefresh`, the embed's forced analytics sync: one method per member,
+ * with the same input. The members it leaves out are
  * window-level or native-only: `watch` is held by the window for its whole
  * life, `subscribe` is pushed to the page as events, `cacheObserverHistory` is
  * read by the native panel alone, `embedDocument` is the window's own page
@@ -37,6 +38,7 @@ export const EMBED_READ_METHODS = [
   "groups",
   "project",
   "session",
+  "analyticsRefresh",
   "settings",
   "saveSettings",
   "saveVisibility",
@@ -68,6 +70,7 @@ export const EMBED_LONG_WRITE_METHODS: readonly EmbedReadMethod[] = ["deleteImpo
 export const EMBED_PROMPT_METHODS: readonly EmbedReadMethod[] = [
   "settings",
   "health",
+  "analyticsRefresh",
   ...EMBED_WRITE_METHODS.filter((method) => !EMBED_LONG_WRITE_METHODS.includes(method)),
 ];
 

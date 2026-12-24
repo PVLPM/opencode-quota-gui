@@ -180,8 +180,11 @@ export type DashboardReadSource = Pick<
    * The snapshot service serves it before a cold open's own read can answer.
    */
   retainedActivity?: Pick<UsageActivityRetention, "read">;
-  /** One shared analytics refresh per transport tick, if the service loaded. */
-  refreshAnalytics?(): Promise<void>;
+  /**
+   * One shared analytics refresh per transport tick, if the service loaded.
+   * With a range (an analytics page asked) it loads the service when needed.
+   */
+  refreshAnalytics?(range?: RangeKey): Promise<void>;
   /**
    * Closed analytics worker state for diagnostics. Never starts the worker: a
    * service that was never loaded answers `disabled`.
@@ -988,11 +991,12 @@ export function createDashboardReadSource(
     return usageSnapshots.activity(input);
   }
 
-  async function refreshAnalytics(): Promise<void> {
+  async function refreshAnalytics(range?: RangeKey): Promise<void> {
     // A quota-only dashboard never loaded analytics, so never start the worker.
-    if (!analyticsPromise) return;
-    const service = await analyticsPromise;
-    await service.refresh?.();
+    // A range is an open analytics page, which needs it anyway.
+    if (!analyticsPromise && range === undefined) return;
+    const service = await getAnalyticsService();
+    await service.refresh?.(range);
   }
 
   function analyticsState(): AnalyticsWorkerState {

@@ -77,7 +77,7 @@ export type AnalyticsWorkerCommand =
   | { kind: "session"; sessionId: string }
   | { kind: "groups"; query: AnalyticsGroupQuery }
   | { kind: "activity"; query: UsageActivityQuery }
-  | { kind: "refresh" }
+  | { kind: "refresh"; range?: RangeKey }
   | { kind: "stats" }
   | { kind: "gc" }
   | { kind: "close" };

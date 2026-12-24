@@ -676,7 +676,29 @@ export interface AnalyticsRangeReader {
   project(projectId: string, range: RangeKey): Promise<ProjectSnapshot>;
   session(sessionId: string): Promise<SessionSnapshot>;
   groups(query: AnalyticsGroupQuery): Promise<AnalyticsGroupSnapshot>;
-  refresh(): Promise<void>;
+  /**
+   * Forced sync. With `range` (an analytics page asking) it covers that range
+   * too and rejects when a batch failed.
+   */
+  refresh(range?: RangeKey): Promise<void>;
+}
+
+/**
+ * A page's question about the forced analytics sync. With `range` it starts one,
+ * or joins the one already running; without, it only asks how it stands.
+ */
+export interface AnalyticsRefreshInput {
+  range?: RangeKey;
+  /** A person asked: the back-off after a failed sync does not apply. */
+  manual?: boolean;
+}
+
+/**
+ * How the server's one forced sync stands. `idle` means this server has run
+ * none, so a sync asked for earlier is lost (a plugin reload), not done.
+ */
+export interface AnalyticsRefreshStatus {
+  state: "idle" | "running" | "done" | "failed";
 }
 
 /**

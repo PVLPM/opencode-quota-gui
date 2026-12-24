@@ -191,6 +191,8 @@ export function bridgeCallFor(url: string, init?: RequestInit): BridgeCall | und
         return { method: "openSettingsFile", input: {} };
       case "/api/v1/settings/import":
         return { method: "importApply", input: body };
+      case "/api/v1/analytics/refresh":
+        return { method: "analyticsRefresh", input: body };
       case "/api/v1/imported-history/delete":
         return { method: "deleteImportedHistory", input: body };
       default:

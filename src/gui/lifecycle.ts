@@ -36,6 +36,7 @@ import type {
   GuiSettingsStore,
   QuotaSnapshot,
 } from "../contracts/dashboard.js";
+import type { RangeKey } from "../contracts/ranges.js";
 import type { UsageActivitySnapshot, UsageQuery, UsageSnapshot } from "../contracts/usage.js";
 import type { UsageActivityQuery, UsageActivityResult } from "../contracts/usage-activity.js";
 import { createLoadConfigMeta, getGuiConfigPath, loadConfig } from "../lib/config.js";
@@ -98,7 +99,7 @@ export type DashboardReadSource = Pick<
    */
   retainedActivity?: Pick<UsageActivityRetention, "read">;
   /** One shared analytics refresh per transport tick, when the owner loaded analytics. */
-  refreshAnalytics?(): Promise<void>;
+  refreshAnalytics?(range?: RangeKey): Promise<void>;
   /** Closed analytics worker state for diagnostics; never starts the worker. */
   analyticsState?(): AnalyticsWorkerState;
   /** Owner dispose / host close: releases lazily created analytics resources. */
@@ -513,9 +514,9 @@ function createDelegatingSource(
       }
       return snapshot;
     },
-    refreshAnalytics: async () => {
+    refreshAnalytics: async (range) => {
       // Only refresh an already-created active source; never build one here.
-      await delegation.activeOwner?.source?.refreshAnalytics?.();
+      await delegation.activeOwner?.source?.refreshAnalytics?.(range);
     },
     analyticsState: () =>
       // Diagnostics only: an owner that never loaded analytics answers

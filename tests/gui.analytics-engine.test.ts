@@ -6129,3 +6129,35 @@ describe("analytics engine: batched sync announcements", () => {
     expect(sequence.at(-1)).toBe("sync:false");
   });
 });
+
+it("syncs for the caller's range when it has no interests of its own", async () => {
+  const { engine, calls } = harness(baseDb());
+
+  await engine.refresh("30d");
+
+  expect(calls.filter((call) => call.method === "loadCompletedRows")).not.toHaveLength(0);
+  await engine.close();
+});
+
+it("rejects a forced refresh whose batch failed", async () => {
+  const db = baseDb();
+  const working = createFakeReader(db, []);
+  let locked = false;
+  const { engine } = harness(db, {
+    reader: {
+      ...working,
+      withSnapshot: (read) => {
+        if (locked) throw new Error("source is locked");
+        return working.withSnapshot(read);
+      },
+    },
+  });
+  await engine.home("30d");
+  locked = true;
+
+  await expect(engine.refresh("30d")).rejects.toThrow();
+
+  locked = false;
+  await expect(engine.refresh("30d")).resolves.toBeUndefined();
+  await engine.close();
+});

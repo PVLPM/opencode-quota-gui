@@ -41,7 +41,7 @@ export interface AnalyticsReadService {
   /** Internal usage-activity read for the host-built Usage view. */
   activity(query: UsageActivityQuery): Promise<UsageActivityResult>;
   /** Coalesced forced refresh (optional in the spec; always present here). */
-  refresh(): Promise<void>;
+  refresh(range?: RangeKey): Promise<void>;
   /**
    * Closed worker state for a diagnostics copy. A pure read: it never creates
    * the transport, starts the worker or waits for an init in flight.
@@ -249,9 +249,9 @@ export function createAnalyticsReadService(
       return (await ensureTransport()).activity(query);
     },
 
-    async refresh() {
+    async refresh(range) {
       if (closed) throw new AnalyticsReadError("closed");
-      await (await ensureTransport()).refresh();
+      await (await ensureTransport()).refresh(range);
     },
 
     state() {
