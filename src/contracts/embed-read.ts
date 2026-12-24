@@ -49,6 +49,33 @@ export const EMBED_READ_METHODS = [
 /** One method an embedded page may ask for. */
 export type EmbedReadMethod = (typeof EMBED_READ_METHODS)[number];
 
+/** The members that change something: a page reset never drops one. */
+export const EMBED_WRITE_METHODS: readonly EmbedReadMethod[] = [
+  "saveSettings",
+  "saveVisibility",
+  "importApply",
+  "openSettingsFile",
+  "deleteImportedHistory",
+];
+
+/**
+ * The calls a person waits on with nothing else to look at: the window gives
+ * the host a 15 s deadline for them, and the page gives up just after.
+ */
+export const EMBED_PROMPT_METHODS: readonly EmbedReadMethod[] = [
+  "settings",
+  "health",
+  ...EMBED_WRITE_METHODS,
+];
+
+/** The reads that aggregate history: a long deadline, and only a couple at once. */
+export const EMBED_HEAVY_METHODS: readonly EmbedReadMethod[] = [
+  "usage",
+  "usageActivity",
+  "home",
+  "groups",
+];
+
 /** Whether `value` names a method the embedded page may ask for. */
 export function isEmbedReadMethod(value: unknown): value is EmbedReadMethod {
   return typeof value === "string" && (EMBED_READ_METHODS as readonly string[]).includes(value);

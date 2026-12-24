@@ -53,7 +53,12 @@ if (root) {
   render(
     () => (
       <div class="qg-native qg-panel-root">
-        <App client={client} location={location} embedded />
+        <App
+          client={client}
+          location={location}
+          embedded
+          resetTransport={() => transport.reset()}
+        />
       </div>
     ),
     root,

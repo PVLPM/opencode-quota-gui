@@ -614,3 +614,96 @@ describe("the embedded page's transport", () => {
     expect(host.posted).toEqual([{ protocol: EMBED_BRIDGE_PROTOCOL, kind: "ready" }]);
   });
 });
+
+describe("the page's deadlines and reset", () => {
+  /** A host that takes every post and never answers. */
+  async function silentHost() {
+    const { bridge, client } = await load();
+    const posted: Array<{ kind: string; id?: string; method?: string }> = [];
+    windowWithApi().opencode = {
+      postMessage: (payload) => posted.push(payload as { kind: string }),
+    };
+    const transport = bridge.createEmbedTransport();
+    const outcome = (promise: Promise<unknown>) => {
+      const result: { error?: unknown; settled: boolean } = { settled: false };
+      promise.then(
+        () => {
+          result.settled = true;
+        },
+        (error: unknown) => {
+          result.settled = true;
+          result.error = error;
+        },
+      );
+      return result;
+    };
+    return { bridge, client, transport, posted, outcome };
+  }
+
+  it("expires an unanswered request, frees its slot and ignores a late answer", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const { client, transport, posted, outcome } = await silentHost();
+      const settings = outcome(transport.fetchImpl("/api/v1/settings"));
+      const quota = outcome(transport.fetchImpl("/api/v1/quota"));
+      const usage = outcome(transport.fetchImpl("/api/v1/usage?range=1d"));
+      const rest = Array.from({ length: 30 }, () => outcome(transport.fetchImpl("/api/v1/health")));
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(settings.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(settings.error).toBeInstanceOf(client.DashboardError);
+      expect(settings.error).toMatchObject({
+        status: 500,
+        message: "OpenCode did not answer in time. Retry.",
+      });
+      expect(rest.every((entry) => entry.settled)).toBe(true);
+      expect(quota.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(55_000);
+      expect(quota.settled).toBe(true);
+      expect(usage.settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(315_000);
+      expect(usage.settled).toBe(true);
+
+      window.dispatchEvent(
+        new CustomEvent("opencode:message", {
+          detail: {
+            protocol: EMBED_BRIDGE_PROTOCOL,
+            kind: "response",
+            id: "embed-1",
+            status: 200,
+          },
+        }),
+      );
+      // Every slot came back: a new request goes straight out.
+      const before = posted.length;
+      outcome(transport.fetchImpl("/api/v1/health"));
+      expect(posted).toHaveLength(before + 1);
+      transport.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rejects pending and queued reads on reset, keeps writes and tells the window", async () => {
+    const { transport, posted, outcome } = await silentHost();
+    const write = outcome(transport.fetchImpl("/api/v1/settings", { method: "PUT", body: "{}" }));
+    // 31 reads fill the 32 slots with the write; the rest queue in the page.
+    const reads = Array.from({ length: 40 }, () =>
+      outcome(transport.fetchImpl("/api/v1/settings")),
+    );
+
+    transport.reset();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(reads.every((entry) => entry.settled && entry.error !== undefined)).toBe(true);
+    expect(write.settled).toBe(false);
+    expect(posted.filter((message) => message.kind === "reset")).toHaveLength(1);
+    // Nothing queued goes out after the reset, and the slots are free again.
+    const before = posted.length;
+    outcome(transport.fetchImpl("/api/v1/health"));
+    expect(posted).toHaveLength(before + 1);
+    transport.dispose();
+  });
+});

@@ -8,7 +8,11 @@ import {
 } from "../src/contracts/dashboard.js";
 import { DEFAULT_RANGE_KEY } from "../src/contracts/ranges.js";
 import { App } from "../src/ui/app.js";
-import type { ConnectionState, DashboardClient } from "../src/ui/dashboard-client.js";
+import {
+  type ConnectionState,
+  type DashboardClient,
+  DashboardError,
+} from "../src/ui/dashboard-client.js";
 import { deliverNavigate, takePendingNavigate } from "../src/ui/embed/navigation.js";
 import { parseLocation } from "../src/ui/routing.js";
 import { settingsSnapshot } from "./fixtures/gui-ui-fixtures";
@@ -88,7 +92,7 @@ describe("the embedded app", () => {
 
   function mount(
     client: DashboardClient,
-    options: { embedded?: boolean; path?: string } = {},
+    options: { embedded?: boolean; path?: string; resetTransport?: () => void } = {},
   ): HTMLElement {
     const target = document.createElement("div");
     document.body.append(target);
@@ -98,6 +102,7 @@ describe("the embedded app", () => {
           client,
           location: parseLocation(options.path ?? "/quota", DEFAULT_RANGE_KEY),
           embedded: options.embedded ?? true,
+          resetTransport: options.resetTransport,
         }),
       target,
     );
@@ -356,5 +361,224 @@ describe("the embedded app", () => {
     } finally {
       Reflect.deleteProperty(navigator, "clipboard");
     }
+  });
+
+  const refreshButton = (target: HTMLElement) =>
+    target.querySelector<HTMLButtonElement>('button[aria-label="Refresh"]');
+
+  it("drops the stale label after a settings event supersedes the reconnect read", async () => {
+    let pushConnection: (state: ConnectionState) => void = () => {};
+    let pushEvent: (event: { topic: string }) => void = () => {};
+    let answer: (value: SettingsSnapshot) => void = () => {};
+    const settings = vi
+      .fn()
+      .mockResolvedValueOnce(settingsSnapshot())
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockImplementation(
+        () =>
+          new Promise<SettingsSnapshot>((resolve) => {
+            answer = resolve;
+          }),
+      );
+    const target = mount(
+      fakeClient({
+        settings,
+        onConnectionChange: (listener: (state: ConnectionState) => void) => {
+          pushConnection = listener;
+          return () => {};
+        },
+        subscribe: (listener: (event: { topic: string }) => void) => {
+          pushEvent = listener;
+          return () => {};
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(calls(settings)).toBe(1));
+    pushConnection("reconnecting");
+    pushConnection("live");
+    pushEvent({ topic: "settings.changed" });
+    await vi.waitFor(() => expect(calls(settings)).toBe(3));
+    answer(settingsSnapshot());
+
+    await vi.waitFor(() => expect(target.querySelector(".qg-stale")).toBeNull());
+  });
+
+  it("holds Retry busy until the reads settle, then says the dashboard is fresh", async () => {
+    let answer: (value: unknown) => void = () => {};
+    const health = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("no answer"))
+      .mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            answer = resolve;
+          }),
+      );
+    const resetTransport = vi.fn();
+    const client = fakeClient({ health });
+    const target = mount(client, { resetTransport });
+    await vi.waitFor(() => expect(target.querySelector(".qg-stale__retry")).not.toBeNull());
+    const retry = () => target.querySelector<HTMLButtonElement>(".qg-stale__retry");
+
+    retry()?.click();
+
+    expect(resetTransport).toHaveBeenCalledOnce();
+    expect(retry()?.textContent).toBe("Refreshing…");
+    expect(retry()?.disabled).toBe(true);
+    expect(retry()?.getAttribute("aria-busy")).toBe("true");
+    expect(refreshButton(target)?.disabled).toBe(true);
+    await vi.waitFor(() => expect(calls(health)).toBe(2));
+    // A second click cannot start a second run.
+    refreshButton(target)?.click();
+    retry()?.click();
+    expect(resetTransport).toHaveBeenCalledOnce();
+
+    answer({ contractVersion: DASHBOARD_CONTRACT_VERSION, version: "1.5.0", build: "abc1234" });
+    await vi.waitFor(() => expect(target.textContent).toContain("Dashboard refreshed."));
+    expect(target.querySelector(".qg-stale")).toBeNull();
+    expect(refreshButton(target)?.disabled).toBe(false);
+  });
+
+  it("names what failed when a refresh fails, and can be run again", async () => {
+    const settings = vi
+      .fn()
+      .mockResolvedValueOnce(settingsSnapshot())
+      .mockRejectedValue(new Error("settings read failed"));
+    const client = fakeClient({ settings });
+    const target = mount(client);
+    await vi.waitFor(() => expect(calls(client.quota)).toBeGreaterThan(0));
+    // Nothing is stale, and Refresh is there anyway.
+    expect(target.querySelector(".qg-stale")).toBeNull();
+    const quotaBefore = calls(client.quota);
+
+    refreshButton(target)?.click();
+
+    await vi.waitFor(() =>
+      expect(target.querySelector('.qg-toast[role="alert"]')?.textContent).toContain(
+        "Refresh failed. Display settings: ",
+      ),
+    );
+    expect(calls(client.quota)).toBeGreaterThan(quotaBefore);
+    expect(client.quota).toHaveBeenLastCalledWith({ refresh: true });
+    expect(refreshButton(target)?.disabled).toBe(false);
+    expect(target.querySelector(".qg-stale__retry")?.textContent).toBe("Retry");
+  });
+
+  it("keeps the browser page without a Refresh button", () => {
+    const target = mount(fakeClient(), { embedded: false });
+    expect(refreshButton(target)).toBeNull();
+  });
+
+  describe("saving settings", () => {
+    const saveButton = (target: HTMLElement) =>
+      [...target.querySelectorAll<HTMLButtonElement>(".qg-savebar button")].at(-1);
+    const bar = (target: HTMLElement) =>
+      target.querySelector('.qg-savebar [role="alert"]')?.textContent;
+
+    /** A settings file a save can change, moved on or fail to read. */
+    function settingsFile() {
+      const file = { snapshot: settingsSnapshot(), readable: true };
+      const commit = (patch: Record<string, unknown>) => {
+        const next = `revision-${Number(file.snapshot.revision.split("-")[1]) + 1}`;
+        file.snapshot = settingsSnapshot({
+          revision: next,
+          values: { ...file.snapshot.values, ...patch } as SettingsSnapshot["values"],
+        });
+        return { revision: next, applied: patch, warnings: [] };
+      };
+      const settings = vi.fn(async () => {
+        if (!file.readable) throw new Error("unreadable");
+        return file.snapshot;
+      });
+      return { file, commit, settings };
+    }
+
+    async function openAndEdit(overrides: Record<string, unknown>) {
+      const target = mount(fakeClient(overrides), { path: "/settings" });
+      await vi.waitFor(() => expect(target.querySelector(".qg-settings")).not.toBeNull());
+      target.querySelector<HTMLInputElement>('.qg-settings input[type="checkbox"]')?.click();
+      await vi.waitFor(() => expect(target.textContent).toContain("1 unsaved change(s)"));
+      return target;
+    }
+
+    it("reads Saving while a save runs", async () => {
+      const { settings } = settingsFile();
+      const target = await openAndEdit({
+        settings,
+        saveSettings: vi.fn(() => new Promise(() => {})),
+      });
+      saveButton(target)?.click();
+      expect(saveButton(target)?.textContent).toBe("Saving…");
+      expect(saveButton(target)?.disabled).toBe(true);
+    });
+
+    it("treats a lost reply whose edits reached the file as saved", async () => {
+      const { commit, settings } = settingsFile();
+      const saveSettings = vi.fn(async ({ patch }: { patch: Record<string, unknown> }) => {
+        commit(patch);
+        throw new Error("reply lost");
+      });
+      const target = await openAndEdit({ settings, saveSettings });
+
+      saveButton(target)?.click();
+
+      await vi.waitFor(() => expect(target.textContent).toContain("Global settings saved."));
+      expect(target.textContent).toContain("No unsaved changes.");
+      expect(saveSettings).toHaveBeenCalledOnce();
+      expect(bar(target)).toBeUndefined();
+    });
+
+    it("resends once when nothing changed on disk, then keeps the edits and the error", async () => {
+      const { settings } = settingsFile();
+      const saveSettings = vi.fn(async () => {
+        throw new Error("no answer");
+      });
+      const target = await openAndEdit({ settings, saveSettings });
+
+      saveButton(target)?.click();
+
+      await vi.waitFor(() => expect(bar(target)).toContain("OpenCode did not return"));
+      expect(saveSettings).toHaveBeenCalledTimes(2);
+      expect(target.textContent).toContain("1 unsaved change(s)");
+      // The next edit clears the message.
+      target.querySelector<HTMLInputElement>('.qg-settings input[type="checkbox"]')?.click();
+      await vi.waitFor(() => expect(bar(target)).toBeUndefined());
+    });
+
+    it("gets the fresh revision first after a conflict whose re-read failed", async () => {
+      const { file, commit, settings } = settingsFile();
+      const saveSettings = vi.fn(
+        async (input: { patch: Record<string, unknown>; expectedRevision: string }) => {
+          if (input.expectedRevision !== file.snapshot.revision) {
+            throw new DashboardError("config-changed", 409, "changed");
+          }
+          return commit(input.patch);
+        },
+      );
+      const target = await openAndEdit({ settings, saveSettings });
+      commit({ minIntervalMs: 1000 });
+      file.readable = false;
+
+      saveButton(target)?.click();
+      await vi.waitFor(() => expect(bar(target)).toContain("latest file could not be read"));
+      expect(saveSettings).toHaveBeenCalledTimes(1);
+
+      // Still unreadable: the old revision is not sent again.
+      saveButton(target)?.click();
+      await vi.waitFor(() => expect(saveButton(target)?.textContent).toBe("Save"));
+      expect(saveSettings).toHaveBeenCalledTimes(1);
+
+      // Readable again, and really changed: review first, then Save.
+      file.readable = true;
+      saveButton(target)?.click();
+      await vi.waitFor(() => expect(bar(target)).toContain("review them"));
+      expect(saveSettings).toHaveBeenCalledTimes(1);
+
+      saveButton(target)?.click();
+      await vi.waitFor(() => expect(target.textContent).toContain("No unsaved changes."));
+      expect(saveSettings).toHaveBeenLastCalledWith(
+        expect.objectContaining({ expectedRevision: "revision-2" }),
+      );
+    });
   });
 });

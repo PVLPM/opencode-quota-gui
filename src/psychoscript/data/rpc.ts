@@ -21,6 +21,7 @@
  * reads again.
  */
 import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
+import { EMBED_HEAVY_METHODS, EMBED_PROMPT_METHODS } from "../../contracts/embed-read.js";
 import { decodeRpcOutput } from "../../contracts/rpc-response.js";
 
 /** Every method the dashboard RPC definition registers. */
@@ -56,22 +57,9 @@ export type ViewScope = "quota" | "analytics";
  * ordinary RPC deadline often enough that the client asks for its own, and the
  * relay runs only a couple of them at once (see `../embed/relay.ts`).
  */
-export const HEAVY_READS: readonly DataReadMethod[] = ["usage", "usageActivity", "home", "groups"];
+export const HEAVY_READS: readonly DataReadMethod[] = EMBED_HEAVY_METHODS;
 const HEAVY_READ_TIMEOUT_SECONDS = 180;
 
-/**
- * The calls a person waits on with nothing else to look at: a lost answer must
- * fail soon enough to be retried. The rest take the host's default.
- */
-const PROMPT_METHODS: readonly DataReadMethod[] = [
-  "settings",
-  "health",
-  "saveSettings",
-  "saveVisibility",
-  "importApply",
-  "openSettingsFile",
-  "deleteImportedHistory",
-];
 const PROMPT_TIMEOUT_SECONDS = 15;
 
 export type ReadFailureKind =
@@ -166,7 +154,7 @@ export function requestOptions(
 ): { directory?: string; timeout?: number } | undefined {
   const timeout = HEAVY_READS.includes(method)
     ? HEAVY_READ_TIMEOUT_SECONDS
-    : PROMPT_METHODS.includes(method)
+    : (EMBED_PROMPT_METHODS as readonly DataReadMethod[]).includes(method)
       ? PROMPT_TIMEOUT_SECONDS
       : undefined;
   const directory = options?.directory;

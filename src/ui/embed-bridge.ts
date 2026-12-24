@@ -9,6 +9,11 @@ import {
   type EmbedBridgeMessage,
   type EmbedBridgeRequest,
 } from "../contracts/embed-bridge-protocol";
+import {
+  EMBED_HEAVY_METHODS,
+  EMBED_PROMPT_METHODS,
+  EMBED_WRITE_METHODS,
+} from "../contracts/embed-read";
 import { type ActiveViewScope, DashboardError } from "./dashboard-client";
 import { deliverNavigate } from "./embed/navigation";
 
@@ -437,10 +442,41 @@ function bridgeFailure(code: DashboardErrorCode): DashboardError {
   return new DashboardError(code, DASHBOARD_ERROR_STATUS[code], DASHBOARD_ERROR_MESSAGES[code]);
 }
 
+/**
+ * The page's own deadlines, each a little past the window's host timeout
+ * (`src/psychoscript/data/rpc.ts`): 15 s calls, other reads on the host's
+ * default, and heavy reads, which may wait for two others before their 180 s.
+ */
+const PROMPT_DEADLINE_MS = 20_000;
+const LIGHT_DEADLINE_MS = 75_000;
+const HEAVY_DEADLINE_MS = 390_000;
+
+function deadlineFor(method: string): number {
+  if (EMBED_PROMPT_METHODS.some((name) => name === method)) return PROMPT_DEADLINE_MS;
+  if (EMBED_HEAVY_METHODS.some((name) => name === method)) return HEAVY_DEADLINE_MS;
+  return LIGHT_DEADLINE_MS;
+}
+
+/** A retryable failure the page raises itself, with its own sentence. */
+function pageFailure(message: string): DashboardError {
+  return new DashboardError("internal", DASHBOARD_ERROR_STATUS.internal, message);
+}
+
+/** One request the page has not had an answer to. */
+interface Waiter {
+  resolve(response: Response): void;
+  reject(error: unknown): void;
+  /** A write is never dropped by a reset. */
+  readonly write: boolean;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 /** What `embed-main.tsx` hands the client. */
 export interface EmbedTransport {
   readonly fetchImpl: typeof fetch;
   readonly eventSourceFactory: (url: string) => EventSource;
+  /** Rejects every read that is out or queued, so it can be asked again. */
+  reset(): void;
   /** Drops every pending request and closes the page's stream. */
   dispose(): void;
 }
@@ -511,16 +547,12 @@ async function unpackPacked(data: string): Promise<unknown> {
  *
  * Requests are correlated by an id the page mints; the answers may arrive in any
  * order, and the one for an unknown id is dropped rather than delivered to
- * another caller. No timer is involved: an answer that never comes leaves its
- * caller pending, exactly as a `fetch` to a server that stopped answering does —
- * but a request that can never be sent at all is refused at once with the
- * dashboard's own error instead.
+ * another caller. Every request has a deadline (`deadlineFor`): an answer that
+ * never comes rejects its caller and frees its slot, and one that arrives later
+ * is dropped. A request that can never be sent at all is refused at once.
  */
 export function createEmbedTransport(): EmbedTransport {
-  const pending = new Map<
-    string,
-    { resolve(response: Response): void; reject(error: unknown): void }
-  >();
+  const pending = new Map<string, Waiter>();
   const chunks = new Map<string, Buffered>();
   /**
    * Answers whose packed body is still inflating.
@@ -540,16 +572,22 @@ export function createEmbedTransport(): EmbedTransport {
    * Releasing the slot is what lets the next queued request go, so every path
    * that settles or refuses a request ends here.
    */
-  function finish(
-    id: string,
-  ): { resolve(response: Response): void; reject(error: unknown): void } | undefined {
+  function finish(id: string): Waiter | undefined {
     const waiter = pending.get(id);
+    clearTimeout(waiter?.timer);
     pending.delete(id);
     chunks.delete(id);
     postedBytes -= posted.get(id) ?? 0;
     posted.delete(id);
     release();
     return waiter;
+  }
+
+  /** Gives up on one request, whether it was posted or still queued. */
+  function abandon(id: string, error: unknown): void {
+    const queued = waiting.findIndex((next) => next.message.id === id);
+    if (queued >= 0) waiting.splice(queued, 1);
+    finish(id)?.reject(error);
   }
 
   /** Refuses one request whose answer cannot be reconstructed. */
@@ -739,7 +777,16 @@ export function createEmbedTransport(): EmbedTransport {
       sequence += 1;
       const id = `embed-${sequence}`;
       const answer = new Promise<Response>((resolve, reject) => {
-        pending.set(id, { resolve, reject });
+        const waiter: Waiter = {
+          resolve,
+          reject,
+          write: EMBED_WRITE_METHODS.some((name) => name === call.method),
+        };
+        waiter.timer = setTimeout(
+          () => abandon(id, pageFailure("OpenCode did not answer in time. Retry.")),
+          deadlineFor(call.method),
+        );
+        pending.set(id, waiter);
       });
       postRequest(
         {
@@ -751,6 +798,7 @@ export function createEmbedTransport(): EmbedTransport {
         },
         (error) => {
           const waiter = pending.get(id);
+          clearTimeout(waiter?.timer);
           pending.delete(id);
           postedBytes -= posted.get(id) ?? 0;
           posted.delete(id);
@@ -776,9 +824,21 @@ export function createEmbedTransport(): EmbedTransport {
       return stream as unknown as EventSource;
     },
 
+    reset() {
+      const reads = [...pending].flatMap(([id, waiter]) => (waiter.write ? [] : [id]));
+      // Out of the queue first, so a freed slot never posts one of them.
+      for (let index = waiting.length - 1; index >= 0; index -= 1) {
+        if (reads.includes(waiting[index]?.message.id ?? "")) waiting.splice(index, 1);
+      }
+      // Before any slot is freed: the window drops its queue ahead of new reads.
+      send({ protocol: EMBED_BRIDGE_PROTOCOL, kind: "reset" });
+      for (const id of reads) abandon(id, pageFailure("This request was replaced by a refresh."));
+    },
+
     dispose() {
       window.removeEventListener("opencode:message", listener);
       for (const waiter of pending.values()) {
+        clearTimeout(waiter.timer);
         waiter.reject(new TypeError("The dashboard bridge was closed"));
       }
       pending.clear();

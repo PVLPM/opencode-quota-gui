@@ -1082,6 +1082,8 @@ export function AnalyticsViews(props: AnalyticsViewsProps): JSX.Element {
 export interface SettingsRouteProps {
   client: DashboardDataSource;
   query: Query<SettingsSnapshot>;
+  /** The shell's settings read, so an editor reload anchors freshness too. */
+  onReload?: () => Promise<boolean>;
   catalog: VisibilityCatalog;
   temporal?: QuotaSnapshot["temporal"];
   toaster: Toaster;
@@ -1142,9 +1144,7 @@ export function SettingsRoute(props: SettingsRouteProps): JSX.Element {
             webDashboardToggle={props.webDashboardToggle}
             nativeQuotaAlerts={props.nativeQuotaAlerts}
             aboutAction={props.aboutAction}
-            onReload={async () => {
-              await props.query.run();
-            }}
+            onReload={() => (props.onReload ?? props.query.run)()}
           />
         )}
       </Show>
