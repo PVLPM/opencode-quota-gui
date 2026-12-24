@@ -23,6 +23,7 @@ const FRESH: EmbedPanelStatus = {
   routeStale: false,
   quotaFailed: false,
   healthFailed: false,
+  analyticsUpdating: false,
 };
 
 describe("the embedded panel's status label", () => {
@@ -59,6 +60,10 @@ describe("the embedded panel's status label", () => {
     expect(embedStaleLabel({ ...FRESH, routeStale: true })).toBe("Data may be stale");
     expect(embedStaleLabel({ ...FRESH, quotaFailed: true })).toBe("Data may be stale");
     expect(embedStaleLabel({ ...FRESH, healthFailed: true })).toBe("Data may be stale");
+    const aged = { ...FRESH, routeStale: true, analyticsUpdating: true };
+    expect(embedStaleLabel(aged)).toBe("Updating analytics…");
+    expect(embedStaleLabel({ ...aged, quotaFailed: true })).toBe("Data may be stale");
+    expect(embedStaleLabel({ ...aged, connection: "reconnecting" })).toBe("Reconnecting…");
   });
 });
 

@@ -1,5 +1,6 @@
 import type { JSX } from "solid-js";
 import {
+  batch,
   createEffect,
   createMemo,
   createSignal,
@@ -21,6 +22,7 @@ import {
 import { isRangeKey, RANGE_KEYS, type RangeKey } from "../contracts/ranges";
 import { isUsageRangeKey, USAGE_RANGE_KEYS, type UsageRangeKey } from "../contracts/usage";
 import { createAnalyticsPresentationStore } from "./analytics-cache";
+import { createAnalyticsSync } from "./analytics-sync";
 import { AnalyticsTabs, QuotaUsageTabs } from "./components/analytics-tabs";
 import { BuildMismatchStatus } from "./components/build-info";
 import { AnalyticsIcon, QuotaIcon, RefreshIcon } from "./components/icons";
@@ -30,7 +32,7 @@ import { TemporalStatusStrip } from "./components/temporal-status";
 import { createToaster, ToastRegion } from "./components/toast";
 import type { ActiveViewScope, ConnectionState, DashboardClient } from "./dashboard-client";
 import { onNavigate as onHostNavigate, takePendingNavigate } from "./embed/navigation";
-import { embedStaleLabel } from "./embed/panel-state";
+import { ANALYTICS_UPDATING_LABEL, embedStaleLabel } from "./embed/panel-state";
 import {
   copySettingsDiagnostics,
   settingsDiagnosticsWithServerFacts,
@@ -176,6 +178,13 @@ export function App(props: {
     if (snapshot) setHomeSnapshot(snapshot);
   });
   const [routeStale, setRouteStale] = createSignal(false);
+  const [routeSyncable, setRouteSyncable] = createSignal(false);
+  const reportStale = (stale: boolean, syncable = false): void => {
+    batch(() => {
+      setRouteStale(stale);
+      setRouteSyncable(syncable);
+    });
+  };
   /** Bumped on every reconnection: it refetches each route and anchors staleness. */
   const [reconnectEpoch, setReconnectEpoch] = createSignal(0);
   const [settingsFreshEpoch, setSettingsFreshEpoch] = createSignal(0);
@@ -351,6 +360,11 @@ export function App(props: {
         routeStale: route().name !== "settings" && routeStale(),
         quotaFailed: quotaQuery.error() !== undefined,
         healthFailed: healthError() !== undefined,
+        analyticsUpdating:
+          analyticsSync !== undefined &&
+          analyticsTab() !== undefined &&
+          routeSyncable() &&
+          !analyticsSync.spent(),
       });
     }
     if (
@@ -396,12 +410,34 @@ export function App(props: {
   const [heldStale, setHeldStale] = createSignal<string>();
   const shownStale = (): string | undefined => (refreshing() ? heldStale() : staleLabel());
 
+  // The embed only: the browser dashboard has no forced sync to ask for.
+  const askAnalyticsRefresh = props.embedded
+    ? props.client.analyticsRefresh?.bind(props.client)
+    : undefined;
+  const analyticsSync =
+    askAnalyticsRefresh &&
+    createAnalyticsSync({
+      ask: askAnalyticsRefresh,
+      reload: () => setReloadToken((token) => token + 1),
+      stale: routeStale,
+      automatic: () =>
+        analyticsTab() !== undefined && connection() === "live" && routeSyncable() && !refreshing(),
+      range,
+    });
+  createEffect(
+    on([() => formatPath(route(), range()), reconnectEpoch], () => analyticsSync?.reset(), {
+      defer: true,
+    }),
+  );
+  onCleanup(() => analyticsSync?.reset());
+
   /**
    * The panel's Retry and Refresh: everything still out is abandoned, then the
    * settings, health, a forced quota read and the active route are read again.
    *
    * Every route token is bumped, but only the mounted route reads on them
-   * (`native/panel-state.ts:280-305` at 74e8fcfd).
+   * (`native/panel-state.ts:280-305` at 74e8fcfd). On an analytics route the
+   * index is synced too, and the route reads once more when that has ended.
    */
   async function retryEmbedded(): Promise<void> {
     if (refreshing()) return;
@@ -424,19 +460,39 @@ export function App(props: {
       setQuotaReloadToken((token) => token + 1);
       setUsageReloadToken((token) => token + 1);
       setActivityReloadToken((token) => token + 1);
+      const synced = analyticsTab() === undefined ? undefined : analyticsSync?.run(range());
       const [settingsRead, healthRead, quotaRead] = await reads;
+      const analytics = await synced;
       const failures = [
         settingsRead ? "" : `Display settings: ${describeError(settingsQuery.error())}`,
         healthRead ? "" : `Server check: ${describeError(healthError())}`,
         quotaRead ? "" : `Quota: ${describeError(quotaQuery.error())}`,
       ].filter((failure) => failure !== "");
-      if (failures.length > 0) toaster.push("error", `Refresh failed. ${failures.join(" ")}`);
-      else if (quotaQuery.data()?.stale) {
+      const unrefreshed = analytics === "failed" ? "Analytics could not be refreshed." : "";
+      const updating = analytics === "running" ? "Analytics is still updating." : "";
+      const partial = quotaQuery.data()?.stale
+        ? "Some providers could not be refreshed. Their last known values are shown."
+        : "";
+      const sentences = (...parts: string[]) => parts.filter((part) => part !== "").join(" ");
+      if (failures.length > 0) {
+        toaster.push("error", sentences("Refresh failed.", ...failures, unrefreshed));
+      } else if (unrefreshed) {
         toaster.push(
-          "info",
-          "Some providers could not be refreshed. Their last known values are shown.",
+          "error",
+          sentences(unrefreshed, partial || "Settings and quotas were refreshed."),
         );
-      } else toaster.push("success", "Settings and quotas refreshed.");
+      } else if (partial) {
+        toaster.push("info", sentences(partial, updating));
+      } else if (updating) {
+        toaster.push("info", sentences("Settings and quotas refreshed.", updating));
+      } else {
+        toaster.push(
+          "success",
+          analytics === "done"
+            ? "Settings, quotas and analytics refreshed."
+            : "Settings and quotas refreshed.",
+        );
+      }
     } finally {
       setRefreshing(false);
     }
@@ -645,7 +701,9 @@ export function App(props: {
                     <span class="qg-stale" aria-live="polite">
                       {label()}
                     </span>
-                    <Show when={connection() !== "connecting"}>
+                    <Show
+                      when={connection() !== "connecting" && label() !== ANALYTICS_UPDATING_LABEL}
+                    >
                       <button
                         type="button"
                         class="qg-stale__retry"
@@ -810,7 +868,7 @@ export function App(props: {
                     hiddenCards={settingsQuery.data()?.visibility.hiddenCards ?? []}
                     hiddenRows={settingsQuery.data()?.visibility.hiddenRows ?? []}
                     onSnapshot={setHomeSnapshot}
-                    onStale={setRouteStale}
+                    onStale={reportStale}
                     onRetryShell={() => {
                       void readSettings();
                       setReloadToken((token) => token + 1);
@@ -832,7 +890,7 @@ export function App(props: {
                     quotaQuery={quotaQuery}
                     cards={homeSnapshot()?.providers.cards}
                     cardsStale={homeSnapshot()?.stale}
-                    onStale={setRouteStale}
+                    onStale={reportStale}
                   />
                 )}
               </Match>
@@ -845,7 +903,8 @@ export function App(props: {
                   range={range()}
                   reloadToken={reloadToken()}
                   reconnectEpoch={reconnectEpoch()}
-                  onStale={setRouteStale}
+                  onStale={reportStale}
+                  onRead={analyticsSync?.onRead}
                   onModelsDimensionChange={replaceModelsDimension}
                 />
               </Match>
