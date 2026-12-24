@@ -6,7 +6,8 @@ User-facing release notes for OpenCode Quota GUI.
 
 ### Improved
 
-- **Retry really refreshes.** Retry reconnects the panel, then reads settings and quotas again from the providers. It shows that it is working and then says what was refreshed, or what could not be. The panel header has a Refresh button that does the same.
+- **Retry really refreshes.** Retry reconnects the panel, then reads settings and quotas again from the providers. It shows that it is working and then says what was refreshed, or what could not be. The panel header has a Refresh button that does the same. On analytics pages both also sync your usage history now, stay busy until the page shows the result, and say so if analytics could not be refreshed. A very long sync is reported as still updating.
+- **Older analytics are no longer a warning.** While the panel is catching up it says "Updating analytics…" and clears this by itself. "Data may be stale" with Retry appears only when something did not work.
 - **The panel recovers by itself.** When OpenCode reloads its plugins, the panel waits until the plugin answers again and then refreshes.
 - **New logins show up sooner.** Adding or changing a provider login refreshes the quota cards while the dashboard is open.
 
