@@ -230,7 +230,7 @@ describe("native-first public documentation", () => {
     // carries it: the GUI is a Psychoscript folder, which no 2.2 host loads.
     const hero = readMarkdownSection(readme, "OpenCode Desktop");
     expect(hero).toContain("OpenCode Desktop 2.6.4");
-    expect(hero).toContain("**1.5.0**");
+    expect(hero).toContain("**1.5.1**");
 
     const settings = readMarkdownSection(readme, "Settings and privacy");
     expect(settings).toContain("~/.config/opencode/opencode-quota-gui/config.jsonc");
