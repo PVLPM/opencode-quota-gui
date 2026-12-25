@@ -254,11 +254,13 @@ it("keeps partial 429 account rows fresh and bounded across repeated dashboard p
     ["workspace-a", "balance", "zen-current-balance"],
     ["workspace-b", "balance", "zen-current-balance"],
     ["workspace-b", "budget", "zen-monthly-budget"],
+    // The failed optional workspace-a monthly route keeps its last-good budget row.
+    ["workspace-a", "budget", "zen-monthly-budget"],
     ["workspace-c", "balance", "zen-current-balance"],
     ["workspace-c", "budget", "zen-monthly-budget"],
   ]);
   expect(normalizedPolls[2]?.entries).toEqual(partialEntries);
-  expect(normalizedPolls.map((poll) => poll.entries.length)).toEqual([6, 5, 5]);
+  expect(normalizedPolls.map((poll) => poll.entries.length)).toEqual([6, 6, 6]);
 
   const visibleRows = (snapshot: typeof second, label: string) =>
     snapshot.providers.cards
@@ -274,6 +276,7 @@ it("keeps partial 429 account rows fresh and bounded across repeated dashboard p
   expect(second.stale).toBe(false);
   expect(visibleRows(second, "Workspace A")).toEqual([
     { resultType: "balance", kind: "quantity", quantity: "99.00" },
+    { resultType: "budget", kind: "percent", percentRemaining: 65 },
   ]);
   expect(visibleRows(second, "Workspace B")).toEqual([
     { resultType: "balance", kind: "quantity", quantity: "15.00" },

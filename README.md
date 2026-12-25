@@ -13,9 +13,9 @@ Quota, token usage, and analytics inside OpenCode Desktop. OpenCode Quota GUI ad
 
 ## OpenCode Desktop
 
-The GUI described on this page ships in **1.5.0**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Inference. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & Analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
+The GUI described on this page ships in **1.5.1**. In **Quota & Usage** you get the same dashboard as 1.4.0, drawn as an embedded page in the side panel: Quota, Usage, Analytics and Inference. The gear in that page opens the full settings view in a dialog, and OpenCode Settings has one **Quota & Analytics** row with an **Open settings** button that opens the same view. The session header carries a quota strip: one round token per provider, each opening the panel for that session.
 
-1.5.0 requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). Users on older Desktops stay on `opencode-quota-gui@1.4.0`. The range this package declares is `>=2.6.4 <3` for `@opencode/plugin`.
+1.5.1 requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22). Users on older Desktops stay on `opencode-quota-gui@1.4.0`. The range this package declares is `>=2.6.4 <3` for `@opencode/plugin`.
 
 The panel and the browser dashboard draw the same views from one shared answer, so a frame that is already reading never starts a second request: the quota cards, the Usage tab's account cards and their per-window plots, the Analytics and Inference rankings, and the drilldown that walks a project down to one session.
 
@@ -100,7 +100,7 @@ That adds this entry to your OpenCode configuration, keeping the other plugins t
 
 OpenCode installs the configured npm plugin itself; you do not need a separate `npm install`. If you prefer to edit the config manually, add the same `opencode-quota-gui` entry to the plural `plugins` array in `~/.config/opencode/opencode.json(c)` or a project `opencode.json(c)`.
 
-Then open **Quota & Usage** in OpenCode Desktop. The panel, the header strip and the composer pill ship in **1.5.0**, which requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22).
+Then open **Quota & Usage** in OpenCode Desktop. The panel, the header strip and the composer pill ship in **1.5.1**, which requires **OpenCode Desktop 2.6.4 or newer** (plugin contract 1.22).
 
 The browser dashboard default follows the OpenCode host version, and this package's own peer range starts at **2.6.4**, so on every host it supports, the dashboard is off by default and an explicit `dashboard.enabled` value is what turns it on. That value always wins. When it runs, it is served on `127.0.0.1` at `dashboard.port` (default `4144`). To pin the behavior either way, edit the canonical settings file and restart OpenCode:
 
@@ -115,7 +115,7 @@ The browser dashboard default follows the OpenCode host version, and this packag
 
 `true` forces web access on and `false` keeps it off. Then open <http://localhost:4144/quota>. The first page may show an empty dashboard until OpenCode has loaded the plugin and discovered a provider account. The path and platform overrides are in [Configuration](docs/readme/configuration.md#web-dashboard).
 
-Requirements: OpenCode `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`. The GUI is a Psychoscript plugin folder that OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load from this package, and it ships in **1.5.0**. This package does not support OpenCode 1 or OpenCode Desktop 2.5 and older; users on older Desktops stay on `opencode-quota-gui@1.4.0`. See [OpenCode version support](#opencode-version-support).
+Requirements: OpenCode `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`. The GUI is a Psychoscript plugin folder that OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load from this package, and it ships in **1.5.1**. This package does not support OpenCode 1 or OpenCode Desktop 2.5 and older; users on older Desktops stay on `opencode-quota-gui@1.4.0`. See [OpenCode version support](#opencode-version-support).
 
 ## Psychoscript panel
 
@@ -179,7 +179,7 @@ The routes are real URLs, so reload and browser back/forward work:
 - **Cost estimates are not bills.** The API-equivalent figure applies list prices to recorded tokens. It is not subscription spend, an invoice, or a reconciliation of what a provider charged; plan pricing, credits, discounts, taxes, and provider billing adjustments are not applied.
 - **`Free`, `Unpriced`, and unknown tokens are distinct.** `Free` appears only for a non-empty total whose every token has an explicit zero list price. Unpriced or unknown tokens are excluded from the estimate; a mixed total is marked `Partial estimate`, and a non-empty total with no priced tokens is `Unpriced`, never `Free` or `USD 0`. A model with a missing or unrecognized identity or price can make a total partial or unpriced.
 - **Coverage is local and provider-limited.** Analytics covers completed steps in the local OpenCode database; other machines, other clients, deleted sessions, and activity not recorded as completed steps are absent. Historical provider/model attribution depends on the raw identities OpenCode stored. Provider coverage and plan support vary: some APIs expose only balance, spend, budget, or status, and a card cannot invent quota that the provider does not return. Cursor's local-history billing-cycle estimate is not an official provider total. Alibaba Coding Plan uses quota reported by the Bailian CLI.
-- **Native and browser surfaces.** The panel, strip and pill require OpenCode Desktop 2.6.4+ (plugin contract 1.22) and ship in 1.5.0. The optional browser dashboard binds to `127.0.0.1`; it is not a hosted service, and the package has no TUI.
+- **Native and browser surfaces.** The panel, strip and pill require OpenCode Desktop 2.6.4+ (plugin contract 1.22) and ship in 1.5.1. The optional browser dashboard binds to `127.0.0.1`; it is not a hosted service, and the package has no TUI.
 
 ## Providers
 
@@ -324,9 +324,9 @@ Use the upstream project if you want its terminal surfaces. Use this project if 
 
 ## OpenCode version support
 
-OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load this package's `./gui-experimental` entry as a Psychoscript plugin folder: `plugin.toml` plus the CommonJS `init.js` the host runs itself. **1.5.0 is the release that carries that folder.**
+OpenCode Desktop 2.6.4 and newer (plugin contract 1.22) load this package's `./gui-experimental` entry as a Psychoscript plugin folder: `plugin.toml` plus the CommonJS `init.js` the host runs itself. **1.5.1 is the release that carries that folder.**
 
-OpenCode Desktop 2.5 and older do not load this folder, so 1.5.0 does not appear there. Users on those Desktops stay on `opencode-quota-gui@1.4.0`. The ranges this package declares are `@opencode/plugin` `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`.
+OpenCode Desktop 2.5 and older do not load this folder, so 1.5.1 does not appear there. Users on those Desktops stay on `opencode-quota-gui@1.4.0`. The ranges this package declares are `@opencode/plugin` `>=2.6.4 <3` and Node.js `22.13+` or `23.4+`.
 
 ## Support
 

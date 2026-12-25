@@ -164,8 +164,22 @@ export interface EmbedBridgeReady {
   readonly kind: "ready";
 }
 
+/**
+ * The page gave up on every read it had out: the window half drops the heavy
+ * reads still waiting for their turn. Running ones are left to finish. A window
+ * half that does not know the kind ignores it, so the version stays.
+ */
+export interface EmbedBridgeReset {
+  readonly protocol: typeof EMBED_BRIDGE_PROTOCOL;
+  readonly kind: "reset";
+}
+
 /** Everything the page posts into the window half. */
-export type EmbedBridgeInbound = EmbedBridgeRequest | EmbedBridgeReady | EmbedBridgeCopy;
+export type EmbedBridgeInbound =
+  | EmbedBridgeRequest
+  | EmbedBridgeReady
+  | EmbedBridgeCopy
+  | EmbedBridgeReset;
 
 /** Everything the window half posts into the page. */
 export type EmbedBridgeMessage =

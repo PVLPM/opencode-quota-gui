@@ -19,13 +19,26 @@ export interface EmbedPanelStatus {
   readonly routeStale: boolean;
   readonly quotaFailed: boolean;
   readonly healthFailed: boolean;
+  /** The route's payload is stale only because the index is still being synced. */
+  readonly analyticsUpdating: boolean;
 }
+
+/** Routine ageing: nothing failed, so the header offers no Retry with it. */
+export const ANALYTICS_UPDATING_LABEL = "Updating analytics…";
 
 export function embedStaleLabel(status: EmbedPanelStatus): string | undefined {
   if (status.connection === "connecting") return "Connecting…";
   if (status.connection === "reconnecting") return "Reconnecting…";
   if (status.settingsStale) {
     return status.settingsLoaded ? "Display settings may be stale" : "Display settings unavailable";
+  }
+  if (
+    status.connection === "live" &&
+    status.analyticsUpdating &&
+    !status.quotaFailed &&
+    !status.healthFailed
+  ) {
+    return ANALYTICS_UPDATING_LABEL;
   }
   if (
     status.connection !== "live" ||

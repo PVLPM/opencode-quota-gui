@@ -15,6 +15,7 @@ import {
 } from "./contracts/cache-observer.js";
 import {
   type AnalyticsGroupQuery,
+  type AnalyticsRefreshInput,
   DASHBOARD_CONTRACT_VERSION,
   DASHBOARD_RPC_ID,
   type DashboardEventTopic,
@@ -23,6 +24,7 @@ import {
 } from "./contracts/dashboard.js";
 import {
   isAnalyticsGroupSnapshot,
+  isAnalyticsRefreshStatus,
   isDashboardHealth,
   isDashboardServerFacts,
   isDeleteImportedHistoryResult,
@@ -515,6 +517,23 @@ export const DashboardRpc = {
     session: {
       input: SESSION_ID_INPUT,
       output: output(isSessionSnapshot),
+      errors: DASHBOARD_RPC_ERRORS,
+    },
+    /**
+     * Starts or joins the server's one forced analytics sync, or reports how it
+     * stands; it never waits for the sync. Additive: the browser never calls it.
+     */
+    analyticsRefresh: {
+      input: schema<AnalyticsRefreshInput>((value) => {
+        if (!isObject(value) || !hasOnlyKeys(value, ["range", "manual"])) {
+          return "input must contain only range and manual";
+        }
+        if (value.manual !== undefined && typeof value.manual !== "boolean") {
+          return "manual must be boolean";
+        }
+        return value.range === undefined ? null : checkRange(value);
+      }),
+      output: output(isAnalyticsRefreshStatus),
       errors: DASHBOARD_RPC_ERRORS,
     },
     /**

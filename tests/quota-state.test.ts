@@ -441,6 +441,340 @@ describe("quota-state shared cache", () => {
     expect(failed.entries).toEqual([]);
   });
 
+  it("does not retain previous rows or saved resets when a credentials failure carries a retry deadline", async () => {
+    const {
+      __resetQuotaStateForTests,
+      fetchQuotaProviderResult,
+      buildQuotaProviderStateCacheKey,
+      getQuotaProviderStateCacheFilePath,
+    } = await import("../src/lib/quota-state.js");
+    __resetQuotaStateForTests();
+    const windowRow = {
+      accounting: { ...TEST_ACCOUNTING, sourceId: "acct-a" },
+      name: "Claude 5h",
+      percentRemaining: 70,
+    };
+    const resets = {
+      kind: "value" as const,
+      accounting: { ...TEST_ACCOUNTING, resultType: "status" as const },
+      name: "Claude Agent Resets",
+      group: "Claude Agent",
+      label: "Resets:",
+      rowKey: "claude-agent:resets",
+      value: "1 available",
+      bankedResets: {
+        availableCount: 1,
+        credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+      },
+    };
+    const provider = {
+      id: "credentials-retry-deadline-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({ attempted: true, entries: [windowRow, resets], errors: [] })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "HTTP 401",
+              failureCategory: "credentials",
+              retryable: true,
+              retryAtMs: Date.now() + 10_000,
+            },
+          ],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    const path = getQuotaProviderStateCacheFilePath(
+      provider.id,
+      buildQuotaProviderStateCacheKey(provider.id, ctx),
+    );
+    await access(path);
+
+    const rejected = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(rejected.entries).toEqual([]);
+    expect(rejected.errors).toEqual([
+      expect.objectContaining({ failureCategory: "credentials", retryAtMs: expect.any(Number) }),
+    ]);
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retains only the non-credential account across a mixed credentials and retryable failure and removes persisted cache", async () => {
+    const {
+      __resetQuotaStateForTests,
+      fetchQuotaProviderResult,
+      buildQuotaProviderStateCacheKey,
+      getQuotaProviderStateCacheFilePath,
+    } = await import("../src/lib/quota-state.js");
+    __resetQuotaStateForTests();
+    const row = (sourceId: string, name: string, percentRemaining: number) => ({
+      accounting: { ...TEST_ACCOUNTING, sourceId },
+      name,
+      percentRemaining,
+    });
+    const oldA = row("acct-a", "A old", 70);
+    const oldB = row("acct-b", "B old", 40);
+    const provider = {
+      id: "mixed-credentials-retention-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({ attempted: true, entries: [oldA, oldB], errors: [] })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [],
+          errors: [
+            {
+              label: "Account A",
+              message: "HTTP 401",
+              sourceId: "acct-a",
+              failureCategory: "credentials",
+            },
+            {
+              label: "Account B",
+              message: "HTTP 429",
+              sourceId: "acct-b",
+              failureCategory: "provider_api",
+              retryable: true,
+              retryAtMs: Date.now() + 10_000,
+            },
+          ],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    const path = getQuotaProviderStateCacheFilePath(
+      provider.id,
+      buildQuotaProviderStateCacheKey(provider.id, ctx),
+    );
+    await access(path);
+
+    const partial = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(partial.entries).toEqual([oldB]);
+    expect(partial.errors).toEqual([
+      expect.objectContaining({ sourceId: "acct-a", failureCategory: "credentials" }),
+      expect.objectContaining({ sourceId: "acct-b", failureCategory: "provider_api" }),
+    ]);
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retains nothing when a provider-wide credentials failure accompanies a retryable failure", async () => {
+    const {
+      __resetQuotaStateForTests,
+      fetchQuotaProviderResult,
+      buildQuotaProviderStateCacheKey,
+      getQuotaProviderStateCacheFilePath,
+    } = await import("../src/lib/quota-state.js");
+    __resetQuotaStateForTests();
+    const oldRows = [
+      {
+        accounting: { ...TEST_ACCOUNTING, sourceId: "acct-a" },
+        name: "A old",
+        percentRemaining: 70,
+      },
+      {
+        accounting: { ...TEST_ACCOUNTING, sourceId: "acct-b" },
+        name: "B old",
+        percentRemaining: 40,
+      },
+    ];
+    const provider = {
+      id: "provider-wide-credentials-retention-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({ attempted: true, entries: oldRows, errors: [] })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [],
+          errors: [
+            {
+              label: "Provider",
+              message: "HTTP 401",
+              failureCategory: "credentials",
+            },
+            {
+              label: "Provider",
+              message: "HTTP 429",
+              failureCategory: "provider_api",
+              retryable: true,
+              retryAtMs: Date.now() + 10_000,
+            },
+          ],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    const path = getQuotaProviderStateCacheFilePath(
+      provider.id,
+      buildQuotaProviderStateCacheKey(provider.id, ctx),
+    );
+    await access(path);
+
+    const rejected = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(rejected.entries).toEqual([]);
+    expect(rejected.errors).toHaveLength(2);
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("retains persisted rows and plan metadata through a local Claude Agent probe failure", async () => {
+    const { __resetQuotaStateForTests, fetchQuotaProviderResult } = await import(
+      "../src/lib/quota-state.js"
+    );
+    __resetQuotaStateForTests();
+    const accounts = [{ sourceId: "acct-a", label: "Account A" }];
+    const lastGood = {
+      accounting: { ...TEST_ACCOUNTING, sourceId: "acct-a" },
+      name: "Claude 5h",
+      percentRemaining: 58,
+    };
+    const provider = {
+      id: "local-failure-retention-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({
+          attempted: true,
+          accounts,
+          planLabel: "Max",
+          entries: [lastGood],
+          errors: [],
+        })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [],
+          errors: [
+            {
+              label: "Claude Agent",
+              message: "Claude CLI probe failed.",
+              failureCategory: "local",
+            },
+          ],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    // A restart leaves only the persisted measurement available to retain.
+    __resetQuotaStateForTests();
+
+    const failed = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(failed.entries).toEqual([lastGood]);
+    expect(failed.accounts).toEqual(accounts);
+    expect(failed.planLabel).toBe("Max");
+    expect(failed.errors).toEqual([expect.objectContaining({ failureCategory: "local" })]);
+  });
+
+  it.each([
+    ["signed out", "Claude is not authenticated. Run `claude auth login` and try again."],
+    [
+      "non-subscription",
+      "Claude CLI is signed in with a non-subscription method. Use a claude.ai subscription login.",
+    ],
+  ])("does not retain last-good rows through a %s failure", async (_name, message) => {
+    const {
+      __resetQuotaStateForTests,
+      fetchQuotaProviderResult,
+      buildQuotaProviderStateCacheKey,
+      getQuotaProviderStateCacheFilePath,
+    } = await import("../src/lib/quota-state.js");
+    __resetQuotaStateForTests();
+    const lastGood = {
+      accounting: TEST_ACCOUNTING,
+      name: "Claude 5h",
+      percentRemaining: 58,
+    };
+    const provider = {
+      id: `unclassified-${_name.replace(/\s+/gu, "-")}-retention-test`,
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({ attempted: true, entries: [lastGood], errors: [] })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [],
+          errors: [{ label: "Claude Agent", message }],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    const path = getQuotaProviderStateCacheFilePath(
+      provider.id,
+      buildQuotaProviderStateCacheKey(provider.id, ctx),
+    );
+    await access(path);
+
+    const failed = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(failed.entries).toEqual([]);
+    expect(failed.errors).toEqual([expect.objectContaining({ message })]);
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
+  it("preserves previous non-entry metadata on a failed snapshot that still carries entries", async () => {
+    const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+      await import("../src/lib/quota-state.js");
+    __resetQuotaStateForTests();
+    const accounts = [{ sourceId: "acct-a", label: "Account A" }];
+    const presentation = { classicStrategy: "preserve" as const };
+    const rawDetails = [{ key: "raw_key", value: "raw value" }];
+    const entry = {
+      accounting: { ...TEST_ACCOUNTING, sourceId: "acct-a" },
+      name: "Claude 5h",
+      percentRemaining: 60,
+    };
+    const failure = {
+      label: "Claude Agent",
+      message: "temporary provider failure",
+      failureCategory: "provider_api" as const,
+    };
+    const provider = {
+      id: "snapshot-failed-metadata-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({
+          attempted: true,
+          accounts,
+          planLabel: "Max",
+          presentation,
+          rawDetails,
+          entries: [entry],
+          errors: [],
+        })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [{ ...entry, percentRemaining: 55 }],
+          errors: [failure],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    const failed = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(failed.entries).toMatchObject([{ name: "Claude 5h", percentRemaining: 55 }]);
+    expect(failed.accounts).toEqual(accounts);
+    expect(failed.planLabel).toBe("Max");
+    expect(failed.presentation).toEqual(presentation);
+    expect(failed.rawDetails).toEqual(rawDetails);
+    expect(failed.errors).toEqual([failure]);
+    const cached = await readCachedProviderResult({ provider, ctx, ttlMs: 60_000 });
+    expect(cached).toMatchObject({ hit: true });
+    if (cached.hit) {
+      expect(cached.result.accounts).toEqual(accounts);
+      expect(cached.result.planLabel).toBe("Max");
+      expect(cached.result.entries).toMatchObject([{ percentRemaining: 55 }]);
+    }
+  });
+
   describe("Claude Agent saved resets", () => {
     const windowRow = { accounting: TEST_ACCOUNTING, name: "Claude 5h", percentRemaining: 58 };
     const resetsRow = (credits: { expiresAtIso?: string | null }[]) => ({
@@ -496,7 +830,7 @@ describe("quota-state shared cache", () => {
         "measured",
       );
 
-    it("never retains a previous reset row across a rate-limited refresh", async () => {
+    it("retains the previous reset row across a rate-limited refresh", async () => {
       const { fetchQuotaProviderResult } = await import("../src/lib/quota-state.js");
       const provider = {
         id: "claude-agent",
@@ -513,7 +847,132 @@ describe("quota-state shared cache", () => {
       const ctx = createTestContext();
       await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
       const result = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
-      expect(result.entries).toEqual([windowRow]);
+      expect(result.entries).toEqual([windowRow, resetsRow([{}])]);
+    });
+
+    it("drops expired credits from the retained reset row across a rate-limited refresh", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult } = await import(
+          "../src/lib/quota-state.js"
+        );
+        __resetQuotaStateForTests();
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "account-neutral" },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([{ expiresAtIso: "2026-11-16T12:30:00.000Z" }, {}])],
+              errors: [],
+            })
+            .mockResolvedValue(rateLimited),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+        vi.setSystemTime(Date.parse("2026-11-16T13:00:00Z"));
+        const result = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+        expect(result.entries).toEqual([windowRow, resetsRow([{}])]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    const failedRead = (state: QuotaStateModule, entries: unknown[]) =>
+      state.markClaudeAgentSavedResetsRead(
+        { attempted: true, entries, errors: [] } as unknown as QuotaProviderResult,
+        "failed",
+      );
+    const rejectedRead = (state: QuotaStateModule, entries: unknown[]) =>
+      state.markClaudeAgentSavedResetsRead(
+        { attempted: true, entries, errors: [] } as unknown as QuotaProviderResult,
+        "rejected",
+      );
+
+    it("carries a reset row across a restart when the next read failed", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+          state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-j";
+        const credit = { expiresAtIso: "2026-11-17T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            // The optional read failed without an inventory of its own.
+            .mockResolvedValue(failedRead(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.entries).toEqual([windowRow, resetsRow([credit])]);
+        expect(await persistedResets(key)).toEqual([resetsRow([credit])]);
+
+        __resetQuotaStateForTests();
+        const later = await readCachedProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(later.hit).toBe(true);
+        if (later.hit) expect(later.result.entries).toEqual([windowRow, resetsRow([credit])]);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("never carries a reset row when the read was rejected as credentials", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
+        const state = await import("../src/lib/quota-state.js");
+        const { __resetQuotaStateForTests, fetchQuotaProviderResult, readCachedProviderResult } =
+          state;
+        __resetQuotaStateForTests();
+        const identity = "opaque-claude-login-k";
+        // A credit with no expiry never lapses on its own: only the outcome can remove it.
+        const credit = { expiresAtIso: "2099-01-01T00:00:00.000Z" };
+        const provider = {
+          id: "claude-agent",
+          cachePolicy: { kind: "resolved-auth", resolveIdentity: async () => identity },
+          fetch: vi
+            .fn()
+            .mockResolvedValueOnce({
+              attempted: true,
+              entries: [windowRow, resetsRow([credit])],
+              errors: [],
+            })
+            .mockResolvedValue(rejectedRead(state, [windowRow])),
+        } as any;
+        const ctx = createTestContext();
+        await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        const key = await resetsCacheKey(identity, ctx);
+
+        __resetQuotaStateForTests();
+        vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
+        const fresh = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(fresh.entries).toEqual([windowRow]);
+        expect(await persistedResets(key)).toEqual([]);
+
+        __resetQuotaStateForTests();
+        const later = await readCachedProviderResult({ provider, ctx, ttlMs: 3_600_000 });
+        expect(later.hit).toBe(true);
+        if (later.hit) expect(later.result.entries).toEqual([windowRow]);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it("drops expired resets, and the row once none remain, from cached reads", async () => {
@@ -888,7 +1347,7 @@ describe("quota-state shared cache", () => {
       }
     });
 
-    it("does not resurrect a reset row from disk after a rate-limited cycle", async () => {
+    it("keeps the retained reset row through a rate-limited cycle and replaces it on a fresh measurement", async () => {
       vi.useFakeTimers();
       try {
         vi.setSystemTime(Date.parse("2026-11-16T12:00:00Z"));
@@ -917,10 +1376,13 @@ describe("quota-state shared cache", () => {
         __resetQuotaStateForTests();
         vi.setSystemTime(Date.parse("2026-11-16T13:05:00Z"));
         const limited = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 3_600_000 });
-        expect(limited.entries).toEqual([windowRow]);
+        expect(limited.entries).toEqual([windowRow, resetsRow([credit])]);
+        expect(await persistedResets(await resetsCacheKey(identity, ctx))).toEqual([
+          resetsRow([credit]),
+        ]);
 
-        // The failure copy is this process's newest knowledge and holds no resets row, so the
-        // recovered cycle does not restore one from the persisted measurement it kept.
+        // A later fresh measurement that reports no saved resets owns the inventory and drops
+        // the retained row.
         vi.setSystemTime(Date.parse("2026-11-16T13:06:00Z"));
         const recovered = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
         expect(recovered.entries).toEqual([windowRow]);
@@ -928,6 +1390,152 @@ describe("quota-state shared cache", () => {
         vi.useRealTimers();
       }
     });
+  });
+
+  it("merges missing last-good rows and preserves previous metadata on a partial transient failure", async () => {
+    const { __resetQuotaStateForTests, fetchQuotaProviderResult } = await import(
+      "../src/lib/quota-state.js"
+    );
+    __resetQuotaStateForTests();
+    const row = (sourceId: string, name: string, percentRemaining: number) => ({
+      accounting: { ...TEST_ACCOUNTING, sourceId },
+      name,
+      percentRemaining,
+    });
+    const oldB = row("b", "B old", 40);
+    const freshA = row("a", "A fresh", 55);
+    const accounts = [
+      { sourceId: "a", label: "Account A" },
+      { sourceId: "b", label: "Account B" },
+    ];
+    const presentation = { classicStrategy: "preserve" as const };
+    const rawDetails = [{ key: "raw_key", value: "raw value" }];
+    const statusDetails = [{ key: "probe", value: "partial" }];
+    const failure = {
+      label: "B",
+      message: "HTTP 429",
+      sourceId: "b",
+      failureCategory: "provider_api" as const,
+      retryable: true,
+      retryAtMs: Date.now() + 10_000,
+    };
+    const provider = {
+      id: "partial-retention-metadata-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({
+          attempted: true,
+          accounts,
+          planLabel: "Max",
+          presentation,
+          rawDetails,
+          entries: [row("a", "A old", 70), oldB],
+          errors: [],
+        })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [freshA],
+          errors: [failure],
+          statusDetails,
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    const partial = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    expect(partial.entries).toEqual([freshA, oldB]);
+    expect(partial.accounts).toEqual(accounts);
+    expect(partial.planLabel).toBe("Max");
+    expect(partial.presentation).toEqual(presentation);
+    expect(partial.rawDetails).toEqual(rawDetails);
+    expect(partial.statusDetails).toEqual(statusDetails);
+    expect(partial.errors).toEqual([failure]);
+  });
+
+  it("retains only unscoped last-good rows for an unscoped failure with partial entries", async () => {
+    const { __resetQuotaStateForTests, fetchQuotaProviderResult } = await import(
+      "../src/lib/quota-state.js"
+    );
+    __resetQuotaStateForTests();
+    const unscopedOld = { accounting: TEST_ACCOUNTING, name: "Fallback old", percentRemaining: 20 };
+    const scopedOld = {
+      accounting: { ...TEST_ACCOUNTING, sourceId: "a" },
+      name: "A old",
+      percentRemaining: 30,
+    };
+    const fresh = {
+      accounting: { ...TEST_ACCOUNTING, sourceId: "a" },
+      name: "A fresh",
+      percentRemaining: 50,
+    };
+    const failure = {
+      label: "Provider",
+      message: "HTTP 429",
+      failureCategory: "provider_api" as const,
+      retryable: true,
+      retryAtMs: Date.now() + 10_000,
+    };
+    const provider = {
+      id: "unscoped-partial-retention-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({ attempted: true, entries: [unscopedOld, scopedOld], errors: [] })
+        .mockResolvedValueOnce({ attempted: true, entries: [fresh], errors: [failure] }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    const partial = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+
+    // The fresh scoped row wins; a scoped previous row is not part of the failed unscoped scope.
+    expect(partial.entries).toEqual([fresh, unscopedOld]);
+  });
+
+  it("keeps the persisted last-good cache on a transient failure that carries entries and removes it on credentials", async () => {
+    const {
+      __resetQuotaStateForTests,
+      fetchQuotaProviderResult,
+      buildQuotaProviderStateCacheKey,
+      getQuotaProviderStateCacheFilePath,
+    } = await import("../src/lib/quota-state.js");
+    __resetQuotaStateForTests();
+    const lastGood = { accounting: TEST_ACCOUNTING, name: "Last good", percentRemaining: 72 };
+    const provider = {
+      id: "persisted-transient-entries-test",
+      cachePolicy: { kind: "account-neutral" },
+      fetch: vi
+        .fn()
+        .mockResolvedValueOnce({ attempted: true, entries: [lastGood], errors: [] })
+        // Same row identity: nothing to retain, so the error-bearing snapshot stays in memory only.
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [{ accounting: TEST_ACCOUNTING, name: "Last good", percentRemaining: 50 }],
+          errors: [
+            { label: "Provider", message: "request timed out", failureCategory: "provider_api" },
+          ],
+        })
+        .mockResolvedValueOnce({
+          attempted: true,
+          entries: [{ accounting: TEST_ACCOUNTING, name: "Last good", percentRemaining: 30 }],
+          errors: [{ label: "Provider", message: "HTTP 401", failureCategory: "credentials" }],
+        }),
+    } as any;
+    const ctx = createTestContext();
+    await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+    const key = buildQuotaProviderStateCacheKey(provider.id, ctx);
+    const path = getQuotaProviderStateCacheFilePath(provider.id, key);
+
+    const failed = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    expect(failed.entries).toEqual([
+      { accounting: TEST_ACCOUNTING, name: "Last good", percentRemaining: 50 },
+    ]);
+    const persisted = JSON.parse(await readFile(path, "utf-8"));
+    expect(persisted.result.entries).toEqual([lastGood]);
+
+    const rejected = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 0 });
+    expect(rejected.entries[0]).toMatchObject({ percentRemaining: 30 });
+    await expect(access(path)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
   it("revalidates partial rate-limit results even without matching old rows", async () => {

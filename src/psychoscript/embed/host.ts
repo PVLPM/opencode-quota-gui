@@ -43,7 +43,7 @@ import {
   type EmbedBridgeNavigate,
 } from "../../contracts/embed-bridge-protocol.js";
 import { documentProtocol, EMBED_DOCUMENT_METHOD } from "../../contracts/embed-document.js";
-import type { DashboardRpcRequest } from "../data/rpc.js";
+import { type DashboardRpcRequest, requestOptions } from "../data/rpc.js";
 import { embedDocumentFrom } from "./document.js";
 import { createEmbedRelay, type EmbedRelay } from "./relay.js";
 
@@ -73,6 +73,31 @@ export type EmbedFailure =
  * empties the budget again.
  */
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
+
+/**
+ * The waits between a ready page's `health` probes while the plugin reloads; the
+ * last one repeats. A reload takes 5 to 10 s.
+ */
+const PROBE_DELAYS_MS = [1_000, 2_000, 4_000, 8_000] as const;
+
+/** When a recovery stops waiting and lets the page read anyway. */
+const RECOVERY_LIMIT_MS = 60_000;
+
+/**
+ * The wait after a recovery before an `rpc.unavailable` answer may start the
+ * next one. It is remembered, not dropped, because reloads come in bursts and
+ * `health` can answer between two of them. The wait doubles per consecutive
+ * recovery up to the maximum.
+ */
+const RECOVERY_COOLDOWN_MS = 5_000;
+const RECOVERY_COOLDOWN_MAX_MS = 30_000;
+
+/**
+ * After this many in a row no more start by themselves, so a method that stays
+ * unavailable while `health` answers cannot loop. A `plugin.updated` signal, a
+ * server switch, the user's Retry or a quiet cooldown starts the count again.
+ */
+const MAX_AUTOMATIC_RECOVERIES = 5;
 
 /** The document request's deadline in seconds (`ServerRequestOptions.timeout`). */
 const DOCUMENT_TIMEOUT_SECONDS = 30;
@@ -168,6 +193,111 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
   let messages: Connection | undefined;
   let changed: Connection | undefined;
   let disposed = false;
+  /** One probe chain at a time; the object's identity is what its callbacks check. */
+  let recovery: { probe?: unknown; limit?: unknown } | undefined;
+  /** The wait after a recovery, and whether an unavailable answer arrived in it. */
+  let cooldown: { timer?: unknown; unavailable: boolean } | undefined;
+  /** Recoveries that unavailable answers started since the last count reset. */
+  let automatic = 0;
+
+  function cancel(handle: unknown): void {
+    if (handle === undefined) return;
+    try {
+      clearTimer(handle);
+    } catch {
+      // A timer the host already ran.
+    }
+  }
+
+  function stopCooldown(): void {
+    cancel(cooldown?.timer);
+    cooldown = undefined;
+  }
+
+  function startCooldown(): void {
+    const wait: { timer?: unknown; unavailable: boolean } = { unavailable: false };
+    cooldown = wait;
+    const delay = Math.min(
+      RECOVERY_COOLDOWN_MS * 2 ** Math.max(automatic - 1, 0),
+      RECOVERY_COOLDOWN_MAX_MS,
+    );
+    wait.timer = setTimer(() => {
+      if (cooldown !== wait) return;
+      cooldown = undefined;
+      if (!wait.unavailable) automatic = 0;
+      else if (automatic < MAX_AUTOMATIC_RECOVERIES) recoverFromUnavailable();
+      // Out of recoveries: keep watching for the quiet cooldown that resets them.
+      else startCooldown();
+    }, delay);
+  }
+
+  function recoverFromUnavailable(): void {
+    if (cooldown !== undefined) {
+      cooldown.unavailable = true;
+      return;
+    }
+    if (recovery !== undefined) return;
+    automatic += 1;
+    recover();
+  }
+
+  function stopRecovery(): void {
+    cancel(recovery?.probe);
+    cancel(recovery?.limit);
+    recovery = undefined;
+  }
+
+  /**
+   * Brings a ready page back from a plugin reload: tells it the connection
+   * dropped, waits for the plugin to answer `health`, then tells it the
+   * connection returned, so it re-reads once.
+   */
+  function recover(): void {
+    if (disposed || recovery !== undefined || !pageListening) return;
+    const run: { probe?: unknown; limit?: unknown } = {};
+    recovery = run;
+    stopCooldown();
+    postConnection(false);
+    const finish = () => {
+      if (recovery !== run) return;
+      stopRecovery();
+      startCooldown();
+      // A down connection is left to the window's own edge.
+      if (options.connectedNow() === true) postConnection(true);
+    };
+    const wait = (attempts: number) => {
+      const delay = PROBE_DELAYS_MS[Math.min(attempts, PROBE_DELAYS_MS.length - 1)];
+      run.probe = setTimer(async () => {
+        run.probe = undefined;
+        let ok = false;
+        try {
+          const response = await options.request(
+            DASHBOARD_RPC_ID,
+            "health",
+            {},
+            requestOptions("health", undefined),
+          );
+          ok = response?.ok === true;
+        } catch {
+          // Not back yet.
+        }
+        if (recovery !== run) return;
+        if (ok) finish();
+        else wait(attempts + 1);
+      }, delay);
+    };
+    run.limit = setTimer(finish, RECOVERY_LIMIT_MS);
+    wait(0);
+  }
+
+  function postConnection(connected: boolean): void {
+    const message: EmbedBridgeConnection = {
+      protocol: EMBED_BRIDGE_PROTOCOL,
+      kind: "connection",
+      connected,
+    };
+    post(message);
+  }
 
   function post(message: EmbedBridgeMessage): boolean {
     if (embedId === undefined || disposed) return false;
@@ -192,6 +322,9 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     messages = undefined;
     relay = undefined;
     pageListening = false;
+    stopRecovery();
+    stopCooldown();
+    automatic = 0;
     if (embedId === undefined) return;
     try {
       options.embeds.Close(embedId);
@@ -453,6 +586,9 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
       // A queued read is the page's, not this relay's: once another embed is
       // current, or this one is released, it is never sent.
       alive: () => embedId === id,
+      unavailable: () => {
+        if (embedId === id) recoverFromUnavailable();
+      },
       ...(options.pause === undefined ? {} : { pause: options.pause }),
       // Every post this relay makes is under a quarter of the host's
       // per-message cap, so a refusal is a closed embed rather than an
@@ -478,6 +614,8 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
           copy(payload.text);
           return;
         }
+        // The user's Retry: recoveries may start by themselves again.
+        if (isReset(payload)) automatic = 0;
         relay?.receive(payload);
       });
     } catch {
@@ -557,18 +695,15 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
    *
    * The recovery is sent only when the window really is connected: a page told
    * "live" while the stream is down would refetch into failures and then draw a
-   * connection it does not have. A page that is not listening is left alone.
+   * connection it does not have. A page that is not listening is left alone, and
+   * one already recovering from a reload gets its one refetch from that.
    */
   function refetchPage(): void {
-    if (!pageListening) return;
-    const connection: EmbedBridgeConnection = {
-      protocol: EMBED_BRIDGE_PROTOCOL,
-      kind: "connection",
-      connected: false,
-    };
-    post(connection);
+    automatic = 0;
+    if (!pageListening || recovery !== undefined) return;
+    postConnection(false);
     if (options.connectedNow() !== true) return;
-    post({ ...connection, connected: true });
+    postConnection(true);
   }
 
   // The embed's own status is the other way the page disappears: the host can
@@ -636,12 +771,8 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     },
 
     connected(connectedNow: boolean): void {
-      const message: EmbedBridgeConnection = {
-        protocol: EMBED_BRIDGE_PROTOCOL,
-        kind: "connection",
-        connected: connectedNow,
-      };
-      post(message);
+      // A recovery posts the one "connected" itself, once the plugin answers.
+      if (!connectedNow || recovery === undefined) postConnection(connectedNow);
       if (connectedNow) signal();
     },
 
@@ -650,10 +781,12 @@ export function createEmbedHost(options: EmbedHostOptions): EmbedHost {
     pluginUpdated(): void {
       if (disposed) return;
       resetBudget();
+      automatic = 0;
       if (phase === "ready") {
         // The page is up: a read that failed during the reload keeps its error
-        // unless the page re-reads, and nothing else tells it to.
-        refetchPage();
+        // unless the page re-reads, and nothing else tells it to. Our plugin is
+        // usually not back yet, so the re-read waits until it answers.
+        recover();
         return;
       }
       if (!wanted) {
@@ -722,6 +855,13 @@ function isReady(payload: unknown): boolean {
   if (typeof payload !== "object" || payload === null) return false;
   const candidate = payload as { protocol?: unknown; kind?: unknown };
   return candidate.protocol === EMBED_BRIDGE_PROTOCOL && candidate.kind === "ready";
+}
+
+/** The page dropping its pending reads, for the user's Retry. */
+function isReset(payload: unknown): boolean {
+  if (typeof payload !== "object" || payload === null) return false;
+  const candidate = payload as { protocol?: unknown; kind?: unknown };
+  return candidate.protocol === EMBED_BRIDGE_PROTOCOL && candidate.kind === "reset";
 }
 
 /** The page asking for text on the system clipboard. */

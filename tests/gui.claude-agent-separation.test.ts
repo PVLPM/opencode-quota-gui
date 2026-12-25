@@ -129,7 +129,7 @@ it("retains last-good rows independently across failures and recovery", async ()
 it.each([
   ["a plain failure", { label: "Claude", message: "CLI failed" }],
   ["a rate limit", { label: "Claude", message: "limited", retryable: true, retryAtMs: 9e15 }],
-])("keeps last-good quota but never retained saved resets after %s", async (_name, error) => {
+])("keeps last-good quota and retained saved resets after %s", async (_name, error) => {
   const resets: QuotaToastEntry = {
     kind: "value",
     accounting: {
@@ -187,10 +187,8 @@ it.each([
   current = { attempted: true, entries: [], errors: [error] };
   const failed = await rows();
   expect(failed.length).toBeGreaterThan(0);
-  expect(failed.some((row) => row.bankedResets !== undefined)).toBe(false);
-  expect(failed.map((row) => row.label)).toEqual(
-    fresh.filter((row) => row.bankedResets === undefined).map((row) => row.label),
-  );
+  expect(failed.some((row) => row.bankedResets?.availableCount === 1)).toBe(true);
+  expect(failed.map((row) => row.label)).toEqual(fresh.map((row) => row.label));
 });
 
 it("includes the provider id in otherwise identical quota cache keys", () => {

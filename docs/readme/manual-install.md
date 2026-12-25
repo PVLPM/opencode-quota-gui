@@ -26,7 +26,7 @@ Add this entry to the global or project `plugins` list:
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-quota-gui"],
+  "plugins": ["opencode-quota-gui"]
 }
 ```
 
@@ -34,7 +34,7 @@ Keep any existing plugins. If a companion provider plugin is involved, put its e
 
 ```jsonc
 {
-  "plugins": ["cursor-opencode-provider/plugin/opencode2", "opencode-quota-gui"],
+  "plugins": ["cursor-opencode-provider/plugin/opencode2", "opencode-quota-gui"]
 }
 ```
 
@@ -61,7 +61,7 @@ A fresh setup works with defaults. The browser dashboard is off by default on ev
 
 ## Requirements
 
-- OpenCode `>=2.6.4 <3`, which is what this package declares. The Psychoscript GUI folder ships in **1.5.0**. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, stay on `opencode-quota-gui@1.4.0`. This package does not support OpenCode 1.
+- OpenCode `>=2.6.4 <3`, which is what this package declares. The Psychoscript GUI folder ships in **1.5.1**. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, stay on `opencode-quota-gui@1.4.0`. This package does not support OpenCode 1.
 - Node.js `22.13+` (or `23.4+` on Node 23), whether you run the package with `npx` or from a local checkout.
 
 ## Local checkout (development)
@@ -71,7 +71,7 @@ Build once, then point `plugins` at the explicit server file with an absolute `f
 ```jsonc
 {
   "$schema": "https://opencode.ai/config.json",
-  "plugins": ["file:///absolute/path/to/opencode-quota-gui/server.ts"],
+  "plugins": ["file:///absolute/path/to/opencode-quota-gui/server.ts"]
 }
 ```
 

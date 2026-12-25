@@ -10,6 +10,7 @@ const TEST_RUNTIME_ROOT = vi.hoisted(() => {
   return `/tmp/opencode-quota-plugin-v2-tests-${run}`;
 });
 const cacheEventEmit = vi.hoisted(() => vi.fn(async () => {}));
+const clearOpenCodeGoNotSubscribed = vi.hoisted(() => vi.fn());
 vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
   getOpencodeRuntimeDirs: () => ({
     dataDir: `${TEST_RUNTIME_ROOT}/data`,
@@ -38,9 +39,14 @@ vi.mock("../src/lib/model-alias-evidence.js", async (importOriginal) => {
     recordClaudeAgentModelEvidence: vi.fn(async () => {}),
   };
 });
+vi.mock("../src/providers/opencode-go.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/providers/opencode-go.js")>()),
+  clearOpenCodeGoNotSubscribedCache: clearOpenCodeGoNotSubscribed,
+}));
 
 import { startDashboard } from "../src/gui/lifecycle.js";
 import { registerDashboardRpc } from "../src/gui/rpc.js";
+import { createSnapshotService } from "../src/gui/snapshot-service.js";
 import { recordClaudeAgentModelEvidence } from "../src/lib/model-alias-evidence.js";
 import {
   clearReadAuthFileCacheForTests,
@@ -131,6 +137,7 @@ async function setupPlugin(context: unknown): Promise<() => Promise<void> | void
 
 beforeEach(() => {
   clearReadAuthFileCacheForTests();
+  clearOpenCodeGoNotSubscribed.mockClear();
 });
 
 afterEach(async () => {
@@ -454,6 +461,38 @@ describe("V2 server plugin credential lifecycle", () => {
       expect(await read()).toEqual({ deepseek: { type: "api", key: "new-key" } }),
     );
     await cleanup?.();
+  });
+
+  it("coalesces a credential event burst into one quota snapshot refresh and ignores provider updates", async () => {
+    const ctx = createContext();
+    const queue = createHostEventQueue();
+    const quota = vi.fn(async () => ({ stale: false, providers: { cards: [] } }) as never);
+    // The real service decides what an event costs; a viewer makes it a refresh.
+    const snapshots = createSnapshotService({ source: { quota } as never });
+    snapshots.addViewer();
+    vi.mocked(startDashboard).mockResolvedValueOnce({
+      runtime: { snapshots } as never,
+      dispose: async () => snapshots.close(),
+    } as never);
+    await setupPlugin({ ...ctx, event: { subscribe: queue.subscribe } });
+    await vi.waitFor(() => expect(queue.pulls).toBeGreaterThan(0));
+
+    queue.push({ type: "credential.updated", data: { integrationID: "opencode" } });
+    queue.push({ type: "credential.switched", data: { integrationID: "opencode" } });
+    queue.push({ type: "credential.updated", data: { integrationID: "opencode" } });
+    await vi.waitFor(() => expect(quota).toHaveBeenCalledTimes(1));
+    expect(quota).toHaveBeenCalledWith({ refresh: true });
+    expect(clearOpenCodeGoNotSubscribed).toHaveBeenCalledTimes(3);
+
+    queue.push({ type: "provider.updated", data: { providerID: "opencode-go" } });
+    // Past the refresh coalescing window: provider.updated must not schedule one.
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    expect(quota).toHaveBeenCalledTimes(1);
+    expect(clearOpenCodeGoNotSubscribed).toHaveBeenCalledTimes(3);
+
+    queue.push({ type: "credential.updated", data: { integrationID: "opencode" } });
+    await vi.waitFor(() => expect(quota).toHaveBeenCalledTimes(2));
+    expect(clearOpenCodeGoNotSubscribed).toHaveBeenCalledTimes(4);
   });
 
   it.each([

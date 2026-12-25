@@ -2,6 +2,26 @@
 
 User-facing release notes for OpenCode Quota GUI.
 
+## 1.5.1
+
+### Added
+
+- **Even-use pace mark.** Quota bars in the panel and the session header preview show a white line where even use would be in the current window: a used bar places it at the share of the window already elapsed, a remaining bar at its complement. Fixed windows use their known length, a monthly window starts one calendar month before its reset, and provider-reported windows use their own start and end when valid. Session rings do not show the mark.
+
+### Improved
+
+- **Retry really refreshes.** Retry reconnects the panel, then reads settings and quotas again from the providers. It shows that it is working and then says what was refreshed, or what could not be. The panel header has a Refresh button that does the same. On analytics pages both also sync your usage history now, stay busy until the page shows the result, and say so if analytics could not be refreshed. A very long sync is reported as still updating.
+- **Older analytics are no longer a warning.** While the panel is catching up it says "Updating analytics…" and clears this by itself. "Data may be stale" with Retry appears only when something did not work.
+- **The panel recovers by itself.** When OpenCode reloads its plugins, the panel waits until the plugin answers again and then refreshes.
+- **New logins show up sooner.** Adding or changing a provider login refreshes the quota cards while the dashboard is open.
+
+### Fixed
+
+- **Last-known quota survives failed checks.** A transient failure — a rate limit, timeout, network or response error, or a cooldown skip — keeps the card's last readings, reset times and plan name until the next successful check, for every provider including Claude Agent. A rejected credential clears that login's data instead. Expired reset credits still drop when their reset time passes.
+- **Save no longer waits without an answer.** It shows "Saving…", and if a save fails, the reason stays next to the button and your changes are kept.
+- **"Display settings may be stale" clears** as soon as current settings have been read.
+- **OpenCode Go with an API key.** The card is no longer missing when a Console login without a Go subscription is also present, and a new subscription is noticed without a restart.
+
 ## 1.5.0
 
 ### Improved

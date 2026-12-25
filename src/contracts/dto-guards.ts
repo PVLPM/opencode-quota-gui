@@ -20,6 +20,7 @@ import type {
   AnalyticsGroupQuery,
   AnalyticsGroupRow,
   AnalyticsGroupSnapshot,
+  AnalyticsRefreshStatus,
   AnalyticsSeries,
   AnalyticsSeriesChildBucket,
   Bucket,
@@ -307,6 +308,7 @@ function isQuotaCardRow(value: unknown): value is QuotaCardRow {
   if (!isOptional(value.info, isText)) return false;
   if (!isOptional(value.percentRemaining, isFiniteNumber)) return false;
   if (!isOptional(value.percentUsed, isFiniteNumber)) return false;
+  if (!isOptional(value.pacePercent, isPercentValue)) return false;
   if (!isOptional(value.value, isText)) return false;
   if (!isOptional(value.booleanValue, isBoolean)) return false;
   if (!isOptional(value.resetAtIso, isText)) return false;
@@ -1111,6 +1113,10 @@ function isAnalyticsTemporalBreakdown(value: unknown): value is AnalyticsTempora
         isCostedTokens(row.offpeak),
     )
   );
+}
+
+export function isAnalyticsRefreshStatus(value: unknown): value is AnalyticsRefreshStatus {
+  return isRecord(value) && ["idle", "running", "done", "failed"].includes(value.state as string);
 }
 
 export function isAnalyticsGroupSnapshot(value: unknown): value is AnalyticsGroupSnapshot {

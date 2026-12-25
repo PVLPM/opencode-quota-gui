@@ -182,7 +182,7 @@ describe("the read seam", () => {
     expect(reads.failure("quota")?.message).toBe("the half is gone");
   });
 
-  it("asks for the long deadline on the four heavy reads only", async () => {
+  it("asks for a long deadline on heavy reads and a short one on settings, health and writes", async () => {
     const { request, reads } = createRequest();
     request.mockResolvedValue({ ok: true, status: 200, json: { output: {} }, text: "" });
 
@@ -191,7 +191,29 @@ describe("the read seam", () => {
       expect(request).toHaveBeenLastCalledWith(DASHBOARD_RPC_ID, method, {}, { timeout: 180 });
     }
 
-    for (const method of ["quota", "settings", "session", "diagnostics", "health"] as const) {
+    // Settings, health and the writes now carry their own short deadline.
+    for (const method of [
+      "settings",
+      "health",
+      "saveSettings",
+      "saveVisibility",
+      "importApply",
+      "openSettingsFile",
+    ] as const) {
+      await reads.read(method, {});
+      expect(request).toHaveBeenLastCalledWith(DASHBOARD_RPC_ID, method, {}, { timeout: 15 });
+    }
+
+    // A delete waits for a running import to finish, so 15 s would call it failed.
+    await reads.read("deleteImportedHistory", {});
+    expect(request).toHaveBeenLastCalledWith(
+      DASHBOARD_RPC_ID,
+      "deleteImportedHistory",
+      {},
+      { timeout: 180 },
+    );
+
+    for (const method of ["quota", "session", "diagnostics", "importPreview"] as const) {
       await reads.read(method, {});
       expect(request).toHaveBeenLastCalledWith(DASHBOARD_RPC_ID, method, {}, undefined);
     }

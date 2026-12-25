@@ -62,7 +62,10 @@ type RouteConnectionState = ConnectionState | "closed";
 interface RouteLifecycleProps {
   reloadToken: number;
   reconnectEpoch: number;
-  onStale: (stale: boolean) => void;
+  /** `syncable`: only the payload's own stale flag is why, which a sync can clear. */
+  onStale: (stale: boolean, syncable?: boolean) => void;
+  /** Each analytics read; the promise settles once its payload has been applied. */
+  onRead?: (read: Promise<unknown>) => void;
   /** False keeps the route mounted but performs no read (a hidden native tab). */
   enabled?: () => boolean;
   /** Called after a response is applied; the native shell anchors freshness here. */
@@ -143,15 +146,31 @@ function createRouteView<T extends { range: RangeKey }>(
 function useReadStale(
   props: RouteLifecycleProps & { connection: RouteConnectionState },
   freshEpoch: () => number,
-  stale: () => boolean,
+  failed: () => boolean,
+  payloadStale: () => boolean,
 ): void {
   createEffect(() =>
-    props.onStale(
-      stale() ||
+    reportStale(
+      props,
+      failed() ||
         isStaleAfterReconnect(props.reconnectEpoch, freshEpoch()) ||
         props.connection !== "live",
+      payloadStale(),
     ),
   );
+}
+
+/**
+ * Reports a route's staleness. `aged` is the payload's own flag, which a sync
+ * can clear; `broken` is every other reason, which it cannot.
+ */
+function reportStale(props: RouteLifecycleProps, broken: boolean, aged: boolean): void {
+  props.onStale(broken || aged, aged && !broken);
+}
+
+/** Home and Project age the payload and its usage section separately. */
+function payloadAged(data: { stale: boolean; usage: { stale: boolean } } | undefined): boolean {
+  return data?.stale === true || data?.usage.stale === true;
 }
 
 function routeEnabled(props: RouteLifecycleProps): boolean {
@@ -200,13 +219,14 @@ function readRetained<T extends object>(input: {
   retentionKey: string;
   fresh: () => void;
   onFresh?: () => void;
+  onRead?: (read: Promise<unknown>) => void;
   onApplied?: () => void;
 }): void {
   const hit = input.store.take<T>(input.retentionKey);
   if (hit !== undefined) {
     input.query.set(hit);
   }
-  void input.query.run().then((applied) => {
+  const read = input.query.run().then((applied) => {
     if (!applied) return;
     input.onApplied?.();
     const data = input.query.data();
@@ -215,6 +235,7 @@ function readRetained<T extends object>(input: {
     input.fresh();
     input.onFresh?.();
   });
+  input.onRead?.(read);
 }
 
 /**
@@ -240,6 +261,7 @@ function useRetainedRoute<T extends object>(
       retentionKey: retentionKey(),
       fresh: () => setFreshEpoch(epoch),
       onFresh: props.onFresh,
+      onRead: props.onRead,
       onApplied: () => budget.reset(),
     });
   });
@@ -677,7 +699,7 @@ function AnalyticsRoute(props: AnalyticsRouteProps): JSX.Element {
       query.set(hit);
     }
     const endForeground = props.store.beginForeground(range);
-    void query
+    const read = query
       .run()
       .then((applied) => {
         if (!applied) {
@@ -708,6 +730,7 @@ function AnalyticsRoute(props: AnalyticsRouteProps): JSX.Element {
         props.onFresh?.();
       })
       .finally(endForeground);
+    props.onRead?.(read);
     // Same tick as the foreground read, so the worker sees the whole batch.
     props.store.prefetch(range);
   });
@@ -726,9 +749,7 @@ function AnalyticsRoute(props: AnalyticsRouteProps): JSX.Element {
     if (isStaleAfterReconnect(props.reconnectEpoch, freshEpoch())) return true;
     return props.connection !== "live";
   };
-  createEffect(() =>
-    props.onStale(staleNow() || query.data()?.stale === true || query.data()?.usage.stale === true),
-  );
+  createEffect(() => reportStale(props, staleNow(), payloadAged(query.data())));
 
   return (
     <AnalyticsFrame busy={busy} rangeFailure={rangeFailure} query={query} budget={budget}>
@@ -799,7 +820,8 @@ function ModelsRoute(props: ModelsRouteProps): JSX.Element {
   useReadStale(
     props,
     freshEpoch,
-    () => query.error() !== undefined || query.data()?.stale === true,
+    () => query.error() !== undefined,
+    () => query.data()?.stale === true,
   );
 
   return (
@@ -870,7 +892,12 @@ function GroupDetailRoute(props: GroupDetailRouteProps): JSX.Element {
     }),
   );
   onCleanup(() => busy.dispose());
-  useReadStale(props, freshEpoch, () => query.error() !== undefined || displayed()?.stale === true);
+  useReadStale(
+    props,
+    freshEpoch,
+    () => query.error() !== undefined,
+    () => displayed()?.stale === true,
+  );
 
   return (
     <AnalyticsFrame busy={busy} rangeFailure={rangeFailure} query={query} budget={budget}>
@@ -925,11 +952,10 @@ function ProjectRoute(props: ProjectRouteProps): JSX.Element {
   );
 
   createEffect(() =>
-    props.onStale(
-      query.error() !== undefined ||
-        query.data()?.stale === true ||
-        query.data()?.usage.stale === true ||
-        isStaleAfterReconnect(props.reconnectEpoch, freshEpoch()),
+    reportStale(
+      props,
+      query.error() !== undefined || isStaleAfterReconnect(props.reconnectEpoch, freshEpoch()),
+      payloadAged(query.data()),
     ),
   );
 
@@ -1082,6 +1108,8 @@ export function AnalyticsViews(props: AnalyticsViewsProps): JSX.Element {
 export interface SettingsRouteProps {
   client: DashboardDataSource;
   query: Query<SettingsSnapshot>;
+  /** The shell's settings read, so an editor reload anchors freshness too. */
+  onReload?: () => Promise<boolean>;
   catalog: VisibilityCatalog;
   temporal?: QuotaSnapshot["temporal"];
   toaster: Toaster;
@@ -1142,9 +1170,7 @@ export function SettingsRoute(props: SettingsRouteProps): JSX.Element {
             webDashboardToggle={props.webDashboardToggle}
             nativeQuotaAlerts={props.nativeQuotaAlerts}
             aboutAction={props.aboutAction}
-            onReload={async () => {
-              await props.query.run();
-            }}
+            onReload={() => (props.onReload ?? props.query.run)()}
           />
         )}
       </Show>

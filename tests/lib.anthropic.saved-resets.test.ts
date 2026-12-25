@@ -497,7 +497,7 @@ describe("local CLI quota path", () => {
     expect(diagnostics.quota?.saved_resets).toBeUndefined();
   });
 
-  it("does not carry reset metadata to a later failure or another account token", async () => {
+  it("does not carry reset metadata to another account token", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 2);
@@ -512,6 +512,39 @@ describe("local CLI quota path", () => {
     httpMocks.fetchResponse.mockResolvedValueOnce(response(500, "x"));
     const second = await getAnthropicDiagnostics({ forceRefresh: true, operationCache: new Map() });
     expect(second.quota?.saved_resets).toBeUndefined();
+  });
+
+  it.each([
+    ["a 500", () => httpMocks.fetchResponse.mockResolvedValueOnce(response(500, "x"))],
+    ["a timeout", () => httpMocks.fetchResponse.mockRejectedValueOnce(new Error("timeout"))],
+  ])("keeps the remembered inventory through %s and the skipped cycle after it", async (_name, arrange) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
+    httpMocks.fetchResponse.mockResolvedValue(response(200, { ...windows, cedar_ember: eligible }));
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
+
+    await vi.advanceTimersByTimeAsync(180_001);
+    arrange();
+    const failed = await getAnthropicDiagnostics();
+    expect(failed.savedResetsRead).toBe("failed");
+    expect(failed.savedResetsMeasuredAtMs).toBe(NOW);
+    expect(failed.quota?.saved_resets).toEqual({
+      availableCount: 1,
+      credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+    });
+
+    // No request is made inside the spacing window; the earlier measurement is still reported.
+    const skipped = await getAnthropicDiagnostics();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(skipped.savedResetsRead).toBe("skipped");
+    expect(skipped.savedResetsMeasuredAtMs).toBe(NOW);
+    expect(skipped.quota?.saved_resets).toEqual({
+      availableCount: 1,
+      credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+    });
   });
 
   it("keeps the last unexpired reset row when the cycle makes no request", async () => {
@@ -667,14 +700,18 @@ describe("local CLI quota path", () => {
     });
 
     await vi.advanceTimersByTimeAsync(180_001);
-    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toBeUndefined();
+    const rejected = await getAnthropicDiagnostics();
+    expect(rejected.savedResetsRead).toBe("rejected");
+    expect(rejected.savedResetsMeasuredAtMs).toBeUndefined();
+    expect(rejected.quota?.saved_resets).toBeUndefined();
 
     const skipped = await getAnthropicDiagnostics();
     expect(skipped.attemptOutcome).toBe("fresh");
+    expect(skipped.savedResetsRead).toBe("skipped");
     expect(skipped.quota?.saved_resets).toBeUndefined();
   });
 
-  it("carries nothing through a 429 cooldown", async () => {
+  it("keeps the last inventory through a 429 failure and the skipped cycle that follows", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
     mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 3);
@@ -688,15 +725,26 @@ describe("local CLI quota path", () => {
     });
 
     await vi.advanceTimersByTimeAsync(180_001);
-    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toBeUndefined();
+    const limited = await getAnthropicDiagnostics();
+    expect(limited.savedResetsRead).toBe("failed");
+    expect(limited.savedResetsMeasuredAtMs).toBe(NOW);
+    expect(limited.quota?.saved_resets).toEqual({
+      availableCount: 1,
+      credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+    });
 
     // The published cooldown makes the next cycle a skip, and a rate limit proves nothing about
-    // the inventory's eligibility: the row stays gone until a real measurement returns it.
+    // the inventory's eligibility: the row stays until a real measurement reports otherwise.
     const cooling = await getAnthropicDiagnostics();
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(cooling.attemptOutcome).toBe("fresh");
+    expect(cooling.savedResetsRead).toBe("skipped");
+    expect(cooling.savedResetsMeasuredAtMs).toBe(NOW);
     expect(cooling.quota?.five_hour?.percentRemaining).toBe(43);
-    expect(cooling.quota?.saved_resets).toBeUndefined();
+    expect(cooling.quota?.saved_resets).toEqual({
+      availableCount: 1,
+      credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+    });
   });
 
   it("carries nothing to another login token", async () => {
@@ -723,32 +771,58 @@ describe("local CLI quota path", () => {
   });
 
   it.each([
-    "500",
-    "401",
-    "timeout",
-  ])("removes cached resets after a forced %s failure without losing quota or another token", async (failure) => {
+    ["500", "keeps"],
+    ["timeout", "keeps"],
+    ["401", "drops"],
+  ] as const)("a forced %s failure %s the remembered resets without losing quota or another token", async (failure, behavior) => {
+    const retained = behavior === "keeps";
     vi.useFakeTimers();
     vi.setSystemTime(NOW);
+    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 4);
     const body = response(200, { ...windows, cedar_ember: eligible });
     httpMocks.fetchResponse.mockResolvedValue(body);
-    await queryAnthropicQuotaWithOAuth("other-token");
+    // Remember tok-1's inventory through a successful read.
+    expect((await getAnthropicDiagnostics()).quota?.saved_resets).toMatchObject({
+      availableCount: 1,
+    });
     await vi.advanceTimersByTimeAsync(180_001);
-    await queryAnthropicQuotaWithOAuth("tok-1");
+    expect(await queryAnthropicQuotaWithOAuth("other-token")).toMatchObject({ success: true });
     await vi.advanceTimersByTimeAsync(180_001);
     if (failure === "timeout") {
       httpMocks.fetchResponse.mockRejectedValueOnce(new Error("timeout"));
     } else {
       httpMocks.fetchResponse.mockResolvedValueOnce(response(Number(failure), "failure"));
     }
-    mockCli({ authenticated: true, ...FIRST_PARTY, ...localQuota }, 2);
     const failed = await getAnthropicDiagnostics({
       forceRefresh: true,
       operationCache: new Map(),
     });
-    expect(failed.quota?.saved_resets).toBeUndefined();
+    expect(failed.quota?.five_hour?.percentRemaining).toBe(43);
+    expect(failed.savedResetsRead).toBe(retained ? "failed" : "rejected");
+    if (retained) {
+      expect(failed.savedResetsMeasuredAtMs).toBe(NOW);
+      expect(failed.quota?.saved_resets).toEqual({
+        availableCount: 1,
+        credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+      });
+    } else {
+      expect(failed.savedResetsMeasuredAtMs).toBeUndefined();
+      expect(failed.quota?.saved_resets).toBeUndefined();
+    }
+    // The next cycle skips inside the spacing window without losing what the failure retained.
     const local = await getAnthropicDiagnostics();
-    expect(local.quota?.five_hour?.percentRemaining).toBe(43);
-    expect(local.quota?.saved_resets).toBeUndefined();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(local.savedResetsRead).toBe("skipped");
+    if (retained) {
+      expect(local.savedResetsMeasuredAtMs).toBe(NOW);
+      expect(local.quota?.saved_resets).toEqual({
+        availableCount: 1,
+        credits: [{ expiresAtIso: "2099-01-01T00:00:00.000Z" }],
+      });
+    } else {
+      expect(local.savedResetsMeasuredAtMs).toBeUndefined();
+      expect(local.quota?.saved_resets).toBeUndefined();
+    }
     // The failure does not bypass the shared request spacing.
     expect(await queryAnthropicQuotaWithOAuth("tok-1")).toMatchObject({ success: false });
     await vi.advanceTimersByTimeAsync(180_001);

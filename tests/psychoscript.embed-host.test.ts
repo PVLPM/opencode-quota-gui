@@ -464,6 +464,11 @@ describe("the embedded dashboard's host", () => {
     // the page keeps the error, because no connection edge follows a reload.
     instance.pluginUpdated();
 
+    // The drop is told at once; the recovery waits for the plugin to answer.
+    expect(embeds.posted.map(({ payload }) => payload)).toEqual([
+      { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
+    ]);
+    await vi.advanceTimersByTimeAsync(1_000);
     expect(embeds.posted.map(({ payload }) => payload)).toEqual([
       { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: false },
       { protocol: EMBED_BRIDGE_PROTOCOL, kind: "connection", connected: true },
@@ -479,6 +484,7 @@ describe("the embedded dashboard's host", () => {
     embeds.posted.length = 0;
 
     instance.pluginUpdated();
+    await vi.advanceTimersByTimeAsync(60_000);
 
     // The drop is drawn, the recovery is not: the connection is really down.
     expect(embeds.posted.map(({ payload }) => payload)).toEqual([
@@ -828,5 +834,194 @@ describe("the embedded dashboard's host", () => {
       "first:plugin",
       "second:plugin",
     ]);
+  });
+});
+
+describe("the ready page's recovery from a plugin reload", () => {
+  const UNAVAILABLE: ServerResponse = {
+    ok: false,
+    status: 400,
+    json: { type: "rpc.unavailable", message: "no such rpc" },
+    text: "",
+  };
+
+  async function readyPage(options: { connected?: () => boolean } = {}) {
+    const plugin = { up: true, reads: true, health: 0 };
+    const request: DashboardRpcRequest = async (_rpcId, method) => {
+      if (method === "embedDocument") return documentAnswer();
+      if (method === "health") {
+        plugin.health += 1;
+        return plugin.up ? { ok: true, status: 200, json: { output: {} }, text: "" } : UNAVAILABLE;
+      }
+      return plugin.up && plugin.reads ? documentAnswer() : UNAVAILABLE;
+    };
+    const made = host({ request, connected: options.connected ?? (() => true) });
+    made.instance.id();
+    await settle();
+    made.embeds.send("embed-1", READY);
+    made.embeds.posted.length = 0;
+    let sequence = 0;
+    return {
+      ...made,
+      plugin,
+      /** One page read through the real relay. */
+      async read() {
+        sequence += 1;
+        made.embeds.send("embed-1", {
+          protocol: EMBED_BRIDGE_PROTOCOL,
+          kind: "request",
+          id: `r${sequence}`,
+          method: "settings",
+        });
+        await settle();
+      },
+      edges: () =>
+        made.embeds.posted
+          .map(({ payload }) => payload as { kind: string; connected?: boolean })
+          .filter(({ kind }) => kind === "connection")
+          .map(({ connected }) => connected),
+    };
+  }
+
+  it("turns 20 reload signals and unavailable answers into one drop and one recovery", async () => {
+    const page = await readyPage();
+    page.plugin.up = false;
+
+    for (let index = 0; index < 20; index += 1) {
+      page.instance.pluginUpdated();
+      await page.read();
+    }
+    expect(page.edges()).toEqual([false]);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(page.edges()).toEqual([false]);
+    // One probe chain: 1 s and 2 s waits have each asked once.
+    expect(page.plugin.health).toBe(2);
+
+    page.plugin.up = true;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(page.edges()).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(page.edges()).toEqual([false, true]);
+  });
+
+  it("starts from an unavailable answer alone, with no reload signal", async () => {
+    const page = await readyPage();
+    page.plugin.up = false;
+    await page.read();
+    expect(page.edges()).toEqual([false]);
+
+    page.plugin.up = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.edges()).toEqual([false, true]);
+  });
+
+  it("gives up after 60 seconds and lets the page show its real errors", async () => {
+    const page = await readyPage();
+    page.plugin.up = false;
+    page.instance.pluginUpdated();
+
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(page.edges()).toEqual([false]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.edges()).toEqual([false, true]);
+    const probes = page.plugin.health;
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(page.plugin.health).toBe(probes);
+  });
+
+  it("recovers again after a second reload that health answered between", async () => {
+    const page = await readyPage();
+    page.plugin.up = false;
+    await page.read();
+    page.plugin.up = true;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.edges()).toEqual([false, true]);
+
+    // The next reload lands while the last recovery is still cooling down.
+    page.plugin.up = false;
+    await page.read();
+    page.plugin.up = true;
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(page.edges()).toEqual([false, true]);
+    await vi.advanceTimersByTimeAsync(1_001);
+    expect(page.edges()).toEqual([false, true, false, true]);
+  });
+
+  /** A page whose reads stay unavailable while `health` answers, asking every second. */
+  async function stuckPage() {
+    const page = await readyPage();
+    page.plugin.reads = false;
+    const drops: number[] = [];
+    let seconds = 0;
+    return {
+      ...page,
+      drops,
+      async askFor(count: number) {
+        for (let index = 0; index < count; index += 1) {
+          await page.read();
+          while (drops.length < page.edges().filter((edge) => edge === false).length) {
+            drops.push(seconds);
+          }
+          await vi.advanceTimersByTimeAsync(1_000);
+          seconds += 1;
+        }
+      },
+    };
+  }
+
+  it("backs the cooldown off and stops after five recoveries of a stuck method", async () => {
+    const page = await stuckPage();
+    await page.askFor(300);
+    // Each gap is the 1 s probe, then a cooldown of 5, 10, 20 and 30 s.
+    expect(page.drops.map((at, index) => at - (page.drops[index - 1] ?? 0))).toEqual([
+      0, 6, 11, 21, 31,
+    ]);
+  });
+
+  it.each([
+    [
+      "a reload signal",
+      (page: Awaited<ReturnType<typeof stuckPage>>) => page.instance.pluginUpdated(),
+    ],
+    ["a server switch", (page: Awaited<ReturnType<typeof stuckPage>>) => page.instance.refetch()],
+    [
+      "the user's Retry",
+      (page: Awaited<ReturnType<typeof stuckPage>>) =>
+        page.embeds.send("embed-1", { protocol: EMBED_BRIDGE_PROTOCOL, kind: "reset" }),
+    ],
+    ["a quiet cooldown", () => vi.advanceTimersByTimeAsync(60_000)],
+  ])("recovers again after %s", async (_name, signal) => {
+    const page = await stuckPage();
+    await page.askFor(300);
+    await signal(page);
+    await page.askFor(40);
+    expect(page.drops.length).toBeGreaterThan(6);
+  });
+
+  it("leaves the recovery to the window's own edge when the connection is down", async () => {
+    let connected = true;
+    const page = await readyPage({ connected: () => connected });
+    page.instance.pluginUpdated();
+    // A server switch and a connection edge during a recovery post nothing early.
+    page.instance.refetch();
+    page.instance.connected(true);
+    expect(page.edges()).toEqual([false]);
+
+    connected = false;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(page.edges()).toEqual([false]);
+    page.instance.connected(true);
+    expect(page.edges()).toEqual([false, true]);
+  });
+
+  it("stops probing once disposed", async () => {
+    const page = await readyPage();
+    page.plugin.up = false;
+    page.instance.pluginUpdated();
+    page.instance.dispose();
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(page.plugin.health).toBe(0);
   });
 });

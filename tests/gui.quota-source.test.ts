@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { CostedTokens, HomeSnapshot } from "../src/contracts/dashboard.js";
 import {
+  CLAUDE_AGENT_RESETS_ROW_KEY,
   OPENAI_RESETS_ROW_KEY,
   OPENAI_RESETS_ROW_RESULT_TYPE,
 } from "../src/contracts/openai-quota.js";
@@ -31,15 +32,22 @@ import {
   type DashboardAnalyticsService,
   type DashboardReadSourceOptions,
 } from "../src/gui/sources.js";
-import type { QuotaPercentEntry, QuotaProvider, QuotaProviderResult } from "../src/lib/entries.js";
+import {
+  QUOTA_FORCE_REFRESH,
+  type QuotaPercentEntry,
+  type QuotaProvider,
+  type QuotaProviderResult,
+  type QuotaToastEntry,
+} from "../src/lib/entries.js";
 import { bindCredentialSource } from "../src/lib/opencode-auth.js";
-import type { QuotaStatusLiveProbe } from "../src/lib/quota-render-data.js";
+import { collectQuotaRenderData, type QuotaStatusLiveProbe } from "../src/lib/quota-render-data.js";
 import {
   DEFAULT_CONFIG,
   type NativeQuotaNotificationPolicy,
   type QuotaToastConfig,
 } from "../src/lib/types.js";
 import { openaiProvider } from "../src/providers/openai.js";
+import { createFakeIntegration } from "./helpers/fake-integration.js";
 
 const NOW = Date.parse("2026-10-18T10:30:00.000Z");
 
@@ -246,6 +254,141 @@ describe("quota read source", () => {
     await snapshots.quota({ refresh: true });
     expect(fetch).toHaveBeenCalledTimes(2);
     snapshots.close();
+  });
+  it("clears cached credentials once on a user-forced refresh, not on polls or probe bypasses", async () => {
+    const auth = await import("../src/lib/opencode-auth.js");
+    const notify = vi.spyOn(auth, "dropCredentialReadCaches");
+    let key = "key-one";
+    let reads = 0;
+    const unbind = auth.bindCredentialSource({
+      kind: "opencode-integration-api",
+      async readRows() {
+        reads += 1;
+        return [
+          {
+            id: "go-cred",
+            integrationId: "opencode-go",
+            label: "default",
+            active: true,
+            value: { type: "key", key },
+          },
+        ];
+      },
+    });
+    notify.mockClear();
+    const seenKeys: string[] = [];
+    const forceMarkers: boolean[] = [];
+    const provider: QuotaProvider = {
+      id: "refresh-integration",
+      isAvailable: async () => true,
+      async fetch(ctx) {
+        forceMarkers.push(ctx.operationCache?.get(QUOTA_FORCE_REFRESH) === true);
+        const cached = await auth.readAuthFileCached({
+          maxAgeMs: 60_000,
+          integrationIds: ["opencode-go"],
+          methods: ["key"],
+        });
+        // SAFETY: the bound source above returns a key login for this id.
+        const entry = cached?.["opencode-go"] as { key?: string } | undefined;
+        seenKeys.push(entry?.key ?? "(none)");
+        return result({ entries: [percentEntry(50)] });
+      },
+    };
+    const config = baseConfig({ enabledProviders: [provider.id], minIntervalMs: 60_000 });
+    const source = createDashboardReadSource({
+      client: CLIENT,
+      workspaceRoot: "C:/synthetic-workspace",
+      configDir: "C:/synthetic-config",
+      providers: [provider],
+      loadConfig: async () => config,
+    });
+    try {
+      await source.quota();
+      key = "key-two";
+      await source.quota();
+      const probe = await collectQuotaRenderData({
+        client: CLIENT,
+        config,
+        providers: [provider],
+        workspaceRoot: "C:/synthetic-workspace",
+        surfaceExplicitProviderIssues: false,
+        bypassProviderCache: true,
+      });
+      expect(probe.providerResults).toHaveLength(1);
+      expect(seenKeys).toEqual(["key-one", "key-one", "key-one"]);
+      expect(forceMarkers).toEqual([false, false, false]);
+      expect(reads).toBe(1);
+      expect(notify).not.toHaveBeenCalled();
+
+      const snapshots = createSnapshotService({ source });
+      try {
+        await snapshots.quota({ refresh: true });
+      } finally {
+        snapshots.close();
+      }
+      expect(seenKeys).toEqual(["key-one", "key-one", "key-one", "key-two"]);
+      expect(forceMarkers).toEqual([false, false, false, true]);
+      expect(reads).toBe(2);
+      expect(notify).toHaveBeenCalledTimes(1);
+    } finally {
+      notify.mockRestore();
+      unbind();
+    }
+  });
+  it("joins a resolve still running when the user forces a refresh", async () => {
+    const auth = await import("../src/lib/opencode-auth.js");
+    const integration = createFakeIntegration([
+      {
+        integrationId: "openai",
+        id: "cred-openai",
+        label: "default",
+        registered: true,
+        method: "oauth",
+        value: { type: "oauth", methodID: "device", access: "a", refresh: "r", expires: 10 },
+      },
+    ]);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    // A second resolve would spend the same rotating refresh token twice.
+    integration.connection.resolve.mockImplementation(async () => {
+      await held;
+      return { type: "oauth", access: "a" };
+    });
+    const unbind = auth.bindCredentialSource(
+      // SAFETY: the fake implements the integration members the source calls.
+      auth.createIntegrationCredentialSource(integration as never),
+    );
+    const provider: QuotaProvider = {
+      id: "refresh-integration",
+      cachePolicy: { kind: "account-neutral" },
+      isAvailable: async () => true,
+      async fetch() {
+        await auth.readCredentialRows(["openai"]);
+        return result({ entries: [percentEntry(50)] });
+      },
+    };
+    const config = baseConfig({ enabledProviders: [provider.id], minIntervalMs: 0 });
+    const source = createDashboardReadSource({
+      client: CLIENT,
+      workspaceRoot: "C:/synthetic-workspace",
+      configDir: "C:/synthetic-config",
+      providers: [provider],
+      loadConfig: async () => config,
+    });
+    try {
+      const reading = auth.readCredentialRows(["openai"]);
+      await vi.waitFor(() => expect(integration.connection.resolve).toHaveBeenCalledTimes(1));
+      const forced = source.quota({ refresh: true });
+      await vi.waitFor(() => expect(integration.connection.active).toHaveBeenCalledTimes(2));
+      release();
+      await Promise.all([reading, forced]);
+      expect(integration.connection.resolve).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      unbind();
+    }
   });
   it("does not substitute another account's last-good measurement", async () => {
     let cycle = 0;
@@ -694,6 +837,332 @@ describe("quota read source", () => {
     expect(accountB?.rows.map((row) => row.percentRemaining)).toEqual([40]);
     expect(accountB?.stale).toBe(true);
     expect(accountB?.errors.map((error) => error.label)).toEqual(["Account B"]);
+  });
+
+  it("merges stored last-good rows missing from a transient partial failure key", async () => {
+    let cycle = 0;
+    const accounts = [{ sourceId: "acct-a" }, { sourceId: "acct-b" }];
+    const windowRow = (
+      window: "five_hour" | "week",
+      percentRemaining: number,
+      name: string,
+      sourceId: string,
+    ): QuotaPercentEntry => ({
+      ...percentEntry(percentRemaining, name, sourceId),
+      semantic: { metric: { kind: "window", window }, prominence: "primary" },
+    });
+    const test = harness({
+      collect: async () => {
+        cycle += 1;
+        if (cycle === 1) {
+          return [
+            probe(
+              "anthropic",
+              result({
+                accounts,
+                entries: [
+                  windowRow("five_hour", 70, "A 5h", "acct-a"),
+                  windowRow("five_hour", 40, "B 5h", "acct-b"),
+                  windowRow("week", 30, "B Weekly", "acct-b"),
+                ],
+              }),
+            ),
+          ];
+        }
+        return [
+          probe(
+            "anthropic",
+            result({
+              accounts,
+              entries: [
+                windowRow("five_hour", 55, "A fresh", "acct-a"),
+                windowRow("five_hour", 50, "B 5h", "acct-b"),
+              ],
+              errors: [
+                {
+                  label: "Account B",
+                  message: "temporary failure",
+                  sourceId: "acct-b",
+                  failureCategory: "provider_api",
+                },
+              ],
+            }),
+          ),
+        ];
+      },
+    });
+    await test.source.quota();
+    const next = await test.source.quota();
+    const cardA = next.providers.cards.find((card) => card.accountLabel === "Account 1");
+    const cardB = next.providers.cards.find((card) => card.accountLabel === "Account 2");
+    expect(cardA?.rows.map((row) => row.percentRemaining)).toEqual([55]);
+    // The current row wins its identity; the stored weekly row the partial result omitted survives.
+    expect(cardB?.rows.map((row) => row.percentRemaining)).toEqual([50, 30]);
+  });
+
+  it("does not merge stored rows on a credential failure beside a transient one", async () => {
+    let cycle = 0;
+    const accounts = [{ sourceId: "acct-a" }, { sourceId: "acct-b" }];
+    const windowRow = (
+      window: "five_hour" | "week",
+      percentRemaining: number,
+      name: string,
+      sourceId: string,
+    ): QuotaPercentEntry => ({
+      ...percentEntry(percentRemaining, name, sourceId),
+      semantic: { metric: { kind: "window", window }, prominence: "primary" },
+    });
+    const test = harness({
+      collect: async () => {
+        cycle += 1;
+        if (cycle === 1) {
+          return [
+            probe(
+              "anthropic",
+              result({
+                accounts,
+                entries: [
+                  windowRow("five_hour", 70, "A 5h", "acct-a"),
+                  windowRow("five_hour", 40, "B 5h", "acct-b"),
+                  windowRow("week", 30, "B Weekly", "acct-b"),
+                ],
+              }),
+            ),
+          ];
+        }
+        return [
+          probe(
+            "anthropic",
+            result({
+              accounts,
+              entries: [
+                windowRow("five_hour", 55, "A fresh", "acct-a"),
+                windowRow("five_hour", 50, "B 5h", "acct-b"),
+              ],
+              errors: [
+                {
+                  label: "Account B",
+                  message: "temporary failure",
+                  sourceId: "acct-b",
+                  failureCategory: "provider_api",
+                },
+                {
+                  label: "Account B",
+                  message: "HTTP 401",
+                  sourceId: "acct-b",
+                  failureCategory: "credentials",
+                },
+              ],
+            }),
+          ),
+        ];
+      },
+    });
+    await test.source.quota();
+    const next = await test.source.quota();
+    const cardB = next.providers.cards.find((card) => card.accountLabel === "Account 2");
+    expect(cardB?.rows.map((row) => row.percentRemaining)).toEqual([50]);
+  });
+
+  it("purges stored last-good rows on a credential failure carrying a retry deadline and never revives them", async () => {
+    let cycle = 0;
+    const test = harness({
+      collect: async () => {
+        cycle += 1;
+        if (cycle === 1) {
+          return [probe("claude-agent", result({ entries: [percentEntry(73, "Claude 5h")] }))];
+        }
+        if (cycle === 2) {
+          return [
+            probe(
+              "claude-agent",
+              result({
+                errors: [
+                  {
+                    label: "Claude Agent",
+                    message: "HTTP 401",
+                    failureCategory: "credentials",
+                    retryable: true,
+                    retryAtMs: NOW + 60_000,
+                  },
+                ],
+              }),
+            ),
+          ];
+        }
+        return [
+          probe(
+            "claude-agent",
+            result({
+              errors: [
+                {
+                  label: "Claude Agent",
+                  message: "temporary failure",
+                  failureCategory: "provider_api",
+                },
+              ],
+            }),
+          ),
+        ];
+      },
+    });
+
+    await test.source.quota();
+    const rejected = await test.source.quota();
+    const rejectedCard = rejected.providers.cards.find(
+      (card) => card.providerId === "claude-agent",
+    );
+    expect(rejectedCard?.rows).toEqual([]);
+    expect(rejectedCard?.errors[0]?.failureCategory).toBe("credentials");
+
+    const later = await test.source.quota();
+    const laterCard = later.providers.cards.find((card) => card.providerId === "claude-agent");
+    expect(laterCard?.rows).toEqual([]);
+    expect(laterCard?.errors[0]?.failureCategory).toBe("provider_api");
+  });
+
+  it("drops an expired Claude reset row from a transient-failure retained fallback and stored copy", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    try {
+      const claudeResetsEntry = (credits: { expiresAtIso?: string | null }[]): QuotaToastEntry => ({
+        kind: "value",
+        accounting: { ...TEST_ACCOUNTING, resultType: "status" },
+        name: "Claude Agent Resets",
+        group: "Claude Agent",
+        label: "Resets:",
+        rowKey: CLAUDE_AGENT_RESETS_ROW_KEY,
+        value: `${credits.length} available`,
+        bankedResets: { availableCount: credits.length, credits },
+      });
+      const resets = claudeResetsEntry([{ expiresAtIso: new Date(NOW + 60_000).toISOString() }]);
+      let cycle = 0;
+      const test = harness({
+        now: () => Date.now(),
+        collect: async () => {
+          cycle += 1;
+          if (cycle === 1) {
+            return [
+              probe("claude-agent", result({ entries: [percentEntry(73, "Claude 5h"), resets] })),
+            ];
+          }
+          return [
+            probe(
+              "claude-agent",
+              result({
+                errors: [
+                  {
+                    label: "Claude Agent",
+                    message: "Claude CLI did not respond. Retry.",
+                    failureCategory: "provider_api",
+                  },
+                ],
+              }),
+            ),
+          ];
+        },
+      });
+      const fresh = await test.source.quota();
+      const freshCard = fresh.providers.cards.find((card) => card.providerId === "claude-agent");
+      expect(freshCard?.rows.some((row) => row.bankedResets?.availableCount === 1)).toBe(true);
+
+      vi.setSystemTime(NOW + 120_000);
+      const retained = await test.source.quota();
+      const retainedCard = retained.providers.cards.find(
+        (card) => card.providerId === "claude-agent",
+      );
+      expect(retainedCard?.rows.some((row) => row.percentRemaining === 73)).toBe(true);
+      expect(retainedCard?.rows.some((row) => row.bankedResets !== undefined)).toBe(false);
+
+      const retainedAgain = await test.source.quota();
+      const retainedAgainCard = retainedAgain.providers.cards.find(
+        (card) => card.providerId === "claude-agent",
+      );
+      expect(retainedAgainCard?.rows.some((row) => row.percentRemaining === 73)).toBe(true);
+      expect(retainedAgainCard?.rows.some((row) => row.bankedResets !== undefined)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops an expired Claude reset row on a rate-limited cycle and does not keep it stored", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    try {
+      const resets: QuotaToastEntry = {
+        kind: "value",
+        accounting: { ...TEST_ACCOUNTING, resultType: "status" },
+        name: "Claude Agent Resets",
+        group: "Claude Agent",
+        label: "Resets:",
+        rowKey: CLAUDE_AGENT_RESETS_ROW_KEY,
+        value: "1 available",
+        bankedResets: {
+          availableCount: 1,
+          credits: [{ expiresAtIso: new Date(NOW + 60_000).toISOString() }],
+        },
+      };
+      const window = percentEntry(73, "Claude 5h");
+      let cycle = 0;
+      const test = harness({
+        now: () => Date.now(),
+        collect: async () => {
+          cycle += 1;
+          if (cycle === 1) {
+            return [probe("claude-agent", result({ entries: [window, resets] }))];
+          }
+          if (cycle === 2) {
+            return [
+              probe(
+                "claude-agent",
+                result({
+                  entries: [window, resets],
+                  errors: [
+                    {
+                      label: "Claude Agent",
+                      message: "limited",
+                      failureCategory: "provider_api",
+                      retryable: true,
+                      retryAtMs: Date.now() + 120_000,
+                    },
+                  ],
+                }),
+              ),
+            ];
+          }
+          return [
+            probe(
+              "claude-agent",
+              result({
+                errors: [
+                  {
+                    label: "Claude Agent",
+                    message: "Claude CLI did not respond. Retry.",
+                    failureCategory: "provider_api",
+                  },
+                ],
+              }),
+            ),
+          ];
+        },
+      });
+      await test.source.quota();
+
+      vi.setSystemTime(NOW + 120_000);
+      const limited = await test.source.quota();
+      const limitedCard = limited.providers.cards.find(
+        (card) => card.providerId === "claude-agent",
+      );
+      expect(limitedCard?.rows.some((row) => row.percentRemaining === 73)).toBe(true);
+      expect(limitedCard?.rows.some((row) => row.bankedResets !== undefined)).toBe(false);
+
+      const after = await test.source.quota();
+      const afterCard = after.providers.cards.find((card) => card.providerId === "claude-agent");
+      expect(afterCard?.rows.some((row) => row.percentRemaining === 73)).toBe(true);
+      expect(afterCard?.rows.some((row) => row.bankedResets !== undefined)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not transfer removed or unlisted account measurements to another account", async () => {

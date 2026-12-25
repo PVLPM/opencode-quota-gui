@@ -24,7 +24,7 @@
  * alert mark, never as a blank space where quota used to be.
  */
 import type { SettingsSnapshot } from "../../contracts/dashboard.js";
-import type { DisplayPreferences } from "../../ui/quota-semantics.js";
+import { type DisplayPreferences, paceMarkerPercent } from "../../ui/quota-semantics.js";
 import { displayPreferencesFromValues } from "../../ui/settings-model.js";
 import {
   NOTE,
@@ -39,6 +39,10 @@ import {
   PREVIEW_LABEL,
   PREVIEW_META,
   PREVIEW_META_TEXT,
+  PREVIEW_PACE,
+  PREVIEW_PACE_BORDER,
+  PREVIEW_PACE_MARK,
+  PREVIEW_PACE_OUTER_WIDTH,
   PREVIEW_PEAK,
   PREVIEW_PROVIDER,
   PREVIEW_RESET,
@@ -298,7 +302,10 @@ function peakInk(peak: HeaderPeak | undefined): Color | undefined {
  * pushed to the far end, and the bar under it. Nothing here takes a press: the
  * preview is display only.
  */
-function previewRowNode(row: PreviewRowView): UiNode {
+function previewRowNode(
+  row: PreviewRowView,
+  displayMode: DisplayPreferences["percentMode"],
+): UiNode {
   const meta: (UiNode | null)[] = [
     ui.text(row.label, PREVIEW_LABEL, { key: `label-${row.rowId}` }),
     ui.text(row.valueText, PREVIEW_VALUE, {
@@ -311,6 +318,20 @@ function previewRowNode(row: PreviewRowView): UiNode {
     meta.push(ui.text(`Resets in ${row.countdown}`, PREVIEW_RESET, { key: `reset-${row.rowId}` }));
   }
   const segments = barSegments(row.percent);
+  const pace =
+    row.pacePercent === undefined ? undefined : paceMarkerPercent(row.pacePercent, displayMode);
+  const paceCenter =
+    pace === undefined ? undefined : Math.round((clampRingPercent(pace) / 100) * PREVIEW_BAR_WIDTH);
+  const paceLeft =
+    paceCenter === undefined
+      ? undefined
+      : Math.max(
+          0,
+          Math.min(
+            PREVIEW_BAR_WIDTH - PREVIEW_PACE_OUTER_WIDTH,
+            paceCenter - PREVIEW_PACE_OUTER_WIDTH / 2,
+          ),
+        );
   return ui.col(PREVIEW_ROW, { key: `row-${row.rowId}` }, [
     ui.row(PREVIEW_META, meta),
     ui.row(PREVIEW_BAR, { key: `bar-${row.rowId}`, gap: segments.gap }, [
@@ -322,12 +343,31 @@ function previewRowNode(row: PreviewRowView): UiNode {
           })
         : null,
       clampRingPercent(row.percent) < 100 ? ui.box(PREVIEW_BAR_REST) : null,
+      paceLeft === undefined
+        ? null
+        : ui.box(
+            {
+              ...PREVIEW_PACE,
+              key: `pace-${row.rowId}`,
+              pin: { left: paceLeft, top: 0 },
+            },
+            [
+              ui.box({
+                ...PREVIEW_PACE_MARK,
+                key: `pace-mark-${row.rowId}`,
+                pin: { left: PREVIEW_PACE_BORDER, top: 0 },
+              }),
+            ],
+          ),
     ]),
   ]);
 }
 
 /** One card of the preview: its head, then every row it stands for. */
-function previewCardNode(card: PreviewCardView): UiNode {
+function previewCardNode(
+  card: PreviewCardView,
+  displayMode: DisplayPreferences["percentMode"],
+): UiNode {
   const head: (UiNode | null)[] = [
     ui.box({ key: `mark-${card.key}`, opacity: LOGO_OPACITY }, [providerMark(card.logoKey, 13)]),
     ui.text(card.providerLabel, PREVIEW_PROVIDER, { key: `name-${card.key}` }),
@@ -353,7 +393,7 @@ function previewCardNode(card: PreviewCardView): UiNode {
     // 1.4.0 ruled between two rows of a card
     // (`74e8fcfd:src/native/session-header.css:253-255`).
     if (index > 0) body.push(ui.divider({ key: `rule-${row.rowId}`, color: ROW_RULE_INK }));
-    body.push(previewRowNode(row));
+    body.push(previewRowNode(row, displayMode));
   });
   return ui.col(PREVIEW_CARD, { key: `card-${card.key}` }, body);
 }
@@ -366,13 +406,16 @@ function previewCardNode(card: PreviewCardView): UiNode {
  * card it draws is inert (`:580`), so there is no press inside to keep it open
  * for: the preview holds no control of its own.
  */
-function previewBody(cards: readonly PreviewCardView[]): UiNode {
+function previewBody(
+  cards: readonly PreviewCardView[],
+  displayMode: DisplayPreferences["percentMode"],
+): UiNode {
   const children: (UiNode | null)[] = [];
   cards.forEach((card, index) => {
     // v1.4.0 separated two cards with a hairline
     // (`74e8fcfd:src/native/session-header.css:181-185`).
     if (index > 0) children.push(ui.divider({ key: `divider-${card.key}`, color: "#303030" }));
-    children.push(previewCardNode(card));
+    children.push(previewCardNode(card, displayMode));
   });
   return ui.col(PREVIEW, { key: "quota-preview" }, children);
 }
@@ -543,7 +586,7 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
         ? frame
         : ui.tooltip({ key: "tip-quota-preview", side: "bottom", align: "start" }, [
             frame,
-            previewBody(cards),
+            previewBody(cards, preferences.percentMode),
           ]),
     ],
   );

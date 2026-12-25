@@ -108,6 +108,8 @@ body,
   font: inherit;
 }
 
+.qg-panel-root button.qg-topbar__link:disabled,
+.qg-panel-root button.qg-stale__retry:disabled,
 .qg-panel-root [aria-disabled="true"] {
   opacity: 0.45;
   cursor: default;

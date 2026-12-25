@@ -1048,6 +1048,7 @@
     calc(var(--qg-used-position) / 2),
     calc((100% - var(--qg-used-position)) / 2)
   );
+  position: relative;
   display: flex;
   grid-column: 1 / -1;
   gap: var(--qg-quota-gap);
@@ -1067,6 +1068,24 @@
   min-width: 0;
   border-radius: 2px;
   background: #494949;
+}
+
+/* The even-use mark: a 2px label-ink line spanning the bar's full height, so it
+   is vertically centered by construction at any scale, with a 1px card-surface
+   gap on each side separating the white core from the fill and the track. */
+.qg-row__bar-pace {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: clamp(2px, var(--qg-pace-position), calc(100% - 2px));
+  width: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: var(--qg-text-secondary);
+  box-shadow:
+    -1px 0 0 var(--qg-surface),
+    1px 0 0 var(--qg-surface);
+  pointer-events: none;
 }
 
 .qg-row__meta {

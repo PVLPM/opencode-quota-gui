@@ -10,9 +10,9 @@
  * caller's success branch only ever holds decoded JSON.
  *
  * The seam also owns the transport timing the RPC contract leaves to callers:
- * the four reads that aggregate history get a 180 s deadline, everything else
- * takes the host's default, and a held viewer gets the whole 300 s the contract
- * allows. Only a call that carried one of those deadlines can end as a deadline:
+ * the four reads that aggregate history get a 180 s deadline, settings, health
+ * and the writes 15 s, everything else takes the host's default, and a held
+ * viewer gets the whole 300 s the contract allows. Only a call that carried one of those deadlines can end as a deadline:
  * a status-0 answer to a call we gave no `timeout` is reported as no transport,
  * whatever sentence the host put in `error`.
  *
@@ -21,6 +21,11 @@
  * reads again.
  */
 import { DASHBOARD_RPC_ID } from "../../contracts/dashboard.js";
+import {
+  EMBED_HEAVY_METHODS,
+  EMBED_LONG_WRITE_METHODS,
+  EMBED_PROMPT_METHODS,
+} from "../../contracts/embed-read.js";
 import { decodeRpcOutput } from "../../contracts/rpc-response.js";
 
 /** Every method the dashboard RPC definition registers. */
@@ -34,6 +39,7 @@ export type DataReadMethod =
   | "groups"
   | "project"
   | "session"
+  | "analyticsRefresh"
   | "settings"
   | "saveSettings"
   | "saveVisibility"
@@ -56,8 +62,10 @@ export type ViewScope = "quota" | "analytics";
  * ordinary RPC deadline often enough that the client asks for its own, and the
  * relay runs only a couple of them at once (see `../embed/relay.ts`).
  */
-export const HEAVY_READS: readonly DataReadMethod[] = ["usage", "usageActivity", "home", "groups"];
+export const HEAVY_READS: readonly DataReadMethod[] = EMBED_HEAVY_METHODS;
 const HEAVY_READ_TIMEOUT_SECONDS = 180;
+
+const PROMPT_TIMEOUT_SECONDS = 15;
 
 export type ReadFailureKind =
   /** The request's own deadline expired: nothing answered in time. */
@@ -149,7 +157,11 @@ export function requestOptions(
   method: DataReadMethod,
   options: ReadOptions | undefined,
 ): { directory?: string; timeout?: number } | undefined {
-  const timeout = HEAVY_READS.includes(method) ? HEAVY_READ_TIMEOUT_SECONDS : undefined;
+  const timeout = [...HEAVY_READS, ...EMBED_LONG_WRITE_METHODS].includes(method)
+    ? HEAVY_READ_TIMEOUT_SECONDS
+    : (EMBED_PROMPT_METHODS as readonly DataReadMethod[]).includes(method)
+      ? PROMPT_TIMEOUT_SECONDS
+      : undefined;
   const directory = options?.directory;
   if (directory === undefined && timeout === undefined) return undefined;
   return {

@@ -45,6 +45,8 @@ import { encodeAnalyticsGroupQueryKey } from "../contracts/analytics-entity.js";
 import type {
   AnalyticsGroupQuery,
   AnalyticsGroupSnapshot,
+  AnalyticsRefreshInput,
+  AnalyticsRefreshStatus,
   DashboardDataSource,
   DashboardEvent,
   DashboardEventTopic,
@@ -100,7 +102,7 @@ export type SnapshotSource = Pick<DashboardDataSource, "home" | "project" | "ses
    */
   usageActivity?: DashboardDataSource["usageActivity"];
   groups?: DashboardDataSource["groups"];
-  refreshAnalytics?: () => Promise<void>;
+  refreshAnalytics?: (range?: RangeKey) => Promise<void>;
   /** Optional worker generation notifications; never starts analytics eagerly. */
   subscribeAnalytics?: (listener: () => void) => () => void;
   close?: () => void | Promise<void>;
@@ -175,6 +177,17 @@ export interface SnapshotService
    */
   notifyUsageChanged(): void;
   /**
+   * The one forced analytics sync every viewer shares. Answers at once, so no
+   * transport call is held for the length of a sync.
+   */
+  analyticsRefresh(input: AnalyticsRefreshInput): Promise<AnalyticsRefreshStatus>;
+  /**
+   * OpenCode reported a credential event, which token renewals raise too. With
+   * viewers it forces one coalesced quota refresh; without, it only marks the
+   * cached quota stale so the next view reads fresh.
+   */
+  credentialsChanged(): void;
+  /**
    * Viewer-scoped interest signal. An explicit `signal` (UI route change) wins
    * over an inferred `request` (a read of that kind) until the last disconnect;
    * while the scope is `quota`, analytics refresh/derivation is skipped.
@@ -196,6 +209,11 @@ interface CacheEntry {
   substantive: string;
   stale: boolean;
   invalidated?: boolean;
+  /**
+   * A forced sync ran since: the next read waits for a new compute, and this
+   * payload is only the fallback if that fails.
+   */
+  outdated?: boolean;
   /** Source identity that produced this entry; old entries are only last-good. */
   sourceGeneration: number;
   /**
@@ -418,6 +436,8 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
   /** Bumped on every Usage invalidation; in-flight usage work is versioned. */
   let usageVersionCounter = 0;
   const MAX_USAGE_INVALIDATION_RETRIES = 3;
+  let analyticsSync: AnalyticsRefreshStatus["state"] = "idle";
+  let analyticsSyncFailedAtMs: number | undefined;
 
   let viewers = 0;
   /**
@@ -621,7 +641,10 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     const fresh = loadSingleFlight(key, compute, force, promote, foreground);
     if (force || closed || isQuotaKey(key) || !inflight.has(key)) return fresh;
     const lastGood =
-      prior && prior.sourceGeneration === sourceGeneration && hasStaleMarker(prior.snapshot)
+      prior &&
+      !prior.outdated &&
+      prior.sourceGeneration === sourceGeneration &&
+      hasStaleMarker(prior.snapshot)
         ? (markStale(prior.snapshot) as T)
         : undefined;
     if (lastGood === undefined) return fresh;
@@ -1037,6 +1060,46 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     if (changed.has("sessions.changed")) emit({ topic: "sessions.changed", at: now() });
   }
 
+  /**
+   * Makes every loaded analytics page compute again on its next read, so no
+   * answer from before the sync is served as current, joined or committed
+   * afterwards.
+   */
+  function outdateAnalyticsPages(): void {
+    for (const key of Array.from(tracked.keys())) {
+      if (!isAnalyticsKey(key)) continue;
+      tracked.set(key, ++versionCounter);
+      const entry = cache.get(key);
+      if (entry) {
+        entry.stale = true;
+        entry.outdated = true;
+      }
+      inflight.delete(key);
+      settledFailures.delete(key);
+    }
+  }
+
+  async function runAnalyticsSync(range: RangeKey): Promise<void> {
+    const generation = sourceGeneration;
+    let outcome: AnalyticsRefreshStatus["state"] = "failed";
+    try {
+      if (options.source.refreshAnalytics) {
+        await options.source.refreshAnalytics(range);
+        outcome = "done";
+      }
+    } catch (error: unknown) {
+      logger.warn("analytics refresh failed", failureLabel(error));
+    }
+    if (closed) return;
+    // A sync of the previous owner says nothing about the current one.
+    if (generation !== sourceGeneration) outcome = "idle";
+    analyticsSyncFailedAtMs = outcome === "failed" ? now() : undefined;
+    if (outcome === "done") outdateAnalyticsPages();
+    analyticsSync = outcome;
+    // Other windows re-read too. A failed sync changed nothing to read.
+    if (outcome === "done") emit({ topic: "sessions.changed", at: now() });
+  }
+
   function startPollers(): void {
     if (closed || quotaTimer || analyticsTimer) return;
     quotaTimer = setInterval(() => {
@@ -1121,7 +1184,7 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
     });
   }
 
-  return {
+  const service: SnapshotService = {
     home: (input) => {
       const key = homeKey(input.range);
       const request = load(
@@ -1202,6 +1265,20 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
         () => {},
       );
       return request;
+    },
+    analyticsRefresh: async ({ range, manual }) => {
+      if (closed) return { state: "failed" };
+      if (range !== undefined && analyticsSync !== "running") {
+        // A page asking on its own never retries a sync that just failed.
+        const backingOff =
+          manual !== true &&
+          analyticsSyncFailedAtMs !== undefined &&
+          now() - analyticsSyncFailedAtMs < DEFAULT_ANALYTICS_INTERVAL_MS;
+        if (backingOff) return { state: "failed" };
+        analyticsSync = "running";
+        void runAnalyticsSync(range);
+      }
+      return { state: analyticsSync };
     },
     quota: (input) => {
       const compute = () => {
@@ -1312,6 +1389,19 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       emit({ topic: "quota.changed", at: now(), scope: "usage-history" });
     },
 
+    credentialsChanged(): void {
+      if (closed) return;
+      if (viewers > 0) {
+        void service.quota({ refresh: true }).catch(() => undefined);
+        return;
+      }
+      const cached = cache.get(quotaKey());
+      if (cached) {
+        cached.stale = true;
+        cached.invalidated = true;
+      }
+    },
+
     notifySettingsChanged(settingsOptions?: { scope?: "visibility" }): void {
       if (closed) return;
       if (settingsOptions?.scope !== "visibility") {
@@ -1371,4 +1461,5 @@ export function createSnapshotService(options: SnapshotServiceOptions): Snapshot
       scopedViewers.clear();
     },
   };
+  return service;
 }

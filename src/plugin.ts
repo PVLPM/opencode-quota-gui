@@ -34,6 +34,7 @@ import {
   resolveQuotaResetRetryDelayMs,
 } from "./lib/quota-retry-wait.js";
 import type { QuotaSurfaceHost } from "./lib/quota-surface-data.js";
+import { clearOpenCodeGoNotSubscribedCache } from "./providers/opencode-go.js";
 import { projectOpenCodeCacheObserverEvent } from "./shared/cache-observer-ingestion.js";
 
 /** An error as one line that is safe to log: tokens redacted, at most 120 characters. */
@@ -44,6 +45,8 @@ function logReason(error: unknown): string {
 const MAX_PENDING_CACHE_OBSERVER_EVENTS = 512;
 const MAX_SAMPLED_SESSIONS = 1_024;
 const HOST_EVENT_RECONNECT_DELAY_MS = 1_000;
+/** A credential change burst (e.g. updated + switched) refreshes quota once. */
+const CREDENTIAL_QUOTA_REFRESH_COALESCE_MS = 50;
 type ProjectedCacheObserverEvent = NonNullable<
   ReturnType<typeof projectOpenCodeCacheObserverEvent>
 >;
@@ -367,6 +370,18 @@ export const QuotaToastPlugin = Plugin.define({
     // Declared before the tracker so its callback can reach the dashboard
     // runtime's import exclusion sink once the host has bound.
     let dashboardLease: DashboardLease | undefined;
+    let credentialRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+    const scheduleCredentialQuotaRefresh = (): void => {
+      if (disposed || credentialRefreshTimer !== undefined) return;
+      credentialRefreshTimer = setTimeout(() => {
+        credentialRefreshTimer = undefined;
+        if (disposed) return;
+        const snapshots = dashboardLease?.runtime?.snapshots;
+        if (!snapshots) return;
+        snapshots.credentialsChanged();
+      }, CREDENTIAL_QUOTA_REFRESH_COALESCE_MS);
+      credentialRefreshTimer.unref?.();
+    };
     const claudeTtl = createClaudeAgentTtlTracker({
       directory: ctx.location.directory,
       read: readClaudeObservedTtl,
@@ -394,6 +409,8 @@ export const QuotaToastPlugin = Plugin.define({
             }
             if (event.type === "credential.updated" || event.type === "credential.switched") {
               notifyCredentialsChanged();
+              clearOpenCodeGoNotSubscribedCache();
+              scheduleCredentialQuotaRefresh();
             }
             try {
               autoResume.handleEvent(event);
@@ -509,6 +526,10 @@ export const QuotaToastPlugin = Plugin.define({
 
     return async () => {
       disposed = true;
+      if (credentialRefreshTimer !== undefined) {
+        clearTimeout(credentialRefreshTimer);
+        credentialRefreshTimer = undefined;
+      }
       hostEvents.abort();
       autoResume.dispose();
       claudeTtl.dispose();

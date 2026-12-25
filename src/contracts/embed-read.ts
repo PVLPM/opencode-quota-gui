@@ -20,8 +20,9 @@
  * Every method an embedded page may ask for, and `embedRead` may run.
  *
  * It is the read/write surface of `DashboardDataSource` plus `diagnostics`, the
- * one-shot server-facts read behind the settings page's "Copy diagnostics": one
- * method per member, with the same input. The members it leaves out are
+ * one-shot server-facts read behind the settings page's "Copy diagnostics" and
+ * `analyticsRefresh`, the embed's forced analytics sync: one method per member,
+ * with the same input. The members it leaves out are
  * window-level or native-only: `watch` is held by the window for its whole
  * life, `subscribe` is pushed to the page as events, `cacheObserverHistory` is
  * read by the native panel alone, `embedDocument` is the window's own page
@@ -37,6 +38,7 @@ export const EMBED_READ_METHODS = [
   "groups",
   "project",
   "session",
+  "analyticsRefresh",
   "settings",
   "saveSettings",
   "saveVisibility",
@@ -48,6 +50,37 @@ export const EMBED_READ_METHODS = [
 
 /** One method an embedded page may ask for. */
 export type EmbedReadMethod = (typeof EMBED_READ_METHODS)[number];
+
+/** The members that change something: a page reset never drops one. */
+export const EMBED_WRITE_METHODS: readonly EmbedReadMethod[] = [
+  "saveSettings",
+  "saveVisibility",
+  "importApply",
+  "openSettingsFile",
+  "deleteImportedHistory",
+];
+
+/** The writes that wait for a running import to finish, so they can take minutes. */
+export const EMBED_LONG_WRITE_METHODS: readonly EmbedReadMethod[] = ["deleteImportedHistory"];
+
+/**
+ * The calls a person waits on with nothing else to look at: the window gives
+ * the host a 15 s deadline for them, and the page gives up just after.
+ */
+export const EMBED_PROMPT_METHODS: readonly EmbedReadMethod[] = [
+  "settings",
+  "health",
+  "analyticsRefresh",
+  ...EMBED_WRITE_METHODS.filter((method) => !EMBED_LONG_WRITE_METHODS.includes(method)),
+];
+
+/** The reads that aggregate history: a long deadline, and only a couple at once. */
+export const EMBED_HEAVY_METHODS: readonly EmbedReadMethod[] = [
+  "usage",
+  "usageActivity",
+  "home",
+  "groups",
+];
 
 /** Whether `value` names a method the embedded page may ask for. */
 export function isEmbedReadMethod(value: unknown): value is EmbedReadMethod {

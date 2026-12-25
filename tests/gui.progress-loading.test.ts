@@ -7,7 +7,8 @@ import { describe, expect, it, vi } from "vitest";
 import * as busyModule from "../src/ui/components/busy.js";
 import type { DisplayPreferences } from "../src/ui/components/quota-card.js";
 import * as quotaModule from "../src/ui/components/quota-card.js";
-import { percentRow } from "./fixtures/gui-ui-fixtures.js";
+import { QuotaCardView } from "../src/ui/components/quota-card.js";
+import { percentRow, providerCard } from "./fixtures/gui-ui-fixtures.js";
 
 /**
  * Focused quota-progress and foreground-loading contract.
@@ -59,6 +60,83 @@ function busyIndicator(visible: boolean, hasData: boolean) {
     dispose: () => {},
   };
 }
+
+describe("QuotaBar even-use pace mark", () => {
+  it("places the mark in the displayed bar's coordinates and omits it without a pace", () => {
+    const used = render(quotaModule.QuotaBar, {
+      label: "Synthetic window",
+      displayPercent: 20,
+      displayMode: "used",
+      pacePercent: 25,
+    });
+    expect(used).toContain('class="qg-row__bar-pace"');
+    expect(used).toContain('aria-hidden="true"');
+    expect(used).toContain("--qg-pace-position:25%");
+
+    const remaining = render(quotaModule.QuotaBar, {
+      label: "Synthetic window",
+      displayPercent: 80,
+      displayMode: "remaining",
+      pacePercent: 25,
+    });
+    expect(remaining).toContain("--qg-pace-position:75%");
+
+    const absent = render(quotaModule.QuotaBar, {
+      label: "Synthetic window",
+      displayPercent: 80,
+      displayMode: "remaining",
+    });
+    expect(absent).not.toContain("qg-row__bar-pace");
+    expect(absent).not.toContain("--qg-pace-position");
+    expect(absent).toContain("qg-row__bar-fill");
+  });
+
+  it("styles the mark as a full-height label-ink line with 1px side gaps", () => {
+    expect(cssRule(styles, ".qg-row__bar")).toContain("position: relative");
+    const pace = cssRule(styles, ".qg-row__bar-pace");
+    expect(pace).toContain("position: absolute");
+    expect(pace).toContain("top: 0");
+    expect(pace).toContain("bottom: 0");
+    expect(pace).toContain("width: 2px");
+    expect(pace).toContain("transform: translateX(-50%)");
+    expect(pace).toContain("border-radius: 1px");
+    expect(pace).toContain("background: var(--qg-text-secondary)");
+    expect(pace).toContain("box-shadow");
+    expect(pace).toContain("-1px 0 0 var(--qg-surface)");
+    expect(pace).toContain("1px 0 0 var(--qg-surface)");
+    expect(pace).not.toContain("0 0 0 1px");
+    expect(pace).toContain("pointer-events: none");
+  });
+
+  it("wires the card row's pace into both bar modes and leaves rows without one unmarked", () => {
+    for (const [mode, expected] of [
+      ["used", "25%"],
+      ["remaining", "75%"],
+    ] as const) {
+      const html = render(QuotaCardView, {
+        card: providerCard({
+          rows: [percentRow({ pacePercent: 25, runway: undefined })],
+        }),
+        preferences: { ...preferences, percentMode: mode },
+        hiddenRows: [],
+        stale: false,
+        timeZone: "UTC",
+      });
+      expect(html, mode).toContain("qg-row__bar-pace");
+      expect(html, mode).toContain(`--qg-pace-position:${expected}`);
+    }
+
+    const unmarked = render(QuotaCardView, {
+      card: providerCard({ rows: [percentRow({ runway: undefined })] }),
+      preferences: { ...preferences, percentMode: "remaining" },
+      hiddenRows: [],
+      stale: false,
+      timeZone: "UTC",
+    });
+    expect(unmarked).not.toContain("qg-row__bar-pace");
+    expect(unmarked).not.toContain("--qg-pace-position");
+  });
+});
 
 describe("QuotaBar original two-segment geometry", () => {
   it.each([
@@ -258,17 +336,20 @@ describe("delayed foreground loading", () => {
 
   it("does not toast background range work", () => {
     const subscribeStart = appSource.indexOf("props.client.subscribe(");
-    const subscribeEnd = appSource.indexOf("void (async", subscribeStart);
+    const subscribeEnd = appSource.indexOf("onCleanup(", subscribeStart);
     expect(subscribeStart).toBeGreaterThan(-1);
     expect(subscribeEnd).toBeGreaterThan(subscribeStart);
     const subscriptionHandler = appSource.slice(subscribeStart, subscribeEnd);
     expect(subscriptionHandler).toContain("setReloadToken");
     expect(subscriptionHandler).not.toContain("toaster");
-    // The one app-level toast answers a press on "Copy diagnostics".
-    expect(appSource.match(/\btoaster\.push\(/gu)).toHaveLength(1);
-    const copyStart = appSource.indexOf("function copyDiagnostics()");
-    const copyEnd = appSource.indexOf("const diagnosticsAction", copyStart);
-    expect(copyStart).toBeGreaterThan(-1);
-    expect(appSource.slice(copyStart, copyEnd)).toContain("toaster.push(");
+    // App-level toasts answer presses only: Refresh/Retry and "Copy diagnostics".
+    const between = (from: string, to: string) =>
+      appSource.slice(appSource.indexOf(from), appSource.indexOf(to));
+    const pressed =
+      between("async function retryEmbedded()", "function copyDiagnostics()") +
+      between("function copyDiagnostics()", "const diagnosticsAction");
+    const toasts = (source: string) => source.match(/\btoaster\.push\(/gu)?.length ?? 0;
+    expect(toasts(pressed)).toBeGreaterThan(0);
+    expect(toasts(appSource)).toBe(toasts(pressed));
   });
 });

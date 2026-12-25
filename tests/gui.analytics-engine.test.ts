@@ -5806,6 +5806,28 @@ describe("analytics engine: activity syncing coverage", () => {
     await engine.close();
   });
 
+  it("answers an activity read at once while a forced refresh is running", async () => {
+    const gated = gatedHarness();
+    const { engine } = gated;
+    await engine.home("24h");
+    await engine.refresh();
+    const readsBefore = gated.reads();
+    gated.hold();
+    const sync = engine.refresh("30d");
+    await vi.waitFor(() => expect(gated.reads()).toBe(readsBefore + 1));
+
+    // The span ends after the indexed extent, which would otherwise wait for a sync.
+    const answer = await engine.activity({
+      intervals: [{ startMs: NOW - HOUR, endMs: NOW + HOUR }],
+      providerIds: ["openai"],
+    });
+    expect(answer.coverage).toMatchObject({ complete: false, syncing: true });
+
+    gated.release();
+    await sync;
+    await engine.close();
+  });
+
   it("reports the background sync a read starts as syncing in its own answer", async () => {
     const gated = gatedHarness();
     gated.hold();
@@ -6128,4 +6150,36 @@ describe("analytics engine: batched sync announcements", () => {
     for (const index of reads) expect(sequence[index - 1]).toBe("sync:true");
     expect(sequence.at(-1)).toBe("sync:false");
   });
+});
+
+it("syncs for the caller's range when it has no interests of its own", async () => {
+  const { engine, calls } = harness(baseDb());
+
+  await engine.refresh("30d");
+
+  expect(calls.filter((call) => call.method === "loadCompletedRows")).not.toHaveLength(0);
+  await engine.close();
+});
+
+it("rejects a forced refresh whose batch failed", async () => {
+  const db = baseDb();
+  const working = createFakeReader(db, []);
+  let locked = false;
+  const { engine } = harness(db, {
+    reader: {
+      ...working,
+      withSnapshot: (read) => {
+        if (locked) throw new Error("source is locked");
+        return working.withSnapshot(read);
+      },
+    },
+  });
+  await engine.home("30d");
+  locked = true;
+
+  await expect(engine.refresh("30d")).rejects.toThrow();
+
+  locked = false;
+  await expect(engine.refresh("30d")).resolves.toBeUndefined();
+  await engine.close();
 });

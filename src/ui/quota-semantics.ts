@@ -98,6 +98,19 @@ export function rowPercent(row: QuotaCardRow, preferences: DisplayPreferences): 
 }
 
 /**
+ * Where the even-use mark sits along a displayed bar, 0–100: the elapsed share
+ * `pacePercent` in a used bar and its complement in a remaining bar.
+ */
+export function paceMarkerPercent(
+  pacePercent: number,
+  displayMode: "used" | "remaining",
+): number | undefined {
+  if (!Number.isFinite(pacePercent)) return undefined;
+  const position = displayMode === "used" ? pacePercent : 100 - pacePercent;
+  return Math.min(Math.max(position, 0), 100);
+}
+
+/**
  * True used quota for severity; the bar itself paints the displayed percentage,
  * so the badge's used/remaining direction never moves the exhaustion boundary.
  */

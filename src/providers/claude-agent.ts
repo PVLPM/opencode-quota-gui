@@ -62,6 +62,18 @@ function claudeAgentResetsEntry(
   };
 }
 
+/** Saved resets that still have a live credit, as the provider's one value row (or none). */
+function claudeAgentSavedResetsEntries(
+  savedResets: BankedResetAvailability | undefined,
+  observedAtMs: number | undefined,
+): QuotaToastEntry[] {
+  const credits = savedResets?.credits.filter(
+    (credit) => credit.expiresAtIso == null || Date.parse(credit.expiresAtIso) > Date.now(),
+  );
+  if (!credits?.length) return [];
+  return [claudeAgentResetsEntry({ availableCount: credits.length, credits }, observedAtMs)];
+}
+
 export function getClaudeAgentNoDataMessage(): string {
   return "Quota unavailable via local Claude CLI";
 }
@@ -263,7 +275,9 @@ export const claudeAgentProvider: QuotaProvider = {
       });
     } catch {
       return withStatusDetails(
-        attemptedErrorResult(CLAUDE_AGENT_GROUP, "Claude CLI probe failed."),
+        attemptedErrorResult(CLAUDE_AGENT_GROUP, "Claude CLI probe failed.", {
+          failureCategory: "local",
+        }),
         statusDetailsFromRecord({ cli_installed: "false", message: "Failed to probe Claude CLI." }),
       );
     }
@@ -297,12 +311,8 @@ export const claudeAgentProvider: QuotaProvider = {
     if (diagnostics.quotaSupported && diagnostics.quota) {
       const acquisitionMethod: QuotaToastEntry["accounting"]["acquisitionMethod"] =
         diagnostics.quotaSource === "claude-auth-status-json" ? "local_cli" : "remote_api";
-      const credits = diagnostics.quota.saved_resets?.credits.filter(
-        (credit) => credit.expiresAtIso == null || Date.parse(credit.expiresAtIso) > Date.now(),
-      );
-      const savedResets = credits?.length ? { availableCount: credits.length, credits } : undefined;
-      // A skipped read reports the login's earlier measurement, so the row keeps the time it was
-      // observed instead of claiming an observation this cycle did not make.
+      // A skipped or failed read reports the login's earlier measurement, so the row keeps the
+      // time it was observed instead of claiming an observation this cycle did not make.
       const resetsObservedAtMs =
         diagnostics.savedResetsMeasuredAtMs ?? diagnostics.quotaMeasuredAtMs;
       const result = attemptedResult([
@@ -313,9 +323,7 @@ export const claudeAgentProvider: QuotaProvider = {
             ? { observedAtMs: diagnostics.quotaMeasuredAtMs }
             : {}),
         }),
-        ...(savedResets && savedResets.availableCount > 0
-          ? [claudeAgentResetsEntry(savedResets, resetsObservedAtMs)]
-          : []),
+        ...claudeAgentSavedResetsEntries(diagnostics.quota.saved_resets, resetsObservedAtMs),
       ]);
       const completed = withStatusDetails(
         diagnostics.planLabel === undefined
@@ -335,15 +343,21 @@ export const claudeAgentProvider: QuotaProvider = {
     // failure is the current outcome, the rows are an older measurement, never a new one.
     const retained = diagnostics.retainedQuota;
     if (retained !== undefined) {
-      return withStatusDetails(
-        attemptedResult(
-          anthropicQuotaEntries(retained.quota, {
+      const result = attemptedResult(
+        [
+          ...anthropicQuotaEntries(retained.quota, {
             group: CLAUDE_AGENT_GROUP,
             acquisitionMethod: "remote_api",
             observedAtMs: retained.measuredAtMs,
           }),
-          [claudeAgentFailure(diagnostics)],
-        ),
+          ...claudeAgentSavedResetsEntries(retained.quota.saved_resets, retained.measuredAtMs),
+        ],
+        [claudeAgentFailure(diagnostics)],
+      );
+      return withStatusDetails(
+        diagnostics.planLabel === undefined
+          ? result
+          : { ...result, planLabel: diagnostics.planLabel },
         statusDetails,
       );
     }

@@ -226,6 +226,7 @@ const hostLibrary = {
 let restoreHostLibrary: () => void;
 let renderSessionHeader: typeof import("../src/psychoscript/ui/session-header.js").renderSessionHeader;
 let barSegments: typeof import("../src/psychoscript/ui/session-header.js").barSegments;
+let PREVIEW_BAR_WIDTH: typeof import("../src/psychoscript/ui/session-header.js").PREVIEW_BAR_WIDTH;
 let headerTokens: typeof import("../src/psychoscript/ui/model.js").headerTokens;
 let peakText: typeof import("../src/psychoscript/ui/model.js").peakText;
 let previewCards: typeof import("../src/psychoscript/ui/model.js").previewCards;
@@ -243,7 +244,9 @@ beforeAll(async () => {
   restoreHostLibrary = () => {
     loader._load = load;
   };
-  ({ renderSessionHeader, barSegments } = await import("../src/psychoscript/ui/session-header.js"));
+  ({ renderSessionHeader, barSegments, PREVIEW_BAR_WIDTH } = await import(
+    "../src/psychoscript/ui/session-header.js"
+  ));
   ({ headerTokens, peakText, previewCards, previewPeakText } = await import(
     "../src/psychoscript/ui/model.js"
   ));
@@ -261,6 +264,8 @@ afterEach(() => {
 function createHarness(
   fields: {
     quota?: Partial<QuotaSnapshot>;
+    /** Settings values override the defaults (for example percentDisplayMode). */
+    values?: SettingsSnapshot["values"];
     /** The quota read's last attempt failed, keeping the answer it had. */
     failure?: ReadFailure;
     active?: boolean;
@@ -282,7 +287,7 @@ function createHarness(
     },
     settings: {
       ensure: () => undefined,
-      data: () => SETTINGS,
+      data: () => ({ ...SETTINGS, values: fields.values ?? {} }),
       failure: () => undefined,
       version: () => "settings-1",
     },
@@ -480,6 +485,113 @@ describe("the session header's combined preview", () => {
     expect(fills).toContain("#f4d585");
     expect(fills).toContain("#72d78c");
     expect(fills.filter((fill) => fill === "#494949")).toHaveLength(4);
+  });
+
+  it("draws the even-use pace mark on preview bars at the displayed-bar offset and omits it when absent", () => {
+    const paced = percentRow("5h", 20, { pacePercent: 25 });
+    const unpaced = percentRow("Weekly", 40);
+    const pacedCard = card({
+      cardId: "paced",
+      providerId: "paced",
+      providerLabel: "Paced",
+      rows: [paced, unpaced],
+    });
+    const quota = { providers: { ...QUOTA.providers, cards: [pacedCard] } };
+    const paceBox = (tree: unknown, rowId: string) =>
+      nodesOf(tree, "box").find((node) => propsOf(node).key === `pace-${rowId}`);
+
+    const paceMark = (tree: unknown, rowId: string) =>
+      nodesOf(tree, "box").find((node) => propsOf(node).key === `pace-mark-${rowId}`);
+
+    // Remaining mode (default): 100 - 25 = 75% of 358 px = round(268.5) = 269
+    // centered; the 4 px outer box starts at 269 - 2 = 267.
+    const remainingTree = previewBodyOf(createHarness({ quota }).draw());
+    const remaining = paceBox(remainingTree, paced.rowId);
+    expect(remaining).toBeDefined();
+    expect(propsOf(remaining as FakeNode)).toMatchObject({
+      w: 4,
+      h: "full",
+      radius: 1,
+      fill: "#232323",
+      pin: { left: 267, top: 0 },
+    });
+    expect(propsOf(remaining as FakeNode).role).toBeUndefined();
+    expect(propsOf(remaining as FakeNode).label).toBeUndefined();
+    // The white core spans the bar's full height: no top or bottom border to
+    // round off-center, only the 1 px side gaps.
+    expect(propsOf(paceMark(remainingTree, paced.rowId) as FakeNode)).toMatchObject({
+      w: 2,
+      h: 4,
+      radius: 1,
+      fill: "#c7c7c7",
+      pin: { left: 1, top: 0 },
+    });
+    expect(paceBox(remainingTree, unpaced.rowId)).toBeUndefined();
+    expect(paceMark(remainingTree, unpaced.rowId)).toBeUndefined();
+
+    // Used mode: the elapsed share itself, 25% of 358 px = round(89.5) = 90
+    // centered; the 4 px outer box starts at 90 - 2 = 88.
+    const usedTree = previewBodyOf(
+      createHarness({ quota, values: { percentDisplayMode: "used" } }).draw(),
+    );
+    expect(propsOf(paceBox(usedTree, paced.rowId) as FakeNode).pin).toEqual({ left: 88, top: 0 });
+
+    // Carried unchanged on the preview row view; absent rows carry no field.
+    const view = previewCards(
+      { providers: { cards: [pacedCard] } },
+      { percentMode: "used", detailed: true },
+      [],
+      [],
+      POLLED_AT_MS,
+    );
+    expect(view[0]?.rows[0]?.pacePercent).toBe(25);
+    expect(view[0]?.rows[1]).not.toHaveProperty("pacePercent");
+  });
+
+  it("clamps the native pace mark inside the preview bar at the edges", () => {
+    const atStart = percentRow("Start", 10, { pacePercent: 100 });
+    const atEnd = percentRow("End", 10, { pacePercent: 0 });
+    const edgeCard = card({
+      cardId: "edges",
+      providerId: "edges",
+      providerLabel: "Edges",
+      rows: [atStart, atEnd],
+    });
+    const tree = previewBodyOf(
+      createHarness({ quota: { providers: { ...QUOTA.providers, cards: [edgeCard] } } }).draw(),
+    );
+    const leftOf = (rowId: string) => {
+      const node = nodesOf(tree, "box").find(
+        (candidate) => propsOf(candidate).key === `pace-${rowId}`,
+      );
+      return (propsOf(node as FakeNode).pin as { left: number }).left;
+    };
+    // Remaining mode: pace 100 sits at 0%; pace 0 would sit at 358 px, clamped
+    // to 358 - 4 so the 4 px outer box stays inside the bar.
+    expect(leftOf(atStart.rowId)).toBe(0);
+    expect(leftOf(atEnd.rowId)).toBe(PREVIEW_BAR_WIDTH - 4);
+  });
+
+  it("leaves ring shapes unchanged when a ring row carries a pace mark", () => {
+    const paced = percentRow("5h", 20, { pacePercent: 25 });
+    const ringed = card({
+      cardId: "anthropic",
+      providerId: "anthropic",
+      providerLabel: "Anthropic",
+      rows: [paced],
+      primaryQuotaWindows: [{ rowId: paced.rowId, slot: 0 }],
+    });
+    const tree = createHarness({
+      quota: { providers: { ...QUOTA.providers, cards: [ringed] } },
+    }).draw();
+    const canvases = nodesOf(tree, "canvas");
+    const shapes = (propsOf(canvases[0] as FakeNode).shapes ?? []) as Record<string, unknown>[];
+    expect(shapes.map((shape) => shape.kind)).toEqual(["circle", "arc"]);
+    expect(
+      nodesOf(previewBodyOf(tree), "box").some(
+        (node) => propsOf(node).key === `pace-${paced.rowId}`,
+      ),
+    ).toBe(true);
   });
 
   it("honours the visibility override the settings file carries", () => {

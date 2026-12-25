@@ -164,7 +164,8 @@ export interface AnthropicDiagnostics {
   /**
    * What this cycle's separate optional saved-resets read established. Only `measured` is evidence
    * about the inventory: `skipped` made no request and `failed` proved nothing, so neither may
-   * stand in for an account that reported no saved reset. Absent when no separate read ran.
+   * stand in for an account that reported no saved reset; `rejected` is a credential rejection.
+   * Absent when no separate read ran.
    */
   savedResetsRead?: SavedResetsReadState;
   /**
@@ -1358,15 +1359,13 @@ function rememberAnthropicOAuthQuota(
 
 /**
  * The last valid measurement for a credential, or undefined when this login never reported one.
- * Saved resets are dropped: a refused attempt proves neither their eligibility nor their expiry.
+ * A refused attempt proves nothing about what this login already reported, so its saved resets
+ * stay available until the next successful measurement replaces them.
  */
 function retainedAnthropicOAuthQuota(
   tokenFingerprint: string,
 ): AnthropicOAuthRecentQuota | undefined {
-  const lastGood = anthropicOAuthLastGood.get(tokenFingerprint);
-  if (!lastGood) return undefined;
-  const { saved_resets: _savedResets, ...quota } = lastGood.quota;
-  return { quota, measuredAtMs: lastGood.measuredAtMs };
+  return anthropicOAuthLastGood.get(tokenFingerprint);
 }
 
 /** Forgets a credential's saved-reset inventory: a read has disproved it. */
@@ -1781,20 +1780,11 @@ async function queryAnthropicQuotaFromOAuthAccessToken(
       anthropicOAuthLastGood.delete(tokenFingerprint);
       forgetAnthropicOAuthSavedResets(tokenFingerprint);
     } else if (result.state !== "success") {
-      const cached = anthropicOAuthRecent.get(tokenFingerprint);
-      if (cached?.quota.saved_resets) {
-        const { saved_resets: _savedResets, ...quota } = cached.quota;
-        anthropicOAuthRecent.set(tokenFingerprint, { ...cached, quota });
-      }
       // A rate limit, a server error, a timeout or a bad response leaves the account unchanged:
       // this login's earlier measurement stays displayable (with its own time) instead of the card
-      // degrading to a bare provider error. A rejected credential is not carried: the account may
-      // have changed, so its old rows must go.
-      if (
-        retained !== undefined &&
-        result.retained === undefined &&
-        result.failureCategory !== "credentials"
-      ) {
+      // degrading to a bare provider error, and the reuse window keeps it too. A rejected
+      // credential is not carried: the account may have changed, so its old rows must go.
+      if (retained !== undefined && result.retained === undefined) {
         result = { ...result, retained };
       }
     }
@@ -2117,6 +2107,7 @@ function parseClaudeAuthStatusResult(result: ClaudeCommandResult): ParsedAuthPro
       authStatus: "unknown",
       unsupportedCommand: true,
       message: "Claude CLI authentication status JSON is unavailable in this version of Claude.",
+      failureCategory: "local",
     };
   }
 
@@ -2356,18 +2347,35 @@ async function getAnthropicLocalDiagnostics(
   return await probe;
 }
 
-/** What one optional saved-resets read established, as it travels to the provider's caller. */
-export type SavedResetsReadState = "measured" | "skipped" | "failed";
+/**
+ * What one optional saved-resets read established, as it travels to the provider's caller.
+ * `measured` owns the inventory (including a measured absence); `skipped` made no request and
+ * `failed` made one that proved nothing, so either may still show an earlier row; `rejected`
+ * is a credential rejection that purges the inventory.
+ */
+export type SavedResetsReadState = "measured" | "skipped" | "failed" | "rejected";
 
 /**
  * What one cycle's optional saved-resets read established, with the inventory it may report. Only
  * `measured` is evidence about the inventory; `skipped` made no request at all (shared spacing or a
- * published cooldown answered instead), so it can neither prove nor disprove the row the login
- * already reported.
+ * published cooldown answered instead), `failed` made one that proved nothing, so both can carry
+ * the login's last measured inventory. `rejected` proves the credential was refused and carries
+ * nothing.
  */
 type SavedResetsRead =
-  | { state: "measured" | "skipped"; inventory?: DatedSavedResets }
-  | { state: "failed" };
+  | { state: "measured" | "skipped" | "failed"; inventory?: DatedSavedResets }
+  | { state: "rejected" };
+
+function rememberedLiveInventory(
+  tokenFingerprint: string | undefined,
+): DatedSavedResets | undefined {
+  if (tokenFingerprint === undefined) return undefined;
+  const remembered = anthropicOAuthSavedResetsLastGood.get(tokenFingerprint);
+  const live = remembered ? liveSavedResets(remembered.savedResets, Date.now()) : undefined;
+  return remembered && live
+    ? { savedResets: live, measuredAtMs: remembered.measuredAtMs }
+    : undefined;
+}
 
 async function readSavedResetsForLocalQuota(
   localDiagnostics: AnthropicLocalDiagnostics,
@@ -2401,22 +2409,23 @@ async function readSavedResetsForLocalQuota(
     if (result.attempt === "cooldown") {
       // No request was made, so the login's last measured inventory is still the best evidence -
       // and it stays dated by the request that reported it, not by this cycle.
-      const remembered = anthropicOAuthSavedResetsLastGood.get(tokenFingerprint);
-      const live = remembered ? liveSavedResets(remembered.savedResets, Date.now()) : undefined;
-      return remembered && live
-        ? {
-            state: "skipped",
-            inventory: { savedResets: live, measuredAtMs: remembered.measuredAtMs },
-          }
-        : { state: "skipped" };
+      const inventory = rememberedLiveInventory(tokenFingerprint);
+      return inventory ? { state: "skipped", inventory } : { state: "skipped" };
     }
-    // A real attempt failed (429, 5xx, timeout or a rejected login): it proves neither eligibility
-    // nor expiry, so the inventory goes with it.
-    forgetAnthropicOAuthSavedResets(tokenFingerprint);
-    return { state: "failed" };
+    if (result.failureCategory === "credentials") {
+      // A rejected credential proves the account may have changed, so the inventory is forgotten
+      // and the outcome forbids quota-state from carrying an earlier row onto this result.
+      forgetAnthropicOAuthSavedResets(tokenFingerprint);
+      return { state: "rejected" };
+    }
+    // A real attempt failed (429, 5xx, timeout or a bad body): it proves neither eligibility nor
+    // expiry, so the last measured inventory (minus expired credits) stays displayable.
+    const inventory = rememberedLiveInventory(tokenFingerprint);
+    return inventory ? { state: "failed", inventory } : { state: "failed" };
   } catch {
-    if (tokenFingerprint !== undefined) forgetAnthropicOAuthSavedResets(tokenFingerprint);
-    return { state: "failed" };
+    // A read or request error proves nothing about the inventory, so any remembered credits stay.
+    const inventory = rememberedLiveInventory(tokenFingerprint);
+    return inventory ? { state: "failed", inventory } : { state: "failed" };
   }
 }
 
@@ -2438,9 +2447,10 @@ export async function getAnthropicDiagnostics(
       // that measured no saved reset is indistinguishable from a cycle that asked nothing.
       savedResetsRead: savedResetsRead.state,
     };
-    // A skipped read made no request, so the inventory it returns is this login's last measurement:
-    // the row survives the shared spacing window instead of reporting an absence nobody measured.
-    const inventory = savedResetsRead.state === "failed" ? undefined : savedResetsRead.inventory;
+    // A skipped or failed read made no successful measurement, so the inventory it returns is this
+    // login's last measurement: the row survives the shared spacing window or a refusal instead of
+    // reporting an absence nobody measured. A rejected credential carries nothing.
+    const inventory = "inventory" in savedResetsRead ? savedResetsRead.inventory : undefined;
     const dated =
       inventory === undefined
         ? measured
@@ -2465,6 +2475,9 @@ export async function getAnthropicDiagnostics(
       binaryPath: localDiagnostics.binaryPath,
       checkedCommands: localDiagnostics.checkedCommands,
       message: buildAnthropicNoQuotaDiagnosticsMessage(credentials.detail),
+      // A verified login whose stored token could not be read is a local probe failure, not
+      // proof that the login changed: the last-good rows stay displayable until a real reading.
+      failureCategory: "local",
     };
   }
 
@@ -2500,6 +2513,10 @@ export async function getAnthropicDiagnostics(
       // A refused attempt keeps what this login already reported, so the card can retain it as
       // stale instead of losing every row.
       ...(fallbackQuota.retained !== undefined ? { retainedQuota: fallbackQuota.retained } : {}),
+      // The plan belongs to the CLI login only when the quota came from that login's own token.
+      ...(credentials.source === "claude-credentials" && localDiagnostics.planLabel !== undefined
+        ? { planLabel: localDiagnostics.planLabel }
+        : {}),
       // Evidence only: the CLI's own expiry says the token is stale; the request is still made.
       ...(fallbackQuota.httpStatus === 401 &&
       credentials.expiresAtMs !== undefined &&

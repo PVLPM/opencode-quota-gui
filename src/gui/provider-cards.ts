@@ -50,6 +50,7 @@ import {
   PROVIDER_SCOPE_IDENTITY_KEY,
   quotaEntryIsHidden,
 } from "../lib/quota-identity.js";
+import { pacePercentOf } from "../lib/quota-pace.js";
 import type { QuotaStatusLiveProbe } from "../lib/quota-render-data.js";
 import type { QuotaToastConfig } from "../lib/types.js";
 import { primaryQuotaWindowSlots } from "./primary-quota-windows.js";
@@ -285,6 +286,8 @@ function mapEntryRow(params: {
     }
     applyResetFields(row, entry, preferences);
     applyRunway(row, entry, nowMs);
+    const pacePercent = pacePercentOf(entry, nowMs);
+    if (pacePercent !== undefined) row.pacePercent = pacePercent;
     // An opted-in row keeps its amounts in the badge tooltip only; every other
     // provider keeps the standalone detail rows.
     const badgeDetails = badgeDetailsFor(entry);

@@ -1184,3 +1184,82 @@ describe("analytics worker bridge", () => {
     });
   });
 });
+
+describe("analytics worker bridge with a forced refresh out", () => {
+  const syncing = { type: "analytics-syncing", active: true };
+
+  /** A worker that leaves `refresh` unanswered until the test answers it. */
+  function held(requestTimeoutMs?: number) {
+    const worker = new FakeWorker((command) =>
+      // A session read stands for one that has to wait for the sync.
+      command.kind === "refresh" || command.kind === "session" ? "ignore" : answerEcho(command),
+    );
+    const bridge = createAnalyticsBridge({
+      createWorker: () => worker,
+      logger,
+      ...(requestTimeoutMs === undefined ? {} : { requestTimeoutMs }),
+    });
+    const finish = () =>
+      worker.emit("message", { id: framesOf(worker, "refresh")[0]?.id, ok: true });
+    return { worker, bridge, finish };
+  }
+
+  it("answers reads while the refresh runs and keeps the worker for it", async () => {
+    const { worker, bridge, finish } = held();
+    const refresh = bridge.refresh("30d");
+
+    await expect(bridge.home("7d")).resolves.toEqual({ marker: "home:7d" });
+    // Idle retirement would be immediate here: nothing else is queued.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(worker.terminated).toBe(0);
+
+    finish();
+    await refresh;
+    await vi.waitFor(() => expect(worker.terminated).toBe(1));
+    await bridge.close();
+  });
+
+  it("lets a long refresh outlive the budget while it keeps announcing", async () => {
+    vi.useFakeTimers();
+    const { worker, bridge, finish } = held(100);
+    try {
+      const refresh = bridge.refresh("30d");
+      const waiting = bridge.session("ses_1");
+      const settled = vi.fn();
+      void refresh.then(settled, settled);
+      void waiting.then(settled, settled);
+      for (let batch = 0; batch < 5; batch += 1) {
+        await vi.advanceTimersByTimeAsync(80);
+        worker.emit("message", syncing);
+      }
+      expect(worker.terminated).toBe(0);
+      expect(settled).not.toHaveBeenCalled();
+
+      finish();
+      worker.emit("message", { id: framesOf(worker, "session")[0]?.id, ok: true });
+      await expect(refresh).resolves.toBeUndefined();
+      await expect(waiting).resolves.toBeUndefined();
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+
+  it("still retires a worker that goes silent during a refresh", async () => {
+    vi.useFakeTimers();
+    const { worker, bridge } = held(100);
+    try {
+      const refused = expect(bridge.refresh("30d")).rejects.toMatchObject({
+        name: "AnalyticsReadError",
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      worker.emit("message", syncing);
+      await vi.advanceTimersByTimeAsync(100);
+      await refused;
+      expect(worker.terminated).toBe(1);
+    } finally {
+      await bridge.close();
+      vi.useRealTimers();
+    }
+  });
+});

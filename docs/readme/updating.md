@@ -24,6 +24,7 @@ To override the default by editing canonical JSONC manually:
 
 1. Open `~/.config/opencode/opencode-quota-gui/config.jsonc` (or the path selected by `OPENCODE_CONFIG_DIR` / `XDG_CONFIG_HOME`).
 2. Add or update:
+
    ```jsonc
    {
      "dashboard": {
@@ -75,7 +76,7 @@ The server does not fall back to another port if the configured one is busy.
 
 ## OpenCode 1
 
-This package requires OpenCode `>=2.6.4 <3`. The Psychoscript GUI folder ships in **1.5.0**. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, stay on `opencode-quota-gui@1.4.0`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
+This package requires OpenCode `>=2.6.4 <3`. The Psychoscript GUI folder ships in **1.5.1**. That release needs OpenCode Desktop 2.6.4 or newer (plugin contract 1.22); hosts below it, including OpenCode Desktop 2.5 and older, stay on `opencode-quota-gui@1.4.0`. It does not install, update, or load on OpenCode 1: use the upstream `@slkiser/opencode-quota` project for that historical line.
 
 ## Rolling back
 
