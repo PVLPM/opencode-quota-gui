@@ -355,7 +355,7 @@ function previewRowNode(
               ui.box({
                 ...PREVIEW_PACE_MARK,
                 key: `pace-mark-${row.rowId}`,
-                pin: { left: PREVIEW_PACE_BORDER, top: PREVIEW_PACE_BORDER },
+                pin: { left: PREVIEW_PACE_BORDER, top: 0 },
               }),
             ],
           ),

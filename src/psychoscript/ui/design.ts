@@ -169,9 +169,12 @@ export const PREVIEW_RESET: UiTextProps = Object.freeze<UiTextProps>({
   noWrap: true,
 });
 
+/** The preview bar's height, which the even-use mark also spans in full. */
+export const PREVIEW_BAR_HEIGHT = 4;
+
 /** A row's bar: 1.4.0's two segments, the filled share then the neutral track. */
 export const PREVIEW_BAR: UiBoxProps = Object.freeze<UiBoxProps>({
-  h: 4,
+  h: PREVIEW_BAR_HEIGHT,
   w: "full",
   align: "center",
 });
@@ -193,13 +196,17 @@ export const PREVIEW_BAR_REST: UiBoxProps = Object.freeze<UiBoxProps>({
 /** The even-use mark's white core width: a 2 px line over the 4 px preview bar. */
 export const PREVIEW_PACE_WIDTH = 2;
 
-/** The mark's inner border, one pixel on every side. */
+/** The mark's side border: one pixel on each side, none above or below. */
 export const PREVIEW_PACE_BORDER = 1;
 
 /** The whole mark: the white core plus a 1 px border each side. */
 export const PREVIEW_PACE_OUTER_WIDTH = PREVIEW_PACE_WIDTH + 2 * PREVIEW_PACE_BORDER;
 
-/** The mark's inner border box: 4 px wide, full bar height, in the card surface `#232323`. */
+/**
+ * The mark's outer box: 4 px wide and full bar height, in the card surface
+ * `#232323`. Only its 1 px sides show, as gaps around the white core; the core
+ * spans the full height so there is no top or bottom border to round off-center.
+ */
 export const PREVIEW_PACE: UiBoxProps = Object.freeze<UiBoxProps>({
   w: PREVIEW_PACE_OUTER_WIDTH,
   h: "full",
@@ -207,10 +214,10 @@ export const PREVIEW_PACE: UiBoxProps = Object.freeze<UiBoxProps>({
   fill: "#232323",
 });
 
-/** The mark's white core: 2 px square, centered inside the 1 px border. */
+/** The mark's white core: 2 px wide and the bar's full height, so it stays centered. */
 export const PREVIEW_PACE_MARK: UiBoxProps = Object.freeze<UiBoxProps>({
   w: PREVIEW_PACE_WIDTH,
-  h: PREVIEW_PACE_WIDTH,
+  h: PREVIEW_BAR_HEIGHT,
   radius: 1,
   fill: "#c7c7c7",
 });

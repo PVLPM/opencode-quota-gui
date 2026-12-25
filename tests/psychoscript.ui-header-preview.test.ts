@@ -504,7 +504,7 @@ describe("the session header's combined preview", () => {
       nodesOf(tree, "box").find((node) => propsOf(node).key === `pace-mark-${rowId}`);
 
     // Remaining mode (default): 100 - 25 = 75% of 358 px = round(268.5) = 269
-    // centered; the 4 px border box starts at 269 - 2 = 267.
+    // centered; the 4 px outer box starts at 269 - 2 = 267.
     const remainingTree = previewBodyOf(createHarness({ quota }).draw());
     const remaining = paceBox(remainingTree, paced.rowId);
     expect(remaining).toBeDefined();
@@ -517,18 +517,20 @@ describe("the session header's combined preview", () => {
     });
     expect(propsOf(remaining as FakeNode).role).toBeUndefined();
     expect(propsOf(remaining as FakeNode).label).toBeUndefined();
+    // The white core spans the bar's full height: no top or bottom border to
+    // round off-center, only the 1 px side gaps.
     expect(propsOf(paceMark(remainingTree, paced.rowId) as FakeNode)).toMatchObject({
       w: 2,
-      h: 2,
+      h: 4,
       radius: 1,
       fill: "#c7c7c7",
-      pin: { left: 1, top: 1 },
+      pin: { left: 1, top: 0 },
     });
     expect(paceBox(remainingTree, unpaced.rowId)).toBeUndefined();
     expect(paceMark(remainingTree, unpaced.rowId)).toBeUndefined();
 
     // Used mode: the elapsed share itself, 25% of 358 px = round(89.5) = 90
-    // centered; the 4 px border box starts at 90 - 2 = 88.
+    // centered; the 4 px outer box starts at 90 - 2 = 88.
     const usedTree = previewBodyOf(
       createHarness({ quota, values: { percentDisplayMode: "used" } }).draw(),
     );
@@ -565,7 +567,7 @@ describe("the session header's combined preview", () => {
       return (propsOf(node as FakeNode).pin as { left: number }).left;
     };
     // Remaining mode: pace 100 sits at 0%; pace 0 would sit at 358 px, clamped
-    // to 358 - 4 so the 4 px border box stays inside the bar.
+    // to 358 - 4 so the 4 px outer box stays inside the bar.
     expect(leftOf(atStart.rowId)).toBe(0);
     expect(leftOf(atEnd.rowId)).toBe(PREVIEW_BAR_WIDTH - 4);
   });
