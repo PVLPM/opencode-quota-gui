@@ -2,6 +2,18 @@
 
 User-facing release notes for OpenCode Quota GUI.
 
+## 1.5.2
+
+### Added
+
+- **Optional grey usage colours.** Two independent settings at the top of Settings, under **Usage colors**, replace the green, amber and red usage colours with stepped greys where brighter means more used. **Grey session header rings and preview** (`greySessionHeaderUsage`) changes the session header rings and hover preview; **Grey dashboard quota bars** (`greyDashboardUsage`) changes the dashboard quota bars, chart badges and saved-reset counts. Both are off by default. Peak pricing colours and status messages, icons and errors stay as they are.
+
+### Fixed
+
+- **Last-known quota on Windows.** While OpenCode runs, Windows keeps each provider's last-known quota through failed checks, and key-only providers can auto-resume there. The identity behind this is held in memory only and is never written to disk, so a restart starts fresh.
+- **Replacing a login shows the new account's quota.** With several logins for one provider, the cache is keyed by every displayed login instead of one, so replacing a login no longer shows the previous account's quota. This covers Copilot, OpenAI, xAI, OpenCode Go, Mistral Vibe, Kimi Code, Kimi Code (CN), MiniMax Token Plan, MiniMax Token Plan (CN), Z.ai, Zhipu, Gemini CLI and Google AGY. OpenAI now uses the credential rather than the workspace id, which its members share. Saved quota for these providers is fetched again once after updating.
+- **OpenCode Zen with no member budget.** A 404 from the member budget route is treated as no member budget instead of an error, so a personal organization no longer shows an error or notification for it. Other failures and other routes are unchanged.
+
 ## 1.5.1
 
 ### Added
