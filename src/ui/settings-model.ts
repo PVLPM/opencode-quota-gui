@@ -14,6 +14,7 @@ import type { DisplayPreferences } from "./quota-semantics";
  */
 
 export type SettingsGroupId =
+  | "usage-colors"
   | "wait"
   | "display"
   | "temporal"
@@ -29,6 +30,7 @@ export interface SettingsGroupDescriptor {
 }
 
 export const SETTINGS_GROUPS: readonly SettingsGroupDescriptor[] = [
+  { id: "usage-colors", title: "Usage colors" },
   { id: "wait", title: "Wait for quota reset" },
   { id: "display", title: "Display" },
   {
@@ -112,6 +114,20 @@ export const AUTO_RESUME_ON_QUOTA_RECOVERY_HELP =
   "When a quota-limited session stops, waits for the same account's window to reset, then after 2 minutes sends one continue.";
 
 export const SETTINGS_FIELDS: readonly SettingsField[] = withImportEligibility([
+  {
+    key: "greySessionHeaderUsage",
+    group: "usage-colors",
+    control: "switch",
+    label: "Grey session header rings and preview",
+    help: "Brighter grey means more used.",
+  },
+  {
+    key: "greyDashboardUsage",
+    group: "usage-colors",
+    control: "switch",
+    label: "Grey dashboard quota bars",
+    help: "Brighter grey means more used.",
+  },
   {
     key: "nativeQuotaNotifications",
     hidden: true,
@@ -732,6 +748,8 @@ export function displayPreferencesFromValues(
   const preferences: DisplayPreferences = {
     percentMode,
     percentLabelStyle: values.percentLabelStyle === "bare" ? "bare" : "full",
+    greySessionHeaderUsage: values.greySessionHeaderUsage === true,
+    greyDashboardUsage: values.greyDashboardUsage === true,
     showRunway: values.quotaProjection === "runway",
     detailed: values.accountingDetail === "detailed",
   };

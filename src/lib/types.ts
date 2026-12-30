@@ -243,6 +243,10 @@ export interface QuotaToastConfig {
   quotaProjection?: "runway";
   /** Optional suffix style for percentage labels. Unset preserves full labels. */
   percentLabelStyle?: PercentLabelStyle;
+  /** Replace the session header's green/amber/red rings and preview with greys. Default: false. */
+  greySessionHeaderUsage: boolean;
+  /** Replace the dashboard's green/amber/red usage colors with greys. Default: false. */
+  greyDashboardUsage: boolean;
   /** Whether human surfaces include supplementary semantic accounting rows. */
   accountingDetail: AccountingDetail;
   /**
@@ -389,6 +393,8 @@ export const DEFAULT_CONFIG: QuotaToastConfig = {
   tuiCommandDisplay: "dialog",
   formatStyle: DEFAULT_QUOTA_FORMAT_STYLE,
   percentDisplayMode: "remaining",
+  greySessionHeaderUsage: false,
+  greyDashboardUsage: false,
   accountingDetail: "summary",
   resetTimeSpaced: true,
   minIntervalMs: 60000, // 1 minute

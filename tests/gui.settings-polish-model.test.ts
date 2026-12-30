@@ -36,6 +36,51 @@ describe("Settings polish model", () => {
     }
   });
 
+  it("puts the usage colors group first with both grey switches off by default", () => {
+    expect(model.SETTINGS_GROUPS[0]).toEqual({ id: "usage-colors", title: "Usage colors" });
+    expect(model.SETTINGS_FIELDS.slice(0, 2).map((field) => field.key)).toEqual([
+      "greySessionHeaderUsage",
+      "greyDashboardUsage",
+    ]);
+    const fields = model.SETTINGS_FIELDS.filter((field) => field.group === "usage-colors");
+    expect(fields.map(({ key, control, label, help }) => ({ key, control, label, help }))).toEqual([
+      {
+        key: "greySessionHeaderUsage",
+        control: "switch",
+        label: "Grey session header rings and preview",
+        help: "Brighter grey means more used.",
+      },
+      {
+        key: "greyDashboardUsage",
+        control: "switch",
+        label: "Grey dashboard quota bars",
+        help: "Brighter grey means more used.",
+      },
+    ]);
+    expect(fields.every((field) => field.importable === false && !field.hidden)).toBe(true);
+
+    const defaults = model.displayPreferencesFromValues({});
+    expect(defaults.greySessionHeaderUsage).toBe(false);
+    expect(defaults.greyDashboardUsage).toBe(false);
+  });
+
+  it("reads each grey usage switch independently", () => {
+    const header = model.displayPreferencesFromValues({ greySessionHeaderUsage: true });
+    expect(header.greySessionHeaderUsage).toBe(true);
+    expect(header.greyDashboardUsage).toBe(false);
+
+    const dashboard = model.displayPreferencesFromValues({ greyDashboardUsage: true });
+    expect(dashboard.greySessionHeaderUsage).toBe(false);
+    expect(dashboard.greyDashboardUsage).toBe(true);
+
+    expect(
+      model.displayPreferencesFromValues({ greyDashboardUsage: "yes" }).greyDashboardUsage,
+    ).toBe(false);
+    expect(
+      model.displayPreferencesFromValues({ greySessionHeaderUsage: "yes" }).greySessionHeaderUsage,
+    ).toBe(false);
+  });
+
   it("describes dashboard.enabled as shared metadata without a generic control", () => {
     const field = model.SETTINGS_FIELDS.find((entry) => entry.key === "dashboard.enabled");
     expect(field).toMatchObject({
@@ -141,6 +186,8 @@ describe("Settings polish model", () => {
       opencodeMonthlyLimit: 20,
       tuiSidebarPanel: { enabled: false },
       dashboard: { hiddenCards: ["synthetic"] },
+      greySessionHeaderUsage: true,
+      greyDashboardUsage: true,
     });
     const bytes = readFileSync(path, "utf8");
     const preview = await store.importPreview();

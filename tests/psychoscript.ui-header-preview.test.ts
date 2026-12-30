@@ -487,6 +487,69 @@ describe("the session header's combined preview", () => {
     expect(fills.filter((fill) => fill === "#494949")).toHaveLength(4);
   });
 
+  it("greys preview values and bars only when greySessionHeaderUsage is on", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(POLLED_AT_MS));
+    const critical = percentRow("Critical", 95);
+    const paced = percentRow("Paced", 20, { pacePercent: 25 });
+    const quota = {
+      providers: {
+        ...QUOTA.providers,
+        cards: [
+          CLAUDE,
+          ZAI,
+          card({
+            cardId: "critical",
+            providerId: "critical",
+            providerLabel: "Critical",
+            rows: [critical, paced],
+          }),
+        ],
+      },
+      temporal: QUOTA.temporal,
+    };
+    const fillsOf = (tree: unknown) =>
+      nodesOf(tree, "box")
+        .map((node) => propsOf(node).fill)
+        .filter((fill): fill is string => typeof fill === "string");
+    const textColorsOf = (tree: unknown) =>
+      nodesOf(tree, "text")
+        .map((node) => propsOf(node).color)
+        .filter((color): color is string => typeof color === "string");
+
+    const body = previewBodyOf(
+      createHarness({ quota, values: { greySessionHeaderUsage: true } }).draw(),
+    );
+    expect(textColorsOf(body)).toEqual(expect.arrayContaining(["#a3a3a3", "#cfcfcf", "#fafafa"]));
+    // The Peak text keeps its temporal ink in grey mode.
+    expect(textColorsOf(body)).toContain("#f17471");
+    expect(textColorsOf(body)).toContain("#f4cf74");
+    const fills = fillsOf(body);
+    expect(fills).toEqual(expect.arrayContaining(["#8c8c8c", "#bdbdbd", "#fafafa"]));
+    // Tracks and the pace mark stay as they are.
+    expect(fills).toContain("#494949");
+    expect(fills).toContain("#232323");
+    expect(fills).toContain("#c7c7c7");
+    expect(fills).not.toContain("#72d78c");
+    expect(fills).not.toContain("#f4d585");
+    expect(fills).not.toContain("#f2827f");
+
+    // The dashboard switch alone leaves the header preview identical to default.
+    const defaultBody = previewBodyOf(createHarness({ quota }).draw());
+    const colorfulBody = previewBodyOf(
+      createHarness({ quota, values: { greyDashboardUsage: true } }).draw(),
+    );
+    expect(JSON.stringify(colorfulBody)).toBe(JSON.stringify(defaultBody));
+    expect(fillsOf(colorfulBody)).toEqual(
+      expect.arrayContaining(["#72d78c", "#f4d585", "#f2827f"]),
+    );
+    expect(fillsOf(colorfulBody)).not.toContain("#8c8c8c");
+    expect(textColorsOf(colorfulBody)).toEqual(
+      expect.arrayContaining(["#6bd586", "#f4cf74", "#f17471"]),
+    );
+    expect(textColorsOf(colorfulBody)).not.toContain("#a3a3a3");
+  });
+
   it("draws the even-use pace mark on preview bars at the displayed-bar offset and omits it when absent", () => {
     const paced = percentRow("5h", 20, { pacePercent: 25 });
     const unpaced = percentRow("Weekly", 40);

@@ -13,6 +13,10 @@ export interface DisplayPreferences {
   /** The frontend picks the shown percent; both numbers arrive in the row. */
   percentMode: "used" | "remaining";
   percentLabelStyle?: "full" | "bare";
+  /** Render session header rings and preview usage in explicit greys. */
+  greySessionHeaderUsage?: boolean;
+  /** Render dashboard usage bars and badges in explicit greys. */
+  greyDashboardUsage?: boolean;
   /** Legacy config snapshot field; quota cards always show sound projections as tooltips. */
   showRunway?: boolean;
   detailed: boolean;

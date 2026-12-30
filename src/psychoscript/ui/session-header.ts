@@ -139,9 +139,10 @@ const RING_START = -Math.PI / 2;
  *
  * The radius is the server's packed `slot`, never the ring's position in the
  * array, so a hidden middle window leaves its track empty instead of moving
- * the inner ring outward. The arc's colour is that ring's severity band.
+ * the inner ring outward. The arc's colour is that ring's severity band, or
+ * its explicit grey when header usage is grey.
  */
-export function ringShapes(rings: TokenView["rings"]): CanvasOp[] {
+export function ringShapes(rings: TokenView["rings"], greyUsage = false): CanvasOp[] {
   const shapes: CanvasOp[] = [];
   for (const ring of rings) {
     shapes.push({
@@ -159,7 +160,7 @@ export function ringShapes(rings: TokenView["rings"]): CanvasOp[] {
       radius: RING_RADII[ring.slot],
       startAngle: RING_START,
       endAngle: RING_START + ringSweep(ring.percent),
-      stroke: severityColor(ring.severity),
+      stroke: severityColor(ring.severity, greyUsage),
       strokeWidth: RING_WIDTH,
       cap: "butt",
     });
@@ -198,6 +199,7 @@ function tokenNode(
   view: View,
   token: TokenView,
   sessionId: string | undefined,
+  greyUsage: boolean,
 ): UiNode {
   return ui.row(
     TOKEN,
@@ -225,7 +227,7 @@ function tokenNode(
           h: TOKEN_SIZE,
           viewBox: [TOKEN_SIZE, TOKEN_SIZE],
           center: true,
-          shapes: ringShapes(token.rings),
+          shapes: ringShapes(token.rings, greyUsage),
         },
         [tokenMark(token)],
       ),
@@ -305,12 +307,13 @@ function peakInk(peak: HeaderPeak | undefined): Color | undefined {
 function previewRowNode(
   row: PreviewRowView,
   displayMode: DisplayPreferences["percentMode"],
+  greyUsage: boolean,
 ): UiNode {
   const meta: (UiNode | null)[] = [
     ui.text(row.label, PREVIEW_LABEL, { key: `label-${row.rowId}` }),
     ui.text(row.valueText, PREVIEW_VALUE, {
       key: `value-${row.rowId}`,
-      color: previewValueColor(row.severity),
+      color: previewValueColor(row.severity, greyUsage),
     }),
   ];
   if (row.countdown !== undefined) {
@@ -339,7 +342,7 @@ function previewRowNode(
         ? ui.box({
             ...PREVIEW_BAR_FILL,
             w: segments.fill,
-            fill: severityColor(row.severity),
+            fill: severityColor(row.severity, greyUsage),
           })
         : null,
       clampRingPercent(row.percent) < 100 ? ui.box(PREVIEW_BAR_REST) : null,
@@ -367,6 +370,7 @@ function previewRowNode(
 function previewCardNode(
   card: PreviewCardView,
   displayMode: DisplayPreferences["percentMode"],
+  greyUsage: boolean,
 ): UiNode {
   const head: (UiNode | null)[] = [
     ui.box({ key: `mark-${card.key}`, opacity: LOGO_OPACITY }, [providerMark(card.logoKey, 13)]),
@@ -393,7 +397,7 @@ function previewCardNode(
     // 1.4.0 ruled between two rows of a card
     // (`74e8fcfd:src/native/session-header.css:253-255`).
     if (index > 0) body.push(ui.divider({ key: `rule-${row.rowId}`, color: ROW_RULE_INK }));
-    body.push(previewRowNode(row, displayMode));
+    body.push(previewRowNode(row, displayMode, greyUsage));
   });
   return ui.col(PREVIEW_CARD, { key: `card-${card.key}` }, body);
 }
@@ -409,13 +413,14 @@ function previewCardNode(
 function previewBody(
   cards: readonly PreviewCardView[],
   displayMode: DisplayPreferences["percentMode"],
+  greyUsage: boolean,
 ): UiNode {
   const children: (UiNode | null)[] = [];
   cards.forEach((card, index) => {
     // v1.4.0 separated two cards with a hairline
     // (`74e8fcfd:src/native/session-header.css:181-185`).
     if (index > 0) children.push(ui.divider({ key: `divider-${card.key}`, color: "#303030" }));
-    children.push(previewCardNode(card, displayMode));
+    children.push(previewCardNode(card, displayMode, greyUsage));
   });
   return ui.col(PREVIEW, { key: "quota-preview" }, children);
 }
@@ -538,6 +543,7 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
   // (`74e8fcfd:src/native/session-header-source.ts:104-112`).
   const nowMs = Date.now();
   const preferences = preferencesOf(settingsSnapshot);
+  const greyUsage = preferences.greySessionHeaderUsage === true;
   const hiddenCards = settingsSnapshot.visibility.hiddenCards;
   const hiddenRows = settingsSnapshot.visibility.hiddenRows;
   const tokens = headerTokens(snapshot, preferences, hiddenCards, hiddenRows, nowMs);
@@ -556,7 +562,7 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
 
   const frame = ui.frame({ key: "quota-marks-frame", focusGroup: true }, [
     ui.row(MARKS, { key: MARKS_KEY }, [
-      ...visible.map((token) => tokenNode(surface, view, token, props.sessionId)),
+      ...visible.map((token) => tokenNode(surface, view, token, props.sessionId, greyUsage)),
       ...(hiddenCount > 0 ? [overflowNode(surface, view, hiddenCount, props.sessionId)] : []),
     ]),
   ]);
@@ -586,7 +592,7 @@ export function renderSessionHeader(surface: Surface, view: View, props: SlotPro
         ? frame
         : ui.tooltip({ key: "tip-quota-preview", side: "bottom", align: "start" }, [
             frame,
-            previewBody(cards, preferences.percentMode),
+            previewBody(cards, preferences.percentMode, greyUsage),
           ]),
     ],
   );

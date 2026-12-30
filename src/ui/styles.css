@@ -3398,6 +3398,40 @@
 .qg-row[data-severity="critical"] .qg-row__bar-fill {
   background: #f2827f;
 }
+/* Opt-in grey usage palette: explicit greys, brighter means more used. Scoped
+   to the dashboard root so other surfaces and peak/status inks keep theirs. */
+.qg-app[data-grey-usage="true"] .qg-row[data-kind="percent"] .qg-row__value,
+.qg-app[data-grey-usage="true"] .qg-reset__count {
+  color: #a3a3a3;
+  background: #2b2b2b;
+  border-color: #a3a3a3;
+}
+.qg-app[data-grey-usage="true"] .qg-row__bar-fill {
+  background: #8c8c8c;
+}
+.qg-app[data-grey-usage="true"] .qg-reset__segment {
+  background: #8c8c8c;
+}
+.qg-app[data-grey-usage="true"] .qg-reset__tip:hover .qg-reset__segment,
+.qg-app[data-grey-usage="true"] .qg-reset__tip:focus-visible .qg-reset__segment {
+  background: #a3a3a3;
+}
+.qg-app[data-grey-usage="true"] .qg-row[data-severity="warning"] .qg-row__value {
+  color: #cfcfcf;
+  background: #2b2b2b;
+  border-color: #cfcfcf;
+}
+.qg-app[data-grey-usage="true"] .qg-row[data-severity="warning"] .qg-row__bar-fill {
+  background: #bdbdbd;
+}
+.qg-app[data-grey-usage="true"] .qg-row[data-severity="critical"] .qg-row__value {
+  color: #fafafa;
+  background: #2b2b2b;
+  border-color: #fafafa;
+}
+.qg-app[data-grey-usage="true"] .qg-row[data-severity="critical"] .qg-row__bar-fill {
+  background: #fafafa;
+}
 .qg-card__errors,
 .qg-card > .qg-muted,
 .qg-card > .qg-details {

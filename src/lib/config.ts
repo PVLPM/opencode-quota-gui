@@ -74,6 +74,8 @@ export const QUOTA_TOAST_SETTING_SOURCE_KEYS = [
   "percentDisplayMode",
   "quotaProjection",
   "percentLabelStyle",
+  "greySessionHeaderUsage",
+  "greyDashboardUsage",
   "accountingDetail",
   "resetTimeDecimals",
   "resetTimeSpaced",
@@ -230,6 +232,8 @@ type ValidatedQuotaToastPatch = {
   percentDisplayMode?: PercentDisplayMode;
   quotaProjection?: "runway";
   percentLabelStyle?: PercentLabelStyle;
+  greySessionHeaderUsage?: boolean;
+  greyDashboardUsage?: boolean;
   accountingDetail?: QuotaToastConfig["accountingDetail"];
   resetTimeDecimals?: number;
   resetTimeSpaced?: boolean;
@@ -1103,6 +1107,20 @@ function extractValidatedQuotaToastPatch(
     patch.percentLabelStyle = quotaToastConfig.percentLabelStyle;
   }
 
+  if (
+    hasOwnKey(quotaToastConfig, "greySessionHeaderUsage") &&
+    typeof quotaToastConfig.greySessionHeaderUsage === "boolean"
+  ) {
+    patch.greySessionHeaderUsage = quotaToastConfig.greySessionHeaderUsage;
+  }
+
+  if (
+    hasOwnKey(quotaToastConfig, "greyDashboardUsage") &&
+    typeof quotaToastConfig.greyDashboardUsage === "boolean"
+  ) {
+    patch.greyDashboardUsage = quotaToastConfig.greyDashboardUsage;
+  }
+
   if (hasOwnKey(quotaToastConfig, "accountingDetail")) {
     if (isValidAccountingDetail(quotaToastConfig.accountingDetail)) {
       patch.accountingDetail = quotaToastConfig.accountingDetail;
@@ -1482,6 +1500,16 @@ function applyValidatedQuotaToastPatch(
   if (hasOwnKey(patch, "percentLabelStyle")) {
     config.percentLabelStyle = patch.percentLabelStyle;
     applySettingSource(settingSources, "percentLabelStyle", sourcePath);
+  }
+
+  if (hasOwnKey(patch, "greySessionHeaderUsage")) {
+    config.greySessionHeaderUsage = patch.greySessionHeaderUsage!;
+    applySettingSource(settingSources, "greySessionHeaderUsage", sourcePath);
+  }
+
+  if (hasOwnKey(patch, "greyDashboardUsage")) {
+    config.greyDashboardUsage = patch.greyDashboardUsage!;
+    applySettingSource(settingSources, "greyDashboardUsage", sourcePath);
   }
 
   if (hasOwnKey(patch, "accountingDetail")) {

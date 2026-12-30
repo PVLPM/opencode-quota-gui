@@ -994,6 +994,28 @@ describe("loadConfig", () => {
     }
   });
 
+  it("defaults both grey usage switches off and accepts boolean overrides", async () => {
+    const defaults = await loadSdkConfig({});
+    expect(defaults.config.greySessionHeaderUsage).toBe(false);
+    expect(defaults.config.greyDashboardUsage).toBe(false);
+    expect(defaults.meta.settingSources).not.toHaveProperty("greySessionHeaderUsage");
+    expect(defaults.meta.settingSources).not.toHaveProperty("greyDashboardUsage");
+
+    for (const key of ["greySessionHeaderUsage", "greyDashboardUsage"] as const) {
+      for (const value of [true, false]) {
+        const configured = await loadSdkConfig({ [key]: value });
+        expect(configured.config[key]).toBe(value);
+        expect(configured.meta.settingSources).toEqual({ [key]: "client.config.get" });
+      }
+
+      for (const invalid of ["true", 1, null]) {
+        const rejected = await loadSdkConfig({ [key]: invalid });
+        expect(rejected.config[key]).toBe(false);
+        expect(rejected.meta.settingSources).not.toHaveProperty(key);
+      }
+    }
+  });
+
   it("loads both display options together without changing reset decimals", async () => {
     const configured = await loadSdkConfig({
       percentLabelStyle: "bare",
