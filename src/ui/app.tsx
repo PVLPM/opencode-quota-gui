@@ -657,7 +657,7 @@ export function App(props: {
   });
 
   return (
-    <div class="qg-app">
+    <div class="qg-app" data-grey-usage={preferences().greyDashboardUsage ? "true" : undefined}>
       <Show when={!settingsOnly() || shownStale() || buildWarning()}>
         <header class="qg-chrome">
           <Show when={!settingsOnly()}>

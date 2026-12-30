@@ -13,7 +13,8 @@
  * `74e8fcfd:src/ui/styles.css:17-31`), so its values are the literals that
  * palette used, carried over as they were rather than re-themed into a light
  * scheme they never had. Quota severity is the only coloured ink there, and it
- * is 1.4.0's own green, amber and red.
+ * is 1.4.0's own green, amber and red unless `greySessionHeaderUsage` opts
+ * into explicit greys, where brighter means more used.
  */
 
 /** The bands a percent row falls into, from `quotaSeverity`. */
@@ -67,14 +68,24 @@ export const OVERFLOW_TEXT: UiTextProps = Object.freeze<UiTextProps>({
 });
 
 /** A ring's ink, by the worst band its window falls in. */
-export function severityColor(severity: Severity): Color {
+export function severityColor(severity: Severity, greyUsage = false): Color {
+  if (greyUsage) {
+    if (severity === "critical") return "#fafafa";
+    if (severity === "warning") return "#bdbdbd";
+    return "#8c8c8c";
+  }
   if (severity === "critical") return "#f2827f";
   if (severity === "warning") return "#f4d585";
   return "#72d78c";
 }
 
 /** A preview row's figure ink: 1.4.0's own, a shade apart from the rings'. */
-export function previewValueColor(severity: Severity): Color {
+export function previewValueColor(severity: Severity, greyUsage = false): Color {
+  if (greyUsage) {
+    if (severity === "critical") return "#fafafa";
+    if (severity === "warning") return "#cfcfcf";
+    return "#a3a3a3";
+  }
   if (severity === "critical") return "#f17471";
   if (severity === "warning") return "#f4cf74";
   return "#6bd586";

@@ -2921,6 +2921,8 @@ describe("settings page", () => {
         "duplicateCooldownMinutes",
         "enabledProviders",
         "formatStyle",
+        "greyDashboardUsage",
+        "greySessionHeaderUsage",
         "lowQuotaThresholdRemainingPercent",
         "minIntervalMs",
         "nativeQuotaNotifications",
@@ -3029,6 +3031,7 @@ describe("settings page", () => {
 
   it("offers the requested groups only", () => {
     expect(SETTINGS_GROUPS.map((group) => group.id)).toEqual([
+      "usage-colors",
       "wait",
       "display",
       "temporal",
@@ -3921,6 +3924,54 @@ describe("Quota card row geometry", () => {
     expect(styles).toContain("@media (max-width: 420px)");
     expect(styles).toContain(".qg-row--resets {\n    grid-template-columns: minmax(0, 1fr);");
     expect(styles).toContain(".qg-reset__summary {\n    grid-column: 1;");
+  });
+
+  it("scopes the opt-in grey palette to the dashboard root without greying peaks or statuses", () => {
+    const scoped = (selector: string) => {
+      const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const pattern = new RegExp(
+        `\\.qg-app\\[data-grey-usage="true"\\] ${escaped}\\s*\\{([^}]*)\\}`,
+        "s",
+      );
+      return pattern.exec(styles)?.[1] ?? "";
+    };
+
+    const healthyBadge =
+      /\.qg-app\[data-grey-usage="true"\] \.qg-row\[data-kind="percent"\] \.qg-row__value,\s*\.qg-app\[data-grey-usage="true"\] \.qg-reset__count\s*\{([^}]*)\}/s.exec(
+        styles,
+      )?.[1] ?? "";
+    expect(healthyBadge).toContain("color: #a3a3a3");
+    expect(healthyBadge).toContain("background: #2b2b2b");
+    expect(healthyBadge).toContain("border-color: #a3a3a3");
+    expect(scoped(".qg-row__bar-fill")).toContain("background: #8c8c8c");
+    expect(scoped(".qg-reset__segment")).toContain("background: #8c8c8c");
+    expect(styles).toMatch(
+      /\.qg-app\[data-grey-usage="true"\] \.qg-reset__tip:hover \.qg-reset__segment,\s*\.qg-app\[data-grey-usage="true"\] \.qg-reset__tip:focus-visible \.qg-reset__segment\s*\{[^}]*background:\s*#a3a3a3/s,
+    );
+
+    const warningValue = scoped('.qg-row[data-severity="warning"] .qg-row__value');
+    expect(warningValue).toContain("color: #cfcfcf");
+    expect(warningValue).toContain("background: #2b2b2b");
+    expect(warningValue).toContain("border-color: #cfcfcf");
+    expect(scoped('.qg-row[data-severity="warning"] .qg-row__bar-fill')).toContain(
+      "background: #bdbdbd",
+    );
+
+    const criticalValue = scoped('.qg-row[data-severity="critical"] .qg-row__value');
+    expect(criticalValue).toContain("color: #fafafa");
+    expect(criticalValue).toContain("background: #2b2b2b");
+    expect(criticalValue).toContain("border-color: #fafafa");
+    expect(scoped('.qg-row[data-severity="critical"] .qg-row__bar-fill')).toContain(
+      "background: #fafafa",
+    );
+
+    // Explicit greys, never a CSS grayscale filter; temporal peak and status
+    // inks stay coloured, and non-percent values stay transparent.
+    expect(styles).not.toMatch(/data-grey-usage[^{]*\{[^}]*(?:filter|grayscale)/s);
+    expect(styles).not.toMatch(/\[data-grey-usage="true"\] \.qg-row__value/s);
+    expect(styles).not.toMatch(/\[data-grey-usage="true"\][^{]*\.qg-temporal/s);
+    expect(styles).not.toMatch(/\[data-grey-usage="true"\][^{]*\.qg-error/s);
+    expect(styles).not.toMatch(/\[data-grey-usage="true"\][^{]*\.qg-stale/s);
   });
 });
 
@@ -5725,6 +5776,52 @@ describe("range transitions name the range still on screen", () => {
         ]);
         expect(settings.values["dashboard.cardOrder"]).toEqual(savedOrder);
         expect(quotaCalls).toBe(1);
+      } finally {
+        app.dispose();
+      }
+    });
+  });
+
+  describe("grey dashboard usage follows saved display settings", () => {
+    it("marks the dashboard root only when its own switch is on, and updates live", async () => {
+      let settings = settingsSnapshot();
+      let emit: Parameters<DashboardClient["subscribe"]>[0] | undefined;
+      const app = mountApp({
+        path: "/quota",
+        settings: async () => settings,
+        subscribe: (listener) => {
+          emit = listener;
+          return () => {};
+        },
+      });
+      const rootAttribute = () =>
+        renderGraph.elementsNamed(app.root, "div").find((node) => node.props.class === "qg-app")
+          ?.props["data-grey-usage"];
+      try {
+        await settle();
+        await settle();
+        expect(rootAttribute()).toBeUndefined();
+
+        // The session-header switch alone leaves the dashboard root untouched.
+        settings = settingsSnapshot({
+          values: { ...settings.values, greySessionHeaderUsage: true },
+        });
+        emit?.({ topic: "settings.changed", at: NOW });
+        await settle();
+        await settle();
+        expect(rootAttribute()).toBeUndefined();
+
+        settings = settingsSnapshot({
+          values: {
+            ...settings.values,
+            greySessionHeaderUsage: true,
+            greyDashboardUsage: true,
+          },
+        });
+        emit?.({ topic: "settings.changed", at: NOW });
+        await settle();
+        await settle();
+        expect(rootAttribute()).toBe("true");
       } finally {
         app.dispose();
       }

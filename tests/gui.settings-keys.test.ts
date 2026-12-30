@@ -73,6 +73,8 @@ function readDotted(workspace: GuiConfigWorkspace, key: string): JsonValue | und
 }
 
 const EXPECTED_KEYS = [
+  "greySessionHeaderUsage",
+  "greyDashboardUsage",
   "formatStyle",
   "percentDisplayMode",
   "percentLabelStyle",
@@ -137,6 +139,8 @@ describe("GUI settings keys", () => {
 
     expect(snapshot.pathLabel).toBe(getGuiConfigPath(workspace.configDir));
     expect(snapshot.values).toEqual({
+      greySessionHeaderUsage: false,
+      greyDashboardUsage: false,
       formatStyle: "singleWindow",
       percentDisplayMode: "remaining",
       percentLabelStyle: null,
@@ -471,6 +475,8 @@ describe("GUI settings keys", () => {
   });
 
   const writeCases: Array<[string, JsonValue, JsonValue]> = [
+    ["greySessionHeaderUsage", true, true],
+    ["greyDashboardUsage", true, true],
     ["formatStyle", "allWindows", "allWindows"],
     ["percentDisplayMode", "used", "used"],
     ["percentLabelStyle", "bare", "bare"],
@@ -642,6 +648,8 @@ describe("GUI settings keys", () => {
   });
 
   const invalidCases: Array<[string, JsonValue]> = [
+    ["greySessionHeaderUsage", "yes"],
+    ["greyDashboardUsage", 1],
     ["formatStyle", "fancy"],
     ["percentDisplayMode", "nope"],
     ["percentLabelStyle", "x"],

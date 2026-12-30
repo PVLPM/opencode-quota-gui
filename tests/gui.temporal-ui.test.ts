@@ -1466,6 +1466,16 @@ describe("temporal live status server-rendered markup", () => {
     expect(sharedPillRule?.[1]).toMatch(/text-transform:\s*uppercase/);
     expect(sharedPillRule?.[1]).toMatch(/letter-spacing:\s*0\.04em/);
   });
+
+  it("keeps peak state colours coloured when dashboard usage is grey", () => {
+    expect(styles).toMatch(
+      /\.qg-temporal-popover__phase\[data-phase="peak"\],\s*\.qg-temporal-popover__state\[data-phase="peak"\],\s*\.qg-row\[data-severity="critical"\] \.qg-row__value\s*\{[^}]*color:\s*#f17471;[^}]*background:\s*#461516;[^}]*border-color:\s*#f17471;/s,
+    );
+    expect(styles).toMatch(/--qg-temporal-peak:\s*#f2827f/);
+    expect(styles).toMatch(/--qg-temporal-offpeak:\s*#72d78c/);
+    expect(styles).not.toMatch(/data-grey-usage="true"\][^{]*\.qg-temporal-popover__phase/s);
+    expect(styles).not.toMatch(/data-grey-usage="true"\][^{]*\.qg-temporal-popover__state/s);
+  });
 });
 
 function layoutCard(index: number, rowCount: number): ProviderCard {
@@ -1494,6 +1504,12 @@ function quotaSnapshotForLayout(cards: ProviderCard[]): QuotaSnapshot {
   };
 }
 
+interface ElementInkProbe {
+  color: string;
+  background: string;
+  borderColor: string;
+}
+
 interface QuotaLayoutProbe {
   error?: string;
   viewport: { width: number; height: number };
@@ -1520,6 +1536,16 @@ interface QuotaLayoutProbe {
   footer: { top: number; bottom: number };
   grid: { bottom: number };
   summary: { text: string; sameLine: boolean } | null;
+  grey: {
+    normalHealthy: ElementInkProbe;
+    healthy: ElementInkProbe;
+    healthyFill: ElementInkProbe;
+    warning: ElementInkProbe;
+    critical: ElementInkProbe;
+    count: ElementInkProbe;
+    segment: ElementInkProbe;
+    temporalPeak: ElementInkProbe;
+  };
 }
 
 function runLayoutProbe(pageHtml: string, width: number, height: number): QuotaLayoutProbe {
@@ -1571,6 +1597,19 @@ function layoutPage(quotaHtml: string, stripHtml: string, popoverHtml = ""): str
 <main class="qg-main">${quotaHtml}</main>
 </div></div>
 <div id="popover-probe" style="position:fixed;left:-10000px;top:0;width:380px">${popoverHtml}</div>
+<div id="grey-probe" style="position:fixed;left:-10000px;top:0">
+  <div class="qg-app">
+    <div class="qg-row" data-kind="percent" data-severity="healthy"><span id="normal-healthy" class="qg-row__value">50% used</span></div>
+  </div>
+  <div class="qg-app" data-grey-usage="true">
+    <div class="qg-row" data-kind="percent" data-severity="healthy"><span id="grey-healthy" class="qg-row__value">50% used</span><span id="grey-healthy-fill" class="qg-row__bar-fill"></span></div>
+    <div class="qg-row" data-kind="percent" data-severity="warning"><span id="grey-warning" class="qg-row__value">80% used</span></div>
+    <div class="qg-row" data-kind="percent" data-severity="critical"><span id="grey-critical" class="qg-row__value">95% used</span></div>
+    <span id="grey-count" class="qg-reset__count">2 available</span>
+    <span class="qg-reset__tip"><span id="grey-segment" class="qg-reset__segment"></span></span>
+    <span id="grey-temporal-peak" class="qg-temporal-popover__phase qg-row__value" data-phase="peak">Peak</span>
+  </div>
+</div>
 <pre id="result">pending</pre>
 <script>
 const finish = () => {
@@ -1611,6 +1650,16 @@ const finish = () => {
               : false,
         }
       : null;
+    const ink = (id) => {
+      const element = document.getElementById(id);
+      if (element === null) throw new Error("missing " + id);
+      const style = getComputedStyle(element);
+      return {
+        color: style.color,
+        background: style.backgroundColor,
+        borderColor: style.borderTopColor,
+      };
+    };
     const result = {
       viewport: { width: innerWidth, height: innerHeight },
       topbar: { right: rect(".qg-topbar").right, paddingRight: parseFloat(topbarStyle.paddingRight) },
@@ -1636,6 +1685,16 @@ const finish = () => {
       footer: { top: footer.top, bottom: footer.bottom },
       grid: { bottom: grid.bottom },
       summary: summaryProbe,
+      grey: {
+        normalHealthy: ink("normal-healthy"),
+        healthy: ink("grey-healthy"),
+        healthyFill: ink("grey-healthy-fill"),
+        warning: ink("grey-warning"),
+        critical: ink("grey-critical"),
+        count: ink("grey-count"),
+        segment: ink("grey-segment"),
+        temporalPeak: ink("grey-temporal-peak"),
+      },
     };
     document.getElementById("result").textContent = JSON.stringify(result);
   } catch (error) {
@@ -1702,6 +1761,38 @@ describe.skipIf(chromium === undefined)("temporal controls and Polled footer in 
     expect(wide.peakColor).toBe("rgb(242, 130, 127)");
     expect(wide.offpeakColor).toBe("rgb(114, 215, 140)");
     expect(wide.mixedOrder).toEqual(["offpeak", "peak"]);
+    expect(wide.grey.healthy).toEqual({
+      color: "rgb(163, 163, 163)",
+      background: "rgb(43, 43, 43)",
+      borderColor: "rgb(163, 163, 163)",
+    });
+    expect(wide.grey.warning).toEqual({
+      color: "rgb(207, 207, 207)",
+      background: "rgb(43, 43, 43)",
+      borderColor: "rgb(207, 207, 207)",
+    });
+    expect(wide.grey.critical).toEqual({
+      color: "rgb(250, 250, 250)",
+      background: "rgb(43, 43, 43)",
+      borderColor: "rgb(250, 250, 250)",
+    });
+    expect(wide.grey.count).toEqual({
+      color: "rgb(163, 163, 163)",
+      background: "rgb(43, 43, 43)",
+      borderColor: "rgb(163, 163, 163)",
+    });
+    expect(wide.grey.healthyFill.background).toBe("rgb(140, 140, 140)");
+    expect(wide.grey.segment.background).toBe("rgb(140, 140, 140)");
+    expect(wide.grey.temporalPeak).toEqual({
+      color: "rgb(241, 116, 113)",
+      background: "rgb(70, 21, 22)",
+      borderColor: "rgb(241, 116, 113)",
+    });
+    expect(wide.grey.normalHealthy).toEqual({
+      color: "rgb(107, 213, 134)",
+      background: "rgb(20, 54, 29)",
+      borderColor: "rgb(107, 213, 134)",
+    });
 
     const narrow = runLayoutProbe(layoutPage(tallQuota, strip), 520, 760);
     expect(narrow.error).toBeUndefined();
