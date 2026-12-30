@@ -3,11 +3,11 @@
  * quota-state cache, read source and snapshot poller.
  *
  * Faked: credentials, HTTP, timers, the runtime paths (temp dir) and
- * `deriveResolvedAuthIdentity`. Production derives identities from a POSIX-owned
- * secret file and returns null where that cannot be protected (Windows), so no
- * last-good retention exists there. The retention tests below therefore model
- * an environment WITH an identity scope and do NOT represent real Windows; the
- * "no identity scope" test models Windows' fail-closed null explicitly.
+ * `deriveResolvedAuthIdentity`. Production derives protected identities from a
+ * POSIX-owned secret file on Linux/macOS and falls back to the in-memory
+ * process-local identity on Windows. The retention tests below model an
+ * environment with an identity scope; the "no identity scope" test models an
+ * unresolvable identity that fails closed.
  */
 import { createHash } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -284,7 +284,7 @@ describe("OpenAI timeout recovery", () => {
     });
   });
 
-  it("retains nothing when no identity scope exists (models Windows' fail-closed null)", async () => {
+  it("retains nothing when no identity scope exists (unresolvable identity)", async () => {
     identity.available = false;
     steps = ["success-90", "stall"];
     await withService(async (snapshots) => {

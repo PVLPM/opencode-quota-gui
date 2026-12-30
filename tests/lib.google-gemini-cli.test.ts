@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => {
   const fetchResponse = vi.fn();
   return {
     readAuthFileCached: vi.fn(),
+    readCredentialRows: vi.fn(async () => []),
     fetchResponse,
     fetchWithTimeout: vi.fn(
       async (
@@ -39,6 +40,11 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("../src/lib/opencode-auth.js", () => ({
   readAuthFileCached: mocks.readAuthFileCached,
+  readCredentialRows: mocks.readCredentialRows,
+  credentialRowAuthEntry: (row: Record<string, unknown>) =>
+    row.resolveError === undefined
+      ? row.value
+      : { ...(row.value as Record<string, unknown>), resolveError: row.resolveError },
 }));
 
 vi.mock("../src/lib/http.js", () => ({
@@ -93,6 +99,7 @@ describe("gemini cli auth resolution", () => {
     vi.stubEnv("OPENCODE_CONFIG_DIR", configDir);
     vi.clearAllMocks();
     mocks.readAuthFileCached.mockResolvedValue(null);
+    mocks.readCredentialRows.mockResolvedValue([]);
     mocks.fetchResponse.mockResolvedValue(mockJsonResponse({ buckets: [] }));
     mocks.getCachedAccessToken.mockResolvedValue({ accessToken: "cached-access-token" });
     mocks.makeAccountCacheKey.mockReturnValue("test-cache-key");
@@ -111,24 +118,32 @@ describe("gemini cli auth resolution", () => {
   });
 
   it("composes ordered account and companion identities", async () => {
-    mocks.readAuthFileCached.mockResolvedValue({
-      "google-gemini-cli": {
-        type: "oauth",
-        refresh: "refresh-one|project-one|",
+    mocks.readCredentialRows.mockResolvedValue([
+      {
+        id: "cred_gemini_a",
+        integrationId: "google-gemini-cli",
+        label: "default",
+        active: true,
+        value: { type: "oauth", refresh: "refresh-one|project-one|" },
       },
-      google: {
-        type: "oauth",
-        refresh: "refresh-two|project-two|",
+      {
+        id: "cred_gemini_b",
+        integrationId: "google",
+        label: "default",
+        active: false,
+        value: { type: "oauth", refresh: "refresh-two|project-two|" },
       },
-    });
+    ]);
 
     const identity = await resolveGeminiCliAuthIdentity();
 
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "google-gemini-cli",
-      principal: { kind: "credential", value: "refresh-one" },
-      qualifiers: ["project-one"],
-    });
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "google-gemini-cli",
+        principal: { kind: "credential", value: "refresh-one" },
+        qualifiers: expect.arrayContaining(["project-one"]),
+      }),
+    );
     expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
       providerId: "google-gemini-cli:companion",
       principal: { kind: "credential", value: "client-secret" },

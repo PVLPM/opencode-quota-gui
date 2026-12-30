@@ -5,6 +5,7 @@ import {
   getZhipuAuthDiagnostics,
   resolveZhipuAuth,
   resolveZhipuAuthCached,
+  ZHIPU_CREDENTIAL_INTEGRATION_IDS,
 } from "../lib/zhipu-auth.js";
 import { createGlmCodingPlanProvider } from "./glm-coding-plan-provider.js";
 
@@ -15,7 +16,7 @@ export const zhipuProvider = createGlmCodingPlanProvider({
   authCacheMaxAgeMs: DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS,
   resolveAuth: resolveZhipuAuthCached,
   resolveCredentialAuth: resolveZhipuAuth,
-  credentialIntegrationIds: ["zhipu-coding-plan", "zhipuai-coding-plan"],
+  credentialIntegrationIds: ZHIPU_CREDENTIAL_INTEGRATION_IDS,
   getAuthDiagnostics: getZhipuAuthDiagnostics,
   queryQuota: queryZhipuQuota,
   matchesCurrentModel(model) {

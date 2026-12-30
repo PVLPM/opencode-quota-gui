@@ -7,6 +7,7 @@ const mocks = vi.hoisted(() => {
   const fetchResponse = vi.fn();
   return {
     readAuthFileCached: vi.fn(),
+    readCredentialRows: vi.fn(async () => []),
     fetchResponse,
     fetchWithTimeout: vi.fn(
       async (
@@ -44,6 +45,11 @@ const mocks = vi.hoisted(() => {
 
 vi.mock("../src/lib/opencode-auth.js", () => ({
   readAuthFileCached: mocks.readAuthFileCached,
+  readCredentialRows: mocks.readCredentialRows,
+  credentialRowAuthEntry: (row: Record<string, unknown>) =>
+    row.resolveError === undefined
+      ? row.value
+      : { ...(row.value as Record<string, unknown>), resolveError: row.resolveError },
 }));
 
 vi.mock("../src/lib/http.js", () => ({
@@ -164,6 +170,7 @@ describe("google agy logic", () => {
     vi.stubEnv("OPENCODE_CONFIG_DIR", configDir);
     vi.clearAllMocks();
     mocks.readAuthFileCached.mockResolvedValue(null);
+    mocks.readCredentialRows.mockResolvedValue([]);
     mocks.fetchResponse.mockResolvedValue(mockJsonResponse({ groups: [] }));
     mocks.getCachedAccessToken.mockResolvedValue({ accessToken: "cached-access-token" });
     mocks.makeAccountCacheKey.mockImplementation(
@@ -185,29 +192,40 @@ describe("google agy logic", () => {
   });
 
   it("composes ordered account and winning companion identities without exposing them", async () => {
-    mocks.readAuthFileCached.mockResolvedValue({
-      "google-agy": authAccount("refresh-one", "project-one", "alice@example.com"),
-      "opencode-agy-auth": authAccount(
-        "refresh-one",
-        "project-one",
-        "ignored-duplicate@example.com",
-      ),
-      "google-agy-auth": authAccount("refresh-two", "project-two"),
-    });
+    mocks.readCredentialRows.mockResolvedValue([
+      {
+        id: "cred_agy_a",
+        integrationId: "google-agy",
+        label: "default",
+        active: true,
+        value: authAccount("refresh-one", "project-one", "alice@example.com"),
+      },
+      {
+        id: "cred_agy_b",
+        integrationId: "google-agy-auth",
+        label: "default",
+        active: false,
+        value: authAccount("refresh-two", "project-two"),
+      },
+    ]);
 
     const resolved = await resolveGoogleAgyAuthIdentity();
 
     expect(resolved).toContain("composed:google-agy:");
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "google-agy",
-      principal: { kind: "credential", value: "refresh-one" },
-      qualifiers: ["project-one"],
-    });
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "google-agy",
-      principal: { kind: "credential", value: "refresh-two" },
-      qualifiers: ["project-two"],
-    });
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "google-agy",
+        principal: { kind: "credential", value: "refresh-one" },
+        qualifiers: expect.arrayContaining(["project-one"]),
+      }),
+    );
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "google-agy",
+        principal: { kind: "credential", value: "refresh-two" },
+        qualifiers: expect.arrayContaining(["project-two"]),
+      }),
+    );
     expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
       providerId: "google-agy:companion",
       principal: { kind: "credential", value: "client-secret" },
@@ -218,23 +236,39 @@ describe("google agy logic", () => {
   });
 
   it("separates credentials that share the same advisory email and project", async () => {
-    mocks.readAuthFileCached.mockResolvedValue({
-      "google-agy": authAccount("refresh-one", "shared-project", "shared@example.com"),
-      "opencode-agy-auth": authAccount("refresh-two", "shared-project", "shared@example.com"),
-    });
+    mocks.readCredentialRows.mockResolvedValue([
+      {
+        id: "cred_agy_a",
+        integrationId: "google-agy",
+        label: "default",
+        active: true,
+        value: authAccount("refresh-one", "shared-project", "shared@example.com"),
+      },
+      {
+        id: "cred_agy_b",
+        integrationId: "opencode-agy-auth",
+        label: "default",
+        active: false,
+        value: authAccount("refresh-two", "shared-project", "shared@example.com"),
+      },
+    ]);
 
     await resolveGoogleAgyAuthIdentity();
 
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "google-agy",
-      principal: { kind: "credential", value: "refresh-one" },
-      qualifiers: ["shared-project"],
-    });
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "google-agy",
-      principal: { kind: "credential", value: "refresh-two" },
-      qualifiers: ["shared-project"],
-    });
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "google-agy",
+        principal: { kind: "credential", value: "refresh-one" },
+        qualifiers: expect.arrayContaining(["shared-project"]),
+      }),
+    );
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "google-agy",
+        principal: { kind: "credential", value: "refresh-two" },
+        qualifiers: expect.arrayContaining(["shared-project"]),
+      }),
+    );
   });
 
   it("parses packed refresh strings", () => {

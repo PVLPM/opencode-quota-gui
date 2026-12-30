@@ -14,7 +14,7 @@ import {
   formatCredentialDisplayNames,
   readCredentialRows,
   scrubCredentialErrorText,
-  selectConnectionCredentialRows,
+  selectLegacyApiKeyCredentialRows,
 } from "../lib/opencode-auth.js";
 import {
   consoleBaseUrl,
@@ -431,11 +431,12 @@ async function fetchOpenCodeGoLegacy(
     // become additional connections: prefer native rows and collapse rows
     // holding the same credential (e.g. Zen + Go sharing a workspace key).
     // Console OAuth credentials cannot authorize this API and are skipped.
-    const credentialRows = selectConnectionCredentialRows(
-      (await readCredentialRows(OPENCODE_GO_CREDENTIAL_INTEGRATION_IDS, { methods: ["key"] }))
-        .filter((row) => OPENCODE_GO_CREDENTIAL_INTEGRATION_IDS.includes(row.integrationId))
-        .filter((row) => row.value.type !== "oauth"),
-      "opencode-go",
+    const credentialRows = selectLegacyApiKeyCredentialRows(
+      await readCredentialRows(OPENCODE_GO_CREDENTIAL_INTEGRATION_IDS, { methods: ["key"] }),
+      {
+        integrationIds: OPENCODE_GO_CREDENTIAL_INTEGRATION_IDS,
+        primaryIntegrationId: "opencode-go",
+      },
     );
     const rowNames = formatCredentialDisplayNames(
       OPENCODE_GO_PROVIDER_LABEL,

@@ -10,6 +10,8 @@ const RESOLVED_AUTH_KEY_PREFIX = "v1:";
 const RESOLVED_AUTH_KEY_BYTES = 32;
 const RESOLVED_AUTH_IDENTITY_PREFIX = "rai1_";
 const PROCESS_LOCAL_AUTH_IDENTITY_PREFIX = "rai1p_";
+const RESOLVED_AUTH_IDENTITY_PATTERN = /^rai1_[A-Za-z0-9_-]{43}$/u;
+const PROCESS_LOCAL_AUTH_IDENTITY_PATTERN = /^rai1p_[A-Za-z0-9_-]{43}$/u;
 /** Per-process key for platforms with no protected identity storage. It never leaves memory. */
 const PROCESS_LOCAL_IDENTITY_KEY = randomBytes(RESOLVED_AUTH_KEY_BYTES);
 const WINNER_READ_ATTEMPTS = 20;
@@ -172,6 +174,18 @@ async function getIdentityKey(): Promise<Buffer | null> {
   }
 }
 
+function canUseProcessLocalFallback(allowProcessLocalFallback: boolean | undefined): boolean {
+  return process.platform === "win32" && allowProcessLocalFallback !== false;
+}
+
+function isProtectedAuthIdentity(value: unknown): value is ResolvedAuthIdentity {
+  return typeof value === "string" && RESOLVED_AUTH_IDENTITY_PATTERN.test(value);
+}
+
+function isProcessLocalAuthIdentity(value: unknown): value is ResolvedAuthIdentity {
+  return typeof value === "string" && PROCESS_LOCAL_AUTH_IDENTITY_PATTERN.test(value);
+}
+
 function identityPayload(parts: readonly unknown[]): string {
   return JSON.stringify([RESOLVED_AUTH_IDENTITY_VERSION, ...parts]);
 }
@@ -189,9 +203,14 @@ export async function deriveResolvedAuthIdentity(params: {
   providerId: string;
   principal: ResolvedAuthPrincipal;
   qualifiers?: readonly string[];
+  /** Claude Agent sets false so a credential is never keyed in memory on Windows. */
+  allowProcessLocalFallback?: boolean;
 }): Promise<ResolvedAuthIdentity | null> {
   const value = params.principal.value.trim();
   if (!params.providerId || !value) return null;
+  if (canUseProcessLocalFallback(params.allowProcessLocalFallback)) {
+    return deriveProcessLocalAuthIdentity(params);
+  }
 
   return keyedIdentity([
     "principal",
@@ -206,8 +225,14 @@ export async function composeResolvedAuthIdentities(params: {
   providerId: string;
   identities: readonly ResolvedAuthIdentity[];
   qualifiers?: readonly string[];
+  /** Callers that must stay protected-only on Windows set false. */
+  allowProcessLocalFallback?: boolean;
 }): Promise<ResolvedAuthIdentity | null> {
   if (!params.providerId || params.identities.length === 0) return null;
+  if (canUseProcessLocalFallback(params.allowProcessLocalFallback)) {
+    return composeProcessLocalAuthIdentities(params);
+  }
+  if (!params.identities.every(isProtectedAuthIdentity)) return null;
 
   return keyedIdentity([
     "composition",
@@ -220,8 +245,9 @@ export async function composeResolvedAuthIdentities(params: {
 /**
  * A process-local identity for platforms without protected identity storage (Windows). The random
  * key never leaves this process, so the value cannot be reproduced after a restart and may only
- * key in-memory retention, never a persisted cache. The principal must be non-secret account
- * evidence; a credential or token is never suitable here.
+ * key in-memory retention, never a persisted cache. A credential may be the principal because the
+ * HMAC input and result stay in memory; the result must never be persisted, logged, displayed, or
+ * exported.
  */
 export function deriveProcessLocalAuthIdentity(params: {
   providerId: string;
@@ -253,6 +279,7 @@ export function composeProcessLocalAuthIdentities(params: {
 }): ResolvedAuthIdentity | null {
   if (process.platform !== "win32") return null;
   if (!params.providerId || params.identities.length === 0) return null;
+  if (!params.identities.every(isProcessLocalAuthIdentity)) return null;
 
   return `${PROCESS_LOCAL_AUTH_IDENTITY_PREFIX}${createHmac("sha256", PROCESS_LOCAL_IDENTITY_KEY)
     .update(

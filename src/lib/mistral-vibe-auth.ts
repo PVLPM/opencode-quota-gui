@@ -306,7 +306,15 @@ export async function resolveMistralVibeAuthIdentity(): Promise<ResolvedAuthIden
       deriveResolvedAuthIdentity({
         providerId: MISTRAL_VIBE_PROVIDER_ID,
         principal: { kind: "credential", value: credential.key },
-        qualifiers: [credential.sourceId, credential.label],
+        qualifiers: [
+          JSON.stringify({
+            sourceId: credential.sourceId,
+            label: credential.label,
+            sourceLabel: credential.sourceLabel,
+            source: credential.source,
+            active: credential.active ?? null,
+          }),
+        ],
       }),
     ),
   );

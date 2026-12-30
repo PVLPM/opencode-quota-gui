@@ -121,7 +121,7 @@ export interface BuildProviderCardsInput {
 // Raw identities shorter than this are not string-replaced (avoids gutting
 // ordinary words); real OpenCode connection ids are longer.
 const MIN_SECRET_LENGTH = 4;
-const RAI1_RE = /\brai1_[A-Za-z0-9._-]*/gu;
+const RAI1_RE = /\brai1p?_[A-Za-z0-9._-]*/gu;
 // Drive-letter, UNC, and well-known POSIX roots — an outgoing error may never
 // carry a filesystem path, and this text cannot be redacted locally.
 const ABSOLUTE_PATH_RE =

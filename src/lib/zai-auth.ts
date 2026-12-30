@@ -7,7 +7,8 @@ import { getCredentialDatabasePaths, readAuthFileCached } from "./opencode-auth.
 import type { AuthData } from "./types.js";
 
 export const DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS = 5_000;
-const ZAI_AUTH_KEYS = ["zai-coding-plan"] as const;
+export const ZAI_CREDENTIAL_INTEGRATION_IDS = ["zai-coding-plan"] as const;
+const ZAI_AUTH_KEYS = ZAI_CREDENTIAL_INTEGRATION_IDS;
 const ZAI_PROVIDER_KEYS = ["zai", "zai-coding-plan", "glm"] as const;
 const ALLOWED_ZAI_ENV_VARS = ["ZAI_API_KEY", "ZAI_CODING_PLAN_API_KEY"] as const;
 

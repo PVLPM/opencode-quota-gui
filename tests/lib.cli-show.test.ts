@@ -40,6 +40,8 @@ vi.mock("../src/lib/anthropic.js", () => ({
 }));
 
 vi.mock("../src/lib/kimi-auth.js", () => ({
+  KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS: ["kimi-code-plan-global"],
+  KIMI_CN_CREDENTIAL_INTEGRATION_IDS: ["kimi-code-plan-cn", "kimi-for-coding", "kimi-code", "kimi"],
   DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS: 30_000,
   resolveKimiGlobalAuthCached: vi.fn(async () => ({ state: authMocks.kimiGlobalState })),
   resolveKimiCnAuthCached: vi.fn(async () => ({ state: authMocks.kimiCnState })),

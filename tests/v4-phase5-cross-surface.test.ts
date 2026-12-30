@@ -32,6 +32,7 @@ const TEST_RUNTIME_ROOT = vi.hoisted(() => {
   return `/tmp/opencode-quota-v4-phase5-cross-surface-${run}`;
 });
 const POSIX_IDENTITY_STORAGE = process.platform !== "win32" && typeof process.getuid === "function";
+const IDENTITY_SCOPE_AVAILABLE = process.platform === "win32" || POSIX_IDENTITY_STORAGE;
 const MINIMAX_QUOTA_URL = "https://api.minimax.io/v1/api/openplatform/coding_plan/remains";
 const MINIMAX_CHINA_QUOTA_URL = "https://api.minimaxi.com/v1/token_plan/remains";
 const MINIMAX_API_KEY = "minimax-test-key";
@@ -99,6 +100,8 @@ vi.mock("../src/lib/alibaba-auth.js", () =>
   createAlibabaAuthModuleMock(mocks.resolveAlibabaCodingPlanAuthCached),
 );
 vi.mock("../src/lib/minimax-auth.js", () => ({
+  MINIMAX_CREDENTIAL_INTEGRATION_IDS: ["minimax-coding-plan"],
+  MINIMAX_CHINA_CREDENTIAL_INTEGRATION_IDS: ["minimax-china-coding-plan", "minimax-cn-coding-plan"],
   resolveMiniMaxAuth: vi.fn(),
   resolveMiniMaxChinaAuth: vi.fn(),
   DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS: 5_000,
@@ -470,7 +473,7 @@ describe("v1 supported backend release evidence", () => {
     expect(new Set(observations.map(({ metric }) => metric))).toEqual(
       new Set([
         "opencode.quota.consumed",
-        ...(POSIX_IDENTITY_STORAGE ? ["opencode.quota.cache.age"] : []),
+        ...(IDENTITY_SCOPE_AVAILABLE ? ["opencode.quota.cache.age"] : []),
       ]),
     );
     const { classifyQuotaWindowText } = await import("../src/lib/quota-entry-display.js");
@@ -511,8 +514,8 @@ describe("v1 supported backend release evidence", () => {
           JSON.stringify(attributes) === JSON.stringify({ "quota.provider": "custom" }),
       ),
     ).toBe(true);
-    expect(cacheAgeObservations).toHaveLength(POSIX_IDENTITY_STORAGE ? 1 : 0);
-    if (POSIX_IDENTITY_STORAGE) {
+    expect(cacheAgeObservations).toHaveLength(IDENTITY_SCOPE_AVAILABLE ? 1 : 0);
+    if (IDENTITY_SCOPE_AVAILABLE) {
       const oldestFetchedAt = Math.min(
         ...Object.values(exported.providers)
           .filter((entry) => "fetchedAt" in entry)
@@ -525,6 +528,10 @@ describe("v1 supported backend release evidence", () => {
 
     const userFacingOutput = JSON.stringify({ data: collected.data, exported });
     const telemetryOutput = JSON.stringify(observations);
+    expect(userFacingOutput).not.toContain("rai1_");
+    expect(userFacingOutput).not.toContain("rai1p_");
+    expect(telemetryOutput).not.toContain("rai1_");
+    expect(telemetryOutput).not.toContain("rai1p_");
     assertPhase5CanariesRedacted(telemetryOutput);
     for (const source of PHASE5_QUOTA_PROVIDERS) {
       expect(telemetryOutput).not.toContain(source.id);

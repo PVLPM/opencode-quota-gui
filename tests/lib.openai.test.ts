@@ -4,15 +4,31 @@ import businessTeamMonthlyUsage from "./fixtures/openai/business-team-monthly.sa
 
 const mocks = vi.hoisted(() => ({
   readAuthFileCached: vi.fn(),
-  deriveResolvedAuthIdentity: vi.fn(async () => "rai1_test-opaque-identity"),
+  readCredentialRows: vi.fn(async () => []),
+  deriveResolvedAuthIdentity: vi.fn(async (params: unknown) => {
+    const { createHash } = await import("node:crypto");
+    return `rai1_${createHash("sha256").update(JSON.stringify(params)).digest("base64url")}`;
+  }),
+  composeResolvedAuthIdentities: vi.fn(async (params: unknown) => {
+    const { createHash } = await import("node:crypto");
+    return `rai1_${createHash("sha256")
+      .update(JSON.stringify({ composed: params }))
+      .digest("base64url")}`;
+  }),
 }));
 
 vi.mock("../src/lib/opencode-auth.js", () => ({
   readAuthFileCached: mocks.readAuthFileCached,
+  readCredentialRows: mocks.readCredentialRows,
+  credentialRowAuthEntry: (row: Record<string, unknown>) =>
+    row.resolveError === undefined
+      ? row.value
+      : { ...(row.value as Record<string, unknown>), resolveError: row.resolveError },
 }));
 
 vi.mock("../src/lib/resolved-auth-identity.js", () => ({
   deriveResolvedAuthIdentity: mocks.deriveResolvedAuthIdentity,
+  composeResolvedAuthIdentities: mocks.composeResolvedAuthIdentities,
 }));
 
 import {
@@ -30,68 +46,182 @@ function mockOpenAIUsageResponse(usage: unknown): void {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => usage })) as any);
 }
 
+function openAiOAuthRow(params: {
+  id: string;
+  label?: string;
+  active?: boolean;
+  access: string;
+  refresh?: string;
+}): Record<string, unknown> {
+  return {
+    id: params.id,
+    integrationId: "openai",
+    label: params.label ?? "default",
+    active: params.active ?? true,
+    value: {
+      type: "oauth",
+      access: params.access,
+      ...(params.refresh !== undefined ? { refresh: params.refresh } : {}),
+    },
+  };
+}
+
+function openAiJwt(params: { accountId: string; email?: string; signature: string }): string {
+  const header = Buffer.from(JSON.stringify({ alg: "none", typ: "JWT" })).toString("base64url");
+  const payload = Buffer.from(
+    JSON.stringify({
+      "https://api.openai.com/auth": { chatgpt_account_id: params.accountId },
+      ...(params.email ? { "https://api.openai.com/profile": { email: params.email } } : {}),
+    }),
+  ).toString("base64url");
+  return `${header}.${payload}.${params.signature}`;
+}
+
 describe("openai auth resolution", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-01-01T00:00:00.000Z"));
+    mocks.readCredentialRows.mockResolvedValue([]);
   });
 
   afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("prefers the resolved stable account id for opaque cache identity", async () => {
-    mocks.readAuthFileCached.mockResolvedValue({
-      openai: {
-        type: "oauth",
+  it("identifies the stored login by its credential, not the shared workspace account id", async () => {
+    mocks.readCredentialRows.mockResolvedValue([
+      openAiOAuthRow({
+        id: "cred_openai",
+        label: "Work",
         access: "access-secret",
         refresh: "refresh-secret",
-        accountId: "account-stable-id",
-      },
-    });
+      }),
+    ]);
 
-    await expect(resolveOpenAIAuthIdentity()).resolves.toBe("rai1_test-opaque-identity");
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "openai",
-      principal: { kind: "stable-id", value: "account-stable-id" },
-    });
-    expect(JSON.stringify(await resolveOpenAIAuthIdentity())).not.toMatch(
-      /access-secret|refresh-secret|account-stable-id/u,
+    const identity = await resolveOpenAIAuthIdentity();
+
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "openai",
+        principal: { kind: "credential", value: "refresh-secret" },
+      }),
     );
+    expect(identity).toMatch(/^rai1_[A-Za-z0-9_-]{43}$/u);
+    expect(JSON.stringify(identity)).not.toMatch(/access-secret|refresh-secret/u);
   });
 
   it("uses the winning credential rather than advisory email when no account id exists", async () => {
-    const emailPayload = Buffer.from(JSON.stringify({ email: "shared@example.com" })).toString(
-      "base64url",
-    );
-    mocks.readAuthFileCached
-      .mockResolvedValueOnce({
-        openai: {
-          type: "oauth",
-          access: `header.${emailPayload}.signature-one`,
+    mocks.readCredentialRows
+      .mockResolvedValueOnce([
+        openAiOAuthRow({
+          id: "cred_one",
+          access: openAiJwt({
+            accountId: "shared-account",
+            email: "shared@example.com",
+            signature: "signature-one",
+          }),
           refresh: "refresh-secret-one",
-        },
-      })
-      .mockResolvedValueOnce({
-        openai: {
-          type: "oauth",
-          access: `header.${emailPayload}.signature-two`,
+        }),
+      ])
+      .mockResolvedValueOnce([
+        openAiOAuthRow({
+          id: "cred_two",
+          access: openAiJwt({
+            accountId: "shared-account",
+            email: "shared@example.com",
+            signature: "signature-two",
+          }),
           refresh: "refresh-secret-two",
-        },
-      });
+        }),
+      ]);
 
     await resolveOpenAIAuthIdentity();
     await resolveOpenAIAuthIdentity();
 
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenNthCalledWith(1, {
-      providerId: "openai",
-      principal: { kind: "credential", value: "refresh-secret-one" },
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        providerId: "openai",
+        principal: { kind: "credential", value: "refresh-secret-one" },
+      }),
+    );
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        providerId: "openai",
+        principal: { kind: "credential", value: "refresh-secret-two" },
+      }),
+    );
+  });
+
+  it("derives different identities for two workspace members sharing one account id", async () => {
+    const rowsFor = (access: string, refresh: string) => [
+      openAiOAuthRow({
+        id: "cred_member",
+        access: openAiJwt({ accountId: "shared-workspace", signature: access }),
+        refresh,
+      }),
+    ];
+
+    mocks.readCredentialRows.mockResolvedValueOnce(
+      rowsFor("member-one-access", "member-one-refresh"),
+    );
+    const first = await resolveOpenAIAuthIdentity();
+    mocks.readCredentialRows.mockResolvedValueOnce(
+      rowsFor("member-two-access", "member-two-refresh"),
+    );
+    const second = await resolveOpenAIAuthIdentity();
+
+    expect(first).not.toBeNull();
+    expect(second).not.toBeNull();
+    expect(first).not.toBe(second);
+  });
+
+  it("composes every stored OpenAI login, including API keys and token-sharing rows", async () => {
+    const oauth = openAiOAuthRow({
+      id: "cred_oauth",
+      active: true,
+      access: "access-secret",
+      refresh: "refresh-secret",
     });
-    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenNthCalledWith(2, {
-      providerId: "openai",
-      principal: { kind: "credential", value: "refresh-secret-two" },
-    });
+    const tokenSharing = {
+      id: "cred_sharing",
+      integrationId: "openai",
+      label: "ChatGPT",
+      active: false,
+      value: {
+        type: "oauth",
+        methodID: "chatgpt-token-sharing",
+        access: "sharing-access",
+        refresh: "sharing-refresh",
+      },
+    };
+    const apiKey = {
+      id: "cred_key",
+      integrationId: "codex",
+      label: "Key",
+      active: false,
+      value: { type: "api", key: "openai-api-key-secret" },
+    };
+    mocks.readCredentialRows.mockResolvedValue([oauth, apiKey, tokenSharing]);
+
+    const identity = await resolveOpenAIAuthIdentity();
+
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledTimes(3);
+    expect(mocks.composeResolvedAuthIdentities).toHaveBeenCalledOnce();
+    expect(identity).toMatch(/^rai1_[A-Za-z0-9_-]{43}$/u);
+    expect(JSON.stringify(identity)).not.toMatch(
+      /access-secret|refresh-secret|sharing-access|sharing-refresh|openai-api-key-secret/u,
+    );
+
+    const changedKey = { ...apiKey, value: { type: "api", key: "different-api-key-secret" } };
+    mocks.deriveResolvedAuthIdentity.mockClear();
+    mocks.composeResolvedAuthIdentities.mockClear();
+    mocks.readCredentialRows.mockResolvedValue([oauth, changedKey, tokenSharing]);
+    const changedIdentity = await resolveOpenAIAuthIdentity();
+
+    expect(changedIdentity).not.toBe(identity);
   });
 
   it("returns none when no supported native OpenCode auth entry exists", () => {
@@ -113,7 +243,7 @@ describe("openai auth resolution", () => {
     });
   });
 
-  it("keeps a login OpenCode could not return present, with no identity and a clear error", async () => {
+  it("keeps a login OpenCode could not return present, with its own stable identity and a clear error", async () => {
     const failed = { openai: { type: "oauth", resolveError: "refresh_failed: HTTP 400" } };
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
@@ -124,8 +254,25 @@ describe("openai auth resolution", () => {
       error: "refresh_failed: HTTP 400",
     });
     mocks.readAuthFileCached.mockResolvedValue(failed);
+    mocks.readCredentialRows.mockResolvedValue([
+      {
+        id: "cred_failed",
+        integrationId: "openai",
+        label: "default",
+        active: true,
+        value: { type: "oauth" },
+        resolveError: "refresh_failed: HTTP 400",
+      },
+    ]);
     await expect(hasOpenAIOAuthCached()).resolves.toBe(true);
-    await expect(resolveOpenAIAuthIdentity()).resolves.toBeNull();
+    const identity = await resolveOpenAIAuthIdentity();
+    expect(mocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "openai",
+        principal: { kind: "stable-id", value: "account:cred_failed" },
+      }),
+    );
+    expect(identity).toMatch(/^rai1_[A-Za-z0-9_-]{43}$/u);
     await expect(queryOpenAIQuota()).resolves.toEqual({
       success: false,
       error:
@@ -133,7 +280,6 @@ describe("openai auth resolution", () => {
       failureCategory: "credentials",
     });
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(mocks.deriveResolvedAuthIdentity).not.toHaveBeenCalled();
   });
 
   it("names the logout command for a failed login with a shell-safe label (#316)", async () => {

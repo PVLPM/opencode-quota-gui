@@ -13,10 +13,15 @@ import {
   getProviderConfigSettings,
   readOpencodeConfig,
 } from "./api-key-resolver.js";
+import {
+  resolveSingleKeyAuthIdentity,
+  resolveStoredKeyRowsAuthIdentity,
+} from "./credential-row-identity.js";
 import { sanitizeDisplayText } from "./display-sanitize.js";
 import { resolveEnvTemplate } from "./env-template.js";
 import type { MiniMaxQuotaEndpointId } from "./minimax-endpoints.js";
 import { getCredentialDatabasePaths, readAuthFileCached } from "./opencode-auth.js";
+import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type { AuthData, MiniMaxAuthData } from "./types.js";
 
 export const DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS = 5_000;
@@ -68,9 +73,15 @@ type MiniMaxAuthSpec = {
   allowedEnvVars: readonly string[];
 };
 
+export const MINIMAX_CREDENTIAL_INTEGRATION_IDS = ["minimax-coding-plan"] as const;
+export const MINIMAX_CHINA_CREDENTIAL_INTEGRATION_IDS = [
+  "minimax-china-coding-plan",
+  "minimax-cn-coding-plan",
+] as const;
+
 const MINIMAX_AUTH_SPEC = {
   endpoint: "international",
-  authKeys: ["minimax-coding-plan"],
+  authKeys: MINIMAX_CREDENTIAL_INTEGRATION_IDS,
   providerKeys: ["minimax-coding-plan", "minimax"],
   envVars: [
     { name: "MINIMAX_CODING_PLAN_API_KEY", source: "env:MINIMAX_CODING_PLAN_API_KEY" },
@@ -81,7 +92,7 @@ const MINIMAX_AUTH_SPEC = {
 
 const MINIMAX_CHINA_AUTH_SPEC = {
   endpoint: "china",
-  authKeys: ["minimax-china-coding-plan", "minimax-cn-coding-plan"],
+  authKeys: MINIMAX_CHINA_CREDENTIAL_INTEGRATION_IDS,
   providerKeys: [
     "minimax-china-coding-plan",
     "minimax-cn-coding-plan",
@@ -266,6 +277,48 @@ export async function resolveMiniMaxChinaAuthCached(params?: {
   maxAgeMs?: number;
 }): Promise<ResolvedMiniMaxAuth> {
   return (await resolveMiniMaxAuthWithSource(MINIMAX_CHINA_AUTH_SPEC, params)).auth;
+}
+
+async function resolveMiniMaxAuthIdentityForSpec(
+  spec: MiniMaxAuthSpec,
+  providerId: "minimax-coding-plan" | "minimax-china-coding-plan",
+  params?: { maxAgeMs?: number },
+): Promise<ResolvedAuthIdentity | null> {
+  const { auth, source } = await resolveMiniMaxAuthWithSource(spec, params);
+  if (auth.state === "none") return null;
+
+  if (source === "opencode.db") {
+    return resolveStoredKeyRowsAuthIdentity({
+      providerId,
+      integrationIds: spec.authKeys,
+      parseAuth: (auth) => resolveMiniMaxAuthForSpec(auth, spec),
+      withEndpoint: true,
+      keepUnresolved: true,
+    });
+  }
+
+  if (auth.state !== "configured") return null;
+  return resolveSingleKeyAuthIdentity({
+    providerId,
+    resolved: auth,
+    qualifiers: [auth.endpoint],
+  });
+}
+
+export async function resolveMiniMaxAuthIdentity(params?: {
+  maxAgeMs?: number;
+}): Promise<ResolvedAuthIdentity | null> {
+  return resolveMiniMaxAuthIdentityForSpec(MINIMAX_AUTH_SPEC, "minimax-coding-plan", params);
+}
+
+export async function resolveMiniMaxChinaAuthIdentity(params?: {
+  maxAgeMs?: number;
+}): Promise<ResolvedAuthIdentity | null> {
+  return resolveMiniMaxAuthIdentityForSpec(
+    MINIMAX_CHINA_AUTH_SPEC,
+    "minimax-china-coding-plan",
+    params,
+  );
 }
 
 async function getMiniMaxAuthDiagnosticsForSpec(
