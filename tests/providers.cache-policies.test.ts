@@ -7,18 +7,24 @@ const cachePolicyMocks = vi.hoisted(() => ({
   composeIdentity: vi.fn(async (params: unknown) => `composed:${JSON.stringify(params)}`),
   resolveConsoleAuth: vi.fn(),
   resolveConsoleAccounts: vi.fn(),
-  resolveGoAuth: vi.fn(),
+  resolveGoIdentity: vi.fn(),
+  resolveGlobalIdentity: vi.fn(),
+  resolveCnIdentity: vi.fn(),
   resolveOpenRouterIdentity: vi.fn(),
 }));
 
 vi.mock("../src/lib/kimi-auth.js", () => ({
   DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS: 5_000,
+  KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS: ["kimi-code-plan-global"],
+  KIMI_CN_CREDENTIAL_INTEGRATION_IDS: ["kimi-code-plan-cn", "kimi-for-coding", "kimi-code", "kimi"],
   resolveKimiGlobalAuthCached: cachePolicyMocks.resolveGlobal,
   resolveKimiCnAuthCached: cachePolicyMocks.resolveCn,
   resolveKimiGlobalAuthWithDiagnosticsCached: vi.fn(),
   resolveKimiCnAuthWithDiagnosticsCached: vi.fn(),
   resolveKimiGlobalAuth: vi.fn(),
   resolveKimiCnAuth: vi.fn(),
+  resolveKimiGlobalAuthIdentity: cachePolicyMocks.resolveGlobalIdentity,
+  resolveKimiCnAuthIdentity: cachePolicyMocks.resolveCnIdentity,
 }));
 
 vi.mock("../src/lib/opencode-console-auth.js", async (importOriginal) => ({
@@ -29,7 +35,7 @@ vi.mock("../src/lib/opencode-console-auth.js", async (importOriginal) => ({
 
 vi.mock("../src/lib/opencode-go-auth.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/opencode-go-auth.js")>()),
-  resolveOpenCodeGoAuthCached: cachePolicyMocks.resolveGoAuth,
+  resolveOpenCodeGoAuthIdentity: cachePolicyMocks.resolveGoIdentity,
 }));
 
 vi.mock("../src/lib/openrouter.js", async (importOriginal) => ({
@@ -87,7 +93,9 @@ describe("provider cache policies", () => {
       endpoint: "cn",
     });
     cachePolicyMocks.resolveConsoleAccounts.mockResolvedValue([]);
-    cachePolicyMocks.resolveGoAuth.mockResolvedValue({ state: "none" });
+    cachePolicyMocks.resolveGoIdentity.mockResolvedValue(null);
+    cachePolicyMocks.resolveGlobalIdentity.mockResolvedValue("global-identity");
+    cachePolicyMocks.resolveCnIdentity.mockResolvedValue("cn-identity");
   });
 
   it("classifies every canonical provider without an account-neutral fallback", () => {
@@ -118,7 +126,7 @@ describe("provider cache policies", () => {
     }
   });
 
-  it("keeps Kimi identities isolated through the actual regional policy resolvers", async () => {
+  it("keeps Kimi identities isolated through the regional identity resolvers", async () => {
     const globalPolicy = PROVIDER_CACHE_POLICIES["kimi-code-plan-global"];
     const cnPolicy = PROVIDER_CACHE_POLICIES["kimi-code-plan-cn"];
     if (globalPolicy.kind !== "resolved-auth" || cnPolicy.kind !== "resolved-auth") {
@@ -131,30 +139,18 @@ describe("provider cache policies", () => {
     const cnFirst = await cnPolicy.resolveIdentity(ctx, cacheContext);
 
     expect(globalFirst).not.toBe(cnFirst);
-    expect(cachePolicyMocks.deriveIdentity).toHaveBeenCalledWith({
-      providerId: "kimi-code-plan-global",
-      principal: { kind: "credential", value: "shared-kimi-secret" },
-      qualifiers: ["global"],
-    });
-    expect(cachePolicyMocks.deriveIdentity).toHaveBeenCalledWith({
-      providerId: "kimi-code-plan-cn",
-      principal: { kind: "credential", value: "shared-kimi-secret" },
-      qualifiers: ["cn"],
-    });
+    expect(cachePolicyMocks.resolveGlobalIdentity).toHaveBeenCalledWith({ maxAgeMs: 5_000 });
+    expect(cachePolicyMocks.resolveCnIdentity).toHaveBeenCalledWith({ maxAgeMs: 5_000 });
 
-    cachePolicyMocks.resolveCn.mockResolvedValue({
-      state: "configured",
-      apiKey: "changed-cn-secret",
-      endpoint: "cn",
-    });
+    cachePolicyMocks.resolveCnIdentity.mockResolvedValue("cn-identity-changed");
 
     const globalSecond = await globalPolicy.resolveIdentity(ctx, cacheContext);
     const cnSecond = await cnPolicy.resolveIdentity(ctx, cacheContext);
 
     expect(globalSecond).toBe(globalFirst);
     expect(cnSecond).not.toBe(cnFirst);
-    expect(cachePolicyMocks.resolveGlobal).toHaveBeenCalledTimes(2);
-    expect(cachePolicyMocks.resolveCn).toHaveBeenCalledTimes(2);
+    expect(cachePolicyMocks.resolveGlobalIdentity).toHaveBeenCalledTimes(2);
+    expect(cachePolicyMocks.resolveCnIdentity).toHaveBeenCalledTimes(2);
   });
 
   it("derives distinct OpenCode Zen identities for the same org on different Console URLs", async () => {
@@ -441,10 +437,11 @@ describe("provider cache policies", () => {
       orgId: "wrk_personal",
     });
     cachePolicyMocks.resolveConsoleAccounts.mockResolvedValue([work, personal]);
-    cachePolicyMocks.resolveGoAuth.mockResolvedValue({
-      state: "configured",
-      apiKey: "legacy-go-key",
+    const legacyIdentity = JSON.stringify({
+      providerId: "opencode-go",
+      principal: { kind: "credential", value: "legacy-go-key" },
     });
+    cachePolicyMocks.resolveGoIdentity.mockResolvedValue(legacyIdentity);
 
     await policy.resolveIdentity({ config: {} } as never, {} as never);
 
@@ -461,10 +458,6 @@ describe("provider cache policies", () => {
       },
       qualifiers: ["https://opencode.ai/console"],
     });
-    const legacyIdentity = JSON.stringify({
-      providerId: "opencode-go",
-      principal: { kind: "credential", value: "legacy-go-key" },
-    });
     expect(cachePolicyMocks.composeIdentity).toHaveBeenCalledWith({
       providerId: "opencode-go",
       identities: [workIdentity, personalIdentity, legacyIdentity],
@@ -476,21 +469,17 @@ describe("provider cache policies", () => {
     const policy = PROVIDER_CACHE_POLICIES["opencode-go"];
     if (policy.kind !== "resolved-auth") throw new Error("Expected a resolved-auth policy");
 
-    cachePolicyMocks.resolveGoAuth.mockResolvedValue({
-      state: "configured",
-      apiKey: "legacy-go-key",
+    const legacyIdentity = JSON.stringify({
+      providerId: "opencode-go",
+      principal: { kind: "credential", value: "legacy-go-key" },
     });
+    cachePolicyMocks.resolveGoIdentity.mockResolvedValue(legacyIdentity);
     const legacyOnly = await policy.resolveIdentity({ config: {} } as never, {} as never);
 
     expect(cachePolicyMocks.composeIdentity).not.toHaveBeenCalled();
-    expect(legacyOnly).toBe(
-      JSON.stringify({
-        providerId: "opencode-go",
-        principal: { kind: "credential", value: "legacy-go-key" },
-      }),
-    );
+    expect(legacyOnly).toBe(legacyIdentity);
 
-    cachePolicyMocks.resolveGoAuth.mockResolvedValue({ state: "none" });
+    cachePolicyMocks.resolveGoIdentity.mockResolvedValue(null);
     await expect(policy.resolveIdentity({ config: {} } as never, {} as never)).resolves.toBeNull();
   });
 

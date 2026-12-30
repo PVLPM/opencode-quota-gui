@@ -29,6 +29,8 @@ const mocks = vi.hoisted(() => {
 });
 
 vi.mock("../src/lib/minimax-auth.js", () => ({
+  MINIMAX_CREDENTIAL_INTEGRATION_IDS: ["minimax-coding-plan"],
+  MINIMAX_CHINA_CREDENTIAL_INTEGRATION_IDS: ["minimax-china-coding-plan", "minimax-cn-coding-plan"],
   resolveMiniMaxAuth: vi.fn(),
   resolveMiniMaxChinaAuth: vi.fn(),
   resolveMiniMaxAuthCached: mocks.resolveMiniMaxAuthCached,

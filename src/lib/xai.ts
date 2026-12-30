@@ -16,12 +16,21 @@ import {
   providerFailureCategoryForHttpStatus,
 } from "../contracts/provider-failure.js";
 import { createApiKeyRetryGuard, retryAfterDeadline } from "./api-key-retry-after.js";
+import {
+  type CredentialRowIdentityMember,
+  resolveCredentialRowsAuthIdentity,
+} from "./credential-row-identity.js";
 import { sanitizeSingleLineDisplaySnippet } from "./display-sanitize.js";
 import type { FixedWindowProjectionEvidence } from "./entries.js";
 import { clampPercent } from "./format-utils.js";
 import { fetchWithTimeout } from "./http.js";
-import { readAuthFile, readAuthFileCached } from "./opencode-auth.js";
-import { deriveResolvedAuthIdentity, type ResolvedAuthIdentity } from "./resolved-auth-identity.js";
+import {
+  credentialRowAuthEntry,
+  readAuthFile,
+  readAuthFileCached,
+  readCredentialRows,
+} from "./opencode-auth.js";
+import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type { AuthData, QuotaError } from "./types.js";
 
 export const DEFAULT_XAI_AUTH_CACHE_MAX_AGE_MS = 5_000;
@@ -143,12 +152,20 @@ export async function hasXaiOAuthCached(params?: { maxAgeMs?: number }): Promise
 }
 
 export async function resolveXaiAuthIdentity(): Promise<ResolvedAuthIdentity | null> {
-  const resolved = resolveXaiOAuth(await readAuthFile({ integrationIds: ["xai"] }));
-  if (resolved.state !== "configured") return null;
-  return deriveResolvedAuthIdentity({
-    providerId: "xai",
-    principal: { kind: "credential", value: resolved.accessToken },
+  const rows = (await readCredentialRows(["xai"], { methods: ["oauth"] })).filter(
+    (row) => row.integrationId === "xai",
+  );
+  const members = rows.flatMap((row): CredentialRowIdentityMember[] => {
+    const auth = resolveXaiOAuth({ xai: credentialRowAuthEntry(row) } as AuthData);
+    if (auth.state === "configured") {
+      return [{ row, state: "usable" as const, credential: auth.accessToken }];
+    }
+    if (auth.state === "failed") {
+      return [{ row, state: "failed" as const, error: auth.error }];
+    }
+    return [];
   });
+  return resolveCredentialRowsAuthIdentity({ providerId: "xai", members });
 }
 
 function parseCreditsWindow(payload: unknown, observedAtMs: number): XaiWindowValue | null {

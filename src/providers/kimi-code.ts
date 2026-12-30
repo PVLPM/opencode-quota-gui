@@ -7,6 +7,8 @@ import type {
 import { queryKimiQuota } from "../lib/kimi.js";
 import {
   DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS,
+  KIMI_CN_CREDENTIAL_INTEGRATION_IDS,
+  KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS,
   type ResolvedKimiAuth,
   type ResolvedKimiAuthWithDiagnostics,
   resolveKimiCnAuth,
@@ -240,7 +242,7 @@ export const kimiCodePlanGlobalProvider: QuotaProvider = createKimiProvider({
   id: "kimi-code-plan-global",
   label: "Kimi Code",
   endpoint: "global",
-  integrationIds: ["kimi-code-plan-global"],
+  integrationIds: KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS,
   parseAuth: resolveKimiGlobalAuth,
   resolveAuthCached: resolveKimiGlobalAuthCached,
   resolveAuthWithDiagnosticsCached: resolveKimiGlobalAuthWithDiagnosticsCached,
@@ -250,7 +252,7 @@ export const kimiCodePlanCnProvider: QuotaProvider = createKimiProvider({
   id: "kimi-code-plan-cn",
   label: "Kimi Code (CN)",
   endpoint: "cn",
-  integrationIds: ["kimi-code-plan-cn", "kimi-for-coding", "kimi-code", "kimi"],
+  integrationIds: KIMI_CN_CREDENTIAL_INTEGRATION_IDS,
   parseAuth: resolveKimiCnAuth,
   resolveAuthCached: resolveKimiCnAuthCached,
   resolveAuthWithDiagnosticsCached: resolveKimiCnAuthWithDiagnosticsCached,

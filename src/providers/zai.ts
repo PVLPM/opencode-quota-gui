@@ -5,6 +5,7 @@ import {
   getZaiAuthDiagnostics,
   resolveZaiAuth,
   resolveZaiAuthCached,
+  ZAI_CREDENTIAL_INTEGRATION_IDS,
 } from "../lib/zai-auth.js";
 import { createGlmCodingPlanProvider } from "./glm-coding-plan-provider.js";
 
@@ -15,7 +16,7 @@ export const zaiProvider = createGlmCodingPlanProvider({
   authCacheMaxAgeMs: DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS,
   resolveAuth: resolveZaiAuthCached,
   resolveCredentialAuth: resolveZaiAuth,
-  credentialIntegrationIds: ["zai-coding-plan"],
+  credentialIntegrationIds: ZAI_CREDENTIAL_INTEGRATION_IDS,
   getAuthDiagnostics: getZaiAuthDiagnostics,
   queryQuota: queryZaiQuota,
   matchesCurrentModel(model) {

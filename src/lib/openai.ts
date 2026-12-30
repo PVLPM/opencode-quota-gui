@@ -8,13 +8,17 @@
 import type { BankedResetAvailability, BankedResetCredit } from "../contracts/openai-quota.js";
 import { providerFailureCategoryForHttpStatus } from "../contracts/provider-failure.js";
 import { createApiKeyRetryGuard, retryAfterDeadline } from "./api-key-retry-after.js";
+import {
+  type CredentialRowIdentityMember,
+  resolveCredentialRowsAuthIdentity,
+} from "./credential-row-identity.js";
 import { sanitizeDisplayText, sanitizeSingleLineDisplayText } from "./display-sanitize.js";
 import type { FixedWindowProjectionEvidence } from "./entries.js";
 import { clampPercent } from "./format-utils.js";
 import { fetchWithTimeout, RequestTimeoutError } from "./http.js";
-import { readAuthFileCached } from "./opencode-auth.js";
+import { credentialRowAuthEntry, readAuthFileCached, readCredentialRows } from "./opencode-auth.js";
 import { buildFixedWindowEvidence } from "./quota-exhaustion-projection.js";
-import { deriveResolvedAuthIdentity, type ResolvedAuthIdentity } from "./resolved-auth-identity.js";
+import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type { AuthData, OpenAIOAuthData, QuotaError } from "./types.js";
 
 interface OpenAIUsageResponse {
@@ -291,27 +295,42 @@ export function hasOpenAIOAuth(auth: AuthData | null | undefined): boolean {
   return resolveOpenAIOAuth(auth).state !== "none";
 }
 
-export async function resolveOpenAIAuthIdentity(params?: {
-  maxAgeMs?: number;
-}): Promise<ResolvedAuthIdentity | null> {
-  const auth = await readAuthFileCached({
-    maxAgeMs: Math.max(0, params?.maxAgeMs ?? DEFAULT_OPENAI_AUTH_CACHE_MAX_AGE_MS),
-    integrationIds: OPENAI_AUTH_SOURCE_KEYS,
-  });
-  const resolved = resolveOpenAIOAuth(auth);
-  if (resolved.state !== "configured") return null;
+export async function resolveOpenAIAuthIdentity(): Promise<ResolvedAuthIdentity | null> {
+  const rows = (
+    await readCredentialRows(OPENAI_AUTH_SOURCE_KEYS, { methods: ["oauth", "key"] })
+  ).filter((row) => (OPENAI_AUTH_SOURCE_KEYS as readonly string[]).includes(row.integrationId));
+  if (rows.length === 0) return null;
 
-  if (resolved.accountId) {
-    return deriveResolvedAuthIdentity({
-      providerId: "openai",
-      principal: { kind: "stable-id", value: resolved.accountId },
-    });
-  }
-  const credential = resolved.refreshToken ?? resolved.accessToken;
-  return deriveResolvedAuthIdentity({
-    providerId: "openai",
-    principal: { kind: "credential", value: credential },
+  const members = rows.map((row): CredentialRowIdentityMember => {
+    if (row.value.type === "api") {
+      if (row.resolveError !== undefined) {
+        return { row, state: "failed", error: row.resolveError };
+      }
+      const key = typeof row.value.key === "string" ? row.value.key.trim() : "";
+      return { row, state: "status", ...(key ? { credential: key } : {}) };
+    }
+
+    const auth = resolveOpenAIOAuth({
+      [row.integrationId]: credentialRowAuthEntry(row),
+    } as AuthData);
+    const tokenSharing = row.value.methodID === "chatgpt-token-sharing";
+    if (auth.state === "configured") {
+      // A ChatGPT workspace id is shared by its members and an email claim is
+      // not proof of identity, so the stored credential is the principal.
+      return {
+        row,
+        state: tokenSharing ? "token-sharing" : "usable",
+        credential: auth.refreshToken ?? auth.accessToken,
+        qualifiers: [JSON.stringify({ accountId: auth.accountId ?? null, tokenSharing })],
+      };
+    }
+    if (auth.state === "failed") {
+      return { row, state: "failed", error: auth.error };
+    }
+    return { row, state: "unresolved" };
   });
+
+  return resolveCredentialRowsAuthIdentity({ providerId: "openai", members });
 }
 
 export async function hasOpenAIOAuthCached(params?: { maxAgeMs?: number }): Promise<boolean> {

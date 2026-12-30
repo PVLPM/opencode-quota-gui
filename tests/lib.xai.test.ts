@@ -13,10 +13,16 @@ import superGrokWeeklyFixture from "./fixtures/xai/supergrok-weekly.json";
 vi.mock("../src/lib/opencode-auth.js", () => ({
   readAuthFile: vi.fn(),
   readAuthFileCached: vi.fn(),
+  readCredentialRows: vi.fn(async () => []),
+  credentialRowAuthEntry: (row: Record<string, unknown>) =>
+    row.resolveError === undefined
+      ? row.value
+      : { ...(row.value as Record<string, unknown>), resolveError: row.resolveError },
 }));
 
 vi.mock("../src/lib/resolved-auth-identity.js", () => ({
   deriveResolvedAuthIdentity: vi.fn(async () => `rai1_${"b".repeat(43)}`),
+  composeResolvedAuthIdentities: vi.fn(async () => `rai1_${"c".repeat(43)}`),
 }));
 
 async function mockConfiguredAuth(overrides: Record<string, unknown> = {}): Promise<void> {
@@ -44,18 +50,26 @@ function successfulXaiFetch(subscriptionPayload: unknown) {
 }
 
 describe("xAI auth resolution", () => {
-  it("derives cache identity from the direct access token used by quota", async () => {
-    const { readAuthFile } = await import("../src/lib/opencode-auth.js");
-    vi.mocked(readAuthFile).mockResolvedValueOnce({
-      xai: { type: "oauth", access: "xai-access-secret" },
-    });
+  it("derives cache identity from every stored login's direct access token", async () => {
+    const { readCredentialRows } = await import("../src/lib/opencode-auth.js");
+    vi.mocked(readCredentialRows).mockResolvedValue([
+      {
+        id: "cred_xai_first",
+        integrationId: "xai",
+        label: "Work",
+        active: true,
+        value: { type: "oauth", access: "xai-access-secret" },
+      },
+    ]);
 
     const identity = await resolveXaiAuthIdentity();
 
-    expect(deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "xai",
-      principal: { kind: "credential", value: "xai-access-secret" },
-    });
+    expect(deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "xai",
+        principal: { kind: "credential", value: "xai-access-secret" },
+      }),
+    );
     expect(identity).not.toContain("xai-access-secret");
   });
 
@@ -113,10 +127,22 @@ describe("queryXaiQuota", () => {
     await expect(queryXaiQuota()).resolves.toBeNull();
   });
 
-  it("reports a login OpenCode could not return without fetching, and keeps it present", async () => {
-    const { readAuthFile, readAuthFileCached } = await import("../src/lib/opencode-auth.js");
+  it("reports a login OpenCode could not return without fetching, and keys its identity to the row", async () => {
+    const { readAuthFile, readAuthFileCached, readCredentialRows } = await import(
+      "../src/lib/opencode-auth.js"
+    );
     const failed = { xai: { type: "oauth", resolveError: "refresh_failed: HTTP 401" } };
     (readAuthFile as any).mockResolvedValue(failed);
+    vi.mocked(readCredentialRows).mockResolvedValue([
+      {
+        id: "cred_failed",
+        integrationId: "xai",
+        label: "default",
+        active: true,
+        value: { type: "oauth" },
+        resolveError: "refresh_failed: HTTP 401",
+      },
+    ]);
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
@@ -131,11 +157,17 @@ describe("queryXaiQuota", () => {
         "xAI sign-in could not be refreshed: refresh_failed: HTTP 401. Run `opencode auth login xai`.",
       failureCategory: "credentials",
     });
-    await expect(resolveXaiAuthIdentity()).resolves.toBeNull();
+    const identity = await resolveXaiAuthIdentity();
+    expect(identity).not.toBeNull();
+    expect(deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "xai",
+        principal: { kind: "stable-id", value: "account:cred_failed" },
+      }),
+    );
     expect(readAuthFile).toHaveBeenCalledWith({ integrationIds: ["xai"] });
     expect(readAuthFileCached).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(deriveResolvedAuthIdentity).not.toHaveBeenCalled();
   });
 
   it("does not refresh, fetch, or write an expired token", async () => {

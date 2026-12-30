@@ -668,6 +668,19 @@ export function selectConnectionCredentialRows(
   return selected;
 }
 
+/** Key-only rows of an integration family reduced the way OpenCode Go reports them. */
+export function selectLegacyApiKeyCredentialRows(
+  rows: readonly CredentialRow[],
+  params: { integrationIds: readonly string[]; primaryIntegrationId: string },
+): CredentialRow[] {
+  return selectConnectionCredentialRows(
+    rows
+      .filter((row) => params.integrationIds.includes(row.integrationId))
+      .filter((row) => row.value.type !== "oauth"),
+    params.primaryIntegrationId,
+  );
+}
+
 /**
  * Cached auth reader for frequently triggered code paths (e.g. per-question hooks).
  * This avoids asking OpenCode on every call while keeping login changes visible quickly.
