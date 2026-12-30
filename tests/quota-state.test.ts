@@ -329,27 +329,23 @@ describe("quota-state shared cache", () => {
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
     Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
     try {
-      const { deriveProcessLocalAuthIdentity } = await import(
-        "../src/lib/resolved-auth-identity.js"
-      );
+      const { deriveResolvedAuthIdentity } = await import("../src/lib/resolved-auth-identity.js");
       const { fetchQuotaProviderResult, getQuotaProviderResultScope, readCachedProviderResult } =
         await import("../src/lib/quota-state.js");
-      const identityA = deriveProcessLocalAuthIdentity({
-        providerId: "anthropic:claude-cli-account",
-        principal: { kind: "stable-id", value: "account-a" },
-        qualifiers: ["claude", "C:/claude", "distinct"],
+      const identityA = await deriveResolvedAuthIdentity({
+        providerId: "zai",
+        principal: { kind: "credential", value: "account-a" },
       });
-      const identityB = deriveProcessLocalAuthIdentity({
-        providerId: "anthropic:claude-cli-account",
-        principal: { kind: "stable-id", value: "account-b" },
-        qualifiers: ["claude", "C:/claude", "distinct"],
+      const identityB = await deriveResolvedAuthIdentity({
+        providerId: "zai",
+        principal: { kind: "credential", value: "account-b" },
       });
-      expect(identityA).not.toBeNull();
-      expect(identityB).not.toBeNull();
+      expect(identityA).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(identityB).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
       expect(identityA).not.toBe(identityB);
 
       const entry = { accounting: TEST_ACCOUNTING, name: "Claude 5h", percentRemaining: 58 };
-      let identity = identityA;
+      let identity: string | null = identityA;
       const provider = {
         id: "process-local-retention-test",
         cachePolicy: {
@@ -1882,12 +1878,15 @@ describe("quota-state shared cache", () => {
     expect(first.entries[0]?.percentRemaining).toBe(75);
     expect(firstCached.entries[0]?.percentRemaining).toBe(75);
     expect(second.entries[0]?.percentRemaining).toBe(25);
-    expect(provider.fetch).toHaveBeenCalledTimes(POSIX_IDENTITY_STORAGE ? 2 : 3);
-    if (!POSIX_IDENTITY_STORAGE) return;
+    expect(provider.fetch).toHaveBeenCalledTimes(2);
 
     const cacheFiles = await readdir(
       `${TEST_RUNTIME_ROOT}/cache/opencode-quota-gui/quota-provider-state`,
-    );
+    ).catch(() => []);
+    if (!POSIX_IDENTITY_STORAGE) {
+      expect(cacheFiles.filter((name) => name.startsWith("zai-"))).toEqual([]);
+      return;
+    }
     expect(cacheFiles).toHaveLength(2);
     expect(cacheFiles.join("\n")).not.toContain("account-one-credential");
     expect(cacheFiles.join("\n")).not.toContain("account-two-credential");
@@ -1899,6 +1898,7 @@ describe("quota-state shared cache", () => {
       expect(persisted).not.toContain("account-one-credential");
       expect(persisted).not.toContain("account-two-credential");
       expect(persisted).not.toContain("rai1_");
+      expect(persisted).not.toContain("rai1p_");
     }
   });
 
@@ -1932,7 +1932,7 @@ describe("quota-state shared cache", () => {
 
     expect(providerACredential).toBe("provider-a-account");
     expect(providerBCredential).toBe("provider-b-account-two");
-    expect(provider.fetch).toHaveBeenCalledTimes(POSIX_IDENTITY_STORAGE ? 1 : 2);
+    expect(provider.fetch).toHaveBeenCalledTimes(1);
   });
 
   it("uses only the winning custom-provider credential in aggregate cache identity", async () => {
@@ -1993,7 +1993,7 @@ describe("quota-state shared cache", () => {
       expect(first.entries[0]?.percentRemaining).toBe(70);
       expect(cached.entries[0]?.percentRemaining).toBe(70);
       expect(second.entries[0]?.percentRemaining).toBe(30);
-      expect(provider.fetch).toHaveBeenCalledTimes(POSIX_IDENTITY_STORAGE ? 2 : 3);
+      expect(provider.fetch).toHaveBeenCalledTimes(2);
     } finally {
       delete process.env.CUSTOM_QUOTA_KEY;
       delete process.env.ZAI_API_KEY;
@@ -2081,7 +2081,7 @@ describe("quota-state shared cache", () => {
     expect(projectA.entries[0]?.name).toBe("project-a");
     expect(projectB.entries[0]?.name).toBe("project-b");
     expect(projectAAgain.entries[0]?.name).toBe("project-a");
-    expect(provider.fetch).toHaveBeenCalledTimes(POSIX_IDENTITY_STORAGE ? 2 : 3);
+    expect(provider.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("does not persist an aggregate when runtime eligibility changes during fetch", async () => {
@@ -2141,14 +2141,19 @@ describe("quota-state shared cache", () => {
     expect(changedDuringFetch.entries[0]?.name).toBe("project-a");
     expect(stable.entries[0]?.name).toBe("project-b");
     expect(cached.entries[0]?.name).toBe("project-b");
-    expect(provider.fetch).toHaveBeenCalledTimes(POSIX_IDENTITY_STORAGE ? 2 : 3);
+    expect(provider.fetch).toHaveBeenCalledTimes(2);
   });
 
   it.runIf(process.platform === "win32")(
-    "does not cache resolved-auth results without protected identity storage",
+    "caches a Windows resolved-auth scope in memory without persisting it",
     async () => {
-      const { deriveResolvedAuthIdentity } = await import("../src/lib/resolved-auth-identity.js");
-      const { fetchQuotaProviderResult } = await import("../src/lib/quota-state.js");
+      const { deriveResolvedAuthIdentity, isProcessLocalResolvedAuthIdentity } = await import(
+        "../src/lib/resolved-auth-identity.js"
+      );
+      const { fetchQuotaProviderResult, getQuotaProviderResultScope } = await import(
+        "../src/lib/quota-state.js"
+      );
+      let credential = "account-credential";
       let fetchCount = 0;
       const provider = {
         id: "zai",
@@ -2158,7 +2163,7 @@ describe("quota-state shared cache", () => {
           resolveIdentity: () =>
             deriveResolvedAuthIdentity({
               providerId: "zai",
-              principal: { kind: "credential", value: "account-credential" },
+              principal: { kind: "credential", value: credential },
             }),
         },
         fetch: vi.fn(async () => ({
@@ -2175,12 +2180,28 @@ describe("quota-state shared cache", () => {
       } as any;
       const ctx = createTestContext();
 
-      expect(await provider.cachePolicy.resolveIdentity()).toBeNull();
-      const first = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
-      const second = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+      const identity = await provider.cachePolicy.resolveIdentity();
+      expect(identity).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(isProcessLocalResolvedAuthIdentity(identity)).toBe(true);
+      const firstScope = await getQuotaProviderResultScope(provider, ctx);
+      expect(firstScope).toMatch(/^[a-f0-9]{64}$/u);
 
+      const first = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+      const cached = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
       expect(first.entries[0]?.name).toBe("fresh-1");
-      expect(second.entries[0]?.name).toBe("fresh-2");
+      expect(cached.entries[0]?.name).toBe("fresh-1");
+      expect(provider.fetch).toHaveBeenCalledTimes(1);
+      const zaiCacheFiles = (
+        await readdir(`${TEST_RUNTIME_ROOT}/cache/opencode-quota-gui/quota-provider-state`).catch(
+          () => [],
+        )
+      ).filter((name) => name.startsWith("zai-"));
+      expect(zaiCacheFiles).toEqual([]);
+
+      credential = "other-account-credential";
+      expect(await getQuotaProviderResultScope(provider, ctx)).not.toBe(firstScope);
+      const changed = await fetchQuotaProviderResult({ provider, ctx, ttlMs: 60_000 });
+      expect(changed.entries[0]?.name).toBe("fresh-2");
       expect(provider.fetch).toHaveBeenCalledTimes(2);
     },
   );

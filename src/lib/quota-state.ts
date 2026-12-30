@@ -301,7 +301,18 @@ async function safeRm(path: string): Promise<void> {
   }
 }
 
+// In-memory entries, including Windows memory-only ones, must not outlive the
+// persisted retention even when the caller asks for a longer TTL.
+function pruneExpiredInMemoryQuotaProviderCache(now: number): void {
+  for (const [key, entry] of inMemoryCache) {
+    if (now - entry.timestamp > QUOTA_PROVIDER_CACHE_RETENTION_MS) {
+      inMemoryCache.delete(key);
+    }
+  }
+}
+
 async function maybePrunePersistedQuotaProviderCache(now: number): Promise<void> {
+  pruneExpiredInMemoryQuotaProviderCache(now);
   if (now - lastPruneAtMs < QUOTA_PROVIDER_CACHE_PRUNE_INTERVAL_MS) {
     return;
   }
@@ -564,14 +575,15 @@ function readProcessLocalLatest(params: {
 function publishQuotaTelemetry(params: {
   ctx: QuotaProviderContext;
   providerId: string;
-  snapshotId: string;
+  uncached?: boolean;
   result: QuotaProviderResult;
   cacheTimestamp?: number;
 }): void {
   if (!params.ctx.config.telemetryToken) return;
+  const isUncached = params.uncached === true;
   const uncachedSnapshotId = `uncached:${params.providerId}`;
   const cachedSnapshotId = `cached:${params.providerId}`;
-  const isUncached = params.snapshotId.startsWith("uncached:");
+  // Telemetry never receives the cache key: it may carry a resolved auth identity.
   updateQuotaTelemetrySnapshot({
     token: params.ctx.config.telemetryToken,
     snapshotId: isUncached ? uncachedSnapshotId : cachedSnapshotId,
@@ -609,7 +621,7 @@ export async function fetchQuotaProviderResult(params: {
     publishQuotaTelemetry({
       ctx,
       providerId: provider.id,
-      snapshotId: `uncached:${provider.id}`,
+      uncached: true,
       result: snapshot,
     });
     return markQuotaResultMeasuredAt(snapshot, measuredAtMs);
@@ -686,7 +698,6 @@ export async function fetchQuotaProviderResult(params: {
     publishQuotaTelemetry({
       ctx,
       providerId: provider.id,
-      snapshotId: key,
       result: snapshot,
       cacheTimestamp: entry.timestamp,
     });
@@ -712,7 +723,6 @@ export async function fetchQuotaProviderResult(params: {
     publishQuotaTelemetry({
       ctx,
       providerId: provider.id,
-      snapshotId: key,
       result: inMemory.result,
       cacheTimestamp: inMemory.timestamp,
     });
@@ -732,7 +742,6 @@ export async function fetchQuotaProviderResult(params: {
     publishQuotaTelemetry({
       ctx,
       providerId: provider.id,
-      snapshotId: key,
       result: snapshot,
       cacheTimestamp: inMemoryCache.get(key)?.timestamp,
     });
@@ -757,7 +766,6 @@ export async function fetchQuotaProviderResult(params: {
     publishQuotaTelemetry({
       ctx,
       providerId: provider.id,
-      snapshotId: key,
       result: persisted.result,
       cacheTimestamp: persisted.timestamp,
     });
@@ -777,7 +785,6 @@ export async function fetchQuotaProviderResult(params: {
     publishQuotaTelemetry({
       ctx,
       providerId: provider.id,
-      snapshotId: key,
       result: snapshot,
       cacheTimestamp: inMemoryCache.get(key)?.timestamp,
     });
@@ -1027,7 +1034,6 @@ export async function fetchQuotaProviderResult(params: {
   publishQuotaTelemetry({
     ctx,
     providerId: provider.id,
-    snapshotId: key,
     result: snapshot,
     cacheTimestamp: inMemoryCache.get(key)?.timestamp,
   });
@@ -1067,13 +1073,13 @@ export async function readCachedProviderResult(params: {
   });
   const now = Date.now();
   const memoryOnly = scope.memoryOnly === true;
+  pruneExpiredInMemoryQuotaProviderCache(now);
 
   const inMemory = inMemoryCache.get(key);
   if (inMemory) {
     publishQuotaTelemetry({
       ctx: params.ctx,
       providerId: params.provider.id,
-      snapshotId: key,
       result: inMemory.result,
       cacheTimestamp: inMemory.timestamp,
     });
@@ -1111,7 +1117,6 @@ export async function readCachedProviderResult(params: {
     publishQuotaTelemetry({
       ctx: params.ctx,
       providerId: params.provider.id,
-      snapshotId: key,
       result: selected.result,
       cacheTimestamp: selected.timestamp,
     });

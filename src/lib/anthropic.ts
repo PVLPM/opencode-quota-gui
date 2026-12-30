@@ -2648,6 +2648,7 @@ async function claudeCliAccountIdentity(
         providerId: "anthropic:claude-cli-account",
         principal: { kind: "credential", value: credentials.accessToken },
         qualifiers: accountQualifiers,
+        ...(process.platform === "win32" ? { allowProcessLocalFallback: false } : {}),
       });
       if (protectedIdentity) {
         if (credentials.storage === "file") {
@@ -2711,6 +2712,7 @@ async function claudeCliAccountIdentity(
         ? []
         : [`account:${localDiagnostics.accountHint}`]),
     ],
+    ...(process.platform === "win32" ? { allowProcessLocalFallback: false } : {}),
   });
 }
 
