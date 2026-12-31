@@ -79,6 +79,8 @@ import {
 
 /** Writable GUI settings keys (spec §5.4 table order plus the web switch; port excluded). */
 export const GUI_SETTINGS_WRITABLE_KEYS = [
+  "greySessionHeaderUsage",
+  "greyDashboardUsage",
   "formatStyle",
   "percentDisplayMode",
   "percentLabelStyle",
@@ -369,6 +371,10 @@ export function createGuiSettingsStore(options: GuiSettingsStoreOptions): GuiSet
         return config.percentDisplayMode;
       case "percentLabelStyle":
         return config.percentLabelStyle ?? null;
+      case "greySessionHeaderUsage":
+        return config.greySessionHeaderUsage;
+      case "greyDashboardUsage":
+        return config.greyDashboardUsage;
       case "quotaProjection":
         return config.quotaProjection ?? null;
       case "resetTimeDecimals":
@@ -578,6 +584,12 @@ export function createGuiSettingsStore(options: GuiSettingsStoreOptions): GuiSet
       case "percentLabelStyle":
         if (value !== "full" && value !== "bare") {
           throw invalidSetting(key, 'expected "full" or "bare"');
+        }
+        return value;
+      case "greySessionHeaderUsage":
+      case "greyDashboardUsage":
+        if (value !== true && value !== false) {
+          throw invalidSetting(key, "expected boolean");
         }
         return value;
       case "quotaProjection":

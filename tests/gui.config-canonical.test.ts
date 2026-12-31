@@ -272,6 +272,31 @@ describe("canonical dashboard config layer", () => {
     expect(meta.settingSources.opencodeMonthlyLimit).toBe(workspace.guiConfigPath);
   });
 
+  it("defaults both grey usage switches off and reads explicit booleans from the canonical file", async () => {
+    const defaultsWorkspace = makeWorkspace();
+    writeGuiCanonicalConfig(defaultsWorkspace, { accountingDetail: "summary" });
+    const defaults = await load(defaultsWorkspace);
+    expect(defaults.config.greySessionHeaderUsage).toBe(false);
+    expect(defaults.config.greyDashboardUsage).toBe(false);
+    expect(defaults.meta.settingSources).not.toHaveProperty("greySessionHeaderUsage");
+    expect(defaults.meta.settingSources).not.toHaveProperty("greyDashboardUsage");
+
+    const configuredWorkspace = makeWorkspace();
+    writeGuiCanonicalConfig(configuredWorkspace, {
+      greySessionHeaderUsage: true,
+      greyDashboardUsage: false,
+    });
+    const configured = await load(configuredWorkspace);
+    expect(configured.config.greySessionHeaderUsage).toBe(true);
+    expect(configured.config.greyDashboardUsage).toBe(false);
+    expect(configured.meta.settingSources.greySessionHeaderUsage).toBe(
+      configuredWorkspace.guiConfigPath,
+    );
+    expect(configured.meta.settingSources.greyDashboardUsage).toBe(
+      configuredWorkspace.guiConfigPath,
+    );
+  });
+
   it("does not suppress the legacy layer in the same root", async () => {
     const workspace = makeWorkspace();
     writeQuotaToastConfig(workspace.configDir, {

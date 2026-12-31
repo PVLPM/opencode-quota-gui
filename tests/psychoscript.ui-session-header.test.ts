@@ -17,6 +17,7 @@ import type {
   PrimaryQuotaWindowRef,
   ProviderCard,
   QuotaCardRow,
+  SettingsSnapshot,
 } from "../src/contracts/dashboard.js";
 import type { TemporalStatusSnapshot } from "../src/contracts/temporal.js";
 import type { ReadFailure } from "../src/psychoscript/data/rpc.js";
@@ -142,6 +143,8 @@ function createHarness(
     temporal?: TemporalStatusSnapshot;
     /** False makes the settings read answer nothing, as a failed first read does. */
     settings?: boolean;
+    /** Settings values override the defaults (for example greySessionHeaderUsage). */
+    values?: SettingsSnapshot["values"];
     /** The quota read's last attempt failed while the answer it had is kept. */
     failure?: ReadFailure;
   } = {},
@@ -166,7 +169,7 @@ function createHarness(
           : ({
               revision: "rev-1",
               pathLabel: "/workspace/settings.json",
-              values: {},
+              values: fields.values ?? {},
               sources: {},
               writable: [],
               dashboard: { port: 0, url: "http://127.0.0.1:0/" },
@@ -280,6 +283,25 @@ describe("the session header's tokens", () => {
     expect(arc?.cap).toBe("butt");
   });
 
+  it("greys ring arcs only when greySessionHeaderUsage is on", () => {
+    const cards = [ringCard("healthy", 40), ringCard("warning", 75), ringCard("critical", 95)];
+    const arcStrokes = (tree: unknown) =>
+      nodesOf(tree, "canvas").flatMap((canvas) =>
+        ((propsOf(canvas).shapes ?? []) as Record<string, unknown>[])
+          .filter((shape) => shape.kind === "arc")
+          .map((shape) => shape.stroke),
+      );
+
+    expect(arcStrokes(createHarness(cards).draw())).toEqual(["#72d78c", "#f4d585", "#f2827f"]);
+    // The dashboard switch is independent: only the header switch greys the rings.
+    expect(
+      arcStrokes(createHarness(cards, { values: { greyDashboardUsage: true } }).draw()),
+    ).toEqual(["#72d78c", "#f4d585", "#f2827f"]);
+    expect(
+      arcStrokes(createHarness(cards, { values: { greySessionHeaderUsage: true } }).draw()),
+    ).toEqual(["#8c8c8c", "#bdbdbd", "#fafafa"]);
+  });
+
   it("draws the mark at the centre, smaller inside rings", () => {
     const ringed = nodesOf(createHarness([ringCard("anthropic", 40)]).draw(), "image");
     expect(propsOf(ringed[0] as FakeNode).w).toBe(10);
@@ -339,6 +361,24 @@ describe("the session header's tokens", () => {
     expect(fills).toContain("#f4cf74");
     expect(fills.filter((fill) => fill === "#f17471" || fill === "#f4cf74")).toHaveLength(2);
     expect(nodesOf(tree, "box").filter((node) => propsOf(node).radius === 3)).toHaveLength(2);
+
+    // Grey header usage changes only the rings; the Peak dot keeps its own ink.
+    const greyTree = createHarness(cards, {
+      temporal,
+      values: { greySessionHeaderUsage: true },
+    }).draw();
+    const greyRings = nodesOf(greyTree, "canvas").flatMap((canvas) =>
+      ((propsOf(canvas).shapes ?? []) as Record<string, unknown>[])
+        .filter((shape) => shape.kind === "arc")
+        .map((shape) => shape.stroke),
+    );
+    expect(greyRings).toEqual(["#8c8c8c", "#8c8c8c", "#8c8c8c"]);
+    const greyFills = nodesOf(greyTree, "box")
+      .map((node) => propsOf(node).fill)
+      .filter((fill): fill is string => typeof fill === "string");
+    expect(greyFills).toContain("#f17471");
+    expect(greyFills).toContain("#f4cf74");
+    expect(greyFills.filter((fill) => fill === "#f17471" || fill === "#f4cf74")).toHaveLength(2);
   });
 
   it("keeps three tokens and counts the rest only when compact", () => {

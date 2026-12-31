@@ -26,6 +26,7 @@ In OpenCode Desktop 2.6.4 and newer (plugin contract 1.22), open OpenCode Settin
 
 | Group                | What it changes                                                                                                                                                                                                                    |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Usage colors         | `greySessionHeaderUsage` greys the session header rings and preview; `greyDashboardUsage` greys dashboard quota bars, chart badges and saved-reset counts. Both are off by default; brighter grey means more used.                 |
 | Wait for quota reset | `waitForQuotaReset`; holds a request when a used-up quota window has a known reset. `autoResumeOnQuotaRecovery`; after a quota-limited session stops, sends one `continue` when the failed route's window resets (off by default). |
 | Display              | `percentDisplayMode` (remaining or used) and `percentLabelStyle` (full or bare).                                                                                                                                                   |
 | Advanced             | Provider selection, minimum refresh interval, Claude Agent polling interval, request timeout, and accounting detail.                                                                                                               |
@@ -154,6 +155,10 @@ The import never edits, moves, or deletes the source files; they stay byte-for-b
   // After a quota-limited session stops, send one continue when its window resets. Off by default.
   "autoResumeOnQuotaRecovery": false,
 
+  // Replace green/amber/red usage colors with explicit greys. Both off by default.
+  "greySessionHeaderUsage": false,
+  "greyDashboardUsage": false,
+
   // Minimum time between provider refreshes, and each provider request timeout.
   "minIntervalMs": 60000,
   "requestTimeoutMs": 5000,
@@ -168,6 +173,8 @@ The import never edits, moves, or deletes the source files; they stay byte-for-b
 ```
 
 `enabledProviders: "auto"` discovers providers from OpenCode. A manual list must include `quota-providers` when you use custom definitions, plus every built-in provider you still want.
+
+`greySessionHeaderUsage` and `greyDashboardUsage` are independent switches. Turning one on changes only its own surface: the session header rings and hover preview, or the dashboard quota bars, chart badges and saved-reset counts. Peak pricing colors, error/warning/status messages and icons stay colored.
 
 The legacy `claude` alias now selects `claude-agent`; use `anthropic` explicitly for the Anthropic API route. Anthropic reports only passive API rate limits, and Claude subscription quota requires the Claude Agent CLI login.
 
