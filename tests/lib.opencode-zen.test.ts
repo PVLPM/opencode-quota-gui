@@ -1031,6 +1031,41 @@ describe("queryOpenCodeZenQuota", () => {
     });
   });
 
+  it("treats a missing member route as no member budget, without an error", async () => {
+    routes({
+      "billing/status": () => json({ ...STATUS, balanceMicroCents: "4250000000" }),
+      "billing/account": () => json({ ...ACCOUNT, creditLimitMicroCents: "10000000000" }),
+      "usage/cost-by-day": () => json([{ date: "2026-09-24", totalCostMicroCents: "75000000" }]),
+      "policies/members/usr_me": () => new Response("not found", { status: 404 }),
+    });
+
+    await expect(queryOpenCodeZenQuota(credential)).resolves.toEqual({
+      success: true,
+      data: {
+        balance: 4_250_000_000,
+        monthlyLimit: 100,
+        monthlyUsage: 75_000_000,
+        lastPayment: null,
+        reload: false,
+        reloadAmount: 20,
+        reloadTrigger: 5,
+        budgetResetIso: null,
+        budgetSource: "credit_limit",
+        memberBudgetsSkipped: false,
+      },
+      errors: [],
+    });
+  });
+
+  it("still lists an error when another optional route is missing", async () => {
+    routes({ "billing/account": () => new Response("not found", { status: 404 }) });
+
+    await expect(queryOpenCodeZenQuota(credential)).resolves.toMatchObject({
+      success: true,
+      errors: ["OpenCode Console billing/account error 404"],
+    });
+  });
+
   it("keeps the balance when only policies/members/usr_me is forbidden", async () => {
     routes({
       "billing/status": () => json({ ...STATUS, balanceMicroCents: "4250000000" }),

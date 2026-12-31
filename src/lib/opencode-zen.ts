@@ -345,6 +345,8 @@ type ConsoleRouteParams<T> = {
   credential: OpenCodeConsoleCredential;
   timeoutMs: number;
   parse: (json: unknown) => T;
+  /** The value a 404 stands for, on a route where absence is an answer and not a failure. */
+  notFound?: T;
   /** Called synchronously when the guard actually issues the request. */
   onRequest?: () => void;
 };
@@ -392,6 +394,9 @@ async function requestConsoleRoute<T>(
         // is still an authorization outcome at the HTTP boundary.
         if ((response.status >= 300 && response.status < 400) || response.status === 401) {
           return { success: false, error: SESSION_ERROR, failureCategory: "credentials" };
+        }
+        if (response.status === 404 && params.notFound !== undefined) {
+          return { success: true, data: params.notFound };
         }
         if (!response.ok) {
           const retryAtMs = retryAfterDeadline(response);
@@ -454,6 +459,8 @@ function memberBudgetRequest(request: {
     route: "policies/members",
     path: `policies/members/${encodeURIComponent(accountId)}`,
     parse: (json) => parseMemberBudgets(json, accountId),
+    // Personal organizations answer 404 here (#43).
+    notFound: { limitMicroCents: null, spentMicroCents: null, budgetCount: 0 },
   });
 }
 
