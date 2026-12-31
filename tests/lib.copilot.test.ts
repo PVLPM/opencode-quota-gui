@@ -24,10 +24,12 @@ const fsMocks = vi.hoisted(() => ({
 
 const authMocks = vi.hoisted(() => ({
   readAuthFile: vi.fn(),
+  readCredentialRows: vi.fn(async () => []),
 }));
 
 const identityMocks = vi.hoisted(() => ({
   deriveResolvedAuthIdentity: vi.fn(async () => `rai1_${"c".repeat(43)}`),
+  composeResolvedAuthIdentities: vi.fn(async () => `rai1_${"d".repeat(43)}`),
 }));
 
 vi.mock("fs", async (importOriginal) => {
@@ -50,6 +52,11 @@ vi.mock("../src/lib/opencode-runtime-paths.js", () => ({
 
 vi.mock("../src/lib/opencode-auth.js", () => ({
   readAuthFile: authMocks.readAuthFile,
+  readCredentialRows: authMocks.readCredentialRows,
+  credentialRowAuthEntry: (row: Record<string, unknown>) =>
+    row.resolveError === undefined
+      ? row.value
+      : { ...(row.value as Record<string, unknown>), resolveError: row.resolveError },
 }));
 
 vi.mock("../src/lib/resolved-auth-identity.js", () => identityMocks);
@@ -129,6 +136,8 @@ describe("GitHub Copilot AI Credit accounting", () => {
     fsMocks.readFileSync.mockReset();
     authMocks.readAuthFile.mockReset();
     authMocks.readAuthFile.mockResolvedValue({});
+    authMocks.readCredentialRows.mockReset();
+    authMocks.readCredentialRows.mockResolvedValue([]);
     vi.stubGlobal("fetch", vi.fn(async () => new Response("not found", { status: 404 })) as any);
   });
 
@@ -145,23 +154,33 @@ describe("GitHub Copilot AI Credit accounting", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("derives OAuth cache identity from the selected token and API host", async () => {
-    authMocks.readAuthFile.mockResolvedValue({
-      "github-copilot": {
-        type: "oauth",
-        access: "copilot-oauth-secret",
-        enterpriseUrl: "example.ghe.com",
+  it("derives OAuth cache identity from every stored login and its API host", async () => {
+    authMocks.readCredentialRows.mockResolvedValue([
+      {
+        id: "cred_copilot",
+        integrationId: "github-copilot",
+        label: "Work",
+        active: true,
+        value: {
+          type: "oauth",
+          access: "copilot-oauth-secret",
+          enterpriseUrl: "example.ghe.com",
+        },
       },
-    });
+    ]);
     const { resolveCopilotAuthIdentity } = await import("../src/lib/copilot.js");
 
     const identity = await resolveCopilotAuthIdentity();
 
-    expect(identityMocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith({
-      providerId: "copilot:oauth",
-      principal: { kind: "credential", value: "copilot-oauth-secret" },
-      qualifiers: ["api=https://api.example.ghe.com"],
-    });
+    expect(identityMocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "copilot:oauth",
+        principal: { kind: "credential", value: "copilot-oauth-secret" },
+        qualifiers: expect.arrayContaining([
+          expect.stringContaining("api=https://api.example.ghe.com"),
+        ]),
+      }),
+    );
     expect(identity).not.toContain("copilot-oauth-secret");
   });
 
@@ -174,6 +193,7 @@ describe("GitHub Copilot AI Credit accounting", () => {
 
     await expect(resolveCopilotAuthIdentity()).resolves.toBeNull();
     expect(authMocks.readAuthFile).not.toHaveBeenCalled();
+    expect(authMocks.readCredentialRows).not.toHaveBeenCalled();
   });
 
   it("scopes PAT cache identity to the resolved billing target and UTC period", async () => {
@@ -232,11 +252,21 @@ describe("GitHub Copilot AI Credit accounting", () => {
     });
   });
 
-  it("shows a login OpenCode could not read as an error, present but without identity", async () => {
+  it("shows a login OpenCode could not read as an error and keys its identity to its connection", async () => {
     authMocks.readAuthFile.mockResolvedValue({
       "github-copilot": { type: "oauth", resolveError: "refresh_failed: HTTP 401" },
       copilot: { type: "oauth", access: "alias-token" },
     });
+    authMocks.readCredentialRows.mockResolvedValue([
+      {
+        id: "cred_failed",
+        integrationId: "github-copilot",
+        label: "default",
+        active: true,
+        value: { type: "oauth" },
+        resolveError: "refresh_failed: HTTP 401",
+      },
+    ]);
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock as any);
     const { hasCopilotQuotaRuntimeAvailable, queryCopilotQuota, resolveCopilotAuthIdentity } =
@@ -248,8 +278,13 @@ describe("GitHub Copilot AI Credit accounting", () => {
         "Copilot sign-in could not be read: refresh_failed: HTTP 401. Run `opencode auth login github-copilot`.",
     });
     await expect(hasCopilotQuotaRuntimeAvailable()).resolves.toBe(true);
-    await expect(resolveCopilotAuthIdentity()).resolves.toBeNull();
-    expect(identityMocks.deriveResolvedAuthIdentity).not.toHaveBeenCalled();
+    await expect(resolveCopilotAuthIdentity()).resolves.not.toBeNull();
+    expect(identityMocks.deriveResolvedAuthIdentity).toHaveBeenCalledWith(
+      expect.objectContaining({
+        providerId: "copilot:oauth",
+        principal: { kind: "stable-id", value: "account:cred_failed" },
+      }),
+    );
     expect(fetchMock).not.toHaveBeenCalled();
   });
 

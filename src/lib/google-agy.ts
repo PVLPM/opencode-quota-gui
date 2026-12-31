@@ -5,6 +5,7 @@ import {
 } from "../contracts/provider-failure.js";
 import { readGlobalProviderConfigString } from "./api-key-resolver.js";
 import { createApiKeyRetryGuard, retryAfterDeadline } from "./api-key-retry-after.js";
+import { resolveOAuthRowsWithCompanionIdentity } from "./credential-row-identity.js";
 import {
   type AgyConfiguredCredentials,
   clearAgyCompanionCacheForTests,
@@ -19,11 +20,7 @@ import {
 import { fetchWithTimeout, RequestTimeoutError } from "./http.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { readAuthFileCached } from "./opencode-auth.js";
-import {
-  composeResolvedAuthIdentities,
-  deriveResolvedAuthIdentity,
-  type ResolvedAuthIdentity,
-} from "./resolved-auth-identity.js";
+import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type {
   AuthData,
   GeminiCliOAuthAuthData,
@@ -185,38 +182,16 @@ export async function resolveAgyConfiguredProjectId(): Promise<string | undefine
 }
 
 export async function resolveGoogleAgyAuthIdentity(): Promise<ResolvedAuthIdentity | null> {
-  const [auth, configuredProjectId, credentials] = await Promise.all([
-    readAuthFileCached({
-      maxAgeMs: DEFAULT_AGY_AUTH_CACHE_MAX_AGE_MS,
-      integrationIds: AGY_AUTH_KEYS,
-    }),
+  const [configuredProjectId, companion] = await Promise.all([
     resolveAgyConfiguredProjectId(),
     resolveAgyClientCredentials(),
   ]);
-  const accounts = resolveAgyAccounts(auth, configuredProjectId);
-  if (accounts.length === 0 || credentials.state !== "configured") return null;
-
-  const accountIdentities = await Promise.all(
-    accounts.map((account) =>
-      deriveResolvedAuthIdentity({
-        providerId: "google-agy",
-        principal: { kind: "credential" as const, value: account.refreshToken },
-        qualifiers: [account.projectId],
-      }),
-    ),
-  );
-  if (accountIdentities.some((identity) => identity === null)) return null;
-
-  const companionIdentity = await deriveResolvedAuthIdentity({
-    providerId: "google-agy:companion",
-    principal: { kind: "credential", value: credentials.clientSecret },
-    qualifiers: [credentials.clientId],
-  });
-  if (!companionIdentity) return null;
-
-  return composeResolvedAuthIdentities({
+  return resolveOAuthRowsWithCompanionIdentity({
     providerId: "google-agy",
-    identities: [...(accountIdentities as ResolvedAuthIdentity[]), companionIdentity],
+    integrationIds: AGY_AUTH_KEYS,
+    ...(configuredProjectId !== undefined ? { configuredProjectId } : {}),
+    companion,
+    resolveAccounts: resolveAgyAccounts,
   });
 }
 

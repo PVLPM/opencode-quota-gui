@@ -10,9 +10,13 @@ import { existsSync, readFileSync } from "fs";
 import { join } from "path";
 import type { ProviderFailureCategory } from "../contracts/provider-failure.js";
 import { createApiKeyRetryGuard, retryAfterDeadline } from "./api-key-retry-after.js";
+import {
+  type CredentialRowIdentityMember,
+  resolveCredentialRowsAuthIdentity,
+} from "./credential-row-identity.js";
 import { sanitizeDisplaySnippet, sanitizeDisplayText } from "./display-sanitize.js";
 import { fetchWithTimeout, RequestTimeoutError } from "./http.js";
-import { readAuthFile } from "./opencode-auth.js";
+import { credentialRowAuthEntry, readAuthFile, readCredentialRows } from "./opencode-auth.js";
 import { getOpencodeRuntimeDirs } from "./opencode-runtime-paths.js";
 import { deriveResolvedAuthIdentity, type ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type {
@@ -1631,17 +1635,48 @@ export async function resolveCopilotAuthIdentity(): Promise<ResolvedAuthIdentity
     });
   }
 
-  const { auth } = selectCopilotAuth(await readAuthFile({ integrationIds: COPILOT_AUTH_KEYS }));
-  const token = getCopilotOAuthToken(auth);
-  if (!auth || !token) return null;
-
-  const enterpriseHost = validateEnterpriseHost(auth.enterpriseUrl);
-  if (enterpriseHost.error) return null;
-  return deriveResolvedAuthIdentity({
-    providerId: "copilot:oauth",
-    principal: { kind: "credential", value: token },
-    qualifiers: [`api=${getApiBaseUrl(enterpriseHost.host)}`],
+  const rows = (await readCredentialRows(COPILOT_AUTH_KEYS, { methods: ["oauth"] })).filter((row) =>
+    (COPILOT_AUTH_KEYS as readonly string[]).includes(row.integrationId),
+  );
+  const members = rows.flatMap((row): CredentialRowIdentityMember[] => {
+    if (row.resolveError !== undefined) {
+      return [{ row, state: "failed" as const, error: row.resolveError }];
+    }
+    const { auth } = selectCopilotAuth({
+      [row.integrationId]: credentialRowAuthEntry(row),
+    } as AuthData);
+    if (!auth) return [{ row, state: "unresolved" as const }];
+    if (auth.resolveError !== undefined) {
+      return [{ row, state: "failed" as const, error: auth.resolveError }];
+    }
+    const token = getCopilotOAuthToken(auth);
+    if (!token) return [{ row, state: "unresolved" as const }];
+    const enterpriseUrl = typeof auth.enterpriseUrl === "string" ? auth.enterpriseUrl : "";
+    const enterpriseHost = validateEnterpriseHost(auth.enterpriseUrl);
+    if (enterpriseHost.error) {
+      return [
+        {
+          row,
+          state: "invalid" as const,
+          error: enterpriseHost.error,
+          credential: token,
+          qualifiers: [`enterprise=${enterpriseUrl}`],
+        },
+      ];
+    }
+    return [
+      {
+        row,
+        state: "usable" as const,
+        credential: token,
+        qualifiers: [
+          `api=${getApiBaseUrl(enterpriseHost.host)}`,
+          ...(enterpriseUrl ? [`enterprise=${enterpriseUrl}`] : []),
+        ],
+      },
+    ];
   });
+  return resolveCredentialRowsAuthIdentity({ providerId: "copilot:oauth", members });
 }
 
 export async function hasCopilotQuotaRuntimeAvailable(): Promise<boolean> {

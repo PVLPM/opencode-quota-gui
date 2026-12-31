@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../src/lib/zai.js", () => ({ queryZaiQuota: mocks.queryZaiQuota }));
 vi.mock("../src/lib/zhipu.js", () => ({ queryZhipuQuota: mocks.queryZhipuQuota }));
 vi.mock("../src/lib/zai-auth.js", () => ({
+  ZAI_CREDENTIAL_INTEGRATION_IDS: ["zai-coding-plan"],
   DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS: 5_000,
   resolveZaiAuthCached: mocks.resolveZaiAuthCached,
   resolveZaiAuth: vi.fn(),
@@ -35,6 +36,7 @@ vi.mock("../src/lib/zai-auth.js", () => ({
   })),
 }));
 vi.mock("../src/lib/zhipu-auth.js", () => ({
+  ZHIPU_CREDENTIAL_INTEGRATION_IDS: ["zhipu-coding-plan", "zhipuai-coding-plan"],
   DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS: 5_000,
   resolveZhipuAuthCached: mocks.resolveZhipuAuthCached,
   resolveZhipuAuth: vi.fn(),

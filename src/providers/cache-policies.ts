@@ -3,13 +3,14 @@ import { resolveChutesApiKey } from "../lib/chutes-config.js";
 import { resolveCopilotAuthIdentity } from "../lib/copilot.js";
 import { resolveDeepSeekApiKey } from "../lib/deepseek-auth.js";
 import type { QuotaProviderCachePolicy, QuotaProviderContext } from "../lib/entries.js";
+import { resolveZaiAuthIdentity, resolveZhipuAuthIdentity } from "../lib/glm-auth-identity.js";
 import { resolveGoogleAgyAuthIdentity } from "../lib/google-agy.js";
 import { resolveGeminiCliAuthIdentity } from "../lib/google-gemini-cli.js";
 import { resolveKiloApiKey } from "../lib/kilo-config.js";
 import {
   DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS,
-  resolveKimiCnAuthCached,
-  resolveKimiGlobalAuthCached,
+  resolveKimiCnAuthIdentity,
+  resolveKimiGlobalAuthIdentity,
 } from "../lib/kimi-auth.js";
 import {
   DEFAULT_MIMO_CONFIG_CACHE_MAX_AGE_MS,
@@ -17,8 +18,8 @@ import {
 } from "../lib/mimo-config.js";
 import {
   DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS,
-  resolveMiniMaxAuthCached,
-  resolveMiniMaxChinaAuthCached,
+  resolveMiniMaxAuthIdentity,
+  resolveMiniMaxChinaAuthIdentity,
 } from "../lib/minimax-auth.js";
 import { resolveMistralVibeAuthIdentity } from "../lib/mistral-vibe-auth.js";
 import { resolveNanoGptApiKey } from "../lib/nanogpt-config.js";
@@ -30,7 +31,7 @@ import {
 } from "../lib/opencode-console-auth.js";
 import {
   DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
-  resolveOpenCodeGoAuthCached,
+  resolveOpenCodeGoAuthIdentity,
 } from "../lib/opencode-go-auth.js";
 import { resolveOpenRouterAuthIdentity } from "../lib/openrouter.js";
 import type { CanonicalQuotaProviderId } from "../lib/provider-registration.js";
@@ -47,8 +48,8 @@ import {
 } from "../lib/resolved-auth-identity.js";
 import { resolveSyntheticApiKey } from "../lib/synthetic-config.js";
 import { resolveXaiAuthIdentity } from "../lib/xai.js";
-import { DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS, resolveZaiAuthCached } from "../lib/zai-auth.js";
-import { DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS, resolveZhipuAuthCached } from "../lib/zhipu-auth.js";
+import { DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS } from "../lib/zai-auth.js";
+import { DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS } from "../lib/zhipu-auth.js";
 import { getClaudeAgentRuntimeProviderId, isClaudeAgentRuntimeDetected } from "./claude-agent.js";
 
 const UNCACHED = { kind: "uncached" } as const satisfies QuotaProviderCachePolicy;
@@ -233,52 +234,39 @@ export const PROVIDER_CACHE_POLICIES = {
     kind: "resolved-auth",
     resolveIdentity: () => resolveGoogleAgyAuthIdentity(),
   },
-  zai: resolvedCredentialPolicy("zai", async () => {
-    const resolved = await resolveZaiAuthCached({ maxAgeMs: DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS });
-    return resolved.state === "configured" ? { credential: resolved.apiKey } : null;
-  }),
-  zhipu: resolvedCredentialPolicy("zhipu", async () => {
-    const resolved = await resolveZhipuAuthCached({
-      maxAgeMs: DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS,
-    });
-    return resolved.state === "configured" ? { credential: resolved.apiKey } : null;
-  }),
+  zai: {
+    kind: "resolved-auth",
+    resolveIdentity: () => resolveZaiAuthIdentity({ maxAgeMs: DEFAULT_ZAI_AUTH_CACHE_MAX_AGE_MS }),
+  },
+  zhipu: {
+    kind: "resolved-auth",
+    resolveIdentity: () =>
+      resolveZhipuAuthIdentity({ maxAgeMs: DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS }),
+  },
   nanogpt: resolvedCredentialPolicy("nanogpt", async () => {
     const resolved = await resolveNanoGptApiKey();
     return resolved ? { credential: resolved.key } : null;
   }),
-  "minimax-coding-plan": resolvedCredentialPolicy("minimax-coding-plan", async () => {
-    const resolved = await resolveMiniMaxAuthCached({
-      maxAgeMs: DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS,
-    });
-    return resolved.state === "configured"
-      ? { credential: resolved.apiKey, qualifiers: [resolved.endpoint] }
-      : null;
-  }),
-  "minimax-china-coding-plan": resolvedCredentialPolicy("minimax-china-coding-plan", async () => {
-    const resolved = await resolveMiniMaxChinaAuthCached({
-      maxAgeMs: DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS,
-    });
-    return resolved.state === "configured"
-      ? { credential: resolved.apiKey, qualifiers: [resolved.endpoint] }
-      : null;
-  }),
-  "kimi-code-plan-global": resolvedCredentialPolicy("kimi-code-plan-global", async () => {
-    const resolved = await resolveKimiGlobalAuthCached({
-      maxAgeMs: DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS,
-    });
-    return resolved.state === "configured"
-      ? { credential: resolved.apiKey, qualifiers: [resolved.endpoint] }
-      : null;
-  }),
-  "kimi-code-plan-cn": resolvedCredentialPolicy("kimi-code-plan-cn", async () => {
-    const resolved = await resolveKimiCnAuthCached({
-      maxAgeMs: DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS,
-    });
-    return resolved.state === "configured"
-      ? { credential: resolved.apiKey, qualifiers: [resolved.endpoint] }
-      : null;
-  }),
+  "minimax-coding-plan": {
+    kind: "resolved-auth",
+    resolveIdentity: () =>
+      resolveMiniMaxAuthIdentity({ maxAgeMs: DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS }),
+  },
+  "minimax-china-coding-plan": {
+    kind: "resolved-auth",
+    resolveIdentity: () =>
+      resolveMiniMaxChinaAuthIdentity({ maxAgeMs: DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS }),
+  },
+  "kimi-code-plan-global": {
+    kind: "resolved-auth",
+    resolveIdentity: () =>
+      resolveKimiGlobalAuthIdentity({ maxAgeMs: DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS }),
+  },
+  "kimi-code-plan-cn": {
+    kind: "resolved-auth",
+    resolveIdentity: () =>
+      resolveKimiCnAuthIdentity({ maxAgeMs: DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS }),
+  },
   deepseek: resolvedCredentialPolicy("deepseek", async () => {
     const resolved = await resolveDeepSeekApiKey();
     return resolved ? { credential: resolved.key } : null;
@@ -301,20 +289,14 @@ export const PROVIDER_CACHE_POLICIES = {
   "opencode-go": {
     kind: "resolved-auth",
     async resolveIdentity() {
-      const [consoleAccounts, legacy] = await Promise.all([
+      const [consoleAccounts, legacyIdentity] = await Promise.all([
         resolveOpenCodeConsoleAuthAccounts({ enrichOrgNames: false }),
-        resolveOpenCodeGoAuthCached({
+        resolveOpenCodeGoAuthIdentity({
           maxAgeMs: DEFAULT_OPENCODE_GO_AUTH_CACHE_MAX_AGE_MS,
         }),
       ]);
       const identities = await consoleAccountIdentities("opencode-go", consoleAccounts);
-      if (legacy.state === "configured") {
-        const legacyIdentity = await deriveResolvedAuthIdentity({
-          providerId: "opencode-go",
-          principal: { kind: "credential", value: legacy.apiKey },
-        });
-        if (legacyIdentity) identities.push(legacyIdentity);
-      }
+      if (legacyIdentity) identities.push(legacyIdentity);
       return composeAuthIdentities(
         "opencode-go",
         identities,

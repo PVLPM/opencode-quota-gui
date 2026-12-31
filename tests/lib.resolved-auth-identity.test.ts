@@ -211,6 +211,186 @@ describe("resolved-auth identity", () => {
     ).toBe(true);
   });
 
+  it("falls back to in-memory process-local identities for credentials on Windows", async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+      const identity = await import("../src/lib/resolved-auth-identity.js");
+      const params = {
+        providerId: "zai",
+        principal: { kind: "credential" as const, value: "windows-credential-canary" },
+        qualifiers: ["endpoint=https://api.z.ai"],
+      };
+      const first = await identity.deriveResolvedAuthIdentity(params);
+      const repeat = await identity.deriveResolvedAuthIdentity(params);
+      const changed = await identity.deriveResolvedAuthIdentity({
+        ...params,
+        principal: { kind: "credential", value: "windows-credential-two" },
+      });
+      const changedProvider = await identity.deriveResolvedAuthIdentity({
+        ...params,
+        providerId: "zhipu",
+      });
+
+      expect(first).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(identity.isProcessLocalResolvedAuthIdentity(first!)).toBe(true);
+      expect(first).not.toContain("windows-credential");
+      expect(repeat).toBe(first);
+      expect(changed).not.toBe(first);
+      expect(changedProvider).not.toBe(first);
+      expect(await readdir(TEST_RUNTIME_ROOT).catch(() => [])).toEqual([]);
+
+      const composed = await identity.composeResolvedAuthIdentities({
+        providerId: "quota-providers",
+        identities: [first!, changed!],
+        qualifiers: ["all"],
+      });
+      const composedAgain = await identity.composeResolvedAuthIdentities({
+        providerId: "quota-providers",
+        identities: [first!, changed!],
+        qualifiers: ["all"],
+      });
+      expect(composed).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(composedAgain).toBe(composed);
+      expect(composed).not.toContain("windows-credential");
+      expect(
+        await identity.composeResolvedAuthIdentities({
+          providerId: "quota-providers",
+          identities: [first!, null as never],
+        }),
+      ).toBeNull();
+      expect(
+        await identity.composeResolvedAuthIdentities({
+          providerId: "quota-providers",
+          identities: [first!, undefined as never],
+        }),
+      ).toBeNull();
+      expect(
+        await identity.composeResolvedAuthIdentities({
+          providerId: "quota-providers",
+          identities: [first!, "" as never],
+        }),
+      ).toBeNull();
+      expect(
+        await identity.composeResolvedAuthIdentities({
+          providerId: "quota-providers",
+          identities: [],
+        }),
+      ).toBeNull();
+      expect(
+        identity.composeProcessLocalAuthIdentities({
+          providerId: "quota-providers",
+          identities: [first!, null as never],
+        }),
+      ).toBeNull();
+    } finally {
+      if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+    }
+  });
+
+  it("keeps protected-only derivations off the process-local Windows identity", async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+      const identity = await import("../src/lib/resolved-auth-identity.js");
+      const params = {
+        providerId: "anthropic:claude-cli-account",
+        principal: { kind: "credential" as const, value: "claude-token-canary" },
+        qualifiers: ["claude", "C:/claude", "distinct"],
+      };
+      const fallback = await identity.deriveResolvedAuthIdentity(params);
+      expect(fallback).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(fallback).not.toContain("claude-token-canary");
+
+      expect(
+        await identity.deriveResolvedAuthIdentity({
+          ...params,
+          allowProcessLocalFallback: false,
+        }),
+      ).toBeNull();
+      expect(
+        await identity.composeResolvedAuthIdentities({
+          providerId: "claude-agent",
+          identities: [fallback!],
+          allowProcessLocalFallback: false,
+        }),
+      ).toBeNull();
+      expect(
+        await identity.composeResolvedAuthIdentities({
+          providerId: "claude-agent",
+          identities: [fallback!],
+        }),
+      ).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(await identity.deriveResolvedAuthIdentity(params)).toBe(fallback);
+    } finally {
+      if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+    }
+  });
+
+  it("does not fall back to process-local identities off Windows when protected storage is unreadable", async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    const getuidDescriptor = Object.getOwnPropertyDescriptor(process, "getuid");
+    try {
+      if (typeof process.getuid === "function") {
+        Object.defineProperty(process, "getuid", {
+          configurable: true,
+          writable: true,
+          value: undefined,
+        });
+      }
+      for (const platform of ["linux", "darwin"] as const) {
+        Object.defineProperty(process, "platform", { configurable: true, value: platform });
+        vi.resetModules();
+        const identity = await import("../src/lib/resolved-auth-identity.js");
+        expect(
+          await identity.deriveResolvedAuthIdentity({
+            providerId: "zai",
+            principal: { kind: "credential", value: "never-powered-by-fallback" },
+          }),
+        ).toBeNull();
+        expect(
+          await identity.composeResolvedAuthIdentities({
+            providerId: "zai",
+            identities: [`rai1_${"a".repeat(43)}` as never],
+          }),
+        ).toBeNull();
+        expect(
+          identity.deriveProcessLocalAuthIdentity({
+            providerId: "zai",
+            principal: { kind: "stable-id", value: "state" },
+          }),
+        ).toBeNull();
+      }
+      expect(await readdir(TEST_RUNTIME_ROOT).catch(() => [])).toEqual([]);
+    } finally {
+      if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+      if (getuidDescriptor) Object.defineProperty(process, "getuid", getuidDescriptor);
+    }
+  });
+
+  it("derives a different process-local identity after a module reload on Windows", async () => {
+    const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
+    try {
+      Object.defineProperty(process, "platform", { configurable: true, value: "win32" });
+      const params = {
+        providerId: "zai",
+        principal: { kind: "credential" as const, value: "restart-credential" },
+      };
+      const firstModule = await import("../src/lib/resolved-auth-identity.js");
+      const first = await firstModule.deriveResolvedAuthIdentity(params);
+      vi.resetModules();
+      const secondModule = await import("../src/lib/resolved-auth-identity.js");
+      const second = await secondModule.deriveResolvedAuthIdentity(params);
+
+      expect(first).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(second).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(second).not.toBe(first);
+      expect(JSON.stringify({ first, second })).not.toContain("restart-credential");
+    } finally {
+      if (platformDescriptor) Object.defineProperty(process, "platform", platformDescriptor);
+    }
+  });
+
   it("derives account-specific process-local identities only on Windows", async () => {
     const identity = await import("../src/lib/resolved-auth-identity.js");
     const platformDescriptor = Object.getOwnPropertyDescriptor(process, "platform");
@@ -308,8 +488,14 @@ describe("resolved-auth identity", () => {
       principal: { kind: "credential", value: "must-not-be-hashed-with-fallback" },
     });
 
-    expect(resolved).toBeNull();
     expect(await readFile(keyPath, "utf8")).toBe("not-a-valid-key\n");
+    if (process.platform === "win32") {
+      expect(resolved).toMatch(/^rai1p_[A-Za-z0-9_-]{43}$/u);
+      expect(identity.isProcessLocalResolvedAuthIdentity(resolved!)).toBe(true);
+      expect(resolved).not.toContain("must-not-be-hashed-with-fallback");
+      return;
+    }
+    expect(resolved).toBeNull();
     if (POSIX_IDENTITY_STORAGE) {
       expect((await stat(keyPath)).mode & 0o777).toBe(0o600);
       const publishedKey = `v1:${Buffer.alloc(32, 9).toString("base64url")}\n`;

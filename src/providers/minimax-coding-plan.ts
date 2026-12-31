@@ -26,6 +26,8 @@ import {
   DEFAULT_MINIMAX_AUTH_CACHE_MAX_AGE_MS,
   getMiniMaxAuthDiagnostics,
   getMiniMaxChinaAuthDiagnostics,
+  MINIMAX_CHINA_CREDENTIAL_INTEGRATION_IDS,
+  MINIMAX_CREDENTIAL_INTEGRATION_IDS,
   type MiniMaxAuthDiagnostics,
   type ResolvedMiniMaxAuth,
   resolveMiniMaxAuth,
@@ -629,7 +631,7 @@ export const minimaxCodingPlanProvider: QuotaProvider = createMiniMaxProvider({
   endpoint: "international",
   resolveAuthCached: resolveMiniMaxAuthCached,
   resolveCredentialAuth: resolveMiniMaxAuth,
-  credentialIntegrationIds: ["minimax-coding-plan"],
+  credentialIntegrationIds: MINIMAX_CREDENTIAL_INTEGRATION_IDS,
   getAuthDiagnostics: getMiniMaxAuthDiagnostics,
 });
 
@@ -639,6 +641,6 @@ export const minimaxChinaCodingPlanProvider: QuotaProvider = createMiniMaxProvid
   endpoint: "china",
   resolveAuthCached: resolveMiniMaxChinaAuthCached,
   resolveCredentialAuth: resolveMiniMaxChinaAuth,
-  credentialIntegrationIds: ["minimax-china-coding-plan", "minimax-cn-coding-plan"],
+  credentialIntegrationIds: MINIMAX_CHINA_CREDENTIAL_INTEGRATION_IDS,
   getAuthDiagnostics: getMiniMaxChinaAuthDiagnostics,
 });

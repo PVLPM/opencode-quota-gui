@@ -4,6 +4,7 @@ import {
 } from "../contracts/provider-failure.js";
 import { readGlobalProviderConfigString } from "./api-key-resolver.js";
 import { createApiKeyRetryGuard, retryAfterDeadline } from "./api-key-retry-after.js";
+import { resolveOAuthRowsWithCompanionIdentity } from "./credential-row-identity.js";
 import {
   clearGeminiCliCompanionCacheForTests as clearGeminiCliCompanionResolutionCacheForTests,
   type GeminiCliConfiguredCredentials,
@@ -18,11 +19,7 @@ import {
 import { fetchWithTimeout, RequestTimeoutError } from "./http.js";
 import { mapWithConcurrency } from "./map-with-concurrency.js";
 import { readAuthFileCached } from "./opencode-auth.js";
-import {
-  composeResolvedAuthIdentities,
-  deriveResolvedAuthIdentity,
-  type ResolvedAuthIdentity,
-} from "./resolved-auth-identity.js";
+import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type {
   AuthData,
   GeminiCliAuthSourceKey,
@@ -292,38 +289,16 @@ export async function hasGeminiCliQuotaRuntimeAvailable(): Promise<boolean> {
 }
 
 export async function resolveGeminiCliAuthIdentity(): Promise<ResolvedAuthIdentity | null> {
-  const [auth, configuredProjectId, credentials] = await Promise.all([
-    readAuthFileCached({
-      maxAgeMs: DEFAULT_GEMINI_CLI_AUTH_CACHE_MAX_AGE_MS,
-      integrationIds: GEMINI_CLI_AUTH_KEYS,
-    }),
+  const [configuredProjectId, companion] = await Promise.all([
     resolveGeminiCliConfiguredProjectId(),
     resolveGeminiCliClientCredentials(),
   ]);
-  const accounts = resolveGeminiCliAccounts(auth, configuredProjectId);
-  if (accounts.length === 0 || credentials.state !== "configured") return null;
-
-  const accountIdentities = await Promise.all(
-    accounts.map((account) =>
-      deriveResolvedAuthIdentity({
-        providerId: "google-gemini-cli",
-        principal: { kind: "credential" as const, value: account.refreshToken },
-        qualifiers: [account.projectId],
-      }),
-    ),
-  );
-  if (accountIdentities.some((identity) => identity === null)) return null;
-
-  const companionIdentity = await deriveResolvedAuthIdentity({
-    providerId: "google-gemini-cli:companion",
-    principal: { kind: "credential", value: credentials.clientSecret },
-    qualifiers: [credentials.clientId],
-  });
-  if (!companionIdentity) return null;
-
-  return composeResolvedAuthIdentities({
+  return resolveOAuthRowsWithCompanionIdentity({
     providerId: "google-gemini-cli",
-    identities: [...(accountIdentities as ResolvedAuthIdentity[]), companionIdentity],
+    integrationIds: GEMINI_CLI_AUTH_KEYS,
+    ...(configuredProjectId !== undefined ? { configuredProjectId } : {}),
+    companion,
+    resolveAccounts: resolveGeminiCliAccounts,
   });
 }
 

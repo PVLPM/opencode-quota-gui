@@ -7,7 +7,11 @@ import { getCredentialDatabasePaths, readAuthFileCached } from "./opencode-auth.
 import type { AuthData } from "./types.js";
 
 export const DEFAULT_ZHIPU_AUTH_CACHE_MAX_AGE_MS = 5_000;
-const ZHIPU_AUTH_KEYS = ["zhipu-coding-plan", "zhipuai-coding-plan"] as const;
+export const ZHIPU_CREDENTIAL_INTEGRATION_IDS = [
+  "zhipu-coding-plan",
+  "zhipuai-coding-plan",
+] as const;
+const ZHIPU_AUTH_KEYS = ZHIPU_CREDENTIAL_INTEGRATION_IDS;
 const ZHIPU_PROVIDER_KEYS = [
   "zhipu",
   "zhipu-coding-plan",

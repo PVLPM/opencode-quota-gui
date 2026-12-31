@@ -17,6 +17,8 @@ const authMocks = vi.hoisted(() => ({
 }));
 
 vi.mock("../src/lib/kimi-auth.js", () => ({
+  KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS: ["kimi-code-plan-global"],
+  KIMI_CN_CREDENTIAL_INTEGRATION_IDS: ["kimi-code-plan-cn", "kimi-for-coding", "kimi-code", "kimi"],
   resolveKimiGlobalAuthCached: authMocks.resolveGlobal,
   resolveKimiCnAuthCached: authMocks.resolveCn,
   resolveKimiGlobalAuthWithDiagnosticsCached: authMocks.resolveGlobalWithDiagnostics,

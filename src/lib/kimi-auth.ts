@@ -3,8 +3,13 @@ import {
   createProviderApiKeyResolver,
   getGlobalOpencodeConfigCandidatePaths,
 } from "./api-key-resolver.js";
+import {
+  resolveSingleKeyAuthIdentity,
+  resolveStoredKeyRowsAuthIdentity,
+} from "./credential-row-identity.js";
 import type { KimiQuotaEndpointId } from "./kimi-endpoints.js";
 import { getCredentialDatabasePaths, readAuthFileCached } from "./opencode-auth.js";
+import type { ResolvedAuthIdentity } from "./resolved-auth-identity.js";
 import type { AuthData } from "./types.js";
 
 export const DEFAULT_KIMI_AUTH_CACHE_MAX_AGE_MS = 5_000;
@@ -46,9 +51,17 @@ type KimiAuthSpec = {
   allowedEnvVars: readonly string[];
 };
 
+export const KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS = ["kimi-code-plan-global"] as const;
+export const KIMI_CN_CREDENTIAL_INTEGRATION_IDS = [
+  "kimi-code-plan-cn",
+  "kimi-for-coding",
+  "kimi-code",
+  "kimi",
+] as const;
+
 const KIMI_GLOBAL_AUTH_SPEC = {
   endpoint: "global",
-  authKeys: ["kimi-code-plan-global"],
+  authKeys: KIMI_GLOBAL_CREDENTIAL_INTEGRATION_IDS,
   providerKeys: ["kimi-code-plan-global"],
   envVars: [{ name: "KIMI_GLOBAL_API_KEY", source: "env:KIMI_GLOBAL_API_KEY" }],
   allowedEnvVars: ["KIMI_GLOBAL_API_KEY"],
@@ -56,7 +69,7 @@ const KIMI_GLOBAL_AUTH_SPEC = {
 
 const KIMI_CN_AUTH_SPEC = {
   endpoint: "cn",
-  authKeys: ["kimi-code-plan-cn", "kimi-for-coding", "kimi-code", "kimi"],
+  authKeys: KIMI_CN_CREDENTIAL_INTEGRATION_IDS,
   providerKeys: ["kimi-code-plan-cn", "kimi-for-coding", "kimi-code", "kimi"],
   envVars: [
     { name: "KIMI_CN_API_KEY", source: "env:KIMI_CN_API_KEY" },
@@ -162,4 +175,58 @@ export async function getKimiCnAuthDiagnostics(params?: {
     await kimiCnAuthResolver.diagnostics(params),
     KIMI_CN_AUTH_SPEC.endpoint,
   );
+}
+
+async function resolveKimiAuthIdentityForSpec(params: {
+  providerId: "kimi-code-plan-global" | "kimi-code-plan-cn";
+  spec: KimiAuthSpec;
+  parseAuth: (auth: AuthData) => ResolvedKimiAuth;
+  resolveWithDiagnostics: (params?: {
+    maxAgeMs?: number;
+  }) => Promise<ResolvedKimiAuthWithDiagnostics>;
+  options?: { maxAgeMs?: number };
+}): Promise<ResolvedAuthIdentity | null> {
+  const { auth, diagnostics } = await params.resolveWithDiagnostics(params.options);
+  if (auth.state === "none") return null;
+
+  if (diagnostics.source === "opencode.db") {
+    return resolveStoredKeyRowsAuthIdentity({
+      providerId: params.providerId,
+      integrationIds: params.spec.authKeys,
+      parseAuth: params.parseAuth,
+      withEndpoint: true,
+      keepUnresolved: true,
+    });
+  }
+
+  if (auth.state !== "configured") return null;
+  return resolveSingleKeyAuthIdentity({
+    providerId: params.providerId,
+    resolved: auth,
+    qualifiers: [auth.endpoint],
+  });
+}
+
+export async function resolveKimiGlobalAuthIdentity(params?: {
+  maxAgeMs?: number;
+}): Promise<ResolvedAuthIdentity | null> {
+  return resolveKimiAuthIdentityForSpec({
+    providerId: "kimi-code-plan-global",
+    spec: KIMI_GLOBAL_AUTH_SPEC,
+    parseAuth: resolveKimiGlobalAuth,
+    resolveWithDiagnostics: resolveKimiGlobalAuthWithDiagnosticsCached,
+    options: params,
+  });
+}
+
+export async function resolveKimiCnAuthIdentity(params?: {
+  maxAgeMs?: number;
+}): Promise<ResolvedAuthIdentity | null> {
+  return resolveKimiAuthIdentityForSpec({
+    providerId: "kimi-code-plan-cn",
+    spec: KIMI_CN_AUTH_SPEC,
+    parseAuth: resolveKimiCnAuth,
+    resolveWithDiagnostics: resolveKimiCnAuthWithDiagnosticsCached,
+    options: params,
+  });
 }
